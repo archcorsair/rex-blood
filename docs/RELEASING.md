@@ -107,8 +107,7 @@ If a run fails before step 4, nobody has noticed anything. Delete the tag, fix t
 `git push --delete origin v0.0.2 && git tag -d v0.0.2`
 
 For new Rex builds, `update.yml` starts the same runs by itself. Such a release gets a fourth number, as in 0.0.2.57. It is published
-without you only if nothing else changed since the last release. Otherwise its draft waits, and an issue says so. The hourly schedule in
-`update.yml` is off until the first release is out.
+without you only if nothing else changed since the last release. Otherwise its draft waits, and an issue says so.
 
 The Arch package is signed if the repository has a `PACKAGE_SIGNING_KEY` secret with an armored GPG private key.
 

@@ -4,9 +4,8 @@
 # See tools/update/check, which does the same on your own machine.
 name: Update
 on:
-  # Paused until the first release is out: an update that passes also publishes the app.
-  # schedule:
-  #   - cron: '23 * * * *'
+  schedule:
+    - cron: '23 * * * *'
   workflow_dispatch:
     inputs:
       force:
