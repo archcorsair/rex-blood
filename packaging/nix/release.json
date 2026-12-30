@@ -1,3 +1,5 @@
 {
-  "version": null
+  "version": "0.0.1",
+  "x86_64": "sha256-A9vQSJt0Vktk8fqtgIa4QLKjcFiTnxoASDcfdyc8Fuo=",
+  "aarch64": "sha256-KBcWuicYLZHCpezto4ZD1loZin2AoEpduwBTMOBZYrk="
 }
