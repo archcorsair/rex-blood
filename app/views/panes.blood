@@ -31,11 +31,14 @@ fn draw_pane(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on:
     if r.w < 8.0 || r.h < 8.0 { return }
     let lit = on && u.active
     let bg = if on { p.pane } else { p.pane_idle }
+    let bare = u.melt is .Some(_) || (u.pane_ix(u.m.host, b.id) is .Some(i) && u.panes[i].bare)
+    if bare { bg = ui.Color.over_srgb(bg, p.ground, 0.5) }
     let st = v.style(ui.Style {
         bg: .Some(bg), radius: PANE_R, border: .Some(if lit { p.pane_edge } else { p.pane_edge_idle }), border_w: 1.0, clip_children: true
         shadow_blur: if pr.floating { 28.0 } else { 0.0 }, shadow_dy: 8.0, shadow_alpha: if pr.floating { if p.dark { 0.5 } else { 0.18 } } else { 0.0 }
     })
     at(mut v, "pane:${b.id}", r.x, r.y, r.w, r.h, st) { mut v =>
+        if bare { return }
         let hh = u.head_h()
         let k = u.head_shown(b.id)
         if hh > 0.0 { draw_head(u, mut v, b, r, k, bg) }
@@ -230,6 +233,17 @@ fn draw_head(u: Ui, mut v: ui.View<Msg>, b: model.Block, r: model.Rect, k: f32, 
     }
 }
 
+/// The key, icon and name of a header's button.
+fn head_act(a: settings.Action, floating: bool, zoomed: bool) -> (str, Icon, str) {
+    match a {
+        .SplitRight => ("sr", .SplitRight, "Split Pane Right")
+        .SplitDown => ("sd", .SplitDown, "Split Pane Down")
+        .FloatPane => ("fl", .Float, if floating { "Dock Pane" } else { "Float Pane" })
+        .ZoomPane => ("zm", if zoomed { .Unzoom } else { .Zoom }, if zoomed { "Restore Layout" } else { "Zoom Pane" })
+        _ => ("cl", .Close, "Close Pane")
+    }
+}
+
 /// A header's buttons, of which `k` shows. Those of a pane without focus are fainter.
 fn draw_head_actions(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on: bool, k: f32) {
     let p = u.pal
@@ -245,13 +259,7 @@ fn draw_head_actions(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneR
                 v.stack("line", ui.Box.fixed(HEAD_LINE, HEAD_BTN)) { mut v => at(mut v, "l", 3.0, 5.0, 1.0, 14.0, v.style(ui.Style { bg: .Some(p.line.with_alpha(p.line.a * k)) })) { mut v => v.decorative() } }
             }
             for a in plan.acts {
-                let (key, what, label): (str, Icon, str) = match a {
-                    .SplitRight => ("sr", .SplitRight, "Split Pane Right")
-                    .SplitDown => ("sd", .SplitDown, "Split Pane Down")
-                    .FloatPane => ("fl", .Float, if pr.floating { "Dock Pane" } else { "Float Pane" })
-                    .ZoomPane => ("zm", if zoomed { .Unzoom } else { .Zoom }, if zoomed { "Restore Layout" } else { "Zoom Pane" })
-                    _ => ("cl", .Close, "Close Pane")
-                }
+                let (key, what, label) = head_act(a, pr.floating, zoomed)
                 icon_button(mut v, key, what, label, look, .On { block: b.id.clone(), act: a })
             }
         }

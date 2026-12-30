@@ -1,0 +1,212 @@
+/// What is on screen when the person stops or restarts the server melts away, as levels do in Doom: columns
+/// of it fall, each a little before or after the one beside it, and uncover what comes next.
+namespace app
+
+pub struct Melt { from_ns: u64, tab: str, w: f32, h: f32, panes: Vec<Melting> }
+
+/// A copy of a pane, taken apart. Its server is gone, and so may be the pane.
+struct Melting {
+    /// `veil` of the ground is over a pane without focus.
+    at: ui.Rect, ground: ui.Color, veil: f32
+    /// How wide a column is, and where the second one starts.
+    wide: f32, pad: f32, tall: f32
+    /// When each column starts to fall, from 0 to 1.
+    lag: Vec<f32> = []
+    fills: Vec<(u64, ui.Rect, ui.Color)> = []
+    marks: Vec<Mark> = []
+    signs: Vec<Sign> = []
+    title: Vec<(str, u8, ui.Color)> = [], title_x: f32 = 0.0, title_end: f32 = 0.0
+}
+
+struct Mark { x: f32, y: f32, text: str, font: ui.Font, ink: ui.Color }
+/// An icon of the header, those of buttons `over` the veil.
+@derive(Copy)
+struct Sign { x: f32, y: f32, icon: Icon, size: f32, stroke: f32, ink: ui.Color, over: bool = false }
+
+/// The last column starts this many seconds after the first.
+const MELT_LAG: f32 = 0.45
+/// How long a column takes from top to bottom at full speed, and how long it takes to reach that.
+const MELT_FALL: f32 = 0.95
+const MELT_RAMP: f32 = 0.16
+
+/// Empties the panes of a host whose server ends. They show something again once it is back.
+fn Ui.start_melt(mut u: Ui, host: str) {
+    if !u.calm && u.cfg.animation && u.m.host == host {
+        let panes: Vec<Melting> = []
+        let focus = u.m.focused_block()
+        for pr in u.placement().panes { if u.pane_ix(host, pr.block) is .Some(i) && !u.panes[i].bare && pr.rect.w >= 8.0 && pr.rect.h >= 8.0 { panes.push(u.take_apart(i, pr, pr.block == focus, panes.len())) } }
+        if !panes.is_empty() { u.melt = .Some(Melt { from_ns: u.now_ns, tab: u.motion.tab.clone(), w: u.w, h: u.h, panes }) }
+    }
+    for p in mut u.panes { if p.host == host { p.bare = true } }
+    u.dirty = true
+}
+
+fn Ui.tick_melt(mut u: Ui, now: u64) {
+    let .Some(m) = u.melt else { return }
+    let over = now >= m.from_ns + ((MELT_LAG + MELT_RAMP + MELT_FALL) * 1_000_000_000.0).to_u64()
+    if over || m.w != u.w || m.h != u.h || (!u.motion.tab.is_empty() && u.motion.tab != m.tab) { u.melt = .None }
+    u.dirty = true
+}
+
+fn Ui.take_apart(u: Ui, i: u64, pr: model.PaneRect, on: bool, n: u64) -> Melting {
+    let p = u.pal
+    let t = u.panes[i].term
+    let m = t.metrics
+    let r = pr.rect
+    // The copy has no border, which is 1 pt.
+    let hh = u.head_h() - 1.0
+    let (pad_x, pad_y) = (m.pad_x - 1.0, m.pad_y)
+    let ground = if on { p.pane } else { p.pane_idle }
+    let out = Melting { veil: if on { 0.0 } else { p.fade }, at: ui.Rect.new(r.x + 1.0, r.y + 1.0, r.w - 2.0, r.h - 2.0), ground, wide: std.f32.max(4.0, m.cell_w), pad: pad_x, tall: m.cell_h }
+    // Every column starts at most a step before or after its neighbor.
+    let dice = (u.now_ns + n * 7919) % 2_147_483_646 + 1
+    let step = 0i64
+    for k in 0..out.column(out.at.w) + 1 {
+        dice = dice * 48_271 % 2_147_483_647
+        step = if k == 0 { (dice % 16).to_i64() } else { std.num.max(0i64, std.num.min(15i64, step + (dice / 8 % 3).to_i64() - 1)) }
+        out.lag.push(step.to_f32() / 15.0)
+    }
+    if hh > 0.0 && u.block(pr.block) is .Some(b) { u.take_head(mut out, b, pr, on) }
+    let base = (rgb_of(t.snap_palette.get(.Foreground)), rgb_of(t.snap_palette.get(.Background)))
+    let (cols, rows) = (t.snap.size.cols, t.snap.rows.len())
+    let full = t.snap.screen is .Alternate
+    // The colors behind the text, joined from top to bottom.
+    if cols > 0 {
+        for k in 0..out.lag.len() {
+            let col = std.num.min(if k == 0 { 0u64 } else { k - 1 }, cols - 1)
+            let last: Option<(f32, f32, ui.Color)> = .None
+            for y in 0..rows + 1 {
+                let c: Option<ui.Color> = if y < rows && t.snap.rows.get_view(y) is .Some(row) && !(row.bg_spans.is_empty() && row.runs.is_empty()) { cell_ground(t, row, col) } else { .None }
+                let top = hh + pad_y + y.to_f32() * m.cell_h - t.lift()
+                if last is .Some((from, _, was)) && c != .Some(was) {
+                    // A full-screen program reaches the edges.
+                    let end = if y == rows && full { out.at.h } else { top }
+                    let start = if full && from <= hh + pad_y { hh } else { from }
+                    out.fills.push((k, ui.Rect.new(out.left(k), start, out.left(k + 1) - out.left(k), end - start), was))
+                    last = .None
+                }
+                if last is .None && c is .Some(c) { last = .Some((top, 0.0, c)) }
+            }
+        }
+    }
+    for y in 0..rows {
+        let .Some(row) = t.snap.rows.get_view(y) else { continue }
+        let top = hh + pad_y + y.to_f32() * m.cell_h - t.lift()
+        for run in row.runs {
+            if run.style.has_attr(vt.ATTR_HIDDEN) { continue }
+            let ink = ui.terminal.srgb_to_ui(run_ink(t, run.style, base.0, base.1), 1.0)
+            let (bold, slant) = (run.style.has_attr(vt.ATTR_BOLD), run.style.has_attr(vt.ATTR_ITALIC))
+            let face = if bold && slant { t.bold_italic_face } else if bold { t.bold_face } else if slant { t.italic_face } else { t.mono_face }
+            let font = ui.Font { size_pt: t.font_size_pt, face, explicit_face: true }
+            let (from, col, len) = (0u64, run.start_col, run.text.len())
+            while from < len && col < cols {
+                let end = if run.pinned { std.num.max(from + 1, std.text.cluster_bounded(run.text, from, len).end) } else { from + 1 }
+                let s = run.text[from..end]
+                if s != " " { out.marks.push(Mark { x: pad_x + col.to_f32() * m.cell_w, y: top, text: s.clone(), font, ink }) }
+                col += if run.pinned { std.num.max<u64>(1, ui.tokens.cluster_width_with(run.text, from, end, t.snap_width_method)) } else { 1 }
+                from = end
+            }
+        }
+    }
+    out
+}
+
+/// The header as it is drawn at the moment.
+fn Ui.take_head(u: Ui, mut out: Melting, b: model.Block, pr: model.PaneRect, on: bool) {
+    let p = u.pal
+    let r = pr.rect
+    let lead = u.header_lead(r)
+    if r.w - u.header_cut(r) - lead < 50.0 { return }
+    let plan = u.head_plan(b.id, r)
+    let k = u.head_shown(b.id)
+    let glyph = badge(b.program()).icon
+    if plan.title || k < 1.0 {
+        if glyph != .Letter { out.signs.push(Sign { x: lead + 10.0, y: 8.5, icon: glyph, size: 15.0, stroke: 1.35, ink: p.text }) }
+        out.title_x = lead + (if glyph == .Letter { 11.0 } else { 30.0 })
+        out.title_end = if plan.title && k > 0.0 { plan.x - 8.0 } else { r.w - u.header_cut(r) - 15.0 }
+        out.title = [(b.name().clone(), ui.FACE_MEDIUM, p.text)]
+        if !b.note().is_empty() { out.title.push((b.note().clone(), ui.FACE_REGULAR, p.text_2)) }
+    }
+    if k <= 0.0 { return }
+    let x = plan.x - 1.0 + (if plan.uploads { HEAD_BTN + HEAD_LINE + plan.gap * 2.0 } else { 0.0 })
+    for a in plan.acts {
+        out.signs.push(Sign { x: x + (HEAD_BTN - 15.0) / 2.0, y: 8.5, icon: head_act(a, pr.floating, false).1, size: 15.0, stroke: 1.15, ink: p.text_3.with_alpha(if on { k } else { k * 0.65 }), over: true })
+        x += HEAD_BTN + plan.gap
+    }
+}
+
+priv fn rgb_of(c: vt.Rgb) -> ui.terminal.Srgb { ui.terminal.Srgb { r: c.r, g: c.g, b: c.b } }
+
+priv fn cell_rgb(t: ui.terminal.PaneState, c: vt.Color, none: ui.terminal.Srgb) -> ui.terminal.Srgb {
+    match c { .Default => none, .Indexed(i) => rgb_of(t.snap_palette.get(.Palette(i))), .Rgb { r, g, b } => ui.terminal.Srgb { r, g, b } }
+}
+
+/// The color of a run's text, as the terminal draws it.
+priv fn run_ink(t: ui.terminal.PaneState, s: vt.Style, fg: ui.terminal.Srgb, bg: ui.terminal.Srgb) -> ui.terminal.Srgb {
+    let (ink, under) = (cell_rgb(t, s.fg(), fg), cell_rgb(t, s.bg(), bg))
+    if s.has_attr(vt.ATTR_REVERSE) { std.mem.swap(mut ink, mut under) }
+    if s.has_attr(vt.ATTR_DIM) { ink = ui.terminal.srgb_dim_toward(ink, under) }
+    if t.min_contrast > 1.0 { ui.terminal.ensure_min_contrast(ink, under, t.min_contrast) } else { ink }
+}
+
+/// Which column a place is in, and where one starts. The first is the space before the text.
+priv fn Melting.column(m: Melting, x: f32) -> u64 { if x < m.pad { 0 } else { ((x - m.pad) / m.wide + 0.01).to_u64() + 1 } }
+priv fn Melting.left(m: Melting, k: u64) -> f32 { if k == 0 { 0.0 } else { std.f32.min(m.at.w, m.pad + (k - 1).to_f32() * m.wide) } }
+
+/// How far a column has fallen after `secs`.
+priv fn Melting.fallen(m: Melting, k: u64, secs: f32) -> f32 {
+    let t = secs - m.lag[std.num.min(k, m.lag.len() - 1)] * MELT_LAG
+    if t <= 0.0 { 0.0 } else { m.at.h * (if t < MELT_RAMP { t * t / (2.0 * MELT_RAMP) } else { t - MELT_RAMP / 2.0 }) / MELT_FALL }
+}
+
+priv fn draw_signs(mut v: ui.View<Msg>, m: Melting, down: Vec<f32>, over: bool) {
+    for k in 0..m.signs.len() {
+        let s = m.signs[k]
+        let y = s.y + down[std.num.min(m.column(s.x + s.size / 2.0), down.len() - 1)]
+        if s.over == over && y < m.at.h { at(mut v, "sign$k", s.x, y, s.size, s.size, ui.StyleId.none()) { mut v => icon(mut v, "g", s.icon, s.size, s.ink, s.stroke) } }
+    }
+}
+
+fn draw_melt(u: Ui, mut v: ui.View<Msg>) {
+    let .Some(all) = u.melt else { return }
+    let secs = (u.now_ns - std.num.min(u.now_ns, all.from_ns)).to_f32() / 1_000_000_000.0
+    for n in 0..all.panes.len() {
+        let m = all.panes[n]
+        at(mut v, "melt$n", m.at.x, m.at.y, m.at.w, m.at.h, v.style(ui.Style { radius: PANE_R - 1.0, clip_children: true })) { mut v =>
+            v.decorative()
+            let down: Vec<f32> = []
+            for k in 0..m.lag.len() {
+                let y = m.fallen(k, secs)
+                down.push(y)
+                // A little wider than the column, so that no gap shows between two.
+                if y < m.at.h { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.left(k), y, m.left(k + 1) - m.left(k) + 0.5, m.at.h - y), fill: m.ground }) }
+            }
+            for f in m.fills { if f.1.y + down[f.0] < m.at.h { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.1.x, f.1.y + down[f.0], f.1.w + 0.5, f.1.h), fill: f.2 }) } }
+            for x in m.marks {
+                let y = x.y + down[std.num.min(m.column(x.x), down.len() - 1)]
+                if y < m.at.h { let _ = v.paint_text(x.text, ui.PaintText { at: ui.Rect.new(x.x, y, m.wide * 5.0, m.tall), color: x.ink, font: x.font }) }
+            }
+            let x = m.title_x
+            for (text, face, ink) in m.title {
+                let (from, font) = (0u64, ui.Font.sized(TEXT_PT, face))
+                while from < text.len() {
+                    let end = std.num.max(from + 1, std.text.cluster_bounded(text, from, text.len()).end)
+                    let w = v.measure_text(text[from..end], font)
+                    if x + w > m.title_end { break }
+                    let _ = v.paint_text(text[from..end], ui.PaintText { at: ui.Rect.new(x, 6.0 + down[std.num.min(m.column(x), down.len() - 1)], w + 8.0, 20.0), color: ink, font, trim_cap: true })
+                    x += w
+                    from = end
+                }
+                // As in `title_line`.
+                x = m.title_x + line_width(mut v, text, TEXT_PT, face) + 4.0
+            }
+            draw_signs(mut v, m, down, false)
+            if m.veil > 0.0 {
+                v.stack("veil", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    for k in 0..down.len() { if down[k] < m.at.h { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.left(k), down[k], m.left(k + 1) - m.left(k), m.at.h - down[k]), fill: m.ground.with_alpha(m.veil) }) } }
+                }
+            }
+            draw_signs(mut v, m, down, true)
+        }
+    }
+}

@@ -22,6 +22,8 @@ pub struct Pane {
     /// When it was last on screen, to know which to drop first.
     pub used_ns: u64 = 0
     pub copying: Option<CopyMode> = .None
+    /// Its server was stopped from here, and it shows nothing until the server sends its screen again.
+    pub bare: bool = false
 }
 
 @derive(Copy, Eq, Show)
@@ -199,6 +201,7 @@ pub struct Ui {
     pub lift: Option<Lift> = .None
     /// Over text that was just copied.
     pub glow: Option<Glow> = .None
+    pub melt: Option<Melt> = .None
     pub slide: Option<Slide> = .None
     /// The action whose new shortcut Settings waits for.
     pub recording: Option<Recording> = .None

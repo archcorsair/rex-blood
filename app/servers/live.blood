@@ -169,6 +169,7 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
             l.end_step(mut u, id)
             // Asked for, so nothing went wrong.
             let ours = id == u.server.host && u.server.step is .Some(.Restart)
+            if ours { u.start_melt(id) }
             set_conn(mut u, id, if ours { .Connecting } else if retry_ms is .Some(ms) { .Waiting { retry_at_ns: now + ms * 1_000_000, why } } else { .Failed { why } })
             l.forget_calls(id)
         }
@@ -247,6 +248,7 @@ fn restore(mut u: Ui, k: u64, move t: vt.Terminal, password: bool) {
     u.panes[k].term.snap_dirty = true
     u.panes[k].term.flush_snapshot()
     u.panes[k].live = true
+    u.panes[k].bare = false
     u.dirty = true
 }
 

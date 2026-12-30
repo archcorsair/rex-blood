@@ -28,7 +28,7 @@ fn Live.step_server(mut l: Live, mut u: Ui, mut w: Wires, step: hosts.ServerStep
     let path: str = if at is .Some(i) { l.wires[i].endpoint[7..].clone() } else { here[7..].clone() }
     let pid = if u.server_runs() { u.server.pid } else { 0i64 }
     // A server that systemd starts for whoever connects would come back at once if we tried again.
-    if step is .Stop && at is .Some(i) { l.unplug(mut u, mut w, i); if u.m.host_ix(u.server.host) is .Some(h) { u.m.hosts[h].stopped = true } }
+    if step is .Stop && at is .Some(i) { u.start_melt(l.wires[i].id); l.unplug(mut u, mut w, i); if u.m.host_ix(u.server.host) is .Some(h) { u.m.hosts[h].stopped = true } }
     if step is .Restart { u.keep_tailscale() }
     l.server_job = .Some(w.worker.step_server(path, step, pid))
     u.server.step = .Some(step)
