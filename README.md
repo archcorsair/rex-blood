@@ -164,7 +164,7 @@ server with the option `--tailscale`
 
 # Shortcuts
 
- Shortcuts based off the official Windows app, except where Linux uses the keys for something else
+Shortcuts based off the official Windows app, except where Linux uses the keys for something else
 
 | Keys | Action |
 | --- | --- |
