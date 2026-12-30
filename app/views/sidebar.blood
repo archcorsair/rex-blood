@@ -2,6 +2,10 @@
 namespace app
 
 const SIDE_ROW: f32 = 34.0
+/// Between two rows, so a hovered one next to the one on screen stays apart from it.
+const SIDE_GAP: f32 = 2.0
+/// From one tab to the next.
+const SIDE_STEP: f32 = SIDE_ROW + SIDE_GAP
 const SIDE_HEAD: f32 = 27.0
 /// Under a session's last tab.
 const SIDE_END: f32 = 4.0
@@ -175,8 +179,8 @@ fn side_session(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, w: 
         at(mut v, "n", 10.0, 5.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", session_name(s), "", room, SMALL_PT, ui.FACE_MEDIUM, ink, ink, p.ground) }
         row_tools(mut v, p, w, 2.0, hot, if h.conn is .Online { .Some((.PlusRing, "New Tab", .NewTabIn { host: h.id.clone(), session: s.id.clone() })) } else { .None }, folded, u.fold_turn(h.id, s.id), "Session", fold)
     }
-    rows_under(u, mut v, h.id, s.id, w, s.tabs.len().to_f32() * SIDE_ROW) { mut v =>
-        for t in s.tabs { if !u.lifted(h.id, t.id) { side_room(u, mut v, h.id, s.id, t.id); side_tab(u, mut v, h, s, t, w) } }
+    rows_under(u, mut v, h.id, s.id, w, s.tabs.len().to_f32() * SIDE_STEP) { mut v =>
+        for t in s.tabs { if !u.lifted(h.id, t.id) { side_room(u, mut v, h.id, s.id, t.id); side_tab(u, mut v, h, s, t, w); v.spacer("gap:${t.id}", .Fill, .Fixed { pt: SIDE_GAP }) } }
     }
     side_room(u, mut v, h.id, s.id, "")
     v.spacer("e:${h.id}:${s.id}", .Fill, .Fixed { pt: SIDE_END })
@@ -248,13 +252,13 @@ fn side_ground(p: Palette, s: RowState) -> ui.Color {
     match s {
         .Plain => p.ground
         .Hot => ui.Color.over_srgb(p.ground, p.text, if p.dark { 0.06 } else { 0.045 })
-        .On => if p.dark { ui.Color.mix_srgb(p.ground, p.raised, 0.72) } else { p.raised }
+        .On => if p.dark { ui.Color.mix_srgb(p.ground, p.raised, 0.9) } else { p.raised }
     }
 }
 
 fn side_look(p: Palette, on: bool, ground: ui.Color) -> ui.Style {
     ui.Style {
-        bg: .Some(ground), border: .Some(if on { if p.dark { p.pane_edge } else { p.raised_edge.with_alpha(0.6) } } else { ground.with_alpha(0.0) }), border_w: 1.0
+        bg: .Some(ground), border: .Some(if on { if p.dark { ui.Color.mix_srgb(ground, p.text, 0.16) } else { p.raised_edge.with_alpha(0.6) } } else { ground.with_alpha(0.0) }), border_w: 1.0
         shadow_blur: if on && !p.dark { 8.0 } else { 0.0 }, shadow_dy: 1.5, shadow_alpha: if on && !p.dark { 0.10 } else { 0.0 }
     }
 }
@@ -279,7 +283,7 @@ fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: mode
         let ty: f32 = if programs.len() > 1 { 8.0 } else { 7.0 }
         let room = std.f32.max(8.0, w - from - (if hot || working { 36.0 } else { 14.0 }) - u.mute_w(h.id, t.id))
         at(mut v, "title", from, ty, room, 20.0, ui.StyleId.none()) { mut v =>
-            title_line(mut v, "l", title.main, title.sub, room, TEXT_PT, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, if on { p.text_2 } else { p.text_3 }, ground)
+            title_line(mut v, "l", title.main, title.sub, room, TEXT_PT, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on || hot { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, if on { p.text_2 } else { p.text_3 }, ground)
         }
         tab_end(u, mut v, w, SIDE_ROW, hot, act, done, .Tab { host: h.id.clone(), session: s.id.clone(), id: t.id.clone() })
     }

@@ -73,11 +73,11 @@ fn Ui.lift_row(mut u: Ui, scene: ui.Scene<Msg>, c: Carry) {
 }
 
 /// How high all rows of a session are together.
-fn Ui.session_h(u: Ui, host: str, s: model.Session) -> f32 { SIDE_HEAD + SIDE_END + (if u.is_folded(host, s.id) { 0.0 } else { s.tabs.len().to_f32() * SIDE_ROW }) }
+fn Ui.session_h(u: Ui, host: str, s: model.Session) -> f32 { SIDE_HEAD + SIDE_END + (if u.is_folded(host, s.id) { 0.0 } else { s.tabs.len().to_f32() * SIDE_STEP }) }
 
 priv fn Ui.lift_h(u: Ui, l: Lift) -> f32 {
     if l.of_host() { return HOST_H }
-    if !l.tab.is_empty() { return SIDE_ROW }
+    if !l.tab.is_empty() { return SIDE_STEP }
     let .Some(h) = u.m.host_ix(l.host) else { return 0.0 }
     if u.m.hosts[h].session_ix(l.session) is .Some(s) { u.session_h(l.host, u.m.hosts[h].sessions[s]) } else { 0.0 }
 }
@@ -149,7 +149,7 @@ fn aim_row(scene: ui.Scene<Msg>, u: Ui, l: Lift, x: f32, y: f32) -> RowSpot {
         at += SIDE_HEAD
         for i in 0..=tabs.len() {
             after.push(RowSpot { session: s.id.clone(), before: if i < tabs.len() { tabs[i].clone() } else { "" } })
-            if i < tabs.len() { mids.push(at + SIDE_ROW / 2.0); at += SIDE_ROW }
+            if i < tabs.len() { mids.push(at + SIDE_ROW / 2.0); at += SIDE_STEP }
         }
         at += SIDE_END
     }
@@ -157,7 +157,7 @@ fn aim_row(scene: ui.Scene<Msg>, u: Ui, l: Lift, x: f32, y: f32) -> RowSpot {
     // Another host can't take it.
     if (h > 0 && mine < -SIDE_ROW) || (h + 1 < u.m.hosts.len() && mine > at + SIDE_ROW * 1.5) { return l.from.clone() }
     let n = (after.find_index({ p => p == l.to }) ?? 0) + 1
-    while n < mids.len() && mine > mids[n] + SIDE_ROW { n += 1 }
+    while n < mids.len() && mine > mids[n] + SIDE_STEP { n += 1 }
     while n > 1 && mine < mids[n - 1] { n -= 1 }
     after[n - 1].clone()
 }

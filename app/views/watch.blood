@@ -74,10 +74,10 @@ fn draw_watch(u: Ui, mut v: ui.View<Msg>, w: f32) {
         let end = i + 1
         let tall: f32 = 0.0
         while end < rows.len() && !(rows[end].kind is .Group) {
-            if rows.get_view(end) is .Some(r) && !u.folds.is_empty() { tall += watch_shape(mut v, r, w).2 }
+            if rows.get_view(end) is .Some(r) && !u.folds.is_empty() { tall += watch_shape(mut v, r, w).2 + SIDE_GAP }
             end += 1
         }
-        rows_under(u, mut v, "", head.name, w, tall) { mut v => for j in i + 1..end { if rows.get_view(j) is .Some(r) { watch_row(u, mut v, r, w) } } }
+        rows_under(u, mut v, "", head.name, w, tall) { mut v => for j in i + 1..end { if rows.get_view(j) is .Some(r) { watch_row(u, mut v, r, w); v.spacer("gap:${r.host}:${r.block}", .Fill, .Fixed { pt: SIDE_GAP }) } } }
     }
 }
 
@@ -109,7 +109,7 @@ priv fn watch_row(u: Ui, mut v: ui.View<Msg>, r: PickRow, w: f32) {
         at(mut v, "tiles", 9.0, 23.0 - TILE_H / 2.0 - 4.0, tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", [r.programs[0].clone()], r.act, p, ground) }
         let room = std.f32.max(8.0, w - from - (if hot || state is .Working { 36.0 } else { 14.0 }))
         at(mut v, "title", from, 6.0, room, 20.0, ui.StyleId.none()) { mut v =>
-            title_line(mut v, "l", r.name, "", room, TEXT_PT, if r.here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if r.here { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, p.text_2, ground)
+            title_line(mut v, "l", r.name, "", room, TEXT_PT, if r.here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if r.here || hot { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, p.text_2, ground)
         }
         let time = ago(since, u.wall)
         let tw = line_width(mut v, time, SMALL_PT, ui.FACE_REGULAR)
