@@ -16,7 +16,6 @@ Fun interactive demo: https://archcorsair.com/rex-blood
 </a>
 
 Rex Blood is not made or supported by Superlogical. Setting expectations :warning: Expect bugs: this is a first version, and Blood itself is pre-alpha
-pre-alpha
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/light.png">
