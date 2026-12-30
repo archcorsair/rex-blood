@@ -123,16 +123,7 @@ priv fn draw_pop(u: Ui, mut v: ui.View<Msg>, key: str, pop: Pop, up: f32, strip:
         v.on_click(.Nothing)
         let ix: f32 = if f.note.is_empty() { 14.0 } else { 17.0 }
         let iy = h / 2.0 - 9.0
-        if f.busy {
-            at(mut v, "s", ix, iy, 18.0, 18.0, ui.StyleId.none()) { mut v => spinner(mut v, "sp", 18.0, u.calm || !u.cfg.animation, tint) }
-        } else if f.tone is .Fault {
-            at(mut v, "s", ix, iy, 18.0, 18.0, ui.StyleId.none()) { mut v => alarm(mut v, "al", 18.0, tint, ground) }
-        } else if f.icon is .Some(ic) {
-            at(mut v, "i", ix, iy, 18.0, 18.0, v.style(ui.Style { bg: .Some(tint), corners: .Circle })) { mut v =>
-                v.decorative()
-                center(mut v, "c") { mut v => icon(mut v, "ic", ic, 13.0, ground, 1.7) }
-            }
-        }
+        face_mark(u, mut v, f, ix, iy, tint, ground)
         let text_w = w - left - tail
         at(mut v, "t", left, 10.0, text_w, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", f.text, "", text_w, TEXT_PT, ui.FACE_MEDIUM, tint, tint, ground) }
         if !f.note.is_empty() { at(mut v, "n", left, 27.0, text_w, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", f.note, "", text_w, SMALL_PT, ui.FACE_REGULAR, u.pal.text_2, u.pal.text_2, ground) } }
@@ -143,6 +134,20 @@ priv fn draw_pop(u: Ui, mut v: ui.View<Msg>, key: str, pop: Pop, up: f32, strip:
         let (rest, hover, press): (f32, f32, f32) = if plain { (0.05, 0.12, 0.18) } else { (0.14, 0.24, 0.32) }
         let look = IconLook { size: 14.0, box: TOAST_BTN, stroke: 1.3, ink, ink_hover: ink, hover: ui.Color.over_srgb(ground, ink, hover), press: ui.Color.over_srgb(ground, ink, press) }
         at(mut v, "x", w - rim - TOAST_BTN, rim, TOAST_BTN, TOAST_BTN, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(ground, ink, rest)), corners: .Circle })) { mut v => icon_button(mut v, "b", .Close, "Dismiss Notice", look, close.clone()) }
+    }
+}
+
+/// The spinner, the warning or the icon of what a toast says.
+fn face_mark(u: Ui, mut v: ui.View<Msg>, f: ToastFace, x: f32, y: f32, tint: ui.Color, ground: ui.Color) {
+    if f.busy {
+        at(mut v, "s", x, y, 18.0, 18.0, ui.StyleId.none()) { mut v => spinner(mut v, "sp", 18.0, u.calm || !u.cfg.animation, tint) }
+    } else if f.icon is .Some(ic) {
+        at(mut v, "i", x, y, 18.0, 18.0, v.style(ui.Style { bg: .Some(tint), corners: .Circle })) { mut v =>
+            v.decorative()
+            center(mut v, "c") { mut v => icon(mut v, "ic", ic, 13.0, ground, 1.7) }
+        }
+    } else if f.tone is .Fault {
+        at(mut v, "s", x, y, 18.0, 18.0, ui.StyleId.none()) { mut v => alarm(mut v, "al", 18.0, tint, ground) }
     }
 }
 

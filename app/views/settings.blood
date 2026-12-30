@@ -186,11 +186,12 @@ fn setting_box(u: Ui, mut v: ui.View<Msg>, key: str, note: str, w: f32, h: f32, 
     let r = setting_row(key)
     if !u.has_row(r, u.sought(), true) { return }
     let ends = card_top(u, mut v, r, w, p)
+    if key == "updates" { r.name = u.update_row().text }
     // In a small window a wide control goes under the name.
     let under = w - control_w < 150.0 && control_w > 100.0
     let text_h = if under { if note.is_empty() { ROW_LOW } else { ROW_HIGH } } else { h }
     card_row(mut v, key, w, if under { text_h + control_h + 8.0 } else { h }, ends, p) { mut v =>
-        let x = CARD_PAD + row_lead(u, mut v, key, text_h)
+        let x = CARD_PAD + row_lead(u, mut v, key, text_h, p)
         setting_text(u, mut v, r, note, x, text_h, if under { w - CARD_PAD * 2.0 } else { w - control_w - 12.0 - CARD_PAD - x }, p)
         at(mut v, "c", if under { CARD_PAD } else { w - control_w - CARD_PAD }, if under { text_h } else { (h - control_h) / 2.0 }, control_w, control_h, ui.StyleId.none()) { mut v => control(mut v) }
     }
@@ -206,10 +207,15 @@ priv fn card_top(u: Ui, mut v: ui.View<Msg>, r: SettingRow, w: f32, p: Palette) 
 }
 
 /// What is before the name of a row, and how much room it takes.
-priv fn row_lead(u: Ui, mut v: ui.View<Msg>, key: str, h: f32) -> f32 {
-    if key == "app_version" {
-        at(mut v, "lead", CARD_PAD - 3.0, (h - 48.0) / 2.0, 48.0, 48.0, ui.StyleId.none()) { mut v => app_picture(u, mut v, u.cfg.app_icon, 48.0) }
-        return 52.0
+priv fn row_lead(u: Ui, mut v: ui.View<Msg>, key: str, h: f32, p: Palette) -> f32 {
+    if key == "updates" {
+        let (y, now) = ((h - 48.0) / 2.0, u.update_row())
+        at(mut v, "lead", CARD_PAD - 3.0, y, 48.0, 48.0, ui.StyleId.none()) { mut v => app_picture(u, mut v, u.cfg.app_icon, 48.0) }
+        if now.busy || now.icon is .Some(_) {
+            let ground = p.pane
+            at(mut v, "state", CARD_PAD + 26.0, y + 27.0, 22.0, 22.0, v.style(ui.Style { bg: .Some(ground), corners: .Circle })) { mut v => face_mark(u, mut v, now, 2.0, 2.0, now.tone.tint(p), ground) }
+        }
+        return 56.0
     }
     let (ic, tone): (Icon, u32) = match key { "notify_waiting" => (.Mark, 0xE08A1E), "notify_failed" => (.Close, 0xD64A44), "notify_finished" => (.Check, 0x3C9A52), "notify_messages" => (.Lines, 0x3B7DD0), _ => { return 0.0 } }
     at(mut v, "lead", CARD_PAD, (h - 20.0) / 2.0, 20.0, 20.0, ui.StyleId.none()) { mut v => tone_tile(mut v, ic, tone, 20.0, 10.0) }

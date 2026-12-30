@@ -47,8 +47,8 @@ const SETTING_ROWS: [SettingRow; 41] = [
     SettingRow { page: .Hosts, group: "Other Computers", key: "import_hosts", name: "Import from Rex", note: "Adds the hosts saved in Rex on this computer" }
     SettingRow { page: .Hosts, group: "Other Computers", key: "new_server", name: "Set up a new server", note: "How to install Rex on another computer", more: "installation guide" }
     SettingRow { page: .Hosts, group: "SSH", key: "ssh_agent", name: "SSH agent", note: "Where ssh finds keys for ssh:// hosts" }
-    SettingRow { page: .About, key: "app_version", name: "Rex Blood", note: "An unofficial client for Rex servers", more: "version commit" }
     SettingRow { page: .About, key: "updates", name: "Updates", more: "version install restart" }
+    SettingRow { page: .About, key: "app_version", name: "Rex Blood", note: "An unofficial client for Rex servers", more: "version commit" }
     SettingRow { page: .About, key: "check_updates", name: "Check for updates", note: "Asks GitHub for the newest version", more: "daily weekly never automatic" }
     SettingRow { page: .About, group: "Help", key: "version_info", name: "Version", note: "Copy client and server versions to clipboard", more: "info" }
     SettingRow { page: .About, group: "Help", key: "debug_info", name: "Debug info", note: "Copy debug info to clipboard for filing a bug report", more: "diagnostics" }

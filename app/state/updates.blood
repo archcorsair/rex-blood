@@ -60,16 +60,22 @@ pub fn Ui.update_button(u: Ui) -> str {
     }
 }
 
-/// The same in a line for Settings.
-pub fn Ui.update_line(u: Ui) -> str {
-    let v = u.update.version.clone()
-    match u.update.step {
-        .Newer => "Version $v is available", .Installing => "Installing version $v", .Installed => "Restart to finish installing version $v"
-        .Idle => {
-            let when = ago(u.update.looked, u.wall)
-            if when.is_empty() { "Not checked yet" } else if when == "now" { "Up to date, checked just now" } else { "Up to date, checked $when ago" }
-        }
+/// The same for the row in Settings, which is always there and also says when GitHub last answered.
+pub fn Ui.update_row(u: Ui) -> ToastFace {
+    let f = u.update_toast()
+    if u.update.step is .Installed && f.tone is .News {
+        return ToastFace { text: "Rex Blood ${u.update.version} is ready", note: "Restart to finish. Your sessions keep running", ..f }
     }
+    // A badge is round. The toast's triangle looks cut out there.
+    if f.tone is .Fault { f.icon = .Some(.Mark) }
+    if !f.note.is_empty() { return f }
+    let when = ago(u.update.looked, u.wall)
+    if !f.busy && !u.update.updated {
+        if when.is_empty() { return ToastFace { text: "Updates", note: "Not checked yet" } }
+        f.tone = .News
+    }
+    f.note = if when.is_empty() { "" } else if when == "now" { "Last checked just now" } else { "Last checked $when ago" }
+    f
 }
 
 priv fn Ui.show_update(mut u: Ui) {
