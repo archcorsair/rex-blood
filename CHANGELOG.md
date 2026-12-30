@@ -12,6 +12,7 @@ What people who use the app notice. Each section becomes the text of its release
 ### Changed
 
 - **Tailscale in Settings:** The server's Tailscale starts with one button to sign in. Its switches show up once that is done
+- **Activity in the sidebar:** Programs slide to their new place when the order changes
 
 ## 0.0.1
 

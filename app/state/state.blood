@@ -158,6 +158,10 @@ pub struct Ui {
     /// Messages of working programs there, and when one of them moves next.
     pub news: Vec<News> = []
     pub news_ns: Option<u64> = .None
+    /// What the sidebar's list of programs shows, from the top, and where it all was before the order changed.
+    pub watch_keys: Vec<str> = []
+    pub moved: Vec<Moved> = []
+    pub moved_ns: u64 = 0
     /// Host and session of those whose tabs the sidebar hides.
     pub folded: Vec<(str, str)> = []
     pub folds: Vec<Folding> = []

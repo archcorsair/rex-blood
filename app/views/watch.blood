@@ -15,6 +15,42 @@ const NEWS_GAP: f32 = 30.0
 /// A working program's message, and since when it is in the sidebar.
 pub struct News { pub host: str, pub block: str, pub msg: str, pub since_ns: u64 }
 
+/// Where a row or a title was when the order of the list changed.
+pub struct Moved { pub key: str, pub y: f32 }
+
+/// How long they take to their new places. By then less than a thousandth of the way is left.
+const REORDER_NS: u64 = 260_000_000
+
+priv fn watch_key(r: PickRow) -> str { if r.kind is .Group { "g:${r.name}" } else { "w:${r.host}:${r.block}" } }
+
+/// How much of the way to its new place a row still has to go: a spring as tight as the one of a dragged row.
+priv fn Ui.reorder_left(u: Ui) -> f32 {
+    let t = (u.now_ns - std.num.min(u.now_ns, u.moved_ns)).to_f32() / 1_000_000_000.0 * ROW_PACE
+    (1.0 + t) * std.f32.exp(-t)
+}
+
+/// Notes where everything is when the order changes, before the new one is drawn.
+fn Ui.tick_order(mut u: Ui, scene: ui.Scene<Msg>, rows: Vec<PickRow>, now: u64) {
+    let keys: Vec<str> = []
+    let folded = false
+    for r in rows {
+        if r.kind is .Group { folded = u.is_folded("", r.name) }
+        if r.kind is .Group || !folded { keys.push(watch_key(r)) }
+    }
+    if keys == u.watch_keys { return }
+    let old = std.mem.replace(mut u.watch_keys, keys)
+    // Folding moves the rows itself.
+    if old.is_empty() || u.calm || !u.cfg.animation || !u.folds.is_empty() { u.moved = []; return }
+    let .Some(top) = scene.rect_of(watch_list().child("top")) else { return }
+    let was: Vec<Moved> = []
+    for k in old {
+        let r = scene.rect_of(watch_list().child(k)) ?? scene.rect_of(watch_list().child("moving").child("at:$k").child("box")) ?? continue
+        was.push(Moved { key: k.clone(), y: r.y - top.y })
+    }
+    u.moved = was
+    u.moved_ns = now
+}
+
 pub fn Ui.watch_shown(u: Ui) -> bool { u.watching && u.side_shown() }
 
 /// Switches between programs and sessions. A hidden sidebar comes back with the programs.
@@ -35,10 +71,16 @@ fn news_run(since: u64, now: u64, w: f32) -> (f32, u64) {
 }
 
 fn Ui.tick_watch(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
-    if !u.watch_shown() { u.news_ns = .None; if !u.news.is_empty() { u.news = [] }; return }
+    if !u.watch_shown() { u.news_ns = .None; u.watch_keys = []; u.moved = []; if !u.news.is_empty() { u.news = [] }; return }
+    if !u.moved.is_empty() {
+        if now >= u.moved_ns + REORDER_NS { u.moved = [] }
+        u.dirty = true
+    }
     if u.dirty {
         let next: Vec<News> = []
-        for r in activity_rows(u, "") {
+        let rows = activity_rows(u, "")
+        u.tick_order(scene, rows, now)
+        for r in rows {
             if !(r.status is .Some(s) && s.0 is .Working) || r.msg.is_empty() { continue }
             let since = now
             for n in u.news { if n.block == r.block && n.host == r.host && n.msg == r.msg { since = n.since_ns } }
@@ -67,6 +109,8 @@ fn draw_watch(u: Ui, mut v: ui.View<Msg>, w: f32) {
     if rows.is_empty() {
         v.stack("none", ui.Box.fixed(w, 60.0)) { mut v => at(mut v, "t", 10.0, 8.0, w - 20.0, 44.0, ui.StyleId.none()) { mut v => para(mut v, "p", "No program has reported anything.", TEXT_PT, p.text_2) } }
     }
+    v.spacer("top", .Fill, .Fixed { pt: 0.0 })
+    if !u.moved.is_empty() && u.folds.is_empty() { draw_moving(u, mut v, rows, w); return }
     for i in 0..rows.len() {
         let .Some(head) = rows.get_view(i) else { continue }
         if !(head.kind is .Group) { continue }
@@ -78,6 +122,37 @@ fn draw_watch(u: Ui, mut v: ui.View<Msg>, w: f32) {
             end += 1
         }
         rows_under(u, mut v, "", head.name, w, tall) { mut v => for j in i + 1..end { if rows.get_view(j) is .Some(r) { watch_row(u, mut v, r, w); v.spacer("gap:${r.host}:${r.block}", .Fill, .Fixed { pt: SIDE_GAP }) } } }
+    }
+}
+
+/// The list while its rows are on their way to their new places. What wasn't there before fades in.
+priv fn draw_moving(u: Ui, mut v: ui.View<Msg>, rows: Vec<PickRow>, w: f32) {
+    let left = u.reorder_left()
+    // Which row, how far it is from its place, that place, and how high it is.
+    let spots: Vec<(u64, Option<f32>, f32, f32)> = []
+    let tall: f32 = 0.0
+    let folded = false
+    for i in 0..rows.len() {
+        let .Some(r) = rows.get_view(i) else { continue }
+        let title = r.kind is .Group
+        if title { folded = u.is_folded("", r.name) } else if folded { continue }
+        let h = if title { WATCH_HEAD } else { watch_shape(mut v, r, w).2 }
+        let key = watch_key(r)
+        let off: Option<f32> = .None
+        for m in u.moved { if m.key == key { off = .Some((m.y - tall) * left) } }
+        spots.push((i, off, tall, h))
+        tall += h + (if title { 0.0 } else { SIDE_GAP })
+    }
+    // What goes the farthest passes over the others.
+    spots.sort_by_key({ s => std.f32.abs((s.1 ?? 0.0) * 10.0).to_i64() })
+    v.stack("moving", ui.Box.fixed(w, tall)) { mut v =>
+        for s in spots {
+            let .Some(r) = rows.get_view(s.0) else { continue }
+            at(mut v, "at:${watch_key(r)}", 0.0, std.f32.max(0.0, s.2 + (s.1 ?? 0.0)), w, s.3, ui.StyleId.none()) { mut v =>
+                if r.kind is .Group { side_group(u, mut v, r.name, w) } else { watch_row(u, mut v, r, w) }
+                if s.1 is .None { at(mut v, "veil", 0.0, 0.0, w, s.3, v.style(ui.Style { bg: .Some(u.pal.ground.with_alpha(left)) })) { mut v => v.decorative() } }
+            }
+        }
     }
 }
 
