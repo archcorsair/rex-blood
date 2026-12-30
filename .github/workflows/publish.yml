@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: The release people should get, such as 0.0.1, or none
+        description: To go back or to repeat a run. The release people should get, such as 0.0.1, or none
         required: true
       withdraw:
         description: The release to take back, such as 0.0.2. Empty takes nothing back
