@@ -29,6 +29,10 @@ Install instructions can be found [here](https://archcorsair.com/rex-blood/#inst
 You need a Vulkan driver and a CPU with x86-64-v3 (Intel Haswell, AMD Zen, or newer) or 64-bit ARM. The ARM packages have
 only run under emulation so far, not on an ARM computer. There is none for Arch
 
+You also need [Rex](https://www.superlogical.com/rex/docs/linux/installation) on each computer you connect to. Use the official
+install. A package somebody else made, such as one from the AUR, can be an older version. If a command like `rex block new` says
+`is not implemented`, your Rex is older than 1.1.0, or you may not have the official one
+
 ## Arch or CachyOS
 
 Download `rex-blood-*.pkg.tar.zst` from the [releases page](https://github.com/archcorsair/rex-blood/releases), then:
