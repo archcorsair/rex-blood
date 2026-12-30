@@ -43,6 +43,9 @@ pub struct StatusRecord {
     pub since: u64 = 0
 }
 
+/// What the program says about this, in its own words.
+pub fn StatusRecord.text(r: StatusRecord) -> str { if r.title.is_empty() { r.msg.clone() } else { r.title.clone() } }
+
 /// One pane's program. It outlives layout changes, so moving a pane keeps its title and status.
 @derive(Eq, Show)
 pub struct Block {

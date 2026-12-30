@@ -120,6 +120,7 @@ fn activity_rows(u: Ui, want: str) -> Vec<PickRow> {
                         if group_of(b, st.0) != g || (st.0 is .Idle && !b.marked && !u.cfg.idle_in_activity) { continue }
                         let title = pane_title(t, b)
                         let (says, progress) = b.report()
+                        if says.is_empty() && st.0 is .Working && b.latest_step() is .Some(step) { says = step.0; st = (.Working, step.1) }
                         let msg = if says == title || says == b.name() { "" } else { says }
                         let name = session_name(s)
                         if !has_words(std.text.ascii_lower_str("$title $msg ${model.program_name(b.program())} $name ${h.name}"), want) { continue }
@@ -173,6 +174,17 @@ priv fn model.Block.report(b: model.Block) -> (str, Option<u64>) {
     let i = b.records.find_index({ r => r.id.is_empty() }) ?? 0
     if i >= b.records.len() { return ("", .None) }
     (b.records[i].msg.clone(), if b.records[i].state is .Working { b.records[i].progress } else { .None })
+}
+
+/// What the newest of a program's running steps is, and since when. Claude Code says nothing about itself, only about these.
+priv fn model.Block.latest_step(b: model.Block) -> Option<(str, u64)> {
+    let last: Option<(str, u64)> = .None
+    for r in b.records {
+        if r.id.is_empty() || !(r.state is .Working) { continue }
+        let text = r.text()
+        if !text.is_empty() && (if last is .Some(x) { r.since >= x.1 } else { true }) { last = .Some((text, r.since)) }
+    }
+    last
 }
 
 /// What a pane's program reported last. The record without an ID speaks for the whole program.

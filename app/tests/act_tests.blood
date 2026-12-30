@@ -876,6 +876,29 @@ test "fingers scroll by less than a line, the text goes on once they are lifted,
     assert r.u.panes[i].term.lift() == 0.0
 }
 
+test "a working program that says nothing itself shows its newest step and that one's time" {
+    let r = Rig.open(true)
+    defer r.close()
+    let .Some(b) = r.u.m.hosts[0].blocks.get_cloned("a1") else { assert false; return }
+    b.records = [
+        model.StatusRecord { state: .Working, app: "claude", since: DEMO_NOW - 600 }
+        model.StatusRecord { id: "x", state: .Working, app: "claude", title: "Run the alert tests", since: DEMO_NOW - 5 }
+        model.StatusRecord { id: "y", state: .Working, app: "claude", title: "Read the settings", since: DEMO_NOW - 90 }
+        model.StatusRecord { id: "z", state: .Done, app: "claude", title: "Find the sender", since: DEMO_NOW }
+    ]
+    r.u.m.hosts[0].blocks.insert("a1", b.clone())
+    let rows = activity_rows(r.u, "")
+    let .Some(i) = rows.find_index({ x => x.block == "a1" }) else { assert false; return }
+    assert rows[i].msg == "Run the alert tests"
+    assert rows[i].status is .Some(s) && s.1 == DEMO_NOW - 5
+    // Its own words go first.
+    b.records[0].msg = "Adding the unsubscribe link"
+    r.u.m.hosts[0].blocks.insert("a1", b)
+    let own = activity_rows(r.u, "")
+    let .Some(j) = own.find_index({ x => x.block == "a1" }) else { assert false; return }
+    assert own[j].msg == "Adding the unsubscribe link"
+}
+
 test "the eye in the sidebar lists programs by what they do, and a click goes to one" {
     let r = Rig.open(true)
     defer r.close()

@@ -118,7 +118,11 @@ priv fn watch_row(u: Ui, mut v: ui.View<Msg>, r: PickRow, w: f32) {
         at(mut v, "note", from, 25.0, left, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", r.note, "", left, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, ground) }
         tab_end(u, mut v, w, SIDE_ROW, hot, state, r.progress, .Pane { host: r.host.clone(), session: r.session.clone(), block: r.block.clone() })
         let under = ui.Color.over_srgb(ground, p.text, if p.dark { 0.07 } else { 0.05 })
-        if runs { at(mut v, "news", from, 46.0, wide, 19.0, v.style(ui.Style { bg: .Some(under), corners: .Capsule })) { mut v => news_line(u, mut v, r, wide, under) } }
+        if runs {
+            // As wide as what it says, up to the row's end. 18 is the space `news_line` leaves beside its text.
+            let nw = std.f32.min(wide, std.f32.ceil(line_width(mut v, r.msg, SMALL_PT, ui.FACE_REGULAR)) + 18.0)
+            at(mut v, "news", from, 46.0, nw, 19.0, v.style(ui.Style { bg: .Some(under), corners: .Capsule })) { mut v => news_line(u, mut v, r, nw, under) }
+        }
         if !lines.is_empty() {
             at(mut v, "asks", from, 46.0, wide, lines.len().to_f32() * NEWS_LINE + 8.0, v.style(ui.Style { bg: .Some(under), radius: 8.0 })) { mut v =>
                 for i in 0..lines.len() { at(mut v, "l$i", 8.0, 3.0 + i.to_f32() * NEWS_LINE, wide - 16.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", lines[i], "", wide - 16.0, SMALL_PT, ui.FACE_REGULAR, p.text, p.text_2, under) } }

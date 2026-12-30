@@ -86,7 +86,8 @@ fn draw_card(u: Ui, mut v: ui.View<Msg>, c: Card) {
                 x.progress = r.progress
                 if r.msg != name { x.lines = wrapped(mut v, r.msg, SMALL_PT, room, CARD_LINES) }
             } else if r.state is .Working | .Blocked | .Error {
-                let what: str = if !r.title.is_empty() { r.title.clone() } else if !r.msg.is_empty() { r.msg.clone() } else { r.app.clone() }
+                let text = r.text()
+                let what: str = if text.is_empty() { r.app.clone() } else { text }
                 if what.is_empty() { continue }
                 if x.subs.len() < CARD_SUBS { x.subs.push((what, r.state)) } else { x.more += 1 }
             }
