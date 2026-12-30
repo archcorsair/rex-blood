@@ -15,7 +15,7 @@ Fun interactive demo: https://archcorsair.com/rex-blood
   </picture>
 </a>
 
-Rex Blood is not made or supported by Superlogical. Setting expectations :warning: Expect bugs: this is a first version, and Blood itself is
+Rex Blood is not made or supported by Superlogical. Setting expectations :warning: Expect bugs: this is a first version, and Blood itself is pre-alpha
 pre-alpha
 
 <picture>
@@ -126,7 +126,7 @@ Once a day Rex Blood asks GitHub for the newest version, you'll be alerted with 
 its checksum and gives it to your package manager, after your desktop has asked for the password. Your sessions keep running
 while the app restarts. Check for Updates in the main menu, or with the default shortcut: `Alt+Shift+U`
 
-#### Check for updates without opening Rex Blood
+#### Updates without opening Rex Blood
 
 ```sh
 sudo rex-blood --update
