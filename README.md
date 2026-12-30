@@ -1,8 +1,11 @@
 # Rex Blood
 
 An unofficial Linux client for [Rex](https://www.superlogical.com/rex/docs) terminal servers, written in
-[Blood](https://blood-lang.org). It runs on Wayland and X11, and has been used on KDE Plasma, GNOME, Cinnamon and Xfce.
-The [website](https://archcorsair.com/rex-blood) has a demo you can click through.
+[Blood](https://blood-lang.org) 🩸
+
+Runs on Wayland and X11, and has been used/tested on KDE Plasma, GNOME, Cinnamon and Xfce
+
+Fun interactive demo: https://archcorsair.com/rex-blood
 
 <a href="https://github.com/user-attachments/assets/4b2a060a-6d78-4b03-81c1-6168f1cd9f37">
   <picture>
@@ -12,25 +15,22 @@ The [website](https://archcorsair.com/rex-blood) has a demo you can click throug
   </picture>
 </a>
 
-Click the film to watch it with sound. The app in it is the real one, showing made-up sessions. The dock, the room
-around it and the icon at the end were made for the film.
-
-Rex Blood is not made or supported by Superlogical. Expect bugs: this is a first version, and Blood itself is
-pre-alpha.
+Rex Blood is not made or supported by Superlogical. Setting expectations :warning: Expect bugs: this is a first version, and Blood itself is
+pre-alpha
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/images/light.png">
   <img src="docs/images/dark.png" alt="The Rex Blood window: four tabs across the top and three terminal panes">
 </picture>
 
-This is the built-in demo. `rex-blood --demo` opens it, and no server is needed for it.
+# Install
 
-## Install
+Install instructions can be found [here](https://archcorsair.com/rex-blood/#install)
 
 You need a Vulkan driver and a CPU with x86-64-v3 (Intel Haswell, AMD Zen, or newer) or 64-bit ARM. The ARM packages have
-only run under emulation so far, not on an ARM computer. There is none for Arch.
+only run under emulation so far, not on an ARM computer. There is none for Arch
 
-### Arch or CachyOS
+## Arch or CachyOS
 
 Download `rex-blood-*.pkg.tar.zst` from the [releases page](https://github.com/archcorsair/rex-blood/releases), then:
 
@@ -48,24 +48,24 @@ Server = https://github.com/archcorsair/rex-blood/releases/download/arch
 
 `Optional TrustAll` accepts packages that are not signed, which they are not yet.
 
-### Debian or Ubuntu
+## Debian or Ubuntu
 
-The package is for Debian 12, Ubuntu 22.04, and newer releases. On GNOME it has only been tried on Ubuntu 26.04.
+The package is for Debian 12, Ubuntu 22.04, and newer releases. On GNOME it has only been tried on Ubuntu 26.04
 
 Download `rex-blood_*_amd64.deb` from the [releases page](https://github.com/archcorsair/rex-blood/releases), or
-`rex-blood_*_arm64.deb` for a 64-bit ARM computer. Then:
+`rex-blood_*_arm64.deb` for a 64-bit ARM computer:
 
 ```sh
 sudo apt install ./rex-blood_*.deb
 ```
 
-There is no apt repository. The app [updates itself](#updates).
+There is no apt repository. The app [updates itself](#updates)
 
-### Fedora, RHEL or openSUSE
+## Fedora, RHEL or openSUSE
 
 The package is for Fedora 45, RHEL 9 and its rebuilds, openSUSE Leap 16 and Tumbleweed. It has been installed and started
 on Fedora, AlmaLinux 9 and both openSUSE releases, but not yet used on a desktop there. On ARM it needs RHEL 10, because
-RHEL 9 has no Vulkan driver for it.
+RHEL 9 has no Vulkan driver for it
 
 Download `rex-blood-*.x86_64.rpm` from the [releases page](https://github.com/archcorsair/rex-blood/releases), or
 `rex-blood-*.aarch64.rpm` for a 64-bit ARM computer. Then, on Fedora or RHEL:
@@ -80,11 +80,11 @@ On openSUSE, where `zypper` has to be told to accept a package that is not signe
 sudo zypper install --allow-unsigned-rpm ./rex-blood-*.rpm
 ```
 
-There is no dnf or zypper repository. The app [updates itself](#updates).
+There is no dnf or zypper repository. The app [updates itself](#updates)
 
-### Nix
+## Nix
 
-You need Nix with flakes turned on. The first command starts the app without installing it, the second installs it:
+You need Nix with flakes turned on:
 
 ```sh
 nix run github:archcorsair/rex-blood
@@ -112,25 +112,32 @@ To get a new version, run `nix profile upgrade rex-blood`. On NixOS, add it to t
 }
 ```
 
-It has only been started in a container with a software graphics driver, not on a NixOS desktop, and not on ARM.
+### Known Limitations
+
+It has only been started in a container with a software graphics driver, not on a NixOS desktop, and not on ARM
 
 On other distributions, programs from Nix do not find the graphics driver, and the app stops with "No suitable graphics
 adapter found". [Home Manager](https://github.com/nix-community/home-manager/blob/master/docs/manual/usage/gpu-non-nixos.md)
-can set the driver up for them.
+can set the driver up for them
 
-### Updates
+# Updates
 
-Once a day Rex Blood asks GitHub for the newest version, and says so when there is one. Install downloads the package, compares
+Once a day Rex Blood asks GitHub for the newest version, you'll be alerted with a notification when there's an update available. Install downloads the package, compares
 its checksum and gives it to your package manager, after your desktop has asked for the password. Your sessions keep running
-while the app restarts. Check for Updates in the main menu, or Alt+Shift+U, looks right away. In a terminal,
-`sudo rex-blood --update` does the same.
+while the app restarts. Check for Updates in the main menu, or with the default shortcut: `Alt+Shift+U`
+
+#### Check for updates without opening Rex Blood
+
+```sh
+sudo rex-blood --update
+```
 
 If you get the app from the pacman repository or with Nix, it only tells you the command for the update. A package that somebody
-else made never looks by itself. How often it looks, or never, is in Settings > About.
+else made never looks by itself. Adjust how often you want to check in: `Settings > About`
 
-## Connect
+# Connect
 
-Rex Blood opens the server on your own computer. To add another, choose Add Host in the main menu at the
+Rex Blood opens the server on your own computer. To add another, choose `Add Host` in the main menu at the
 top left. It lists the machines on your tailnet that run Rex, if you use Tailscale. You can also type an address:
 
 | Address | Connects over |
@@ -139,21 +146,25 @@ top left. It lists the machines on your tailnet that run Rex, if you use Tailsca
 | `https://machine` | a Rex server's web address |
 | `/path/to/server.sock` | a socket on this computer |
 
-`rex-blood --host ADDRESS` opens one server without saving it.
+
+#### Open a server without saving
+```sh
+rex-blood --host ADDRESS
+```
 
 Right click on a host in the sidebar to disconnect it. It then stays at the end of the list, also after a restart, until you
-press Connect. Edit Host in the same menu changes its address, name and icon.
+press Connect. Edit Host in the same menu changes its address, name and icon
 
-Settings > Hosts lists every host. Drag one by the dots at its left to change the order. For hosts over SSH, choose there which
-agent has your keys: the desktop's own, 1Password, Bitwarden, GNOME Keyring or GnuPG.
+`Settings > Hosts` lists every host. Drag one by the dots at its left to change the order. For hosts over SSH, choose there which
+agent has your keys: the desktop's own, 1Password, Bitwarden, GNOME Keyring or GnuPG
 
-Settings > Server starts, stops and restarts the Rex server on your computer, and signs it in to Tailscale so that your other
+`Settings > Server` starts, stops and restarts the Rex server on your computer, and signs it in to Tailscale so that your other
 devices reach it. A server that was stopped starts without Tailscale, also after a reboot. To always have it on, start the
-server with the option `--tailscale`.
+server with the option `--tailscale`
 
-## Shortcuts
+# Shortcuts
 
-They are the shortcuts of the official Windows app, except where Linux uses the keys for something else.
+ Shortcuts based off the official Windows app, except where Linux uses the keys for something else
 
 | Keys | Action |
 | --- | --- |
@@ -184,17 +195,17 @@ They are the shortcuts of the official Windows app, except where Linux uses the 
 | Ctrl+Shift+. | Dismiss a notice |
 
 Panes, tabs and sessions move when you drag them, a pane by its header. Dropped near an edge of another pane it goes beside
-that one, and in the middle the two change places. A floating pane goes where you drop it. Hold Ctrl to put it back beside
+that one, and in the middle the two change places. A floating pane goes where you drop it. Hold `Ctrl` to put it back beside
 another pane. The gaps between panes, the edges of a floating pane and the sidebar's edge can be dragged too. With the sidebar
-hidden, the empty part of the headers along the top moves the window.
+hidden, the empty part of the headers along the top moves the window
 
 To change a shortcut, click it in Settings under Shortcuts and press other keys. A program in the terminal doesn't get the
-keys of a shortcut. To give them back, press Backspace there instead, or set it to nothing under `[keys]` in the config file:
-`split_right = ""`.
+keys of a shortcut. To give them back, press `Backspace` there instead, or set it to nothing under `[keys]` in the config file:
+`split_right = ""`
 
-### Copy mode
+# Copy mode
 
-Ctrl+Shift+M starts a cursor that moves through the terminal's text with the keyboard. The keys are the vi keys of tmux.
+`Ctrl+Shift+M` starts a cursor that moves through the terminal's text with the keyboard. This matches the vi keys of tmux
 
 | Keys | Action |
 | --- | --- |
@@ -205,10 +216,10 @@ Ctrl+Shift+M starts a cursor that moves through the terminal's text with the key
 | y or Enter, Shift+D | Copy the selection, or up to the end of the line, and leave |
 | q or Esc | Leave |
 
-## Settings
+# Settings
 
 Settings are kept in `~/.config/rex-blood/config.toml`. You can also edit that file; changes apply when you save.
-Ctrl+F in Settings searches all pages, and the command palette finds settings too.
+`Ctrl+F` in Settings searches all pages, and the command palette finds settings too
 
 ```toml
 tabs = "sidebar"            # or "top"
