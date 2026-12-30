@@ -25,7 +25,7 @@ priv fn single(id: str, b: str) -> model.Tab {
 fn demo_server() -> ServerView {
     let name = "workstation.example.ts.net"
     ServerView {
-        host: "1", pid: 4120, since: DEMO_NOW - 331_800, installed: "1.1.0", looked: true
+        host: "1", account: "mira@example.com", pid: 4120, since: DEMO_NOW - 331_800, installed: "1.1.0", looked: true
         tail: .Some(rexapi.TailscaleStatus {
             state: "running", dns_name: .Some(name.clone()), account: .Some(rexapi.TailscaleStatusAccount { login_name: "mira@example.com" }), allow_tailnet_members: false
             https: .Some(rexapi.TailscaleStatusHttps { state: "available", url: .Some("https://$name") })
@@ -38,6 +38,7 @@ pub fn demo_state() -> model.State {
     let a = model.Host.new("1", "workstation", .Local, "unix:///run/user/1000/rex/server.sock")
     a.conn = .Online
     a.version = "1.1.0"
+    a.api_revision = 75
     put(mut a, DemoBlock { id: "a1", program: "claude", cwd: home.clone(), title: "Email tide alerts", act: .Working, mins: 1 })
     put(mut a, DemoBlock { id: "a2", program: "vite", cwd: home.clone() })
     put(mut a, DemoBlock { id: "a3", program: "bash", cwd: home.clone() })

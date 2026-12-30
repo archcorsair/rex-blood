@@ -31,6 +31,9 @@ pub enum Feature {
     TerminalInput
     /// Blocks report `ui`, `availability` and `host`.
     BlockAvailability
+    /// The server connects programs on its computer to its tailnet. The oldest revision seen with it: 31 lacks it,
+    /// and none in between was tried.
+    TailnetDial
 }
 
 /// The first API revision with `f`.
@@ -46,5 +49,6 @@ pub fn Feature.since(f: Feature) -> u32 {
         .UndoCloseSecs => 33,
         .TerminalInput => 35,
         .BlockAvailability => 64,
+        .TailnetDial => 69,
     }
 }

@@ -31,6 +31,10 @@ enum Purpose {
     /// What the server on this computer says about itself, and about its Tailscale.
     Server
     Tailscale
+    /// The hosts that the server on this computer connects us to.
+    Routes
+    /// Adding one to them, for this host.
+    Route { listed: str, host: str }
     Own
     /// A file on its way.
     Upload
@@ -54,6 +58,8 @@ struct Wire {
     tunnel: Option<u64> = .None
     tries: u64 = 0
     retry_at_ns: Option<u64> = .None
+    /// Whether the connection worker was told to go through the server on this computer.
+    through: bool = false
 }
 
 struct Live {
@@ -74,6 +80,9 @@ struct Live {
     /// Jobs of the host worker, and what they are for.
     scan: Option<u64> = .None
     check: Option<(u64, str, str)> = .None
+    /// Whether the server on this computer connects us through its Tailscale, and the hosts it does that for.
+    outward: bool = false
+    routes: Option<Vec<str>> = .None
     import: Option<u64> = .None
     agent: Option<u64> = .None
     /// What is being done to the server on this computer, and a look at which version is installed.
@@ -135,7 +144,11 @@ fn Live.connect(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { hosts.Too
     }
     match e {
         .Unix(path) => { let _ = w.client.send(.AddHost { host: l.wires[i].num, url: "unix://$path" }) }
-        .Web(t) => { let _ = w.client.send(.AddHost { host: l.wires[i].num, url: t.text() }) }
+        .Web(t) => {
+            let via = l.way_to(u, t) ?? { l.list_route(mut w, u.server.host, t, id); return }
+            l.wires[i].through = !via.is_empty()
+            let _ = w.client.send(.AddHost { host: l.wires[i].num, url: t.text(), via })
+        }
         .Ssh(t) => l.wires[i].tunnel = .Some(w.worker.connect(t))
     }
 }
@@ -145,11 +158,12 @@ fn set_conn(mut u: Ui, id: str, move c: model.Conn) {
 }
 
 /// Takes everything the servers sent since the last look. Returns true when there may be more.
-fn Live.drain(mut l: Live, mut u: Ui, mut w: Wires, now: u64) -> bool needs { std.sys.Net, hosts.Io } {
+fn Live.drain(mut l: Live, mut u: Ui, mut w: Wires, now: u64) -> bool needs { std.sys.Net, hosts.Tools, hosts.Prober, hosts.Io } {
     // A flood of output must not keep the window from drawing.
     for _ in 0..256 {
         let .Some(ev) = w.client.next() else { return false }
         l.on_link(mut u, mut w, move ev, now)
+        l.follow_tailnet(mut u, mut w)
     }
     true
 }
@@ -165,13 +179,16 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
         .Connected { welcome, .. } => l.set_client(mut u, i, welcome.client_id)
         .Bootstrapped { seq, json, .. } => { l.end_step(mut u, id); l.on_bootstrap(mut u, i, seq, json) }
         .Disconnected { fault, retry_ms, .. } => {
-            let why = fault_text(fault)
+            let lost = fault is .Unreachable { .. } && on_tailnet(l.wires[i].endpoint) && !u.goes_out()
+            let why = if lost { "It is on a tailnet. Check that Tailscale is connected on this computer." } else { fault_text(fault) }
             l.end_step(mut u, id)
             // Asked for, so nothing went wrong.
             let ours = id == u.server.host && u.server.step is .Some(.Restart)
             if ours { u.start_melt(id) }
             set_conn(mut u, id, if ours { .Connecting } else if retry_ms is .Some(ms) { .Waiting { retry_at_ns: now + ms * 1_000_000, why } } else { .Failed { why } })
             l.forget_calls(id)
+            // This computer's own Tailscale is gone, but the server's is there.
+            if fault is .Unreachable { .. } && !l.wires[i].through && l.routes is .Some(_) && on_tailnet(l.wires[i].endpoint) { u.out.push(.Reconnect(id.clone())) }
         }
         .Server { seq, event, .. } => {
             if seq <= l.wires[i].seq { return }
@@ -431,6 +448,8 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     drop_at(mut l.waiting, i)
     if why is .Steer(ses) { for f in u.m.steered(host, ses) { if f is .FetchView { session, .. } { l.ask_view(host, session) } } }
     if why is .Upload { u.upload_over(call, result); return }
+    if why is .Routes { l.took_routes(mut u, result); return }
+    if why is .Route { listed, host } { l.took_route(mut u, result, listed, host); return }
     if why is .Listing { dir, prefix } { u.took_listing(dir, prefix, listing_of(result)); return }
     if why is .OpenDir { session, dir } { u.found_folder(host, session, dir, listing_of(result)); return }
     if why is .Last(t) { u.close_last(t, blocks_of(result) is .Some(b) && !b.any({ x => x.placement != "placed" })); return }
@@ -457,13 +476,13 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
         .Err(e) => {
             if why is .Asked | .Show(_) | .Then { .. } | .Tailscale { u.toast = call_error(e); u.dirty = true }
             // The switches show what was asked for.
-            if why is .Tailscale { u.server.sign_in = false; l.ask_server(u) }
+            if why is .Tailscale { u.server.sign_in = false; u.server.leaving = false; l.ask_server(u) }
             return
         }
     }
     u.dirty = true
     match why {
-        .Asked | .Own | .Upload | .Listing { .. } | .OpenDir { .. } | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        .Asked | .Own | .Upload | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
         .Show(since) => {
             let session = model.clean_line(text_field(text, "session_id"))
             if !session.is_empty() { l.want = .Some(Want { host, session, since, made: true }) }

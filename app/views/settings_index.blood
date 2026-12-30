@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 48] = [
+const SETTING_ROWS: [SettingRow; 49] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -47,9 +47,10 @@ const SETTING_ROWS: [SettingRow; 48] = [
     SettingRow { page: .Server, key: "server", name: "Rex server", more: "start stop restart running sessions" }
     SettingRow { page: .Server, key: "server_version", name: "Rex version", more: "installed update" }
     SettingRow { page: .Server, key: "server_address", name: "Remote address", more: "url copy tailscale" }
-    SettingRow { page: .Server, group: "Tailscale", key: "serve_tailscale", name: "Serve over Tailscale", note: "Your other devices reach this server until it stops", more: "tailnet remote" }
     SettingRow { page: .Server, group: "Tailscale", key: "tailscale_account", name: "Tailscale account", more: "sign in out login" }
+    SettingRow { page: .Server, group: "Tailscale", key: "serve_tailscale", name: "Serve over Tailscale", note: "Your other devices reach this server until it stops", more: "tailnet remote" }
     SettingRow { page: .Server, group: "Tailscale", key: "limit_tailscale", name: "Limit access to your account", note: "Off lets in everyone your tailnet's rules allow", more: "members share" }
+    SettingRow { page: .Server, group: "Tailscale", key: "connect_through_tailscale", name: "Connect through this server's Tailscale", note: "Reach your tailnet's hosts without the Tailscale app", more: "outbound remote ts.net" }
     SettingRow { page: .Server, group: "Tailscale", key: "tailscale_name", name: "Device name", more: "hostname rename" }
     SettingRow { page: .Hosts, group: "Other Computers", key: "import_hosts", name: "Import from Rex", note: "Adds the hosts saved in Rex on this computer" }
     SettingRow { page: .Hosts, group: "Other Computers", key: "new_server", name: "Set up a new server", note: "How to install Rex on another computer", more: "installation guide" }

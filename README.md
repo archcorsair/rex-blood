@@ -141,7 +141,8 @@ else made never looks by itself. Adjust how often you want to check in: `Setting
 # Connect
 
 Rex Blood opens the server on your own computer. To add another, choose `Add Host` in the main menu at the
-top left. It lists the machines on your tailnet that run Rex, if you use Tailscale. You can also type an address:
+top left. It lists the machines on your tailnet that run Rex, if Tailscale is installed on this computer. You can also type an
+address:
 
 | Address | Connects over |
 | --- | --- |
@@ -164,6 +165,11 @@ agent has your keys: the desktop's own, 1Password, Bitwarden, GNOME Keyring or G
 `Settings > Server` starts, stops and restarts the Rex server on your computer, and signs it in to Tailscale so that your other
 devices reach it. A server that was stopped starts without Tailscale, also after a reboot. To always have it on, start the
 server with the option `--tailscale`
+
+You can open the other computers on your tailnet without installing Tailscale on this one. Sign the server in to Tailscale, then
+turn on `Connect through this server's Tailscale` there. Add a computer by its full address, such as `studio.example.ts.net`. It
+is saved in Rex's own list of hosts too, because the server only connects to those. This needs Rex 1.1.0 or newer on your
+computer, and doesn't work for `ssh://` addresses
 
 # Shortcuts
 
@@ -253,6 +259,7 @@ hide_buttons = ["new_tab"]  # or "activity", "commands", "switch_session", "spli
 copy_on_select = false      # a middle click pastes the selection either way
 focus_follows_mouse = false # true: the pane the pointer moves onto gets the keyboard, without a click
 programs_may_copy = true    # the program in the focused pane can set the clipboard
+connect_through_tailscale = false # true: the Rex server on this computer connects you to your tailnet
 notifications = true        # and one switch for each kind: notify_waiting, notify_failed, notify_finished,
                             # and notify_messages for those a program sends itself
 idle_in_activity = true     # programs that say they are idle stay in Activity

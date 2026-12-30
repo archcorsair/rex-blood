@@ -37,6 +37,7 @@ pub struct Config {
     /// Moving the pointer onto a pane gives it the keyboard, without a click.
     pub focus_follows_mouse: bool = false
     pub programs_may_copy: bool = true
+    pub connect_through_tailscale: bool = false
     pub cursor_blink: bool = true
     /// The cursor's shape, unless a program asks for one of its own and `force_cursor_shape` is off.
     pub cursor_shape: vt.CursorShape = .Block
@@ -197,6 +198,7 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "desktop_title_bar" => set_bool(mut c.desktop_title_bar, val)
         "notifications" => set_bool(mut c.notifications, val)
         "programs_may_copy" => set_bool(mut c.programs_may_copy, val)
+        "connect_through_tailscale" => set_bool(mut c.connect_through_tailscale, val)
         "copy_on_select" => set_bool(mut c.copy_on_select, val)
         "focus_follows_mouse" => set_bool(mut c.focus_follows_mouse, val)
         "cursor_blink" => set_bool(mut c.cursor_blink, val)

@@ -11,6 +11,8 @@ priv struct Target {
     port: u16 = 0
     unix: bool = false
     secure: bool = false
+    /// The socket of a Rex server that connects us through its Tailscale, or `""`.
+    via: str = ""
 }
 
 priv fn parse_target(url: str) -> Target fails { Fault } {
@@ -42,6 +44,8 @@ priv fn parse_target(url: str) -> Target fails { Fault } {
 
 priv enum Transport {
     Closed
+    /// Asked the Rex server on this computer to connect us, and waiting for its answer.
+    Asking { fd: std.os.Fd }
     /// A TCP connect that has not finished.
     Connecting { fd: std.os.Fd }
     Plain { fd: std.os.Fd }
@@ -78,11 +82,16 @@ priv struct Conn {
     closing: u64 = 0
     /// Whose certificate to expect, for TLS.
     secure: Option<tls.ServerName> = .None
+    /// The Rex server on this computer hasn't connected us yet, and what it said so far.
+    asking: bool = false
+    said: std.bytes.Bytes
 }
 
 /// The most one connection reads before the others get a turn.
 priv const READ_BUDGET: u64 = 262_144
 priv const READ_CHUNK: u64 = 65_536
+/// The longest answer to a request to connect us.
+priv const ANSWER_MAX: u64 = 8192
 /// Send a ping after this much silence, and give up after `SILENCE_LIMIT`.
 priv const PING_AFTER: u64 = 20_000_000_000
 priv const SILENCE_LIMIT: u64 = 40_000_000_000
@@ -102,21 +111,29 @@ priv fn io_text(e: std.sys.IoError) -> str { "${e.kind}" }
 priv fn conn_open(key: u64, target: Target, addrs: Vec<std.sys.SocketAddr>, up: Upgrade, now: u64) -> Conn
     needs { std.sys.Net, std.sys.Random, std.os.Libc } fails { Fault } {
     let ws = open_socket(up, random_seed()?)?
-    let c = Conn { key, io: .Closed, ws, others: [], heard: now }
+    let c = Conn { key, io: .Closed, ws, others: [], heard: now, said: std.bytes.Bytes.new() }
     if target.secure {
         c.secure = try { .Some(tls.ServerName.parse(target.place)?) } catch {
             tls.BadServerName { .. } => .None,
         }
     }
-    if target.unix {
-        let fd = try { std.os.unix_connect_nonblocking(target.place)? } catch {
+    let socket = if target.via.is_empty() { target.place.clone() } else { target.via.clone() }
+    if target.unix || !target.via.is_empty() {
+        let fd = try { std.os.unix_connect_nonblocking(socket)? } catch {
             std.os.Errno { code } => {
                 conn_drop(move c)
                 fail .Unreachable { why: io_text(std.sys.io_of(code, "")) }
             }
         }
-        conn_io(mut c, .Plain { fd })
-        return c
+        if target.via.is_empty() { conn_io(mut c, .Plain { fd }); return c }
+        // It fits into the buffer of a new socket.
+        let ask = via_request(target)
+        let sent = std.sys.Net.send_vectored2(fd, std.bytes.of_str(ask), []) ?? 0
+        conn_io(mut c, .Asking { fd })
+        c.asking = true
+        if sent == ask.len() { return c }
+        conn_drop(move c)
+        fail .Dropped
     }
     for i in 0u64..addrs.len() { c.others.push(addrs[addrs.len() - 1 - i]) }
     if conn_dial(mut c) is .Some(fault) {
@@ -124,6 +141,24 @@ priv fn conn_open(key: u64, target: Target, addrs: Vec<std.sys.SocketAddr>, up: 
         fail fault
     }
     c
+}
+
+/// Asks a Rex server for a connection to a device on its tailnet. TLS stays between us and the device.
+priv fn via_request(target: Target) -> str {
+    "GET /api/tailnet/dial?host=${target.place}&port=${target.port} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: rex.bytes.v1\r\n\r\n"
+}
+
+/// The status of a complete HTTP answer, or `.None` while there is more to come.
+priv fn via_status(said: str) -> Option<u16> fails { Fault } {
+    let end = said.find("\r\n\r\n") ?? {
+        if said.len() >= ANSWER_MAX { fail .Protocol { why: "the answer is too long" } }
+        return .None
+    }
+    if !said.starts_with("HTTP/1.1 ") || said.len() < 12 { fail .Protocol { why: "not an HTTP answer" } }
+    let status = std.num.parse_u64(said[9..12]) ?? { fail .Protocol { why: "not an HTTP answer" } }
+    // The device doesn't speak before we do.
+    if status == 101 && end + 4 < said.len() { fail .Protocol { why: "data before the request" } }
+    .Some(status.to_u16())
 }
 
 /// Replaces a finished transport. The old one must not hold a socket any more.
@@ -154,6 +189,7 @@ priv fn conn_dial(mut c: Conn) -> Option<Fault> needs { std.sys.Net } {
 priv fn transport_close(move io: Transport) needs { std.sys.Net } {
     match move io {
         .Closed => (),
+        .Asking { fd } => close_fd(move fd),
         .Connecting { fd } => close_fd(move fd),
         .Plain { fd } => close_fd(move fd),
         .Securing { hs } => hs.close(),
@@ -189,11 +225,50 @@ priv fn conn_step(mut c: Conn, roots: Option<std.sync.Shared<tls.TrustStore>>, w
     if c.io is .Connecting { .. } {
         if !writable || !conn_connected(mut c, roots)? { return }
     }
+    if c.asking && !conn_answered(mut c, roots)? { return }
     if c.io is .Securing { .. } && !conn_secure(mut c)? { return }
     conn_write(mut c)?
     if !c.paused { conn_read(mut c, now, mut scratch, mut out)? }
     // Reading can queue pongs and the first message after the upgrade.
     conn_write(mut c)?
+}
+
+/// Reads whether the Rex server on this computer connected us. False while it is still at it.
+priv fn conn_answered(mut c: Conn, roots: Option<std.sync.Shared<tls.TrustStore>>) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    match std.mem.replace(mut c.io, .Closed) {
+        .Asking { fd } => {
+            let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut c.said, ANSWER_MAX)
+            let fault: Option<Fault> = match got {
+                .Ok(n) => if n == 0 { .Some(.Dropped) } else { .None },
+                .Err(e) => if e.kind is .WouldBlock { .None } else { .Some(.Dropped) },
+            }
+            let status: Result<Option<u16>, Fault> = if move fault is .Some(f) { .Err(f) } else { try via_status(c.said.to_str() ?? "") }
+            match move status {
+                .Ok(.Some(101)) => {
+                    c.asking = false
+                    conn_begin(mut c, move fd, roots)?
+                    true
+                }
+                .Ok(.None) => {
+                    conn_io(mut c, .Asking { fd })
+                    false
+                }
+                .Ok(.Some(status)) => {
+                    close_fd(move fd)
+                    fail .Refused { status }
+                }
+                .Err(f) => {
+                    close_fd(move fd)
+                    fail f.clone()
+                }
+            }
+        }
+        other => {
+            conn_io(mut c, move other)
+            true
+        }
+    }
 }
 
 /// Finishes a TCP connect. False when the next address is being dialed instead.
@@ -223,6 +298,13 @@ priv fn conn_finish(mut c: Conn, move fd: std.os.Fd, roots: Option<std.sync.Shar
         if !c.others.is_empty() && conn_dial(mut c) is .None { return false }
         fail fault
     }
+    conn_begin(mut c, move fd, roots)?
+    true
+}
+
+/// Starts to talk on a connection that stands, with TLS if the address asks for it.
+priv fn conn_begin(mut c: Conn, move fd: std.os.Fd, roots: Option<std.sync.Shared<tls.TrustStore>>)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
     if c.secure is .Some(name) {
         let .Some(trusted) = roots else {
             close_fd(move fd)
@@ -239,7 +321,6 @@ priv fn conn_finish(mut c: Conn, move fd: std.os.Fd, roots: Option<std.sync.Shar
     } else {
         conn_io(mut c, .Plain { fd })
     }
-    true
 }
 
 /// Drives the TLS handshake. True when it is done.
@@ -371,6 +452,7 @@ priv fn conn_buffered(c: Conn) -> bool {
 priv fn conn_wants(c: Conn) -> Watch {
     match c.io {
         .Closed => Watch {},
+        .Asking { .. } => Watch { read: true },
         .Connecting { .. } => Watch { write: true },
         .Securing { hs } => Watch { read: true, write: hs.wants_write() },
         .Plain { .. } => Watch { read: !c.paused, write: c.ws.ws.has_tx() },
@@ -381,6 +463,7 @@ priv fn conn_wants(c: Conn) -> Watch {
 priv fn conn_fd(c: Conn) -> i32 {
     match c.io {
         .Closed => -1,
+        .Asking { fd } => fd.borrow().raw_fd(),
         .Connecting { fd } => fd.borrow().raw_fd(),
         .Plain { fd } => fd.borrow().raw_fd(),
         .Securing { hs } => hs.borrow_fd().raw_fd(),

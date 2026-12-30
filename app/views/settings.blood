@@ -187,7 +187,7 @@ fn setting_box(u: Ui, mut v: ui.View<Msg>, key: str, note: str, w: f32, h: f32, 
     let r = setting_row(key)
     if !u.has_row(r, u.sought(), true) { return }
     let ends = card_top(u, mut v, r, w, p)
-    if key == "updates" { r.name = u.update_row().text } else if key == "server" { r.name = u.server_row().text }
+    if key == "updates" { r.name = u.update_row().text } else if key == "server" { r.name = u.server_row().text } else if key == "tailscale_account" { r.name = u.account_row().text }
     // In a small window a wide control goes under the name.
     let under = w - control_w < 150.0 && control_w > 100.0
     let text_h = if under { if note.is_empty() { ROW_LOW } else { ROW_HIGH } } else { h }
@@ -218,8 +218,8 @@ priv fn row_lead(u: Ui, mut v: ui.View<Msg>, key: str, h: f32, p: Palette) -> f3
         }
         return 56.0
     }
-    if key == "server" {
-        let (ic, tone) = page_tile(.Server)
+    if key == "server" || key == "tailscale_account" {
+        let (ic, tone): (Icon, u32) = if key == "server" { page_tile(.Server) } else { (.Tailscale, 0x0D0E11) }
         at(mut v, "lead", CARD_PAD, (h - 42.0) / 2.0, 42.0, 42.0, ui.StyleId.none()) { mut v => tone_tile(mut v, ic, tone, 42.0, 10.0) }
         return 56.0
     }

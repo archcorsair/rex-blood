@@ -39,7 +39,8 @@ fn Live.reconnect(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { hosts.T
     if ssh && l.wires[i].tunnel is .None { l.connect(mut u, mut w, id); return }
     // The connection worker waits between tries, and can be told to try now. A host it gave up on
     // has to be added again.
-    if off || u.m.hosts[h].conn is .Failed { .. } {
+    let through = l.routes is .Some(_) && on_tailnet(l.wires[i].endpoint)
+    if off || through || u.m.hosts[h].conn is .Failed { .. } {
         if l.wires[i].tunnel is .Some(job) { w.worker.cancel(job); l.wires[i].tunnel = .None }
         l.renumber(mut u, mut w, i)
         l.connect(mut u, mut w, id)
@@ -271,6 +272,8 @@ fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event,
             if !(u.overlay is .AddHost { .. }) { return }
             match c {
                 .Rex(s) => if s.trouble.is_empty() { l.add_endpoint(mut u, mut w, at.1, s.endpoint, at.2) } else { refuse(mut u, at.2, sentence(s.trouble)) }
+                // No machine answered at all, so it is one that only the server's Tailscale reaches.
+                .Unknown(_) if u.goes_out() && on_tailnet(at.2) => l.add_endpoint(mut u, mut w, at.1, "https://${at.2}", at.2)
                 _ => l.add_endpoint(mut u, mut w, at.1, "ssh://${at.2}", at.2)
             }
         }
@@ -342,7 +345,10 @@ fn os_note(m: hosts.Machine) -> str { if m.os.is_empty() { "" } else { ", ${mode
 fn Live.on_discovery(mut l: Live, mut u: Ui, d: hosts.Discovery) {
     u.dirty = true
     match d {
-        .NoTailnet(why) => { u.scan_note = sentence(model.clean_line(why)); u.scanning = false }
+        .NoTailnet(why) => {
+            u.scan_note = if u.goes_out() { "Type a machine's full address, such as studio.example.ts.net." } else { sentence(model.clean_line(why)) }
+            u.scanning = false
+        }
         .Finished => {
             l.scan = .None
             u.scanning = false

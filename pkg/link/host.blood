@@ -57,6 +57,10 @@ priv struct Host {
     /// The number of the command that added it. Events carry it, so that none outlives the host.
     serial: u64
     target: Target
+    /// The socket of the Rex server on this computer that is asked for a connection first, or `""`.
+    via: str = ""
+    /// It could not help, so this attempt goes on over this computer's own network.
+    direct: bool = false
     first: Option<str>
     step: Step = .Resting
     /// When the step ends or is late.
@@ -148,9 +152,18 @@ priv fn host_dial(mut h: Host, mut hub: Hub)
     needs { std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.os.Libc } fails { Fault } {
     h.due = hub.now + CONNECT_LIMIT
     h.step = .Opening
-    h.attempt += 1
-    host_emit(mut h, mut hub, 0, .Connecting { host: h.id, attempt: h.attempt })
+    h.target.via = if h.direct { "" } else { h.via.clone() }
+    if !h.direct {
+        h.attempt += 1
+        host_emit(mut h, mut hub, 0, .Connecting { host: h.id, attempt: h.attempt })
+    }
+    h.direct = false
     if h.target.secure { hub_roots(mut hub)? }
+    if !h.target.via.is_empty() {
+        h.addrs = []
+        host_open(mut h, mut hub)?
+        return
+    }
     if !h.target.unix {
         if (try std.sys.SocketAddr.parse_ip(h.target.place, h.target.port)).ok() is .Some(addr) {
             h.addrs = [addr]
@@ -185,8 +198,20 @@ priv fn host_resolved(mut h: Host, mut hub: Hub, attempt: u32, move found: Resul
     if move fault is .Some(f) { host_lost(mut h, mut hub, f) }
 }
 
+/// Whether the Rex server on this computer has not connected us yet.
+priv fn host_asking(h: Host, hub: Hub) -> bool { if conn_index(hub, h.conn) is .Some(i) { hub.conns[i].asking } else { true } }
+
 /// Forgets the connection, and waits to try again.
 priv fn host_lost(mut h: Host, mut hub: Hub, move fault: Fault) needs { std.sys.Net } {
+    if h.step is .Opening && !h.target.via.is_empty() && host_asking(h, hub) {
+        let old = h.conn
+        h.conn = 0
+        hub_drop(mut hub, mut old)
+        h.direct = true
+        h.step = .Resting
+        h.due = hub.now
+        return
+    }
     if h.step is .Ready && hub.now >= h.ready_at + HEALTHY_AFTER { h.attempt = 0 }
     h.paused = false
     let old = h.conn

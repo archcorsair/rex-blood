@@ -186,7 +186,7 @@ fn open_scene(mut u: Ui, name: str) {
         "settings-server" => u.settings_page = .Server
         "settings-server-waits" => { u.settings_page = .Server; u.server.installed = "1.1.1" }
         "settings-server-stopped" => { u.settings_page = .Server; u.m.switch_off("1"); u.m.hosts[0].stopped = true }
-        "settings-server-busy" => { u.settings_page = .Server; u.server.step = .Some(.Restart); if u.server.tail is .Some(t) { u.server.tail = .Some(rexapi.TailscaleStatus { state: "needs_login", https: .None, ..t.clone() }) } }
+        "settings-server-busy" => { u.settings_page = .Server; u.server.step = .Some(.Restart); if u.server.tail is .Some(t) { u.took_tailscale(rexapi.TailscaleStatus { state: "needs_login", account: .None, https: .None, ..t.clone() }) } }
         "melt" | "melt-start" | "melt-end" => {
             u.start_melt("1")
             new_shells(mut u)

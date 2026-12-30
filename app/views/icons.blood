@@ -12,6 +12,8 @@ pub enum Icon {
     Prompt, Spark, Star, Pi, Cloud, Block, Hex, Letter, Branch, Bolt, Peak, Boxes, Wheel, Bars, Snake, Cube, Key, Drum
     Page, Folder, Wave, Tunnel, Speed, Bun, Loop, Vee, En, Helix, Zed
     Transfers, ArrowUp, Picture, Bell, Muted
+    /// Tailscale's logo: nine dots, of which four are bright.
+    Tailscale
     // What a host can look like, beside the server, the laptop and the globe, and what its row is dragged by.
     Sky, MiniPc, Tower, Desktop, Grip
     /// The arrow of a title with rows under it: down, or to the right at 1.
@@ -166,6 +168,10 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f
         }
         .Colors => { ring(mut c, 8.0, 5.6, 3.3, st, k); ring(mut c, 5.4, 10.0, 3.3, st, k); ring(mut c, 10.6, 10.0, 3.3, st, k) }
         .TopBar => { frame(mut c, 2.0, 3.0, 12.0, 10.0, 2.0, st, k); seg(mut c, 2.0, 6.4, 14.0, 6.4, st, k) }
+        .Tailscale => for i in 0u64..9 {
+            let bright = i / 3 == 1 || i == 7
+            dot(mut c, 3.2 + (i % 3).to_f32() * 4.8, 3.2 + (i / 3).to_f32() * 4.8, 1.6, if bright { ink } else { ink.with_alpha(0.35) }, k)
+        }
         .Mark => { seg(mut c, 8.0, 3.4, 8.0, 9.0, st, k); dot(mut c, 8.0, 12.2, 1.1, ink, k) }
         .Info => {
             ring(mut c, 8.0, 8.0, 5.8, st, k)

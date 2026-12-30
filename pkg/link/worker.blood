@@ -134,9 +134,9 @@ priv fn host_index(w: Worker, id: u32) -> Option<u64> {
 priv fn obey(mut w: Worker, serial: u64, move command: Command) needs { std.sys.Net, std.sys.Random } {
     let id = command_host(command)
     let at = host_index(w, id)
-    if command is .AddHost { url, session, .. } {
+    if command is .AddHost { url, session, via, .. } {
         if at is .Some(i) { remove_host(mut w, i) }
-        add_host(mut w, serial, id, url, session)
+        add_host(mut w, serial, id, url, session, via)
         return
     }
     let .Some(i) = at else {
@@ -171,12 +171,12 @@ priv fn command_host(c: Command) -> u32 {
     }
 }
 
-priv fn add_host(mut w: Worker, serial: u64, id: u32, url: str, session: Option<str>) {
+priv fn add_host(mut w: Worker, serial: u64, id: u32, url: str, session: Option<str>, via: str) {
     let (target, fault) = match try parse_target(url) {
         .Ok(t) => (t, Option<Fault>.None),
         .Err(f) => (Target { header: "", place: "" }, Option<Fault>.Some(f)),
     }
-    let h = Host { id, serial, target, first: session.clone(), inputs: std.VecDeque.new<Queued>() }
+    let h = Host { id, serial, target, via: via.clone(), first: session.clone(), inputs: std.VecDeque.new<Queued>() }
     if move fault is .Some(f) {
         h.step = .Stopped
         h.due = NEVER

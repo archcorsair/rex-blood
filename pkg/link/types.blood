@@ -9,7 +9,9 @@ pub struct Batch { pub id: str, pub index: i64, pub count: i64 }
 pub enum Command {
     /// Connect to `url` (`unix:///path`, `http://`, `https://`, or `ws`/`wss`) and stay connected.
     /// `session` is the session to attach first, if it still exists; otherwise the server picks one.
-    AddHost { host: u32, url: str, session: Option<str> = .None }
+    /// `via` is the socket of the Rex server on this computer, to connect through its Tailscale, or `""`.
+    /// Where that server doesn't lead, the connection goes over this computer's own network.
+    AddHost { host: u32, url: str, session: Option<str> = .None, via: str = "" }
     /// Disconnect and forget the host with its terminals. No event about it follows.
     RemoveHost { host: u32 }
     /// Try again now rather than when the wait is over.

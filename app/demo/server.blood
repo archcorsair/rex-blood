@@ -121,9 +121,9 @@ fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
     match method {
         "server.tailscale.enable" | "server.tailscale.login" | "server.tailscale.disable" => if u.server.tail is .Some(t) {
             let on = method != "server.tailscale.disable"
-            u.took_tailscale(rexapi.TailscaleStatus { state: if on { "running" } else { "disabled" }, https: if on { .Some(rexapi.TailscaleStatusHttps { state: "available", url: .Some("https://${t.dns_name ?? ""}") }) } else { .None }, ..t.clone() })
+            u.took_tailscale(rexapi.TailscaleStatus { state: if on { "running" } else { "disabled" }, account: if on { .Some(rexapi.TailscaleStatusAccount { login_name: "mira@example.com" }) } else { .None }, https: if on { .Some(rexapi.TailscaleStatusHttps { state: "available", url: .Some("https://${t.dns_name ?? ""}") }) } else { .None }, ..t.clone() })
         }
-        "server.tailscale.logout" => if u.server.tail is .Some(t) { u.took_tailscale(rexapi.TailscaleStatus { state: "needs_login", https: .None, ..t.clone() }) }
+        "server.tailscale.logout" => if u.server.tail is .Some(t) { u.took_tailscale(rexapi.TailscaleStatus { state: "disabled", account: .None, https: .None, ..t.clone() }) }
         "server.tailscale.rename" => if u.server.tail is .Some(t) {
             let name = "${text_field(payload, "hostname")}.example.ts.net"
             u.took_tailscale(rexapi.TailscaleStatus { dns_name: .Some(name.clone()), https: .Some(rexapi.TailscaleStatusHttps { state: "available", url: .Some("https://$name") }), ..t.clone() })

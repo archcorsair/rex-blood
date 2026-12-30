@@ -16,6 +16,10 @@ pub struct ServerView {
     pub step: Option<hosts.ServerStep> = .None
     /// Its own Tailscale, if it can run that.
     pub tail: Option<rexapi.TailscaleStatus> = .None
+    /// Who is signed in there. A server whose Tailscale is off doesn't say it.
+    pub account: str = ""
+    /// We are signing it out. What it says of the account until that is done doesn't count.
+    pub leaving: bool = false
     /// Open the page to sign in as soon as Tailscale names it.
     pub sign_in: bool = false
     /// Turns Tailscale on again after our restart, since a server forgets that when it stops.
@@ -25,6 +29,8 @@ pub struct ServerView {
 /// A switch of the page. It isn't in the config file: the server keeps it.
 const SERVE: str = "serve_tailscale"
 const LIMIT: str = "limit_tailscale"
+/// This one is in the config file too, since the server forgets it when it stops.
+const THROUGH: str = "connect_through_tailscale"
 
 fn Ui.server_host(u: Ui) -> Option<u64> { if u.server.host.is_empty() { .None } else { u.m.host_ix(u.server.host) } }
 
@@ -32,6 +38,17 @@ fn Ui.server_runs(u: Ui) -> bool { u.server_host() is .Some(h) && u.m.hosts[h].c
 
 /// Tailscale of the server on this computer, if that can be changed now and is not turned off.
 fn Ui.tailscale_on(u: Ui) -> bool { u.server_runs() && u.server.tail is .Some(t) && t.state != "disabled" }
+
+/// Whether the server is signed in to Tailscale, as far as is known. It stays signed in while Tailscale is off.
+fn Ui.tailscale_signed_in(u: Ui) -> bool {
+    u.server_runs() && u.server.tail is .Some(t) && (t.state == "running" || !u.server.account.is_empty() && (t.state == "starting" || t.state == "disabled"))
+}
+
+/// Whether the server knows how to connect this app to other devices on the tailnet. One for all accounts isn't asked to.
+fn Ui.can_go_out(u: Ui) -> bool { !u.server.shared && u.server_host() is .Some(h) && u.m.hosts[h].api_revision >= wire.Feature.TailnetDial.since().to_u64() }
+
+/// Whether it does that now.
+fn Ui.goes_out(u: Ui) -> bool { u.tailscale_on() && u.server.tail is .Some(t) && t.state == "running" && t.outbound == .Some(true) }
 
 /// The address other devices reach the server at.
 fn Ui.server_address(u: Ui) -> str {
@@ -112,13 +129,19 @@ fn Ui.took_server(mut u: Ui, s: rexapi.ServerStatusResponse) {
     u.took_tailscale(t)
     // The answer may still be from before the restart.
     if !other { return }
-    let .Some(req) = std.mem.replace(mut u.server.again, .None) else { return }
-    if t.state != "disabled" { return }
+    let again = std.mem.replace(mut u.server.again, .None)
+    let through = u.cfg.connect_through_tailscale && u.can_go_out() && t.outbound != .Some(true)
+    let req = if t.state == "disabled" && again is .Some(r) { r.clone() } else if through {
+        rexapi.ServerTailscaleEnableRequest { allow_tailnet_members: t.allow_tailnet_members, outbound: .Some(true) }
+    } else { return }
     call<rexapi.ServerTailscaleEnableRequest>(mut u, u.server.host.clone(), req)
-    u.server.tail = .Some(rexapi.TailscaleStatus { state: "starting", ..t.clone() })
+    if t.state == "disabled" { u.server.tail = .Some(rexapi.TailscaleStatus { state: "starting", ..t.clone() }) }
 }
 
 fn Ui.took_tailscale(mut u: Ui, t: rexapi.TailscaleStatus) {
+    // On its way out it says "starting", with the account. Only when it comes on again does that count.
+    if t.state != "disabled" && u.server.tail is .Some(was) && was.state == "disabled" { u.server.leaving = false }
+    if u.server.leaving || t.state == "needs_login" { u.server.account = "" } else if t.account is .Some(a) { u.server.account = model.clean_line(a.login_name) }
     u.server.tail = .Some(t.clone())
     u.dirty = true
     if !u.server.sign_in { return }
@@ -137,6 +160,8 @@ fn Ui.turn_tailscale(mut u: Ui, key: str, on: bool) {
         t.state = "disabled"
     } else {
         if key == LIMIT { t.allow_tailnet_members = !on }
+        if key == THROUGH { t.outbound = .Some(on) }
+        if key == SERVE && u.cfg.connect_through_tailscale && u.can_go_out() { t.outbound = .Some(true) }
         // Left out, the server would take back what commands on it may reach.
         call<rexapi.ServerTailscaleEnableRequest>(mut u, host, rexapi.ServerTailscaleEnableRequest { allow_tailnet_members: t.allow_tailnet_members, outbound: t.outbound })
         if key == SERVE { t.state = "starting" }
@@ -151,19 +176,21 @@ fn Ui.sign_in(mut u: Ui) {
     if t.auth_url is .Some(url) { u.out.push(.OpenUrl(url.clone())); return }
     u.server.sign_in = true
     let host = u.server.host.clone()
+    // It has to run to ask for that. If the server is still signed in, no page opens.
+    if t.state == "disabled" { u.turn_tailscale(SERVE, true); return }
     call<rexapi.ServerTailscaleLoginRequest>(mut u, host, rexapi.ServerTailscaleLoginRequest {})
     u.dirty = true
 }
 
 /// What the account's row says, and its button.
-fn Ui.account_row(u: Ui) -> (str, str) {
-    let .Some(t) = u.server.tail else { return ("", "") }
-    if t.error is .Some(e) && !e.is_empty() { return (model.clean_line(e), "") }
+fn Ui.account_row(u: Ui) -> ToastFace {
+    let .Some(t) = u.server.tail else { return ToastFace {} }
+    if t.error is .Some(e) && !e.is_empty() { return ToastFace { text: "Tailscale", note: model.clean_line(e), button: if t.state == "disabled" { "Sign In" } else { "" } } }
     match t.state {
-        "needs_login" => (if u.server.sign_in { "Waiting for Tailscale" } else { "Not signed in" }, if u.server.sign_in { "" } else { "Sign In" })
-        "needs_machine_approval" => ("Waiting for an admin to approve this device", "Sign Out")
-        "running" => (if t.account is .Some(a) { "Signed in as ${model.clean_line(a.login_name)}" } else { "Signed in" }, "Sign Out")
-        "disabled" => ("", "")
-        _ => ("Starting", "")
+        "needs_login" if u.server.sign_in => ToastFace { busy: true, text: "Waiting for Tailscale" }
+        "disabled" | "needs_login" if !u.tailscale_signed_in() => ToastFace { text: "Tailscale", note: "Reach this server from your other devices", button: "Sign In" }
+        "needs_machine_approval" => ToastFace { text: "Waiting for approval", note: "An admin of your tailnet has to approve this device", button: "Sign Out" }
+        "running" | "disabled" => ToastFace { text: "Signed in to Tailscale", note: if t.tags is .Some(_) { "" } else { if t.account is .Some(a) { model.clean_line(a.login_name) } else { u.server.account.clone() } }, button: if t.state == "running" { "Sign Out" } else { "" } }
+        _ => ToastFace { busy: true, text: "Starting Tailscale" }
     }
 }

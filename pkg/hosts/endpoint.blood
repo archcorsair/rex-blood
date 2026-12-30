@@ -244,6 +244,21 @@ pub fn WebTarget.text(t: WebTarget) -> str {
     out
 }
 
+/// Whether the host is a device on a tailnet: a MagicDNS name or an address that Tailscale gives out.
+pub fn WebTarget.on_tailnet(t: WebTarget) -> bool {
+    let host = lower(t.host)
+    if host.ends_with(".ts.net") || host.starts_with("fd7a:115c:a1e0:") { return true }
+    let ip = std.sys.Ipv4Addr.parse(host) ?? return false
+    let parts = "$ip".split(".")
+    parts.len() == 4 && parts[0] == "100" && (std.num.parse_u64(parts[1]) ?? 0) / 64 == 1
+}
+
+/// How a Rex server lists the host. Without a port it stands for every port that clients try.
+pub fn WebTarget.listed(t: WebTarget) -> str {
+    let port = t.dial_port()
+    if port == 443 || port == REX_PORT { lower(url_host(t.host)) } else { "${lower(url_host(t.host))}:$port" }
+}
+
 /// The port to dial.
 fn WebTarget.dial_port(t: WebTarget) -> u16 {
     t.port ?? if t.scheme is .Https { 443 } else { 80 }

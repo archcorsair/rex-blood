@@ -146,3 +146,15 @@ priv fn is_argument(s: str) -> bool {
     }
     !s.contains("@-")
 }
+
+priv fn web(s: str) -> WebTarget {
+    match Endpoint.parse(s) ?? .Unix("") { .Web(t) => t, _ => WebTarget { scheme: .Http, host: "" } }
+}
+
+test "which hosts are on a tailnet, and how a server lists them" {
+    for s in ["https://studio.example.ts.net", "https://100.64.0.1", "https://100.127.255.254", "http://[fd7a:115c:a1e0::1]:7297"] { assert web(s).on_tailnet() }
+    for s in ["https://example.com", "https://ts.net.example.com", "https://100.63.0.1", "https://100.128.0.1", "https://192.168.1.2"] { assert !web(s).on_tailnet() }
+    assert web("https://Studio.example.ts.net").listed() == "studio.example.ts.net"
+    assert web("http://studio.example.ts.net:7297").listed() == "studio.example.ts.net"
+    assert web("https://studio.example.ts.net:8443").listed() == "studio.example.ts.net:8443"
+}

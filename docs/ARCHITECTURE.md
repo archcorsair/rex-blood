@@ -89,6 +89,9 @@ The demo has a small loop of its own, `run_demo`, in which `app/demo/server.bloo
   doesn't know, so a newer server doesn't break an older app.
 - **`hosts`** runs the system's `ssh` and never asks for a password. It finds Tailscale machines with `tailscale status --json` and
   only reads from them.
+- With `connect_through_tailscale`, a tailnet host is reached through the Rex server on this computer: `link` asks its socket for
+  `/api/tailnet/dial` and then speaks TLS with the host over that connection. The server only does it for hosts in its own list, so
+  `app/servers/tailnet.blood` adds them. If it can't, `link` takes the usual way.
 
 ### API revisions
 

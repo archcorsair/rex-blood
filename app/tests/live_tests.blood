@@ -169,3 +169,56 @@ test "a restart from Settings leaves the server on Tailscale, with the same name
     assert method == "server.tailscale.enable" && payload.contains("\"den\"") && payload.contains("\"allow_tailnet_members\":true")
     assert u.tailscale_on() && u.server.again is .None
 }
+
+priv fn on_tailscale(pid: i64, outbound: Option<bool>) -> rexapi.ServerStatusResponse {
+    rexapi.ServerStatusResponse { pid, instance_id: "", started_at: "", exit_empty: false, session_count: 1, tailscale: .Some(rexapi.TailscaleStatus { state: "running", allow_tailnet_members: true, outbound }), config: rexapi.ServerConfig { generation: 1, hash: "" } }
+}
+
+test "a server that forgot to connect us through Tailscale is told again, but only if the person wants it" {
+    for wanted in [false, true] {
+        let u = Ui.new(1240.0, 780.0)
+        load_demo(mut u, 1_000_000_000)
+        u.m.hosts[u.m.host_ix(u.server.host) ?? 0].api_revision = 76
+        u.cfg.connect_through_tailscale = wanted
+        u.took_server(on_tailscale(7, .Some(true)))
+        assert u.out.is_empty()
+        u.took_server(on_tailscale(8, .None))
+        assert u.out.len() == (if wanted { 1 } else { 0 })
+        if u.out.len() == 1 && u.out[0] is .Call { method, payload, .. } {
+            assert method == "server.tailscale.enable" && payload.contains("\"outbound\":true") && payload.contains("\"allow_tailnet_members\":true")
+        }
+        // An older server can't, so it isn't asked.
+        u.out = []
+        u.m.hosts[u.m.host_ix(u.server.host) ?? 0].api_revision = 31
+        u.took_server(on_tailscale(9, .None))
+        assert u.out.is_empty()
+    }
+}
+
+test "until the server is signed in to Tailscale, signing in is all its page offers" {
+    let r = Rig.open(false)
+    defer r.close()
+    let rest = [SERVE, LIMIT, THROUGH, "tailscale_name"]
+    for key in rest { assert r.u.has_server_row(key) }
+    // Turned off it stays signed in, which the server doesn't say.
+    r.u.turn_tailscale(SERVE, false)
+    r.settle()
+    assert !r.u.tailscale_on() && r.u.has_server_row(SERVE) && !r.u.has_server_row(THROUGH) && r.u.account_row().button.is_empty()
+    r.u.turn_tailscale(SERVE, true)
+    r.settle()
+    // On the way out the server says "starting", still with the account.
+    let .Some(before) = r.u.server.tail.clone() else { assert false; return }
+    r.u.close_now(.Tailnet)
+    r.u.took_tailscale(rexapi.TailscaleStatus { state: "starting", ..before.clone() })
+    r.settle()
+    for key in rest { assert !r.u.has_server_row(key) }
+    assert r.u.has_server_row("tailscale_account") && r.u.account_row().button == "Sign In"
+    // Signing in turns it on first, and opens the page once the server has its address.
+    r.u.sign_in()
+    let last = r.u.out[r.u.out.len() - 1].clone()
+    assert last is .Call { method, .. } && method == "server.tailscale.enable"
+    let .Some(t) = r.u.server.tail.clone() else { assert false; return }
+    r.u.took_tailscale(rexapi.TailscaleStatus { state: "needs_login", auth_url: .Some("https://login.example.com/a"), account: .None, ..t.clone() })
+    assert r.u.out.contains(.OpenUrl("https://login.example.com/a"))
+    for key in rest { assert !r.u.has_server_row(key) }
+}

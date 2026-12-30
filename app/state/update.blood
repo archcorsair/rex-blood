@@ -204,7 +204,10 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .Turn { key, val, text, from } => {
             let moves = u.cfg.animation
             let at = u.knob(key, from)
-            if key == SERVE || key == LIMIT { u.turn_tailscale(key, val == "true") } else { u.apply(.Set { key: key.clone(), val, text }) }
+            if key == SERVE || key == LIMIT || key == THROUGH { u.turn_tailscale(key, val == "true") }
+            // Without Tailscale there is nothing to connect through, and the next start must not turn it on again.
+            if key == SERVE && val == "false" && u.cfg.connect_through_tailscale { u.apply(.Set { key: THROUGH, val: val.clone(), text }) }
+            if key != SERVE && key != LIMIT { u.apply(.Set { key: key.clone(), val, text }) }
             u.blink = Blink { from_ns: u.now_ns }
             // The switch for Animations itself moves both ways.
             if !u.calm && (moves || u.cfg.animation) { u.slide = .Some(Slide { key, from: at, from_ns: u.now_ns }) }
@@ -602,7 +605,7 @@ fn Ui.close_this(mut u: Ui, t: Target) {
         .Host(id) => u.out.push(.DropHost(id.clone()))
         .Window => u.out.push(.Win(.Close))
         .Server(step) => u.out.push(.StepServer(step))
-        .Tailnet => { let at = u.server.host.clone(); call<rexapi.ServerTailscaleLogoutRequest>(mut u, at, rexapi.ServerTailscaleLogoutRequest {}) }
+        .Tailnet => { u.server.account = ""; u.server.leaving = true; let at = u.server.host.clone(); call<rexapi.ServerTailscaleLogoutRequest>(mut u, at, rexapi.ServerTailscaleLogoutRequest {}) }
     }
 }
 

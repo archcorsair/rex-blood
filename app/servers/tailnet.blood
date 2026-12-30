@@ -1,0 +1,61 @@
+/// Reaching other devices through the Tailscale of the server on this computer, which connects only to hosts in its own list.
+namespace app
+
+/// The socket to connect to `t` through, `""` for this computer's own network, or nothing while the server has
+/// to be told of the host first.
+fn Live.way_to(l: Live, u: Ui, t: hosts.WebTarget) -> Option<str> {
+    let .Some(known) = l.routes else { return .Some("") }
+    if !u.goes_out() || !t.on_tailnet() { return .Some("") }
+    if !known.contains(t.listed()) && !known.contains("${t.host}:${t.port ?? 443}") { return .None }
+    let .Some(i) = l.wire(u.server.host) else { return .Some("") }
+    .Some(l.wires[i].endpoint[7..].clone())
+}
+
+fn on_tailnet(address: str) -> bool {
+    let ways = hosts.expand_address(address) ?? return false
+    ways.len() > 0 && ways[0] is .Web(t) && t.on_tailnet()
+}
+
+/// Asks for the list as soon as the server connects us, and forgets it when it stops doing so.
+fn Live.follow_tailnet(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let on = u.goes_out()
+    if on == l.outward { return }
+    l.outward = on
+    let had = l.routes is .Some(_)
+    l.routes = .None
+    if on { l.call(mut w, u.server.host, rexapi.HostsListRequest.METHOD, std.json.encode(rexapi.HostsListRequest {}), .Routes); return }
+    if !had { return }
+    // The server keeps what is open but connects nothing new, such as another pane there.
+    let ids: Vec<str> = []
+    for x in l.wires { if on_tailnet(x.endpoint) && u.m.host_ix(x.id) is .Some(h) && u.m.hosts[h].conn is .Online { ids.push(x.id.clone()) } }
+    for id in ids { if l.wire(id) is .Some(i) { l.renumber(mut u, mut w, i); l.connect(mut u, mut w, id) } }
+}
+
+/// Takes the list, and tries the hosts on the tailnet again that this computer didn't reach by itself.
+fn Live.took_routes(mut l: Live, mut u: Ui, r: Result<str, link.CallError>) {
+    let .Ok(text) = r else { return }
+    let got = std.json.decode<rexapi.HostsListResponse>(text) ?? return
+    let known: Vec<str> = []
+    for h in got.hosts ?? [] { for e in h.endpoints ?? [] { if (try hosts.expand_address(e)) is .Ok(ways) && ways.len() > 0 && ways[0] is .Web(t) {
+        known.push(if t.port is .Some(port) { "${t.host}:$port" } else { t.listed() })
+    } } }
+    l.routes = .Some(known)
+    for x in l.wires {
+        let .Some(h) = u.m.host_ix(x.id) else { continue }
+        if on_tailnet(x.endpoint) && !(u.m.hosts[h].conn is .Online | .Off) { u.out.push(.Reconnect(x.id.clone())) }
+    }
+}
+
+/// Adds a host to the server's list, and connects to it with the answer.
+fn Live.list_route(mut l: Live, mut w: Wires, server: str, t: hosts.WebTarget, host: str) {
+    let listed = t.listed()
+    let entry = rexapi.HostEntry { label: listed.clone(), endpoints: .Some([listed.clone()]), added_from: .Some("Rex Blood") }
+    l.call(mut w, server, rexapi.HostsPutRequest.METHOD, std.json.encode(rexapi.HostsPutRequest { host: entry }), .Route { listed, host: host.clone() })
+}
+
+fn Live.took_route(mut l: Live, mut u: Ui, r: Result<str, link.CallError>, listed: str, host: str) {
+    if r is .Err(e) { u.toast = call_error(e); u.dirty = true }
+    // Also after a refusal, or it would be asked over and over. Then the connection takes the usual way.
+    if l.routes is .Some(known) { let all = known.clone(); all.push(listed.clone()); l.routes = .Some(all) }
+    u.out.push(.Reconnect(host.clone()))
+}
