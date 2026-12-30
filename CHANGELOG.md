@@ -1,0 +1,22 @@
+# Changelog
+
+What people who use the app notice. Each section becomes the text of its release, so
+[docs/RELEASING.md](docs/RELEASING.md#write-what-changed) says how to write one.
+
+## 0.0.1
+
+The first public release of Rex Blood, an unofficial Linux client for Rex terminal servers.
+
+### New
+
+- **Connect to your Rex servers:** Open the one on your own computer, or add others over SSH, Tailscale or HTTPS
+- **Arrange your panes:** Split a tab, drag panes to swap them, or float one over the others
+- **See what needs you:** Activity shows which programs are working, done or waiting for you
+- **Find any action or setting:** Type part of its name in the command palette
+- **Choose your look:** Pick a dark and a light theme, and put your tabs on top or in a sidebar
+- **Set your own shortcuts:** Click one in Settings and press the keys you want
+- **Update from the app:** Rex Blood tells you about a new version and installs it with your package manager
+- **Try the demo:** `rex-blood --demo` opens the app with made-up sessions, so you don't need a server
+
+This is a first version, so expect bugs. The README lists the
+[known limits](https://github.com/archcorsair/rex-blood#known-limits).

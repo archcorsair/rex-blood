@@ -1,0 +1,107 @@
+#!/usr/bin/env -S python3 -I
+"""Prints the text of a release: packaging/release/notes VERSION [PULLS]
+
+What changed comes from the version's section in CHANGELOG.md. A point that ends with a pull request, as in (#12), thanks
+its author. A merged pull request that no line names is added below, so nobody is left out. PULLS is a file with
+the output of `gh pr list --state merged --json number,title,author,mergeCommit`.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.realpath(os.path.join(os.path.dirname(__file__), "../.."))
+REPO = "archcorsair/rex-blood"
+URL = "https://github.com/" + REPO
+HEADINGS = ["New", "Changed", "Fixed"]
+
+
+def fail(why):
+    sys.exit("notes: " + why)
+
+
+def read(path):
+    with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+        return f.read()
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", ROOT, *args], stdout=subprocess.PIPE, check=True, text=True).stdout.split()
+
+
+def section(name):
+    """The lines under `## name`, or nothing if there is no such heading."""
+    found = re.search(rf"^## {re.escape(name)}\n(.*?)(?=^## |\Z)", read("CHANGELOG.md"), re.M | re.S)
+    return found.group(1).strip() if found else ""
+
+
+def merged(path, since):
+    """The pull requests of other people that came in after the tag `since`: number to (title, login)."""
+    if not path:
+        return {}
+    new = set(git("rev-list", since + "..HEAD" if since else "HEAD"))
+    with open(path, encoding="utf-8") as f:
+        pulls = json.load(f)
+    return {p["number"]: (p["title"].strip(), p["author"]["login"]) for p in pulls
+            if (p.get("mergeCommit") or {}).get("oid") in new and not p["author"].get("is_bot")
+            and p["author"]["login"] != REPO.split("/")[0]}
+
+
+def thank(text, pulls):
+    """Turns the (#12) at the end of a point into a thanks, if somebody else sent that pull request."""
+    def one(match):
+        by = {}
+        for n in re.findall(r"#(\d+)", match.group(1)):
+            if int(n) in pulls:
+                by.setdefault("@" + pulls[int(n)][1], []).append("#" + n)
+        if not by:
+            return match.group(0)
+        return ". Thanks to " + " and ".join(f"{name} ({', '.join(numbers)})" for name, numbers in by.items())
+    return re.sub(r"\.? \(((?:#\d+(?:, )?)+)\)$", one, text, flags=re.M)
+
+
+def main():
+    if len(sys.argv) not in (2, 3) or not re.fullmatch(r"\d+(\.\d+){2,3}", sys.argv[1]):
+        fail("which version?")
+    version = sys.argv[1]
+    base = ".".join(version.split(".")[:3])
+    now = json.loads(read("packaging/nix/release.json"))["version"]
+    # A release with news starts where the last one with news was, so that nothing in between is left out.
+    since = None if now is None else "v" + (now if version != base else ".".join(now.split(".")[:3]))
+    pulls = merged(sys.argv[2] if len(sys.argv) == 3 else None, since)
+    if version == base:
+        text = section(version)
+        if not text:
+            fail(f"CHANGELOG.md has nothing under ## {version}")
+    else:
+        text = (f"Rex Blood {base} for the newest Rex builds.\n\n" + section("Next")).strip()
+    headings = re.findall(r"^###+ (.*)$", text, re.M)
+    if headings != [h for h in HEADINGS if h in headings]:
+        fail(f"the headings are {', '.join(HEADINGS)}, in this order, not {', '.join(headings)}")
+    if re.search(r"^### .*\n+(?=### |\Z)", text + "\n", re.M):
+        fail("a heading has nothing below it")
+    named = {int(n) for n in re.findall(r"#(\d+)", text)}
+    out = [thank(text + "\n", pulls).strip()]
+    rest = [f"- {title} (#{n})" for n, (title, _) in sorted(pulls.items()) if n not in named]
+    if rest:
+        out.append("### Also in this release\n\n" + thank("\n".join(rest) + "\n", pulls).strip())
+    get = f"{URL}/releases/download/v{version}/"
+    out.append(f"""### Download
+
+| | x86-64 | 64-bit ARM |
+|---|---|---|
+| Arch, CachyOS | [pkg.tar.zst]({get}rex-blood-{version}-1-x86_64.pkg.tar.zst) | |
+| Debian, Ubuntu | [deb]({get}rex-blood_{version}_amd64.deb) | [deb]({get}rex-blood_{version}_arm64.deb) |
+| Fedora, RHEL, openSUSE | [rpm]({get}rex-blood-{version}-1.x86_64.rpm) | [rpm]({get}rex-blood-{version}-1.aarch64.rpm) |
+| Nix | `nix run github:{REPO}` | `nix run github:{REPO}` |
+
+The README says [how to install and update]({URL}#install).""")
+    rex = [json.loads(read(f"fixtures/rex/{channel}/version.json"))["rex_version"] for channel in ("stable", "preview", "snapshot")]
+    out.append(f"Made for Rex {rex[0]}, {rex[1]} and {rex[2]}.")
+    if since:
+        out.append(f"[Every change since {since[1:]}]({URL}/compare/{since}...v{version})")
+    print("\n\n".join(out))
+
+
+main()

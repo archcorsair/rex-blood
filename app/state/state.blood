@@ -1,0 +1,567 @@
+/// What the window shows, and the messages that change it. `on_msg` in `update.blood` handles them; `run.blood` does the I/O.
+namespace app
+
+/// One open terminal, kept while its block exists so switching tabs is instant.
+pub struct Pane {
+    pub host: str
+    pub block: str
+    pub term: ui.terminal.PaneState
+    pub tracker: ui.terminal.InputTracker
+    /// The size last sent to the server.
+    pub sent: Option<vt.GridSize> = .None
+    /// False while its stream is down; the last screen stays.
+    pub live: bool = true
+    /// Why its stream is over, until it is opened again.
+    pub ended: Ended = .No
+    /// The colors last sent to the server, as `Ui.colors` spells them.
+    pub told: str = ""
+    /// The pointer shape its program asked for, as a CSS cursor name.
+    pub shape: str = ""
+    /// Which client the server sizes it for, or empty.
+    pub owner: str = ""
+    /// When it was last on screen, to know which to drop first.
+    pub used_ns: u64 = 0
+    pub copying: Option<CopyMode> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Ended { No, Gone, Failed }
+
+/// Whether a host is in the saved list. This computer's own server and the one given with `--host`
+/// are not, so renaming or removing them would not last.
+fn is_saved(host: str) -> bool { host != LOCAL_HOST && host != GIVEN_HOST }
+const LOCAL_HOST: str = "local"
+const GIVEN_HOST: str = "given"
+
+/// Something that can be renamed or closed.
+@derive(Eq, Show)
+pub enum Target {
+    Session { pub host: str, pub id: str }
+    Tab { pub host: str, pub session: str, pub id: str }
+    Pane { pub host: str, pub session: str, pub block: str }
+    /// All tabs of the session but this one.
+    OtherTabs { pub host: str, pub session: str, pub id: str }
+    /// All panes of the tab this one is in, but this one.
+    OtherPanes { pub host: str, pub session: str, pub block: str }
+    Host(str)
+    Window
+}
+
+@derive(Eq)
+pub enum MenuFor {
+    Main, Sidebar, Tab(str), Session { pub host: str, pub id: str }, Pane(str), Host(str)
+    /// The choices of a setting, by its name in the config file.
+    Choice(str)
+}
+
+@derive(Eq)
+pub enum Overlay {
+    None
+    Commands { pub query: str, pub sel: u64 }
+    Switcher { pub query: str, pub sel: u64, pub list: PickList = .Sessions }
+    Paths { pub what: PathFor, pub query: str, pub sel: u64 }
+    /// What was uploaded to this pane's machine.
+    Uploads(str)
+    /// `path` has the line of each open submenu, and `sel` is the chosen line of the last one, or -1. `query` is the
+    /// main menu's search.
+    Menu { pub of: MenuFor, pub x: f32, pub y: f32, pub sel: i64 = -1, pub path: Vec<u64> = [], pub query: str = "" }
+    Rename { pub what: Target, pub text: str }
+    Confirm { pub what: Target, pub running: u64, pub name: str }
+    AddHost { pub url: str, pub problem: str }
+    /// What is in the form for a saved host. Its icon is a word of `HOST_ICONS`, or nothing for the usual one.
+    EditHost { pub host: str, pub to: hosts.Details, pub problem: str = "" }
+    Settings
+    /// A machine's SSH key nobody accepted yet, for the person to compare.
+    TrustKey { pub host: str, pub name: str, pub key_type: str, pub print: str }
+    /// Text that would run commands or hide something, held until the person says yes.
+    Paste { pub host: str, pub session: str, pub block: str, pub text: str, pub lines: u64, pub odd: bool }
+}
+
+/// How sure discovery is that a machine runs Rex.
+@derive(Copy, Eq, Show)
+pub enum Probe { Checking, Found, NoRex, Failed }
+
+/// A machine found on the network, as the Add host panel lists it.
+@derive(Eq)
+pub struct Machine {
+    pub name: str
+    /// What tells it apart: its name on the tailnet.
+    pub address: str = ""
+    pub url: str
+    pub detail: str = ""
+    pub probe: Probe = .Checking
+    pub added: bool = false
+    pub os: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum WinButton { Minimize, Maximize, Close }
+
+/// The window itself: whether we draw its title bar, and which buttons the desktop wants where.
+pub struct Chrome {
+    pub client: bool = false
+    pub maximized: bool = false
+    pub square: bool = false
+    pub left: Vec<WinButton> = []
+    pub right: Vec<WinButton> = [.Minimize, .Maximize, .Close]
+}
+
+@derive(Copy)
+pub struct Fonts {
+    pub cell: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
+    pub mono: u8 = ui.FACE_MONO
+    pub bold: u8 = ui.FACE_MONO
+    pub italic: u8 = ui.FACE_MONO
+    pub bold_italic: u8 = ui.FACE_MONO
+    /// The font asked for is not installed.
+    pub fallback: bool = false
+}
+
+/// The pane that has the keyboard.
+@derive(Eq)
+pub struct FocusAt { pub host: str = "", pub session: str = "", pub block: str = "" }
+
+/// A divider being dragged.
+pub struct Drag { pub split: str, pub axis: model.Axis, pub start: f32, pub span: f32, pub before: str, pub after: str, pub ratio: f32, pub from: f32, pub low: f32, pub high: f32 }
+
+pub struct Ui {
+    pub w: f32
+    pub h: f32
+    pub active: bool = true
+    pub chrome: Chrome = Chrome {}
+    pub m: model.State = model.State {}
+    pub panes: Vec<Pane> = []
+    pub cfg: settings.Config = settings.Config {}
+    pub keys: settings.Keymap = settings.Keymap {}
+    /// The variables by which programs reach this desktop.
+    pub desk_env: Vec<(str, str)> = []
+    /// What the desktop asks for: dark or light, an accent, a fixed-width font, and less motion.
+    pub desk_dark: bool = true
+    pub desk_accent: Option<u32> = .None
+    pub desk_mono: str = ""
+    pub calm: bool = false
+    pub pal: Palette
+    pub fonts: Fonts = Fonts {}
+    /// This client's colors for programs that ask, as the server takes them.
+    pub colors: str = ""
+    /// The home folder on this computer.
+    pub home: str = ""
+    pub sidebar_open: bool = true
+    /// The sidebar shows what programs do, instead of sessions with their tabs.
+    pub watching: bool = false
+    /// Messages of working programs there, and when one of them moves next.
+    pub news: Vec<News> = []
+    pub news_ns: Option<u64> = .None
+    /// Host and session of those whose tabs the sidebar hides.
+    pub folded: Vec<(str, str)> = []
+    pub folds: Vec<Folding> = []
+    /// Host and ID of tabs that send no notifications.
+    pub muted: Vec<(str, str)> = []
+    /// Host and ID of the pane marked as unread while the person was on it, until they leave it.
+    pub kept: Option<(str, str)> = .None
+    /// The last thing that happened was typing in a terminal, so the pointer is out of the way.
+    pub typed: bool = false
+    /// What the button under the pointer does, once the pointer has rested on it.
+    pub tip: Option<Tip> = .None
+    pub card: Option<Card> = .None
+    pub overlay: Overlay = .None
+    /// Settings is under the open dialog, and there again once that is done.
+    pub on_settings: bool = false
+    pub agent: AgentView = AgentView {}
+    pub app_icons: AppIcons = AppIcons {}
+    pub machines: Vec<Machine> = []
+    pub scan_note: str = ""
+    /// A search for machines is running.
+    pub scanning: bool = false
+    /// The typed address is being looked at.
+    pub checking: bool = false
+    /// What an input method is composing for the find bar.
+    pub compose: str = ""
+    /// Something about the saved hosts the person should know.
+    pub hosts_note: str = ""
+    /// The pane under the pointer, whose header shows its actions.
+    pub over: str = ""
+    /// The pane the pointer moved onto last, for focus that follows the mouse.
+    pub led: str = ""
+    /// The panes that showed their actions at the last tick, and those whose actions fade in or out.
+    pub acting: Vec<str> = []
+    pub heads: Vec<Head> = []
+    pub px: f32 = 0.0
+    pub py: f32 = 0.0
+    pub drag: Option<Drag> = .None
+    pub grab: Grab = .None
+    pub sizing: Option<Sizing> = .None
+    pub glide: Option<Glide> = .None
+    pub lift: Option<Lift> = .None
+    /// Over text that was just copied.
+    pub glow: Option<Glow> = .None
+    pub slide: Option<Slide> = .None
+    /// The action whose new shortcut Settings waits for.
+    pub recording: Option<Recording> = .None
+    pub blink: Blink = Blink {}
+    /// The pointer of `--film`.
+    pub ptr: Option<Ptr> = .None
+    /// A pane, tab or session being dragged, or pressed and not yet moved.
+    pub carry: Option<Carry> = .None
+    pub motion: Moves = Moves {}
+    /// The pane that would take what another program drags over the window, or empty.
+    pub drop_on: str = ""
+    /// What a right press landed on outside the panes.
+    pub right_on: Option<MenuFor> = .None
+    /// A button, not the text field, has the keyboard in the open overlay.
+    pub on_button: bool = false
+    /// When the open overlay came up, so a key pressed just before it does not answer it.
+    pub opened_ns: u64 = 0
+    /// The window should close.
+    pub closing: bool = false
+    /// The last pointer move went to the drawn controls.
+    pub over_controls: bool = false
+    /// Host, session and block that were told they have the keyboard.
+    pub typing_in: FocusAt = FocusAt {}
+    /// Counts what the person did, and how often they went to another tab, session or pane, so an
+    /// answer that comes late never takes them away.
+    pub touches: u64 = 0
+    pub moves: u64 = 0
+    /// The person did something here, so this window's sizes should win over another client's.
+    pub claim: bool = false
+    /// It was the pointer, which counts without the keyboard too.
+    pub by_pointer: bool = false
+    /// Where the pointer was when another client's size came into force. Moving on from there takes it back.
+    pub lost_at: Option<(f32, f32)> = .None
+    /// The tab a click found already shown, and when: the next click soon after renames it.
+    pub tab_click: Option<(str, u64)> = .None
+    /// The divider pressed last, and when, for a double click.
+    pub divider_click: Option<(str, u64)> = .None
+    /// How much of a step the wheel has turned with Ctrl held.
+    pub zoom_left: f32 = 0.0
+    /// The picker's choice may be out of sight.
+    pub reveal: bool = false
+    /// The time of day, in seconds since 1970, for how long ago something was.
+    pub wall: u64 = 0
+    /// The menu line the pointer is on, where the pointer was, and when its rest there counts. 0 is never.
+    pub menu_over: Option<(u64, u64)> = .None
+    pub menu_xy: Option<(f32, f32)> = .None
+    pub menu_due: u64 = 0
+    /// The link under the pointer when the open menu came up.
+    pub menu_link: Option<ui.terminal.LinkTarget> = .None
+    /// The file link that was found last, and when one wasn't.
+    pub link_ok: str = ""
+    pub dead_ns: u64 = 0
+    /// Files sent to panes, the latest first.
+    pub uploads: Vec<Upload> = []
+    pub tab_scroll: f32 = 0.0
+    pub toast: str = ""
+    pub update: Updates = Updates {}
+    /// Start the program again once this window is closed.
+    pub restart: bool = false
+    pub past: KeysPast = .None
+    pub listing: Option<Listing> = .None
+    /// When the toast goes away.
+    pub toast_end_ns: u64 = 0
+    /// The one it counts for.
+    pub toast_seen: str = ""
+    /// Both kinds of toasts as they are drawn, which come and go softly.
+    pub pop_said: Pop = Pop {}
+    pub pop_news: Pop = Pop {}
+    /// What lies over the panes where the pointer is, by its key.
+    pub cover: str = ""
+    /// Desktop notifications to show.
+    pub notes: Vec<Note> = []
+    pub problems: Vec<str> = []
+    pub font_missing: bool = false
+    pub settings_page: SettingsPage = .Look
+    /// What is typed into the search of Settings, which shows what it finds in place of the page.
+    pub settings_query: str = ""
+    /// The row of Settings the command palette opened, whose name is marked.
+    pub lit_setting: str = ""
+    /// Time between two frames while nothing moves but what always does, like the dots of working programs.
+    pub drift_ns: u64 = 33_000_000
+    pub now_ns: u64 = 0
+    pub queue: Vec<Msg> = []
+    /// Work for the runtime, in order.
+    pub out: Vec<Out> = []
+    pub config_path: str = ""
+    /// The distribution and the desktop, and the scale of the screen the window is on, for a bug report.
+    pub system: str = ""
+    pub scale: f32 = 1.0
+    pub dirty: bool = true
+}
+
+/// A button's name and shortcut, and where the button is. It says so below the button, or above it if `above`.
+@derive(Eq)
+pub struct Tip { pub text: str, pub hint: str = "", pub at: ui.Rect, pub above: bool = false }
+
+/// Whether a session is folded, or its whole host if the session is "".
+pub fn Ui.is_folded(u: Ui, host: str, session: str) -> bool { u.folded.any({ x => x.0 == host && x.1 == session }) }
+
+/// Something to tell the person while they look elsewhere.
+@derive(Eq, Show)
+pub struct Note { pub host: str, pub block: str, pub title: str, pub body: str }
+
+/// The SSH agents for a choice in Settings, each with its name and socket, and what the one in use said.
+@derive(Eq)
+pub struct AgentView { pub list: Vec<(str, str)> = [], pub line: str = "", pub good: bool = false, pub asking: bool = false }
+
+/// What changed in the form for a host.
+pub enum HostPart { Address(str), Name(str), Icon(str) }
+
+/// Which keys go past the shortcuts to the program: none, the next one, or all.
+@derive(Copy, Eq, Show)
+pub enum KeysPast { None, Next, All }
+
+@derive(Copy, Eq, Show)
+pub enum SettingsPage { Look, Themes, Terminal, Behavior, Notifications, Shortcuts, Hosts, About }
+
+pub enum Msg {
+    Do(settings.Action)
+    /// An action on a pane other than the focused one, from its header.
+    On { block: str, act: settings.Action }
+    ShowTab { host: str, session: str, tab: str }
+    NewTabIn { host: str, session: str }
+    /// Hide a session's tabs or a host's sessions in the sidebar, or show them again.
+    Fold { host: str, session: str }
+    /// Move a tab to another session of its host.
+    SendTab { host: str, session: str, tab: str, to: str }
+    MarkTab { host: str, tab: str, unread: bool }
+    MuteTab { host: str, tab: str }
+    /// Put a session before another one of its host, or last.
+    PlaceSession { host: str, session: str, before: str }
+    /// Put a host where another one is.
+    PlaceHost { host: str, at: str }
+    Disconnect(str)
+    ShowPane { host: str, block: str }
+    /// A new tab in this folder of the machine on screen.
+    OpenFolder(str)
+    Open(Overlay)
+    Dismiss
+    Query(str)
+    Move(i64)
+    Accept
+    Pick(u64)
+    /// The Yes of a confirmation or the Rename button.
+    Go
+    CloseAsk(Target)
+    NewSessionOn(str)
+    /// Another page of the picker.
+    List(PickList)
+    Connect { url: str, name: str }
+    /// Look for Rex hosts the person saved in Rex itself.
+    ImportHosts
+    EditHost(str)
+    Form(HostPart)
+    /// Ask the SSH agent for its keys.
+    CheckAgent
+    OpenUrl(str)
+    Rescan
+    Retry(str)
+    Page(SettingsPage)
+    SettingsAt(SettingsPage)
+    /// Search Settings for this.
+    Seek(str)
+    /// A line of the open menu, or of a submenu that deep.
+    PickLine { level: u64, row: u64 }
+    /// A setting changed: its config key, new value, and whether it is text.
+    Set { key: str, val: str, text: bool }
+    /// The same from a control with a knob, which was at position `from`.
+    Turn { key: str, val: str, text: bool, from: f32 }
+    /// Take the next keys as the shortcut of this action, or give it its usual ones back.
+    Record(settings.Action)
+    ResetKeys(settings.Action)
+    Win(WinButton)
+    OpenConfig
+    FindCase(str)
+    FindClose(str)
+    /// Open a pane's stream again after it failed.
+    Reopen(str)
+    /// Give the panes on screen this window's sizes.
+    TakeOver
+    CopyText(str)
+    CancelUpload(u64)
+    ClearUploads(str)
+    /// The button of the toast about a new version.
+    UpdateNext
+    CloseUpdate
+    CloseToast
+    Nothing
+}
+
+pub fn Ui.new(w: f32, h: f32) -> Ui { Ui { w, h, pal: Palette.dark(ui.Color.from_rgb(ACCENT_DARK, 1.0)) } }
+
+pub fn Ui.dark(u: Ui) -> bool {
+    match u.cfg.scheme { .Auto => u.desk_dark, .Light => false, .Dark => true }
+}
+
+/// The terminal theme in force.
+pub fn Ui.term_theme(u: Ui) -> ui.terminal.Theme {
+    terminal_theme(u.dark(), if u.dark() { u.cfg.dark_theme } else { u.cfg.light_theme })
+}
+
+/// The colors for dark or light, with the theme chosen for it.
+fn Ui.pal_for(u: Ui, dark: bool) -> Palette {
+    let accent = ui.Color.from_rgb(u.desk_accent ?? (if dark { ACCENT_DARK } else { ACCENT_LIGHT }), 1.0)
+    let base = if dark { Palette.dark(accent) } else { Palette.light(accent) }
+    let name = if dark { u.cfg.dark_theme.clone() } else { u.cfg.light_theme.clone() }
+    if name == settings.DEFAULT_THEME { return base }
+    let t = terminal_theme(dark, name)
+    Palette.tinted(base, ui.terminal.srgb_to_ui(t.bg, 1.0), ui.terminal.srgb_to_ui(t.fg, 1.0))
+}
+
+/// Recomputes colors after the config or the desktop's appearance changed.
+pub fn Ui.repaint(mut u: Ui) {
+    let dark = u.dark()
+    let t = u.term_theme()
+    u.pal = u.pal_for(dark)
+    for p in mut u.panes { style_pane(mut p.term, t, dark, u.cfg, u.fonts) }
+    u.colors = colors_text(t, dark)
+    u.dirty = true
+}
+
+/// Lets the next look at the screen open its stream afresh. The last picture stays until then.
+pub fn Pane.forget(mut p: Pane) { p.sent = .None; p.ended = .No; p.live = false; p.owner = ""; p.told = "" }
+
+/// A theme as `terminal.set_theme` takes it.
+fn colors_text(t: ui.terminal.Theme, dark: bool) -> str {
+    let all: Vec<str> = []
+    for i in 0..16 { all.push("$i=${hex(t.ansi[i])}") }
+    std.json.encode(rexapi.TerminalSetThemeRequest {
+        foreground: .Some(hex(t.fg)), background: .Some(hex(t.bg)), cursor: .Some(hex(t.cursor)), palette: .Some(all), scheme: .Some(if dark { "dark" } else { "light" })
+    })
+}
+
+priv fn hex(c: ui.terminal.Srgb) -> str { std.enc.hex_str([c.r, c.g, c.b]) }
+
+/// Notes whose size is in force in a pane.
+pub fn Ui.set_owner(mut u: Ui, i: u64, owner: str) {
+    let me = if u.m.host_ix(u.panes[i].host) is .Some(h) { u.m.hosts[h].client_id.clone() } else { "" }
+    if !owner.is_empty() && owner != me && owner != u.panes[i].owner { u.lost_at = .Some((u.px, u.py)) }
+    u.panes[i].owner = owner.clone()
+}
+
+/// The size of a pane, as "100×30", when it is another client's instead of the one that fits here.
+pub fn Ui.other_size(u: Ui, i: u64) -> Option<str> {
+    let owner = u.panes[i].owner.clone()
+    let .Some(h) = u.m.host_ix(u.panes[i].host) else { return .None }
+    if owner.is_empty() || owner == u.m.hosts[h].client_id || !(u.m.hosts[h].conn is .Online) || !(u.panes[i].ended is .No) { return .None }
+    let .Some(fits) = u.panes[i].sent else { return .None }
+    let (cols, rows) = (u.panes[i].term.term.cols(), u.panes[i].term.term.rows())
+    if cols == fits.cols && rows == fits.rows { return .None }
+    .Some("${cols}×$rows")
+}
+
+/// Applies the look to one terminal.
+pub fn style_pane(mut t: ui.terminal.PaneState, theme: ui.terminal.Theme, dark: bool, cfg: settings.Config, fonts: Fonts) {
+    set_colors(mut t, theme, if dark { .Dark } else { .Light })
+    t.set_metrics(fonts.cell, cfg.font_size)
+    t.mono_face = fonts.mono
+    t.bold_face = fonts.bold
+    t.italic_face = fonts.italic
+    t.bold_italic_face = fonts.bold_italic
+    t.cursor_blink_enabled = cfg.cursor_blink
+    t.cursor_shape = cfg.cursor_shape
+    t.force_cursor_shape = cfg.force_cursor_shape
+    t.plain_paths = true
+    t.copy_on_select = cfg.copy_on_select
+    // Colors a program picks for the other appearance stay readable.
+    t.min_contrast = if cfg.improve_contrast { 3.0 } else if dark { 1.0 } else { 1.6 }
+    // The card shows through, so header and terminal are one surface.
+    t.bg_alpha = 0.0
+    t.find_card = false
+    t.dirty = true
+}
+
+/// Changes the theme and keeps what is not ours to change: the server's colors 16 to 255 and every
+/// color a program set.
+fn set_colors(mut t: ui.terminal.PaneState, theme: ui.terminal.Theme, kind: ui.terminal.ThemeKind) {
+    let own = std.mem.replace(mut t.term.palette, vt.Palette.default_dark())
+    t.set_custom_theme(theme.clone(), kind)
+    let vt.Palette { overrides, fg_override, bg_override, cursor_override, base_extended, .. } = move own
+    t.term.palette.overrides = move overrides
+    t.term.palette.base_extended = move base_extended
+    t.term.palette.fg_override = fg_override
+    t.term.palette.bg_override = bg_override
+    t.term.palette.cursor_override = cursor_override
+    t.snap_dirty = true
+}
+
+pub fn Ui.pane_ix(u: Ui, host: str, block: str) -> Option<u64> { u.panes.find_index({ p => p.block == block && p.host == host }) }
+
+pub fn Ui.block(u: Ui, id: str) -> Option<view model.Block> {
+    let .Some(h) = u.m.host_ix(u.m.host) else { return .None }
+    u.m.hosts[h].blocks.get_view(id)
+}
+
+/// Where the big parts of the window sit.
+@derive(Copy)
+pub struct Geo { pub bar: model.Rect, pub side: model.Rect, pub panes: model.Rect }
+
+pub fn Ui.side_shown(u: Ui) -> bool { u.cfg.tabs is .Side && u.sidebar_open }
+
+/// Whether the sidebar has the tabs but is hidden. The panes fill the window then, and its two buttons are over them.
+pub fn Ui.side_hidden(u: Ui) -> bool { u.cfg.tabs is .Side && !u.sidebar_open }
+
+/// The sidebar's width when it shows.
+pub fn Ui.side_w(u: Ui) -> f32 { std.f32.min(u.cfg.sidebar_width, std.f32.max(settings.SIDE_MIN, u.w * 0.5)) }
+
+/// The middle of the buttons along the window's top. In the sidebar layout they line up with the panes' headers.
+pub fn Ui.bar_mid(u: Ui) -> f32 { if u.cfg.tabs is .Side { GAP + HEAD_H / 2.0 } else { BAR_H / 2.0 } }
+/// Where the buttons at the window's upper left end: the window's own, the main menu and the one for the sidebar.
+pub fn Ui.lead_end(u: Ui) -> f32 { u.lead_x() + LEAD_W }
+pub fn Ui.lead_x(u: Ui) -> f32 { 10.0 + (if u.chrome.client { win_buttons_w(u.chrome.left.len()) } else { 0.0 }) }
+
+/// How much of a pane's header those buttons take at its left.
+pub fn Ui.header_lead(u: Ui, r: model.Rect) -> f32 {
+    if !(u.cfg.tabs is .Side) || r.y >= CORNER_H { 0.0 } else { std.f32.max(0.0, std.f32.min(r.w, u.lead_end() - r.x)) }
+}
+
+/// Whether a point is on a corner where buttons are over the panes.
+pub fn Ui.on_corner(u: Ui, x: f32, y: f32) -> bool { y < CORNER_H && (x >= u.w - GAP - u.corner_w() || (u.side_hidden() && x < u.lead_end())) }
+
+/// How far the window buttons reach in from the panes' right edge when the tabs are in the sidebar, else 0.
+pub fn Ui.corner_w(u: Ui) -> f32 { if u.cfg.tabs is .Side && u.chrome.client && !u.chrome.right.is_empty() { win_buttons_w(u.chrome.right.len()) + 4.0 } else { 0.0 } }
+
+/// How much of a pane's header the window buttons take.
+pub fn Ui.header_cut(u: Ui, r: model.Rect) -> f32 {
+    let w = u.corner_w()
+    if w == 0.0 || r.y >= CORNER_H { return 0.0 }
+    std.f32.max(0.0, std.f32.min(r.w, r.x + r.w - (u.w - GAP - w)))
+}
+
+pub fn Ui.geo(u: Ui) -> Geo {
+    if u.side_shown() {
+        let sw = u.side_w()
+        // The window buttons share the pane headers' row. Without headers they get a row of their own.
+        let top = if u.corner_w() > 0.0 && !u.cfg.pane_headers { CORNER_H } else { GAP }
+        return Geo {
+            bar: model.Rect {}, side: model.Rect.new(0.0, 0.0, sw, u.h)
+            panes: model.Rect.new(sw, top, std.f32.max(0.0, u.w - sw - GAP), std.f32.max(0.0, u.h - top - GAP))
+        }
+    }
+    if u.side_hidden() {
+        let top = if u.cfg.pane_headers { GAP } else { CORNER_H }
+        return Geo { bar: model.Rect {}, side: model.Rect {}, panes: model.Rect.new(GAP, top, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - top - GAP)) }
+    }
+    Geo {
+        bar: model.Rect.new(0.0, 0.0, u.w, BAR_H), side: model.Rect {}
+        panes: model.Rect.new(GAP, BAR_H, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - BAR_H - GAP))
+    }
+}
+
+/// The panes and dividers of the tab on screen.
+pub fn Ui.placement(u: Ui) -> model.Placement {
+    let .Some((h, s, t)) = u.m.current_tab() else { return model.Placement {} }
+    u.m.hosts[h].sessions[s].tabs[t].place(u.geo().panes, GAP)
+}
+
+/// Height of a pane's header row.
+pub fn Ui.head_h(u: Ui) -> f32 { if u.cfg.pane_headers { HEAD_H } else { 0.0 } }
+
+/// The terminal's area inside a pane card.
+pub fn Ui.body_of(u: Ui, r: model.Rect) -> model.Rect {
+    let top = u.head_h()
+    model.Rect.new(r.x + 1.0, r.y + top + 1.0, std.f32.max(0.0, r.w - 2.0), std.f32.max(0.0, r.h - top - 2.0))
+}
+
+/// Removes one item. An index past the end changes nothing.
+fn drop_at<T>(mut v: Vec<T>, i: u64) {
+    if (try v.remove(i)) is .Err(_) { return }
+}

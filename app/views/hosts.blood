@@ -1,0 +1,223 @@
+/// Settings > Hosts: the hosts, which can be dragged into order, the SSH agent, and the form for one host over it.
+namespace app
+
+/// The icons a person can give a host: the word for each in hosts.json, its name and the picture.
+const HOST_ICONS: [(str, str, Icon); 7] = [
+    ("globe", "Globe", .Globe), ("server", "Server", .Server), ("cloud", "Cloud", .Sky), ("laptop", "Laptop", .Laptop)
+    ("mini", "Mini PC", .MiniPc), ("tower", "Tower", .Tower), ("desktop", "Desktop", .Desktop)
+]
+
+/// What Rex's own guide to set up a server on Linux, macOS, FreeBSD and Windows is at.
+const GUIDE_URL: str = "https://www.superlogical.com/rex/docs/installation"
+
+/// The word of the icon a host shows: the one the person chose, or the usual one for how it is reached.
+fn icon_word(kind: model.HostKind, chosen: str) -> str {
+    if HOST_ICONS.find_index({ x => x.0 == chosen }) is .Some(_) { return chosen.clone() }
+    match kind { .Local => "laptop", .Ssh => "server", .Tailscale => "server", .Web => "globe" }
+}
+
+fn icon_named(word: str) -> Icon {
+    if HOST_ICONS.find_index({ x => x.0 == word }) is .Some(i) { HOST_ICONS[i].2 } else { .Server }
+}
+
+fn host_icon(h: model.Host) -> Icon { icon_named(icon_word(h.kind, h.icon)) }
+
+/// Whether the list of hosts in Settings is what the person sees. What a search found of it has no order to change.
+fn Ui.lists_hosts(u: Ui) -> bool { u.overlay is .Settings && u.settings_page is .Hosts && !u.seeks() }
+
+/// A host's address as the list shows it. Most are reached over SSH or on this computer, which goes without saying.
+fn short_address(endpoint: str) -> str {
+    for scheme in ["ssh://", "unix://"] { if endpoint.starts_with(scheme) { return endpoint[scheme.len()..].clone() } }
+    endpoint.clone()
+}
+
+/// How a host's connection is, after its address.
+fn conn_word(h: model.Host, now_ns: u64) -> str {
+    match h.conn {
+        .Off => "Disconnected", .Connecting => "Connecting", .Online => "Connected", .Failed { .. } => "Couldn't connect"
+        .Waiting { retry_at_ns, .. } => if retry_at_ns > now_ns { "Trying again in ${(retry_at_ns - now_ns + 999_999_999) / 1_000_000_000} s" } else { "Trying again now" }
+    }
+}
+
+/// How wide the handle is at a row's left. What a search found has none, and neither has a list without saved hosts.
+fn Ui.grip_w(u: Ui) -> f32 { if u.seeks() || !u.saves_hosts() { 6.0 } else { 26.0 } }
+
+priv fn Ui.saves_hosts(u: Ui) -> bool { u.m.hosts.find_index({ h => is_saved(h.id) }) is .Some(_) }
+
+fn button_width(mut v: ui.View<Msg>, label: str) -> f32 { line_width(mut v, label, TEXT_PT, ui.FACE_MEDIUM) + 28.0 }
+
+/// A host's row, and how far what is in it is from its left and its right.
+const HOST_H: f32 = 52.0
+const HOST_LEFT: f32 = 6.0
+const HOST_RIGHT: f32 = 8.0
+
+/// One host, in a box that leaves out these edges. `p.pane` is what is behind it.
+fn host_row_body(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32, p: Palette) {
+    let saved = is_saved(h.id)
+    let lost = is_lost(h)
+    // How far the text is from the left, after the handle and the icon.
+    let text_x = u.grip_w() + 42.0
+    if saved && !u.seeks() { at(mut v, "grip", 0.0, 0.0, 22.0, HOST_H, ui.StyleId.none()) { mut v => at(mut v, "i", 1.0, (HOST_H - 16.0) / 2.0, 16.0, 16.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Grip, 16.0, p.text_3) } } }
+    at(mut v, "tile", u.grip_w(), (HOST_H - 32.0) / 2.0, 32.0, 32.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.pane, p.text, 0.08)), radius: 8.0 })) { mut v =>
+        v.decorative()
+        at(mut v, "i", 7.0, 7.0, 18.0, 18.0, ui.StyleId.none()) { mut v => icon(mut v, "g", host_icon(h), 18.0, if h.conn is .Off { p.text_2 } else { p.text }, 1.15) }
+        if lost { at(mut v, "d", 25.0, -3.0, 10.0, 10.0, v.style(ui.Style { bg: .Some(p.warn), corners: .Circle, border: .Some(p.pane), border_w: 2.0 })) { mut v => v.decorative() } }
+    }
+    let right = w
+    if saved { at(mut v, "edit", w - ICON_BTN, (HOST_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Pencil, "Edit ${h.name}", quiet(p), .EditHost(h.id.clone())) } }
+    right -= if u.saves_hosts() { ICON_BTN + 8.0 } else { 4.0 }
+    let link: str = if h.conn is .Off { "Connect" } else if can_leave(h.id) { "Disconnect" } else { "" }
+    let acts: Vec<(str, Msg)> = []
+    if !link.is_empty() { acts.push((link, if h.conn is .Off { .Retry(h.id.clone()) } else { .Disconnect(h.id.clone()) })) }
+    if lost { acts.push(("Retry", .Retry(h.id.clone()))) }
+    let (address, word) = (short_address(h.endpoint), conn_word(h, u.now_ns))
+    let (dot, aw) = (12.0f32, line_width(mut v, address, SMALL_PT, ui.FACE_REGULAR))
+    let ww = line_width(mut v, word, SMALL_PT, ui.FACE_REGULAR)
+    if acts.len() > 1 {
+        // In a small window Retry is worth more, and the host's menu has Disconnect too.
+        let taken: f32 = text_x + 8.0 + dot + ww
+        for a in acts { taken += row_button_w(mut v, a.0) + 8.0 }
+        if right - taken < std.f32.min(aw, 90.0) { acts.retain({ a => a.0 == "Retry" }) }
+    }
+    // In the smallest one the name is worth more than any button.
+    if acts.len() == 1 && right - text_x - row_button_w(mut v, acts[0].0) < 70.0 { acts = [] }
+    for a in acts {
+        let bw = row_button_w(mut v, a.0)
+        right -= bw
+        at(mut v, "do:${a.0}", right, (HOST_H - CONTROL_H) / 2.0, bw, CONTROL_H, ui.StyleId.none()) { mut v => row_button(mut v, "b", a.0, p, false, a.1.clone()) }
+        right -= 8.0
+    }
+    let room = std.f32.max(20.0, right - 8.0 - text_x)
+    if u.seeks() { mark_found(u, mut v, h.name, text_x, 8.0, room, ui.Font.sized(TEXT_PT, ui.FACE_MEDIUM), false, p) }
+    at(mut v, "n", text_x, 8.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", h.name, "", room, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.pane) }
+    // A long address gives way to what is wrong.
+    ww = std.f32.min(ww, room)
+    aw = std.f32.min(aw, room - ww - dot)
+    let from: f32 = if aw > 0.0 { aw + dot } else { 0.0 }
+    if aw > 0.0 {
+        at(mut v, "a", text_x, 26.0, aw, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", address, "", aw, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) }
+        at(mut v, "dot", text_x + aw + 4.0, 26.0, 6.0, 18.0, ui.StyleId.none()) { mut v => v.decorative(); title_line(mut v, "t", "·", "", 6.0, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) }
+    }
+    at(mut v, "s", text_x + from, 26.0, ww, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", word, "", ww, SMALL_PT, ui.FACE_REGULAR, if lost { p.warn } else { p.text_2 }, p.text_2, p.pane) }
+}
+
+/// A host's row in the list, which leaves out the one that is dragged.
+priv fn host_row_in(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32, ends: RowEnds, p: Palette) {
+    let iw = w - HOST_LEFT - HOST_RIGHT
+    card_row(mut v, "h:${h.id}", w, HOST_H, ends, p) { mut v => at(mut v, "in", HOST_LEFT, 0.0, iw, HOST_H, ui.StyleId.none()) { mut v => host_row_body(u, mut v, h, iw, p) } }
+}
+
+fn page_hosts(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    // This computer's own server and the one given with `--host` are not in the saved list, so they stay on top.
+    let fixed = u.m.hosts.filter({ h => !is_saved(h.id) && u.finds_host(h) }).map({ h => h.clone() })
+    let saved = u.m.hosts.filter({ h => is_saved(h.id) && !u.lifts_host(h.id) && u.finds_host(h) }).map({ h => h.clone() })
+    let n = fixed.len() + saved.len()
+    for i in 0..fixed.len() { host_row_in(u, mut v, fixed[i], w, RowEnds { first: i == 0, last: i + 1 == n }, p) }
+    v.stack("hosts", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } }) { mut v => v.decorative() }
+    for i in 0..saved.len() {
+        host_room(u, mut v, saved[i].id, p.pane)
+        host_row_in(u, mut v, saved[i], w, RowEnds { first: fixed.len() + i == 0, last: fixed.len() + i + 1 == n }, p)
+    }
+    host_room(u, mut v, "", p.pane)
+    if u.finds(ADD_HOST) {
+        v.spacer("gap", .Fill, .Fixed { pt: 10.0 })
+        v.row("add", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: CONTROL_H }, justify: .End }) { mut v => v.stack("at", ui.Box.fixed(row_button_w(mut v, "Add Host"), CONTROL_H)) { mut v => row_button(mut v, "b", "Add Host", p, false, .Do(.AddHost)) } }
+        if u.seeks() { v.spacer("gap2", .Fill, .Fixed { pt: 10.0 }) }
+    }
+    let bw = row_button_w(mut v, "Import")
+    setting(u, mut v, "import_hosts", w, p, bw) { mut v => row_button(mut v, "b", "Import", p, false, .ImportHosts) }
+    let gw = row_button_w(mut v, "Installation Guide")
+    setting(u, mut v, "new_server", w, p, gw) { mut v => row_button(mut v, "b", "Installation Guide", p, false, .OpenUrl(GUIDE_URL)) }
+    if u.shows_agent() { page_agent(u, mut v, p, w) }
+}
+
+/// The choice of an SSH agent, and what the chosen one says.
+priv fn page_agent(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    choice(u, mut v, "ssh_agent", w, p)
+    let bw = row_button_w(mut v, "Check Again")
+    card_row(mut v, "said", w, ROW_LOW, RowEnds { first: false, last: true }, p) { mut v =>
+        let line: str = if u.agent.asking || u.agent.line.is_empty() { "Asking the agent for its keys." } else { u.agent.line.clone() }
+        let known = !u.agent.asking && !u.agent.line.is_empty()
+        if known { at(mut v, "i", CARD_PAD, 12.0, 16.0, 16.0, ui.StyleId.none()) { mut v => if u.agent.good { icon(mut v, "ok", .Check, 16.0, p.accent, 1.6) } else { icon(mut v, "no", .Warning, 16.0, p.warn, 1.4) } } }
+        let x: f32 = CARD_PAD + (if known { 24.0 } else { 0.0 })
+        let room = w - bw - CARD_PAD - 12.0 - x
+        at(mut v, "t", x, 10.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", line, "", room, TEXT_PT, ui.FACE_REGULAR, if known { p.text } else { p.text_2 }, p.text_2, p.pane) }
+        at(mut v, "again", w - bw - CARD_PAD, (ROW_LOW - CONTROL_H) / 2.0, bw, CONTROL_H, ui.StyleId.none()) { mut v => row_button(mut v, "b", "Check Again", p, false, .CheckAgent) }
+    }
+}
+
+const FORM_W: f32 = 520.0
+const FORM_LABEL: f32 = 84.0
+
+/// The form for one host. Nothing changes until it is saved.
+fn draw_edit_host(u: Ui, mut v: ui.View<Msg>, host: str, to: hosts.Details, problem: str) {
+    let p = on_sheet(u.pal)
+    let .Some(k) = u.m.host_ix(host) else { return }
+    let w = std.f32.min(FORM_W, u.w - 24.0)
+    // In a low window the fields scroll and the buttons stay.
+    let body: f32 = 211.0
+    let h = std.f32.min(74.0 + body + 67.0, u.h - 24.0)
+    let (x, y) = dialog_place(u, w, h)
+    let word = icon_word(if bad_address(to.endpoint).is_empty() { kind_at(typed_address(to.endpoint)) } else { u.m.hosts[k].kind }, to.icon)
+    let (fx, fw) = (20.0 + FORM_LABEL, w - 42.0 - FORM_LABEL)
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
+        at(mut v, "tile", 20.0, 17.0, 40.0, 40.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.08)), radius: 10.0 })) { mut v =>
+            v.decorative()
+            at(mut v, "i", 9.0, 9.0, 22.0, 22.0, ui.StyleId.none()) { mut v => icon(mut v, word, icon_named(word), 22.0, p.text, 1.15) }
+        }
+        at(mut v, "title", 72.0, 16.0, w - 92.0, 22.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Edit Host", "", w - 92.0, 14.5, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
+        at(mut v, "sub", 72.0, 38.0, w - 92.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Changes are saved on this computer.", "", w - 92.0, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.sheet) }
+        hline(mut v, "hl", 0.0, 73.0, w - 2.0, p.line)
+        at(mut v, "body", 0.0, 74.0, w - 2.0, h - 74.0 - 67.0, ui.StyleId.none()) { mut v =>
+            v.scroll("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => v.stack("in", ui.Box.fixed(w - 2.0, body)) { mut v =>
+                form_label(mut v, "ul", 16.0, "Address", p)
+                entry(u, mut v, "url", fx, 16.0, fw, 34.0, "ssh://user@machine", to.endpoint, TEXT_PT, true) { move s => .Form(.Address(s)) }
+                let (note, ink) = if !problem.is_empty() { (problem.clone(), p.danger) } else if is_lost(u.m.hosts[k]) && to.endpoint == u.m.hosts[k].endpoint { (conn_reason(u.m.hosts[k]), p.warn) } else { ("For example ssh://mira@build-1 or https://rex.example.com", p.text_3) }
+                at(mut v, "note", fx, 55.0, fw, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", note, "", fw, SMALL_PT, ui.FACE_REGULAR, ink, ink, p.sheet) }
+                form_label(mut v, "nl", 84.0, "Name", p)
+                entry(u, mut v, "name", fx, 84.0, fw, 34.0, usual_name(to.endpoint), to.label, TEXT_PT, true) { move s => .Form(.Name(s)) }
+                form_label(mut v, "il", 145.0, "Icon", p)
+                let each = fw / HOST_ICONS.len().to_f32()
+                // Either all of them show their names or none does.
+                let widest: f32 = 0.0
+                for x in HOST_ICONS { widest = std.f32.max(widest, line_width(mut v, x.1, 10.5, ui.FACE_REGULAR)) }
+                at(mut v, "icons", fx, 134.0, fw, 58.0, ui.StyleId.none()) { mut v =>
+                    v.row("r", ui.Box { w: .Fill, h: .Fill }) { mut v => for x in HOST_ICONS { icon_choice(mut v, x.0, x.1, x.2, x.0 == word, each, widest <= each, p) } }
+                }
+            } }
+        }
+        hline(mut v, "hl2", 0.0, h - 67.0, w - 2.0, p.line)
+        let red = Palette { text: p.danger, ..p }
+        at(mut v, "drop", 20.0, h - 50.0, button_width(mut v, "Remove Host"), 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", "Remove Host", red, false, .CloseAsk(.Host(host.clone()))) }
+        dialog_buttons(u, mut v, w, h, "Save", false)
+    }
+}
+
+priv fn form_label(mut v: ui.View<Msg>, key: str, y: f32, name: str, p: Palette) {
+    at(mut v, key, 20.0, y + 7.0, FORM_LABEL - 10.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, "", FORM_LABEL - 10.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.sheet) }
+}
+
+/// What a host is called when its name is left empty.
+priv fn usual_name(url: str) -> str { if (try hosts.Endpoint.parse(typed_address(url))) is .Ok(e) { hosts.default_label(e) } else { "Name" } }
+
+/// Why a host isn't connected, without its name.
+priv fn conn_reason(h: model.Host) -> str {
+    let why: str = match h.conn { .Waiting { why, .. } | .Failed { why } => why.clone(), _ => "" }
+    if why.is_empty() { "It is not answering." } else { why }
+}
+
+/// One icon to choose, with its name.
+priv fn icon_choice(mut v: ui.View<Msg>, word: str, name: str, what: Icon, on: bool, w: f32, named: bool, p: Palette) {
+    v.stack(word, ui.Box { w: .Fixed { pt: w }, h: .Fill }) { mut v =>
+        let id = v.scope_id().child("hit")
+        let lit = ui.Color.over_srgb(p.sheet, p.text, if p.dark { 0.12 } else { 0.07 })
+        v.button_box("hit", if on { "$name, chosen" } else { name.clone() }, .Fill, .Fill, v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0), bg: .Some(if on { lit } else { p.sheet }), hover_bg: .Some(if on { lit } else { p.hover }), pressed_bg: .Some(p.press), radius: 8.0, pad: ui.Insets.zero(), focus_for: id
+        }), .Form(.Icon(word.clone())))
+        let ink = if on { p.text } else { p.text_2 }
+        at(mut v, "i", (w - 20.0) / 2.0, if named { 9.0 } else { 19.0 }, 20.0, 20.0, ui.StyleId.none()) { mut v => icon(mut v, "g", what, 20.0, ink, 1.15) }
+        let nw = line_width(mut v, name, 10.5, ui.FACE_REGULAR)
+        if named { at(mut v, "n", (w - nw) / 2.0, 35.0, nw, 16.0, ui.StyleId.none()) { mut v => txt(mut v, "t", name, 10.5, ui.FACE_REGULAR, ink) } }
+    }
+}

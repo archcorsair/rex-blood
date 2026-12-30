@@ -1,0 +1,7 @@
+/// Types for a Rex server's control API: a request and a response for every method, and its events.
+/// Everything in `generated/` is written by `tools/apigen`.
+Package {
+    name: "rexapi"
+    caps: []
+    test_caps: [.Fs]
+}

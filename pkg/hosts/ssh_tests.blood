@@ -1,0 +1,144 @@
+namespace hosts
+
+priv fn target(s: str) -> SshTarget {
+    let e = Endpoint.parse(s) ?? .Unix("/x")
+    if e is .Ssh(t) { return t.clone() }
+    assert false
+    SshTarget { host: "" }
+}
+
+test "the options never prompt, never trust a new key and never share a connection" {
+    let args = std.text.join(connect_options(target("ssh://me@box:2222")), " ")
+    for o in ["BatchMode=yes", "StrictHostKeyChecking=yes", "UpdateHostKeys=no", "ControlMaster=no", "ControlPath=none", "ServerAliveInterval=15", "-p 2222"] {
+        assert args.contains(o)
+    }
+    assert !std.text.join(config_options(target("ssh://box")), " ").contains("-p")
+}
+
+test "a lookup is one argument vector with the machine after a double dash" {
+    provide { std.sys.Env.Empty } {
+        let cmd = remote_command(Context.from_env(), target("ssh://me@box"), STATUS_COMMAND)
+        let n = cmd.args.len()
+        assert cmd.program == "ssh"
+        assert cmd.args[n - 3] == "--" && cmd.args[n - 2] == "me@box" && cmd.args[n - 1] == "rex server status --json --autostart=false"
+    }
+}
+
+test "a chosen agent replaces the inherited one and nothing else" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/h"), ("SSH_AUTH_SOCK", "/old"), ("X", "a=b")])?) } {
+        let ctx = Context.from_env()
+        assert remote_command(ctx, target("ssh://box"), "x").env is .None
+        ctx.ssh_agent = .Some("/new")
+        let .Some(env) = remote_command(ctx, target("ssh://box"), "x").env else {
+            assert false
+            return
+        }
+        assert env.contains("SSH_AUTH_SOCK=/new") && env.contains("X=a=b") && env.contains("HOME=/h")
+        assert !env.contains("SSH_AUTH_SOCK=/old")
+    }
+}
+
+test "only ssh's own words about keys count, and a change wins" {
+    let unknown = "No ED25519 host key is known for box and you have requested strict checking.\nHost key verification failed."
+    assert key_problem(unknown) == .Some(.UnknownHostKey)
+    assert key_problem("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.\n") == .Some(.ChangedHostKey)
+    assert key_problem("Host key for box has changed and you have requested strict checking.\r\n") == .Some(.ChangedHostKey)
+    assert key_problem("$unknown\nWARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!") == .Some(.ChangedHostKey)
+    assert key_problem("Certificate invalid: expired\n$unknown") == .None
+    assert key_problem("Host key verification failed.\n") == .None
+    assert key_problem("me@box: Permission denied (publickey).") == .None
+}
+
+test "why ssh ended is told apart" {
+    let t = target("ssh://me@box")
+    let auth = ssh_failure(t, "me@box: Permission denied (publickey).\n", "")
+    assert auth.problem == .AuthRefused && auth.message == "ssh me@box: me@box: Permission denied (publickey)."
+    assert ssh_failure(t, "ssh: Could not resolve hostname box: Name or service not known\n", "").problem == .Unreachable
+    let refused = ssh_failure(t, "ssh: connect to host box port 22: Connection refused\r\n", "")
+    assert refused.problem == .Unreachable && refused.message == "ssh me@box: connect to host box port 22: Connection refused"
+    assert ssh_failure(t, "", "ended with status 3").message == "ssh me@box: ended with status 3"
+    assert ssh_failure(t, "something odd\n", "").problem == .Other
+    let policy = "# Tailscale SSH requires an additional check.\ntailscale: tailnet policy does not permit you to SSH as user \"me\"\nConnection closed by 100.64.0.9 port 22\n"
+    assert ssh_failure(t, policy, "").message == "ssh me@box: tailscale: tailnet policy does not permit you to SSH as user \"me\""
+    assert !ssh_failure(t, "evil \u{1b}]0;x\u{7} words", "").message.contains("\u{1b}")
+}
+
+test "a status answer names the primary Unix socket" {
+    let full = r#"Welcome!
+{"endpoint":"unix:///wrong.sock","listeners":[
+ {"endpoint":"http://x","addresses":["127.0.0.1:7297"],"transport":"tcp"},
+ {"endpoint":"unix:///run/a.sock","addresses":["/run/a.sock"],"transport":"unix"},
+ {"endpoint":"unix:///run/b.sock","addresses":["/run/b.sock"],"transport":"unix","primary":true}]}
+"#
+    assert socket_from_status(full) == .Some("/run/b.sock")
+    assert socket_from_status(r#"{"endpoint":"unix:///run/rex/server.sock"}"#) == .Some("/run/rex/server.sock")
+    assert socket_from_status(r#"{"endpoint":"unix:///Users/me/Library/Application Support/rex/server.sock"}"#) is .Some(_)
+    for useless in [
+        "", "not json", "{", "[]", "{}", "null", r#"{"endpoint":"https://box:7000"}"#, r#"{"endpoint":"unix://relative.sock"}"#,
+        r#"{"endpoint":"unix:///run/a:b.sock"}"#, r#"{"endpoint":7}"#, r#"{"endpoint":"unix:///run/$(id).sock"}"#,
+        r#"{"listeners":[{"addresses":["/run/x.sock"],"transport":"tcp","primary":true}]}"#,
+        r#"{"listeners":{"a":1}}"#, r#"{"listeners":[{"addresses":"x","transport":"unix","primary":true}]}"#,
+    ] {
+        assert socket_from_status(useless) == .None
+    }
+}
+
+test "the lookup answer survives a login banner and refuses anything else" {
+    assert parse_lookup("Hi\nsock /run/rex/server.sock\n") is .Socket(p) && p == "/run/rex/server.sock"
+    assert parse_lookup("sock /run/$(id)\n") is .Unclear
+    assert parse_lookup("missing /run/x.sock\n") is .Missing(p) && p == "/run/x.sock"
+    assert parse_lookup("none me Linux 1000 rex\n") is .None(f) && f == Facts { user: "me", os: "Linux", uid: .Some(1000), has_rex: true }
+    assert parse_lookup("none me Darwin x norex\n") is .None(f) && f.uid == .None && !f.has_rex
+    assert parse_lookup("none me\n") is .Unclear
+    assert parse_lookup("") is .Unclear
+}
+
+test "the scripts sit inside single quotes" {
+    assert !FIND_SCRIPT.contains("'") && !check_script("/run/rex/server.sock").contains("'") && !STATUS_COMMAND.contains("'")
+}
+
+// A pretend `ssh`: what it answers depends on the machine it is asked for.
+priv layer FakeSsh: Tools {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        let host: str = cmd.args[cmd.args.len() - 2].clone()
+        let is_status = cmd.args[cmd.args.len() - 1] == STATUS_COMMAND
+        if host == "status" && is_status { return fake_out(0, r#"{"endpoint":"unix:///run/s.sock"}"#, "") }
+        if host == "gateway" && !is_status { return fake_out(255, "", "exec request failed on channel 0\n") }
+        if host == "script" && is_status { return fake_out(127, "", "sh: rex: not found\n") }
+        if host == "script" { return fake_out(0, "sock /run/rex/server.sock\n", "") }
+        if host == "norex" { return if is_status { fake_out(127, "", "") } else { fake_out(0, "none me Linux 1000 norex\n", "") } }
+        if host == "stopped" { return if is_status { fake_out(1, "", "") } else { fake_out(0, "none me Linux 1000 rex\n", "") } }
+        if host == "named" { return if is_status { fake_out(0, r#"{"endpoint":"unix:///wrong.sock"}"#, "") } else { fake_out(0, "missing /run/x.sock\n", "") } }
+        if host == "auth" { return fake_out(255, "", "auth: Permission denied (publickey).\n") }
+        if host == "silent" { return fake_out(0, "", "") }
+        if host == "slow" { fail std.sys.io(.TimedOut, "ssh") }
+        if host == "gone" { fail std.sys.io_of(std.os.ECANCELED, "ssh") }
+        fail std.sys.io(.NotFound, "ssh")
+    }
+}
+
+priv fn fake_out(code: u8, stdout: str, stderr: str) -> std.sys.Output {
+    std.sys.Output { status: .Code(code), stdout: stdout.clone(), stderr: stderr.clone() }
+}
+
+priv fn found(endpoint: str) -> Result<str, Failure> needs { Tools, std.sys.Env } {
+    let stop = std.tasks.CancelSource.new()
+    let out: Result<str, Failure> = try find_socket(Context.from_env(), target(endpoint), stop)
+    stop.close()
+    out
+}
+
+test "the socket is found through rex, then through the script, and every failure has its reason" {
+    provide { std.sys.Env.Empty, FakeSsh } {
+        assert found("ssh://status") == .Ok("/run/s.sock")
+        assert found("ssh://script") == .Ok("/run/rex/server.sock")
+        assert found("ssh://norex") is .Err(e) && e.problem is .NoRex(_) && e.message.contains("isn't installed for me")
+        assert found("ssh://stopped") is .Err(e) && e.problem is .NoServer(_) && e.message.contains("rex server start")
+        assert found("ssh://named/run/x.sock") is .Err(e) && e.problem == .MissingSocket("/run/x.sock")
+        assert found("ssh://auth") is .Err(e) && e.problem is .AuthRefused
+        assert found("ssh://silent") is .Err(e) && e.problem is .Other
+        assert found("ssh://slow") is .Err(e) && e.problem is .TimedOut
+        assert found("ssh://gone") is .Err(e) && e.problem is .Cancelled
+        assert found("ssh://absent") is .Err(e) && e.problem is .SshMissing
+    }
+}

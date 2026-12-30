@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Builds the pacman package from dist/*.tar.gz, installs it and starts it once. Run in archlinux:base-devel as root,
+# with the repo at /src. Set SIGN_KEY_ID (key already in root's keyring) to sign the package and repository database.
+set -euo pipefail
+cd /src
+version=${VERSION:-$(cat packaging/VERSION)}; tar=rex-blood-$version-x86_64.tar.gz
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+cp "dist/$tar" "$work/"
+sed "s/@VERSION@/$version/; s/@SHA256@/$(sha256sum "dist/$tar" | cut -d' ' -f1)/" packaging/arch/PKGBUILD > "$work/PKGBUILD"
+id builder >/dev/null 2>&1 || useradd -m builder
+chown -R builder "$work"
+su builder -c "cd '$work' && makepkg --nodeps --noconfirm"
+pkg=$(cd "$work" && ls ./*.pkg.tar.zst); pkg=${pkg#./}
+mkdir -p dist/arch; cp "$work/$pkg" dist/arch/
+sign=()
+if [[ -n ${SIGN_KEY_ID:-} ]]; then
+    gpg --batch --yes --local-user "$SIGN_KEY_ID" --detach-sign "dist/arch/$pkg"; sign=(--sign --key "$SIGN_KEY_ID")
+fi
+(cd dist/arch && repo-add "${sign[@]}" rex-blood.db.tar.gz "$pkg")
+echo "built dist/arch/$pkg"

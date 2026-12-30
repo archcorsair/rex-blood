@@ -1,0 +1,766 @@
+/// A headless client for checking the worker against a real server:
+///
+///     probe SCENARIO URL [URL]
+///
+/// It prints one JSON object per step, then a summary, and exits with 1 if a step failed. It types
+/// into terminals it created itself, and prints none of their contents.
+namespace link.probe
+
+priv struct Seen {
+    revision: u32 = 0
+    /// How often the host connected, dropped, and answered the bootstrap.
+    connected: u64 = 0
+    dropped: u64 = 0
+    ready: u64 = 0
+    fault: str = ""
+    windows: Vec<str> = []
+    blocks: Vec<str> = []
+    /// Types of events without a type of ours.
+    strange: Vec<str> = []
+}
+
+/// Follows eight-digit lines that count up by one, as `seq` prints them, and accounts for each one.
+priv struct Count {
+    last: u64 = 0
+    lines: u64 = 0
+    /// Lines that only came inside a new snapshot.
+    skipped: u64 = 0
+    /// Lines that never came, lines that came again, and in how many places. A server does this to a
+    /// stream that starts while output pours in: recordings of its own bytes (`tools/dev/tap`) skip up
+    /// to 64 KiB of output after the snapshot, or go back as far. CONTRIBUTING.md has more.
+    missing: u64 = 0
+    repeated: u64 = 0
+    gaps: u64 = 0
+    /// A line that did not follow, until the next one says whether the count goes on from it. A gap
+    /// within a line leaves one with digits of two numbers.
+    odd: u64 = 0
+    torn: u64 = 0
+    /// The stream started over, at full speed, after a refused resume. Only then are breaks the
+    /// server's. `breaks` counts them since.
+    fresh: bool = false
+    breaks: u64 = 0
+    /// A break that nothing excuses.
+    ours: bool = false
+    digits: u64 = 0
+    value: u64 = 0
+    dirty: bool = false
+    /// The byte before was a carriage return.
+    turned: bool = false
+}
+
+priv struct Shown {
+    host: u32
+    block: str
+    /// The newest output.
+    text: std.bytes.Bytes
+    bytes: u64 = 0
+    count: Count = Count {}
+    /// Our copy of the terminal: the snapshot and all output since. `mirror` turns that off where
+    /// much output comes.
+    screen: Option<vt.Terminal> = .None
+    mirror: bool = true
+    restored: u64 = 0
+    live: bool = false
+    drops: u64 = 0
+    size: Option<wire.Size> = .None
+    dropped_input: u64 = 0
+    exited: bool = false
+    ended: Option<link.TerminalEnd> = .None
+}
+
+priv struct Answer { call: u64, result: Result<str, link.CallError> }
+
+priv linear struct Probe {
+    client: link.Client
+    poller: std.sys.Poller
+    calls: u64 = 0
+    hosts: Vec<Seen>
+    panes: Vec<Shown>
+    answers: Vec<Answer>
+    failed: bool = false
+    began: u64
+    step_began: u64
+}
+
+/// The step that failed ends the scenario.
+@derive(Copy)
+priv struct Failed {}
+
+priv const MS: u64 = 1_000_000
+
+/// Prints a step's outcome.
+priv fn step(mut p: Probe, name: str, ok: bool, more: str = "") needs { std.sys.Stdio, std.sys.Clock } fails { Failed } {
+    let now = std.sys.Clock.now()
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"step\":")
+    std.json.push_str(mut out, name)
+    out.push_str(if ok { ",\"ok\":true,\"ms\":" } else { ",\"ok\":false,\"ms\":" })
+    out.push_u64((now - p.step_began) / MS)
+    out.push_str(more)
+    out.push_str("}\n")
+    p.step_began = now
+    say(out)
+    if !ok {
+        p.failed = true
+        fail Failed {}
+    }
+}
+
+priv fn say(line: [u8]) needs { std.sys.Stdio } {
+    // Nobody to tell when stdout is closed.
+    try { std.sys.Stdio.write_out(line)? } catch { std.sys.IoError { .. } => return }
+}
+
+priv fn count_bytes(mut c: Count, data: [u8]) {
+    for b in data {
+        if c.turned && b != '\n' {
+            // Back at the start of the line, which begins again.
+            c.digits = 0
+            c.value = 0
+            c.dirty = false
+        }
+        c.turned = b == '\r'
+        if b >= '0' && b <= '9' {
+            c.digits += 1
+            if c.digits <= 8 { c.value = c.value * 10 + (b - '0').to_u64() }
+        } else if b == '\n' {
+            if c.digits == 8 && !c.dirty {
+                count_line(mut c, c.value)
+            }
+            c.digits = 0
+            c.value = 0
+            c.dirty = false
+        } else if !c.turned {
+            c.dirty = true
+        }
+    }
+}
+
+/// The largest break measured was 64 KiB of ten-byte lines.
+priv const MAX_BREAK: u64 = 7_000
+priv const MAX_BREAKS: u64 = 2
+
+priv fn count_line(mut c: Count, n: u64) {
+    if c.last == 0 || n == c.last + 1 {
+        c.lines += 1
+    } else if c.odd > 0 && n == c.odd + 1 {
+        let size = if c.odd > c.last { c.odd - c.last - 1 } else { c.last - c.odd + 1 }
+        if c.odd > c.last { c.missing += size } else { c.repeated += size }
+        c.gaps += 1
+        c.breaks += 1
+        if !c.fresh || size > MAX_BREAK || c.breaks > MAX_BREAKS { c.ours = true }
+        c.lines += 2
+    } else {
+        if c.odd > 0 {
+            c.torn += 1
+            if !c.fresh { c.ours = true }
+        }
+        c.odd = n
+        return
+    }
+    c.odd = 0
+    c.last = n
+}
+
+/// Every one of `lines` is accounted for, and nothing is lost or repeated that is not the server's
+/// doing.
+priv fn counted(c: Count, lines: u64) -> bool {
+    !c.ours && c.odd == 0 && c.lines + c.skipped + c.missing == lines + c.repeated
+}
+
+/// Goes on counting from a new snapshot. The last whole number on the screen says what we missed, and
+/// the text up to the cursor is the start of the line that comes next.
+priv fn count_screen(mut c: Count, t: vt.Terminal) {
+    let at = t.cursor()
+    let above = if at.row > 0 { number(t.row_text(at.row - 1)) } else { 0 }
+    let line = t.row_text(at.row)
+    if c.last > 0 {
+        // A snapshot is newer than all output before it.
+        if above < c.last || c.odd > 0 { c.ours = true } else { c.skipped += above - c.last }
+        c.fresh = true
+        c.breaks = 0
+    }
+    c.last = above
+    c.odd = 0
+    c.digits = 0
+    c.value = 0
+    c.dirty = false
+    c.turned = false
+    if at.col == 0 && number(line) > 0 {
+        // Only the line feed is still to come.
+        c.digits = 8
+        c.value = number(line)
+        c.turned = true
+        return
+    }
+    let bytes = std.bytes.of_str(line)
+    count_bytes(mut c, bytes.view_of()[0..std.num.min(at.col, bytes.len())])
+}
+
+/// The number in a line of exactly eight digits, or 0.
+priv fn number(line: str) -> u64 {
+    if line.len() != 8 { return 0 }
+    std.num.parse_u64(line) ?? 0
+}
+
+/// Takes in every event there is.
+priv fn gather(mut p: Probe) needs { std.sys.Net } {
+    while p.client.next() is .Some(event) { note(mut p, move event) }
+}
+
+priv fn note(mut p: Probe, move event: link.Event) {
+    let host = event.host().to_u64()
+    match event {
+        .Connected { welcome, .. } => {
+            p.hosts[host].connected += 1
+            p.hosts[host].revision = welcome.api_revision
+        }
+        .Bootstrapped { .. } => { p.hosts[host].ready += 1 }
+        .Disconnected { fault, .. } => {
+            p.hosts[host].dropped += 1
+            p.hosts[host].fault = "$fault"
+        }
+        .Reply { call, result, .. } => p.answers.push(Answer { call, result: result.clone() }),
+        .Server { event: e, .. } => note_change(mut p.hosts[host], e),
+        _ => (),
+    }
+    let block = event.block()
+    if block.is_empty() { return }
+    for s in mut p.panes {
+        if s.host == event.host() && s.block == block { note_pane(mut s, event) }
+    }
+}
+
+priv fn note_change(mut h: Seen, e: rexapi.Event) {
+    match e {
+        .Unknown(u) => h.strange.push(u.name.clone()),
+        .Session { event, .. } => match event {
+            .WindowCreated(w) => h.windows.push(w.window_id.clone()),
+            .BlockCreated(b) => h.blocks.push(b.block_id.clone()),
+            .Unknown(u) => h.strange.push(u.name.clone()),
+            .Terminal { event: t, .. } => if t is .Unknown(u) { h.strange.push(u.name.clone()) },
+            _ => (),
+        },
+        _ => (),
+    }
+}
+
+priv fn note_pane(mut s: Shown, event: link.Event) {
+    match event {
+        .Restored { terminal, .. } => {
+            s.restored += 1
+            count_screen(mut s.count, terminal)
+            s.text.clear()
+            s.screen = if s.mirror { .Some(terminal.clone()) } else { .None }
+        }
+        .Output { bytes, .. } => {
+            s.bytes += bytes.len()
+            count_bytes(mut s.count, bytes)
+            if std.mem.replace(mut s.screen, .None) is .Some(t) {
+                if s.mirror {
+                    t.feed(bytes)
+                    s.screen = .Some(move t)
+                }
+            }
+            if s.text.len() > 65_536 { s.text.clear() }
+            s.text.push_bytes(bytes)
+        }
+        .Live { live, .. } => {
+            s.live = live
+            if !live { s.drops += 1 }
+        }
+        .Resized { size, .. } => {
+            s.size = .Some(size)
+            if std.mem.replace(mut s.screen, .None) is .Some(t) {
+                t.resize(size.rows.to_u64(), size.cols.to_u64())
+                s.screen = .Some(move t)
+            }
+        }
+        .Exited { .. } => { s.exited = true }
+        .TerminalClosed { reason, .. } => { s.ended = .Some(reason) }
+        .InputDropped { .. } => { s.dropped_input += 1 }
+        _ => (),
+    }
+}
+
+/// Takes in events until `done`, or fails after `ms`.
+priv fn wait(mut p: Probe, ms: u64, done: Probe -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let until = std.sys.Clock.now() + ms * MS
+    let ready: Vec<std.sys.PollEvent> = []
+    loop {
+        gather(mut p)
+        if done(p) { return true }
+        let now = std.sys.Clock.now()
+        if now >= until { return false }
+        ready.clear()
+        // A failed wait is like one that found nothing. The time limit still holds.
+        let _ = std.sys.Poll.wait(mut p.poller, mut ready, .Some(until - now)) ?? 0
+    }
+}
+
+priv fn ask(mut p: Probe, host: u32, method: str, payload: str) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    p.calls += 1
+    let call = p.calls
+    let _ = p.client.send(.Call { host, call, method: method.clone(), payload: payload.clone(), timeout_ms: 10_000 })
+    let answered = wait(mut p, 12_000) { q => q.answers.any({ a => a.call == call }) }
+    if answered {
+        for a in p.answers {
+            if a.call != call { continue }
+            match a.result {
+                .Ok(text) => return text.clone(),
+                .Err(e) => {
+                    let code = if e is .Api(why) { why.code.clone() } else { "$e" }
+                    step(mut p, method, false, ",\"error\":${std.json.encode(code)}")?
+                }
+            }
+        }
+    }
+    step(mut p, method, false)?
+    ""
+}
+
+priv const SHELL_LAYOUT: str = r#"{"block":{"flavor":"com.superlogical.terminal.shell"}}"#
+
+/// A session with one shell. Answers its id and the block's.
+priv fn make_session(mut p: Probe, host: u32) -> (str, str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let first = rexapi.SessionCreateRequestInitialWindow { layout: SHELL_LAYOUT }
+    let request = rexapi.SessionCreateRequest { label: .Some("probe"), initial_windows: .Some([first]) }
+    let text = ask(mut p, host, "session.create", std.json.encode(request))?
+    let session = json_at(text, ["session_id"])
+    let block = json_at(text, ["initial_windows", "0", "block_ids", "0"])
+    step(mut p, "session.create", !session.is_empty() && !block.is_empty())?
+    (session, block)
+}
+
+/// The text at a path of member names and list positions, or nothing.
+priv fn json_at(text: str, path: Vec<str>) -> str {
+    let found: Option<str> = try {
+        let bytes = std.bytes.of_str(text)
+        let c = std.json.Cursor.new(bytes)
+        for i in 0u64..path.len() {
+            if c.kind()? is .Array {
+                c = c.index(std.num.parse_u64(path[i])?)?
+            } else {
+                c = c.field(path[i])?
+            }
+        }
+        .Some(c.as_str()?)
+    } catch {
+        std.json.Bad { .. } | std.Malformed { .. } | std.Overflow { .. } => .None,
+    }
+    found ?? ""
+}
+
+/// Shows a terminal and waits for its snapshot.
+priv fn show_pane(mut p: Probe, host: u32, session: str, block: str, size: wire.Size) -> u64
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    p.panes.push(Shown { host, block: block.clone(), text: std.bytes.Bytes.new() })
+    let i = p.panes.len() - 1
+    let _ = p.client.send(.OpenTerminal { host, session: session.clone(), block: block.clone(), size: .Some(size) })
+    let shown = wait(mut p, 10_000) { q => q.panes[i].live && q.panes[i].restored == 1 }
+    let sized = shown && wait(mut p, 5_000, { q => q.panes[i].size is .Some(s) && s.cols == size.cols && s.rows == size.rows })
+    step(mut p, "terminal", sized)?
+    i
+}
+
+/// Types a line and Enter.
+priv fn type_line(mut p: Probe, host: u32, session: str, block: str, line: str) {
+    send_input(mut p, host, session, block, .Text(line.clone()))
+    send_input(mut p, host, session, block, .Key(link.Key { key: "enter", text: "\r" }))
+}
+
+priv fn send_input(mut p: Probe, host: u32, session: str, block: str, move input: link.Input) {
+    let _ = p.client.send(.Input { host, session: session.clone(), block: block.clone(), input })
+}
+
+priv fn has(s: Shown, want: str) -> bool {
+    let end = s.text.len()
+    std.bytes.find(s.text, 0, end, std.bytes.of_str(want)) < end
+}
+
+/// Types a command and waits for its output, which must not be in the command itself.
+priv fn run_line(mut p: Probe, name: str, i: u64, session: str, line: str, want: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let host = p.panes[i].host
+    let block = p.panes[i].block.clone()
+    p.panes[i].text.clear()
+    type_line(mut p, host, session, block, line)
+    let found = wait(mut p, 10_000) { q => has(q.panes[i], want) }
+    step(mut p, name, found)?
+}
+
+/// `run_line` in a stream that may have started over. The server can lose the output of the first
+/// command there, so that case gets a second try, and only when that line is all that was lost.
+priv fn run_line_after_restart(mut p: Probe, name: str, i: u64, session: str, line: str, want: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let host = p.panes[i].host
+    let block = p.panes[i].block.clone()
+    p.panes[i].text.clear()
+    type_line(mut p, host, session, block, line)
+    let found = wait(mut p, 10_000) { q => has(q.panes[i], want) }
+    let more = ""
+    if !found && MAX_BREAKS > 0 && p.panes[i].count.fresh && prompt_came(p.panes[i].text, line) {
+        let first = p.panes[i].text.clone()
+        p.panes[i].text.clear()
+        type_line(mut p, host, session, block, line)
+        found = wait(mut p, 10_000) { q => only_lost(first, q.panes[i].text, line, want) }
+        more = ",\"lost_output\":1"
+    }
+    step(mut p, name, found, more)?
+}
+
+/// The typed line came back, and something to read after it.
+priv fn prompt_came(text: [u8], line: str) -> bool {
+    let echo = std.bytes.of_str("$line\r\n")
+    let at = std.bytes.find(text, 0, text.len, echo)
+    if at == text.len { return false }
+    let escape = false
+    for i in at + echo.len()..text.len {
+        let b = text[i]
+        if escape {
+            // A sequence like `ESC [ ? 2004 l` ends with its first letter.
+            escape = !((b >= 65 && b <= 90) || (b >= 97 && b <= 122))
+        } else if b == 27 {
+            escape = true
+        } else if b > 32 {
+            return true
+        }
+    }
+    false
+}
+
+/// `first` is what `second` is without the line `want`, from the typed line on.
+priv fn only_lost(first: [u8], second: [u8], line: str, want: str) -> bool {
+    let echo = std.bytes.of_str("$line\r\n")
+    let lost = std.bytes.of_str("$want\r\n")
+    let a = std.bytes.find(first, 0, first.len, echo)
+    let b = std.bytes.find(second, 0, second.len, echo)
+    if a == first.len || b == second.len { return false }
+    let at = std.bytes.find(second, b, second.len, lost)
+    if at == second.len || first.len - a != second.len - b - lost.len() { return false }
+    let split = a + at - b
+    std.bytes.eq(first[a..split], second[b..at]) && std.bytes.eq(first[split..first.len], second[at + lost.len()..second.len])
+}
+
+priv fn connect(mut p: Probe, host: u32, url: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    p.hosts.push(Seen {})
+    let _ = p.client.send(.AddHost { host, url: url.clone() })
+    let ok = wait(mut p, 15_000) { q => q.hosts[host.to_u64()].ready == 1 }
+    let seen = "${p.hosts[host.to_u64()].fault}"
+    step(mut p, "connect", ok, ",\"api_revision\":${p.hosts[host.to_u64()].revision},\"fault\":${std.json.encode(seen)}")?
+}
+
+priv const SMALL: wire.Size = wire.Size { cols: 100, rows: 30, cell_width: 8, cell_height: 16 }
+
+/// Closes a terminal and opens it again. The new snapshot must show what our copy shows, which came
+/// from another snapshot and the output since.
+priv fn reopen(mut p: Probe, i: u64, session: str)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let host = p.panes[i].host
+    let block = p.panes[i].block.clone()
+    // The prompt after the last command.
+    let _ = wait(mut p, 300) { _ => false }
+    let ours = std.mem.replace(mut p.panes[i].screen, .None)
+    let _ = p.client.send(.CloseTerminal { host, block: block.clone() })
+    let _ = p.client.send(.OpenTerminal { host, session: session.clone(), block, size: .Some(SMALL) })
+    let again = wait(mut p, 10_000) { q => q.panes[i].restored == 2 && q.panes[i].live }
+    step(mut p, "terminal again", again)?
+    let same = (ours is .Some(x)) && (p.panes[i].screen is .Some(y)) && same_screen(x, y)
+    step(mut p, "snapshot shows the screen", same && red_line(p.panes[i].screen))?
+}
+
+priv fn same_screen(x: vt.Terminal, y: vt.Terminal) -> bool {
+    if x.rows() != y.rows() || x.cols() != y.cols() { return false }
+    let (a, b) = (x.cursor(), y.cursor())
+    if a.row != b.row || a.col != b.col { return false }
+    for row in 0u64..x.rows() { if x.row_text(row) != y.row_text(row) { return false } }
+    true
+}
+
+/// The screen has the line that `scenario_session` printed, with its color and wide character.
+priv fn red_line(screen: Option<vt.Terminal>) -> bool {
+    let .Some(t) = screen else { return false }
+    for row in 0u64..t.rows() {
+        if t.row_text(row) != "red café 你 x64x" { continue }
+        let style = t.style_at(row, 0)
+        return style.fg() == .Indexed(1) && style.has_attr(vt.ATTR_BOLD) && !t.style_at(row, 4).has_attr(vt.ATTR_BOLD)
+    }
+    false
+}
+
+/// Everything one person does at one server.
+priv fn scenario_session(mut p: Probe, url: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    connect(mut p, 0, url)?
+    let (session, block) = make_session(mut p, 0)?
+    let a = show_pane(mut p, 0, session, block, SMALL)?
+    run_line(mut p, "type", a, session, "echo pr$$((40+2))obe", "pr42obe")?
+    run_line(mut p, "size", a, session, "stty size", "30 100")?
+    run_line(mut p, "colors", a, session, "printf '\\033[1;31mred\\033[0m caf\\303\\251 \\344\\275\\240 x%sx\\n' $$((8*8))", "x64x")?
+    reopen(mut p, a, session)?
+    // Two at once: only the last one must stick.
+    let _ = p.client.send(.Resize { host: 0, block: block.clone(), size: wire.Size { cols: 90, rows: 20 } })
+    let _ = p.client.send(.Resize { host: 0, block: block.clone(), size: wire.Size { cols: 120, rows: 40 } })
+    let sized = wait(mut p, 5_000) { q => q.panes[a].size is .Some(s) && s.cols == 120 && s.rows == 40 }
+    step(mut p, "resize", sized)?
+    run_line(mut p, "resized", a, session, "stty size", "40 120")?
+    p.panes[a].text.clear()
+    send_input(mut p, 0, session, block, .Paste("echo pa$$((20+3))sted"))
+    send_input(mut p, 0, session, block, .Key(link.Key { key: "enter", text: "\r" }))
+    let pasted = wait(mut p, 5_000) { q => has(q.panes[a], "pa23sted") }
+    step(mut p, "paste", pasted)?
+    // A mouse report shows only in a program that asked for the mouse.
+    p.panes[a].text.clear()
+    type_line(mut p, 0, session, block, "printf '\\033[?1003h\\033[?1006hrea%s\\n' dy; stty raw -echo; dd bs=1 count=9 2>/dev/null | od -c; stty sane; printf '\\033[?1003l\\033[?1006l'; echo mou$$((1+1))se")
+    let asked = wait(mut p, 5_000) { q => has(q.panes[a], "ready") }
+    step(mut p, "mouse mode", asked)?
+    std.sys.Clock.sleep(std.time.millis(300))
+    send_input(mut p, 0, session, block, .Mouse(link.Mouse { action: .Press, button: "left", x: 4, y: 2 }))
+    send_input(mut p, 0, session, block, .Mouse(link.Mouse { action: .Release, button: "left", x: 4, y: 2 }))
+    let clicked = wait(mut p, 5_000) { q => has(q.panes[a], "mou2se") }
+    step(mut p, "mouse", clicked)?
+    p.panes[a].text.clear()
+    type_line(mut p, 0, session, block, "sleep 1000")
+    std.sys.Clock.sleep(std.time.millis(300))
+    send_input(mut p, 0, session, block, .Key(link.Key { key: "key_c", mods: "ctrl", unshifted: 99 }))
+    let interrupted = wait(mut p, 5_000) { q => has(q.panes[a], "^C") }
+    step(mut p, "ctrl+c", interrupted)?
+    // The shell throws away what is typed while it handles the interrupt.
+    std.sys.Clock.sleep(std.time.millis(300))
+    run_line(mut p, "type after ctrl+c", a, session, "echo in$$((5+4))terrupted", "in9terrupted")?
+
+    let split = rexapi.SessionNewSplitRequest {
+        session_id: session.clone(),
+        anchor_id: .Some(block),
+        direction: .Horizontal,
+        side: .After,
+        layout: SHELL_LAYOUT,
+    }
+    let payload = std.json.encode(split)
+    if p.hosts[0].revision < wire.Feature.SplitAnchorId.since() { payload = payload.replace("anchor_id", "anchor_block_id") }
+    let second = json_at(ask(mut p, 0, "session.new_split", payload)?, ["block_ids", "0"])
+    let split_seen = wait(mut p, 5_000) { q => q.hosts[0].blocks.contains(second) }
+    step(mut p, "split", split_seen)?
+    let b = show_pane(mut p, 0, session, second, SMALL)?
+    run_line(mut p, "type in split", b, session, "echo sp$$((30+1))lit", "sp31lit")?
+
+    let window = rexapi.SessionNewWindowRequest { session_id: session.clone(), layout: SHELL_LAYOUT }
+    let made = ask(mut p, 0, "session.new_window", std.json.encode(window))?
+    let tab = json_at(made, ["window_id"])
+    let tab_seen = wait(mut p, 5_000) { q => q.hosts[0].windows.contains(tab) }
+    step(mut p, "tab", tab_seen)?
+    let c = show_pane(mut p, 0, session, json_at(made, ["block_ids", "0"]), SMALL)?
+    run_line(mut p, "type in tab", c, session, "echo t$$((70+7))ab", "t77ab")?
+
+    // The program ends, and with it the block.
+    type_line(mut p, 0, session, second, "exit 0")
+    let closed = wait(mut p, 10_000) { q => q.panes[b].ended is .Some(.BlockClosed) }
+    step(mut p, "exit", closed)?
+    let _ = ask(mut p, 0, "session.destroy", "{\"session_id\":${std.json.encode(session)}}")?
+    let over = wait(mut p, 10_000) { q => (q.panes[a].ended is .Some(_)) && (q.panes[c].ended is .Some(_)) }
+    step(mut p, "session.destroy", over && p.hosts[0].dropped == 0)?
+}
+
+/// Connections drop while a terminal counts. No line may be lost or repeated.
+priv fn scenario_resume(mut p: Probe, url: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    connect(mut p, 0, url)?
+    let (session, block) = make_session(mut p, 0)?
+    let a = show_pane(mut p, 0, session, block, SMALL)?
+    // The server only resumes when all it sent has arrived, so these drops come at a quiet moment. The
+    // output comes while we are away.
+    for i in 1u64..=8 {
+        let first = 10_000_000 + (i - 1) * 5_000
+        type_line(mut p, 0, session, block, "sleep 0.7; seq $first ${first + 4_999}")
+        let _ = wait(mut p, 200) { _ => false }
+        let early = p.panes[a].count.lines == (i - 1) * 5_000
+        p.client.cut(0, block)
+        // The control connection is not needed for a resume. Take it away too, once.
+        if i == 4 { p.client.cut(0, "") }
+        let back = wait(mut p, 10_000) { q => q.panes[a].drops == i && q.panes[a].live && q.panes[a].count.lines == i * 5_000 }
+        step(mut p, "resumed", early && back && p.panes[a].restored == 1 && counted(p.panes[a].count, i * 5_000), count_text(p.panes[a]))?
+    }
+    let ready = wait(mut p, 10_000) { q => q.hosts[0].ready == 2 }
+    step(mut p, "control reconnected", ready)?
+
+    // At full speed output is on its way when the connection drops. Then the server starts over with a
+    // new snapshot, and the count goes on from what that shows.
+    p.panes[a].count = Count {}
+    p.panes[a].mirror = false
+    type_line(mut p, 0, session, block, "seq 10000000 13000000")
+    for i in 9u64..=16 {
+        let before = p.panes[a].bytes
+        let some = wait(mut p, 10_000) { q => q.panes[a].bytes >= before + 1_000_000 || q.panes[a].count.last == 13_000_000 }
+        // New snapshots can hold so much that the count ends early.
+        if i > 9 && p.panes[a].count.last == 13_000_000 { break }
+        step(mut p, "fast output", some)?
+        p.client.cut(0, block)
+        let back = wait(mut p, 10_000) { q => q.panes[a].drops == i && q.panes[a].live }
+        step(mut p, "back", back, count_text(p.panes[a]))?
+    }
+    // Typing now would echo between the numbers.
+    let over = wait(mut p, 20_000) { q => q.panes[a].count.last == 13_000_000 }
+    step(mut p, "nothing lost or repeated", over && counted(p.panes[a].count, 3_000_001), count_text(p.panes[a]))?
+    run_line_after_restart(mut p, "type", a, session, "echo pr$$((40+2))obe", "pr42obe")?
+}
+
+priv fn count_text(s: Shown) -> str {
+    ",\"lines\":${s.count.lines},\"skipped\":${s.count.skipped},\"gaps\":${s.count.gaps},\"missing\":${s.count.missing},\"torn\":${s.count.torn},\"repeated\":${s.count.repeated},\"ours\":${s.count.ours},\"drops\":${s.drops},\"restored\":${s.restored},\"bytes\":${s.bytes}"
+}
+
+/// A terminal that is about to lose its server.
+priv fn before_restart(mut p: Probe, url: str) -> (str, str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    connect(mut p, 0, url)?
+    let (session, block) = make_session(mut p, 0)?
+    let a = show_pane(mut p, 0, session, block, SMALL)?
+    run_line(mut p, "type", a, session, "echo pr$$((40+2))obe", "pr42obe")?
+    step(mut p, "restart the server now", true)?
+    (session, block)
+}
+
+/// The server is gone.
+priv fn during_restart(mut p: Probe, session: str, block: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let gone = wait(mut p, 20_000) { q => q.hosts[0].dropped > 0 }
+    step(mut p, "dropped", gone)?
+    send_input(mut p, 0, session, block, .Text("x"))
+    let told = wait(mut p, 5_000) { q => q.panes[0].dropped_input == 1 }
+    step(mut p, "input dropped", told)?
+}
+
+/// The server is back.
+priv fn after_restart(mut p: Probe) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let back = wait(mut p, 25_000) { q => q.hosts[0].ready == 2 }
+    step(mut p, "reconnected", back)?
+    // The server may have restored the session, or not.
+    let settled = wait(mut p, 15_000) { q => (q.panes[0].ended is .Some(_)) || q.panes[0].restored == 2 }
+    step(mut p, "terminal settled", settled, ",\"kept\":${p.panes[0].ended is .None}")?
+    let (next, shell) = make_session(mut p, 0)?
+    let b = show_pane(mut p, 0, next, shell, SMALL)?
+    run_line(mut p, "type again", b, next, "echo ag$$((6+6))ain", "ag12ain")?
+}
+
+/// Two servers at once.
+priv fn before_stop(mut p: Probe, one: str, two: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    connect(mut p, 0, one)?
+    connect(mut p, 1, two)?
+    let (s1, b1) = make_session(mut p, 0)?
+    let (s2, b2) = make_session(mut p, 1)?
+    let a = show_pane(mut p, 0, s1, b1, SMALL)?
+    let b = show_pane(mut p, 1, s2, b2, SMALL)?
+    type_line(mut p, 0, s1, b1, "echo on$$((10+1))e")
+    type_line(mut p, 1, s2, b2, "echo tw$$((20+2))o")
+    let both = wait(mut p, 5_000) { q => has(q.panes[a], "on11e") && has(q.panes[b], "tw22o") }
+    step(mut p, "type in both", both && !has(p.panes[a], "tw22o") && !has(p.panes[b], "on11e"))?
+    step(mut p, "stop the second server now", true)?
+    s1
+}
+
+priv fn after_stop(mut p: Probe, s1: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let gone = wait(mut p, 20_000) { q => q.hosts[1].dropped > 0 }
+    step(mut p, "second dropped", gone && p.hosts[0].dropped == 0)?
+    run_line(mut p, "first goes on", 0, s1, "echo st$$((50+5))ill", "st55ill")?
+    let _ = p.client.send(.RemoveHost { host: 1 })
+    let before = p.hosts[1].dropped
+    let _ = wait(mut p, 1_500) { _ => false }
+    step(mut p, "removed", p.hosts[1].dropped <= before + 1)?
+}
+
+/// Sixty megabytes in one terminal while another one is typed in, then a UI that stops reading.
+priv fn scenario_flood(mut p: Probe, url: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    connect(mut p, 0, url)?
+    let (session, block) = make_session(mut p, 0)?
+    let (other, quiet) = make_session(mut p, 0)?
+    let a = show_pane(mut p, 0, session, block, SMALL)?
+    let b = show_pane(mut p, 0, other, quiet, SMALL)?
+    p.panes[a].mirror = false
+    type_line(mut p, 0, session, block, "seq 10000000 16000000")
+    let running = wait(mut p, 10_000) { q => q.panes[a].count.lines > 100_000 }
+    step(mut p, "flood", running)?
+    run_line(mut p, "type meanwhile", b, other, "echo me$$((30+3))anwhile", "me33anwhile")?
+    let more = p.panes[a].count.lines < 6_000_001
+    step(mut p, "still flooding", more, ",\"lines\":${p.panes[a].count.lines}")?
+    // The UI stops for a while. The worker must stop reading, not collect.
+    std.sys.Clock.sleep(std.time.millis(3_000))
+    step(mut p, "UI paused", memory() < 400_000, ",\"peak_kb\":${memory()}")?
+    let whole = wait(mut p, 45_000) { q => q.panes[a].count.last == 16_000_000 }
+    let how = "${count_text(p.panes[a])},\"peak_kb\":${memory()}"
+    step(mut p, "all of it", whole && counted(p.panes[a].count, 6_000_001) && memory() < 400_000, how)?
+    run_line(mut p, "type", a, session, "echo pr$$((40+2))obe", "pr42obe")?
+}
+
+/// The most memory this process ever used, in KiB.
+priv fn memory() -> u64 needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/self/status") ?? ""
+    for line in text.lines() {
+        if line.starts_with("VmHWM:") {
+            let digits = line.replace("VmHWM:", "").replace("kB", "").trim()
+            return std.num.parse_u64(digits) ?? 0
+        }
+    }
+    0
+}
+
+priv fn open_probe(ca: Option<str>) -> Probe
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Threads, std.os.Libc } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    let client = link.start(link.Options { name: "Blood probe", version: "0", ca_pem: ca.clone() })?
+    std.sys.Poll.register(mut poller, client.fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) ?? {
+        client.close()
+        fail std.sys.io(.Invalid, "poller")
+    }
+    let now = std.sys.Clock.now()
+    Probe { client, poller, hosts: [], panes: [], answers: [], began: now, step_began: now }
+}
+
+/// Ends the client and prints the summary. True when every step went well.
+priv fn close_probe(move p: Probe, scenario: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    let Probe { client, poller, hosts, failed, began, .. } = move p
+    let start = std.sys.Clock.now()
+    client.close()
+    let end = std.sys.Clock.now()
+    let closed = (try std.sys.Poll.close(mut poller)).is_ok()
+    // A quick goodbye is part of the test.
+    let ok = closed && !failed && end - start < 2_000 * MS
+    let strange: Vec<str> = []
+    for h in hosts { for name in h.strange { if !strange.contains(name) { strange.push(name.clone()) } } }
+    let line = "{\"scenario\":\"$scenario\",\"ok\":$ok,\"ms\":${(end - began) / MS},\"close_ms\":${(end - start) / MS},\"peak_kb\":${memory()},\"unknown_events\":${std.json.encode(strange)}}\n"
+    say(std.bytes.of_str(line))
+    ok
+}
+
+priv fn run_scenario(mut p: Probe, name: str, urls: Vec<str>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    match name {
+        "session" => scenario_session(mut p, urls[0])?,
+        "resume" => scenario_resume(mut p, urls[0])?,
+        "flood" => scenario_flood(mut p, urls[0])?,
+        "restart" => {
+            let (session, block) = before_restart(mut p, urls[0])?
+            during_restart(mut p, session, block)?
+            after_restart(mut p)?
+        }
+        "hosts" if urls.len() > 1 => {
+            let first = before_stop(mut p, urls[0], urls[1])?
+            after_stop(mut p, first)?
+        }
+        _ => step(mut p, "no such scenario, or a URL is missing", false)?,
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            std.sys.Stdio.eprintln("usage: probe session|resume|restart|hosts|flood URL [URL]\nPROBE_CA names a PEM file with certificates to trust.")
+            return 2
+        }
+        let ca: Option<str> = .None
+        if (try std.os.env("PROBE_CA")).ok() is .Some(path) { ca = (try std.sys.Fs.read_text(path)).ok() }
+        let p = open_probe(ca) ?? {
+            std.sys.Stdio.eprintln("could not start")
+            return 3
+        }
+        let ran = (try run_scenario(mut p, args[0], args.slice(1, args.len()))).is_ok()
+        if close_probe(move p, args[0]) && ran { 0 } else { 1 }
+    }
+}

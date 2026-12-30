@@ -1,0 +1,13 @@
+.blood/
+/out/
+/dist/
+# What `nix build` leaves behind
+/result
+/result-*
+*.log
+__pycache__/
+.DS_Store
+# Personal agent files. The skill for contributors in .agents is part of the project, and .claude/skills links to it.
+/CLAUDE.local.md
+/.claude/*
+!/.claude/skills

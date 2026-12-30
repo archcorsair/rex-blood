@@ -1,0 +1,46 @@
+/// The app's entry in the desktop's menu. Its icon is the one in the menu, the taskbar and the window list.
+/// The package owns the entry, so another icon needs a copy of it in the person's own folder, which goes first.
+namespace app
+
+/// The first line of a copy the app made. An entry without it is the person's own.
+const ENTRY_NOTE: str = "# Made by Rex Blood for its app_icon setting, and made again when the app starts."
+
+fn icon_name(i: settings.AppIcon) -> str { match i { .Sunset => APP_ID, .Crimson => "${APP_ID}-crimson" } }
+
+/// `entry` with the icon `i`. An icon that is not one of the app's stays: the person picked it.
+fn entry_with_icon(entry: str, i: settings.AppIcon) -> str {
+    let out: Vec<str> = []
+    for line in entry.lines() {
+        let ours = line == "Icon=${icon_name(.Sunset)}" || line == "Icon=${icon_name(.Crimson)}"
+        out.push(if ours { "Icon=${icon_name(i)}" } else { line.clone() })
+    }
+    let s = std.text.join(out, "\n")
+    s.push("\n")
+    s
+}
+
+/// The entry the package installed, empty when there is none.
+fn installed_entry() -> str needs { std.sys.Env, std.sys.Fs } {
+    let dirs = std.sys.Env.var("XDG_DATA_DIRS") ?? ""
+    for dir in (if dirs.is_empty() { "/usr/local/share:/usr/share" } else { dirs }).split(":") {
+        if !dir.starts_with("/") { continue }
+        let text = read_file(std.path.join(dir, "applications/${APP_ID}.desktop"))
+        if !text.is_empty() { return text }
+    }
+    ""
+}
+
+/// Makes the desktop show the icon `i`. False when it can't.
+fn use_app_icon(i: settings.AppIcon, home: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    let path = std.path.join(if data.starts_with("/") { data } else { std.path.join(home, ".local/share") }, "applications/${APP_ID}.desktop")
+    let now = read_file(path)
+    let made = now.starts_with(ENTRY_NOTE)
+    if i is .Sunset && made { return (try std.sys.Fs.remove(path)) is .Ok(_) }
+    if i is .Sunset && now.is_empty() { return true }
+    let from = if made || now.is_empty() { installed_entry() } else { now.clone() }
+    if from.is_empty() { return false }
+    let next = entry_with_icon(from, i)
+    if made || now.is_empty() { next = "$ENTRY_NOTE\n$next" }
+    next == now || write_file(path, next)
+}

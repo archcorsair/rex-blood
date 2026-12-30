@@ -1,0 +1,305 @@
+/// Everything a person can do, with its name, its config key and its default shortcuts.
+namespace settings
+
+@derive(Copy, Eq, Show)
+pub enum Action {
+    NewTab, CloseTab, CloseOtherTabs, NextTab, PreviousTab, MoveTabLeft, MoveTabRight, RenameTab
+    MoveTabToSession, MoveTabToNextSession, MoveTabToPreviousSession, MarkUnread, MuteTab
+    GoToTab, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, LastTab
+    SplitRight, SplitDown, SplitBest, ClosePane, CloseOtherPanes, ZoomPane, FloatPane, RenamePane
+    FocusLeft, FocusRight, FocusUp, FocusDown, NextPane, PreviousPane
+    MovePaneLeft, MovePaneRight, MovePaneUp, MovePaneDown, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, BalanceSplits
+    NewSession, RenameSession, CloseSession, NextSession, PreviousSession, SwitchSession
+    AddHost, Reconnect, Disconnect
+    InsertPath, GoToFolder, GoToFavorite, ToggleFavorite
+    Commands, Activity, ViewActivity, Find, FindNext, FindPrevious
+    Copy, Paste, PastePrimary, SelectAll, CopyMode, ClearScrollback, ResetTerminal, SendNextKey, RawInput
+    PageUp, PageDown, ScrollTop, ScrollBottom, PreviousPrompt, NextPrompt
+    BiggerText, SmallerText, ResetText
+    UndoClose, ToggleSidebar, ToggleTabLayout, Settings, FullScreen, NewWindow, CloseWindow
+    About, CheckForUpdates, DismissNotice, CopyVersionInfo, CopyDebugInfo
+}
+
+/// The buttons a person can hide, in the toolbar and in a pane's header.
+pub const BAR_BUTTONS: [Action; 4] = [.Activity, .Commands, .SwitchSession, .NewTab]
+pub const PANE_BUTTONS: [Action; 5] = [.SplitRight, .SplitDown, .FloatPane, .ZoomPane, .ClosePane]
+
+/// What the config file calls it.
+pub fn action_key(a: Action) -> str {
+    for x in ACTIONS { if x.act == a { return x.key.clone() } }
+    ""
+}
+
+fn is_button(key: str) -> bool { BAR_BUTTONS.any({ a => action_key(a) == key }) || PANE_BUTTONS.any({ a => action_key(a) == key }) }
+
+pub fn Config.has_button(c: Config, a: Action) -> bool { !c.hide_buttons.contains(action_key(a)) }
+
+pub struct ActionInfo { pub act: Action, pub key: str, pub title: str, pub chords: str }
+
+// The shortcuts of the Windows app, except where Linux has another use for the keys: programs get plain Ctrl+C, Ctrl+V and
+// Alt+Enter, desktops open a terminal with Ctrl+Alt+T, Ctrl+PgUp and Ctrl+PgDn change tabs, and Shift+Ins pastes the selection.
+pub const ACTIONS: [ActionInfo; 96] = [
+    ActionInfo { act: .NewTab, key: "new_tab", title: "New Tab", chords: "ctrl+shift+t" }
+    ActionInfo { act: .CloseTab, key: "close_tab", title: "Close Tab", chords: "ctrl+alt+w" }
+    ActionInfo { act: .CloseOtherTabs, key: "close_other_tabs", title: "Close Other Tabs", chords: "" }
+    ActionInfo { act: .RenameTab, key: "rename_tab", title: "Rename Tab", chords: "" }
+    ActionInfo { act: .NextTab, key: "next_tab", title: "Show Next Tab", chords: "ctrl+tab ctrl+shift+] ctrl+pagedown" }
+    ActionInfo { act: .PreviousTab, key: "previous_tab", title: "Show Previous Tab", chords: "ctrl+shift+tab ctrl+shift+[ ctrl+pageup" }
+    ActionInfo { act: .MoveTabLeft, key: "move_tab_left", title: "Move Tab Backward", chords: "ctrl+shift+pageup" }
+    ActionInfo { act: .MoveTabRight, key: "move_tab_right", title: "Move Tab Forward", chords: "ctrl+shift+pagedown" }
+    ActionInfo { act: .MoveTabToSession, key: "move_tab_to_session", title: "Move Tab to Session", chords: "" }
+    ActionInfo { act: .MoveTabToNextSession, key: "move_tab_to_next_session", title: "Move Tab to Next Session", chords: "" }
+    ActionInfo { act: .MoveTabToPreviousSession, key: "move_tab_to_previous_session", title: "Move Tab to Previous Session", chords: "" }
+    ActionInfo { act: .MarkUnread, key: "mark_unread", title: "Mark Tab as Unread", chords: "ctrl+alt+u" }
+    ActionInfo { act: .MuteTab, key: "mute_tab", title: "Mute Tab", chords: "" }
+    ActionInfo { act: .GoToTab, key: "go_to_tab", title: "Go to Tab", chords: "" }
+    ActionInfo { act: .Tab1, key: "tab_1", title: "Go to Tab 1", chords: "ctrl+shift+1 alt+1" }
+    ActionInfo { act: .Tab2, key: "tab_2", title: "Go to Tab 2", chords: "ctrl+shift+2 alt+2" }
+    ActionInfo { act: .Tab3, key: "tab_3", title: "Go to Tab 3", chords: "ctrl+shift+3 alt+3" }
+    ActionInfo { act: .Tab4, key: "tab_4", title: "Go to Tab 4", chords: "ctrl+shift+4 alt+4" }
+    ActionInfo { act: .Tab5, key: "tab_5", title: "Go to Tab 5", chords: "ctrl+shift+5 alt+5" }
+    ActionInfo { act: .Tab6, key: "tab_6", title: "Go to Tab 6", chords: "ctrl+shift+6 alt+6" }
+    ActionInfo { act: .Tab7, key: "tab_7", title: "Go to Tab 7", chords: "ctrl+shift+7 alt+7" }
+    ActionInfo { act: .Tab8, key: "tab_8", title: "Go to Tab 8", chords: "ctrl+shift+8 alt+8" }
+    ActionInfo { act: .LastTab, key: "last_tab", title: "Go to Last Tab", chords: "ctrl+shift+9 alt+9" }
+    ActionInfo { act: .SplitRight, key: "split_right", title: "Split Pane Right", chords: "alt+d" }
+    ActionInfo { act: .SplitDown, key: "split_down", title: "Split Pane Down", chords: "alt+shift+d" }
+    ActionInfo { act: .SplitBest, key: "split_best", title: "Split Pane Best Fit", chords: "ctrl+shift+d" }
+    ActionInfo { act: .ClosePane, key: "close_pane", title: "Close Pane", chords: "ctrl+shift+w" }
+    ActionInfo { act: .CloseOtherPanes, key: "close_other_panes", title: "Close Other Panes", chords: "" }
+    ActionInfo { act: .UndoClose, key: "undo_close", title: "Undo Close", chords: "ctrl+shift+r" }
+    ActionInfo { act: .ZoomPane, key: "zoom_pane", title: "Zoom Pane", chords: "ctrl+shift+enter" }
+    ActionInfo { act: .FloatPane, key: "float_pane", title: "Float Pane", chords: "ctrl+alt+enter" }
+    ActionInfo { act: .RenamePane, key: "rename_pane", title: "Rename Pane", chords: "" }
+    ActionInfo { act: .FocusLeft, key: "focus_left", title: "Focus Pane Left", chords: "alt+left" }
+    ActionInfo { act: .FocusRight, key: "focus_right", title: "Focus Pane Right", chords: "alt+right" }
+    ActionInfo { act: .FocusUp, key: "focus_up", title: "Focus Pane Up", chords: "alt+up" }
+    ActionInfo { act: .FocusDown, key: "focus_down", title: "Focus Pane Down", chords: "alt+down" }
+    ActionInfo { act: .NextPane, key: "next_pane", title: "Focus Next Pane", chords: "alt+]" }
+    ActionInfo { act: .PreviousPane, key: "previous_pane", title: "Focus Previous Pane", chords: "alt+[" }
+    ActionInfo { act: .MovePaneLeft, key: "move_pane_left", title: "Move Pane Left", chords: "alt+shift+left" }
+    ActionInfo { act: .MovePaneRight, key: "move_pane_right", title: "Move Pane Right", chords: "alt+shift+right" }
+    ActionInfo { act: .MovePaneUp, key: "move_pane_up", title: "Move Pane Up", chords: "alt+shift+up" }
+    ActionInfo { act: .MovePaneDown, key: "move_pane_down", title: "Move Pane Down", chords: "alt+shift+down" }
+    ActionInfo { act: .ResizePaneLeft, key: "resize_pane_left", title: "Resize Pane Left", chords: "ctrl+alt+shift+left" }
+    ActionInfo { act: .ResizePaneRight, key: "resize_pane_right", title: "Resize Pane Right", chords: "ctrl+alt+shift+right" }
+    ActionInfo { act: .ResizePaneUp, key: "resize_pane_up", title: "Resize Pane Up", chords: "ctrl+alt+shift+up" }
+    ActionInfo { act: .ResizePaneDown, key: "resize_pane_down", title: "Resize Pane Down", chords: "ctrl+alt+shift+down" }
+    ActionInfo { act: .BalanceSplits, key: "balance_splits", title: "Balance Splits", chords: "" }
+    ActionInfo { act: .NewSession, key: "new_session", title: "New Session", chords: "ctrl+shift+n" }
+    ActionInfo { act: .RenameSession, key: "rename_session", title: "Rename Session", chords: "" }
+    ActionInfo { act: .CloseSession, key: "close_session", title: "Close Session", chords: "" }
+    ActionInfo { act: .NextSession, key: "next_session", title: "Next Session", chords: "ctrl+alt+pagedown" }
+    ActionInfo { act: .PreviousSession, key: "previous_session", title: "Previous Session", chords: "ctrl+alt+pageup" }
+    ActionInfo { act: .SwitchSession, key: "switch_session", title: "Change Session", chords: "alt+k" }
+    ActionInfo { act: .AddHost, key: "add_host", title: "Add Host", chords: "" }
+    ActionInfo { act: .Reconnect, key: "reconnect", title: "Reconnect Host", chords: "" }
+    ActionInfo { act: .Disconnect, key: "disconnect", title: "Disconnect Host", chords: "" }
+    ActionInfo { act: .Commands, key: "commands", title: "Command Palette", chords: "ctrl+shift+p" }
+    ActionInfo { act: .Activity, key: "activity", title: "Toggle Activity", chords: "alt+period" }
+    ActionInfo { act: .ViewActivity, key: "view_activity", title: "View Activity", chords: "" }
+    ActionInfo { act: .Find, key: "find", title: "Find", chords: "ctrl+shift+f" }
+    ActionInfo { act: .FindNext, key: "find_next", title: "Find Next", chords: "f3" }
+    ActionInfo { act: .FindPrevious, key: "find_previous", title: "Find Previous", chords: "shift+f3" }
+    ActionInfo { act: .Copy, key: "copy", title: "Copy", chords: "ctrl+shift+c" }
+    ActionInfo { act: .Paste, key: "paste", title: "Paste", chords: "ctrl+shift+v" }
+    ActionInfo { act: .PastePrimary, key: "paste_selection", title: "Paste Selection", chords: "shift+insert" }
+    ActionInfo { act: .SelectAll, key: "select_all", title: "Select All", chords: "ctrl+shift+a" }
+    ActionInfo { act: .ClearScrollback, key: "clear_scrollback", title: "Clear Scrollback", chords: "ctrl+shift+k" }
+    ActionInfo { act: .CopyMode, key: "copy_mode", title: "Copy Mode", chords: "ctrl+shift+m" }
+    ActionInfo { act: .ResetTerminal, key: "reset_terminal", title: "Reset Terminal", chords: "" }
+    ActionInfo { act: .SendNextKey, key: "send_next_key", title: "Send Next Key", chords: "ctrl+insert" }
+    ActionInfo { act: .RawInput, key: "raw_input", title: "Toggle Raw Input", chords: "ctrl+shift+insert" }
+    ActionInfo { act: .PageUp, key: "page_up", title: "Scroll Page Up", chords: "shift+pageup" }
+    ActionInfo { act: .PageDown, key: "page_down", title: "Scroll Page Down", chords: "shift+pagedown" }
+    ActionInfo { act: .ScrollTop, key: "scroll_top", title: "Scroll to Top", chords: "ctrl+shift+home" }
+    ActionInfo { act: .ScrollBottom, key: "scroll_bottom", title: "Scroll to Bottom", chords: "ctrl+shift+end" }
+    ActionInfo { act: .PreviousPrompt, key: "previous_prompt", title: "Jump to Previous Prompt", chords: "ctrl+shift+up" }
+    ActionInfo { act: .NextPrompt, key: "next_prompt", title: "Jump to Next Prompt", chords: "ctrl+shift+down" }
+    ActionInfo { act: .BiggerText, key: "bigger_text", title: "Increase Font Size", chords: "ctrl+plus ctrl+equal" }
+    ActionInfo { act: .SmallerText, key: "smaller_text", title: "Decrease Font Size", chords: "ctrl+minus" }
+    ActionInfo { act: .ResetText, key: "reset_text", title: "Reset Font Size", chords: "ctrl+0" }
+    ActionInfo { act: .ToggleSidebar, key: "toggle_sidebar", title: "Toggle Sidebar", chords: "alt+slash" }
+    ActionInfo { act: .ToggleTabLayout, key: "toggle_tab_layout", title: "Toggle Toolbar Layout", chords: "ctrl+shift+s" }
+    ActionInfo { act: .Settings, key: "settings", title: "Settings", chords: "ctrl+comma ctrl+shift+comma" }
+    ActionInfo { act: .About, key: "about", title: "About Rex Blood", chords: "" }
+    ActionInfo { act: .CheckForUpdates, key: "check_for_updates", title: "Check for Updates", chords: "alt+shift+u" }
+    ActionInfo { act: .DismissNotice, key: "dismiss_notice", title: "Dismiss Notice", chords: "ctrl+shift+period" }
+    ActionInfo { act: .CopyVersionInfo, key: "copy_version_info", title: "Copy Version Info", chords: "" }
+    ActionInfo { act: .CopyDebugInfo, key: "copy_debug_info", title: "Copy Debug Info", chords: "" }
+    ActionInfo { act: .FullScreen, key: "full_screen", title: "Toggle Full Screen", chords: "f11" }
+    ActionInfo { act: .InsertPath, key: "insert_path", title: "Insert Path", chords: "ctrl+shift+i" }
+    ActionInfo { act: .GoToFolder, key: "go_to_folder", title: "Go to Folder", chords: "ctrl+shift+g" }
+    ActionInfo { act: .GoToFavorite, key: "go_to_favorite", title: "Go to Favorite", chords: "alt+g" }
+    ActionInfo { act: .ToggleFavorite, key: "toggle_favorite", title: "Toggle Favorite Folder", chords: "" }
+    ActionInfo { act: .NewWindow, key: "new_window", title: "New Window", chords: "alt+n" }
+    ActionInfo { act: .CloseWindow, key: "close_window", title: "Close Window", chords: "" }
+    ActionInfo { act: .Tab1, key: "", title: "", chords: "" }
+]
+
+/// A key with its modifiers, as people write it: `ctrl+shift+t`.
+@derive(Copy, Eq, Show)
+pub struct Chord {
+    pub ctrl: bool = false
+    pub shift: bool = false
+    pub alt: bool = false
+    pub super_key: bool = false
+    /// A lowercase character, or a named key as `0x110000 + HOST_KEY`.
+    pub key: u32 = 0
+}
+
+priv const NAMED: [(str, i32); 28] = [
+    ("tab", ui.engine.HOST_KEY_TAB), ("enter", ui.engine.HOST_KEY_ENTER), ("escape", ui.engine.HOST_KEY_ESCAPE)
+    ("space", ui.engine.HOST_KEY_SPACE), ("backspace", ui.engine.HOST_KEY_BACKSPACE), ("insert", ui.engine.HOST_KEY_INSERT)
+    ("delete", ui.engine.HOST_KEY_DELETE), ("home", ui.engine.HOST_KEY_HOME), ("end", ui.engine.HOST_KEY_END)
+    ("pageup", ui.engine.HOST_KEY_PAGE_UP), ("pagedown", ui.engine.HOST_KEY_PAGE_DOWN), ("left", ui.engine.HOST_KEY_LEFT)
+    ("right", ui.engine.HOST_KEY_RIGHT), ("up", ui.engine.HOST_KEY_UP), ("down", ui.engine.HOST_KEY_DOWN)
+    ("f1", ui.engine.HOST_KEY_F1), ("f2", ui.engine.HOST_KEY_F2), ("f3", ui.engine.HOST_KEY_F3), ("f4", ui.engine.HOST_KEY_F4)
+    ("f5", ui.engine.HOST_KEY_F5), ("f6", ui.engine.HOST_KEY_F6), ("f7", ui.engine.HOST_KEY_F7), ("f8", ui.engine.HOST_KEY_F8)
+    ("f9", ui.engine.HOST_KEY_F9), ("f10", ui.engine.HOST_KEY_F10), ("f11", ui.engine.HOST_KEY_F11), ("f12", ui.engine.HOST_KEY_F12)
+    ("", -1)
+]
+
+priv const SPELLED: [(str, u32); 8] = [
+    ("plus", '+'), ("minus", '-'), ("equal", '='), ("comma", ','), ("period", '.'), ("slash", '/'), ("semicolon", ';'), ("grave", '`')
+]
+
+/// Where `Chord.key` starts to mean a named key.
+pub const NAMED_BASE: u32 = 0x110000
+
+/// The `key` of a chord for a key that has a name here, from its number in a window's event.
+pub fn named_key(code: i32) -> Option<u32> {
+    for n in NAMED { if !n.0.is_empty() && n.1 == code { return .Some(NAMED_BASE + code.to_u32()) } }
+    .None
+}
+
+pub fn Chord.parse(s: str) -> Option<Chord> {
+    let c = Chord {}
+    for part in std.text.ascii_lower_str(s).split("+") {
+        let p = part.trim()
+        if p.is_empty() || c.key != 0 { return .None }
+        if p == "ctrl" { c.ctrl = true } else if p == "shift" { c.shift = true } else if p == "alt" { c.alt = true } else if p == "super" || p == "meta" { c.super_key = true } else {
+            for n in NAMED { if !n.0.is_empty() && n.0 == p { c.key = NAMED_BASE + n.1.to_u32() } }
+            for n in SPELLED { if n.0 == p { c.key = n.1 } }
+            if c.key == 0 {
+                let d = std.text.decode_char(p, 0)
+                if d.len != p.len() { return .None }
+                c.key = d.c | 0u32
+            }
+        }
+    }
+    if c.key == 0 { .None } else { .Some(c) }
+}
+
+/// A chord as the config file has it. `Chord.parse` reads it back.
+pub fn Chord.spell(c: Chord) -> str {
+    let out: str = ""
+    for m in [(c.ctrl, "ctrl+"), (c.alt, "alt+"), (c.shift, "shift+"), (c.super_key, "super+")] { if m.0 { out.push(m.1) } }
+    for n in NAMED { if !n.0.is_empty() && NAMED_BASE + n.1.to_u32() == c.key { out.push(n.0); return out } }
+    for n in SPELLED { if n.1 == c.key { out.push(n.0); return out } }
+    if std.text.Char.check(c.key) is .Some(ch) { out.push_char(ch) }
+    out
+}
+
+/// Whether a chord can be a shortcut. A key that types something, or that programs live by, needs others held with it.
+pub fn Chord.usable(c: Chord) -> bool {
+    if Chord.parse(c.spell()) != .Some(c) { return false }
+    let held = c.ctrl || c.alt || c.super_key
+    if c.key < NAMED_BASE || c.key == NAMED_BASE + ui.engine.HOST_KEY_SPACE.to_u32() { return held }
+    let typing = [ui.engine.HOST_KEY_TAB, ui.engine.HOST_KEY_ENTER, ui.engine.HOST_KEY_ESCAPE, ui.engine.HOST_KEY_BACKSPACE, ui.engine.HOST_KEY_DELETE]
+    held || c.shift || !typing.any({ k => NAMED_BASE + k.to_u32() == c.key })
+}
+
+/// `Ctrl+Shift+T`, as Plasma writes shortcuts.
+pub fn Chord.show(c: Chord) -> str {
+    let out: str = ""
+    if c.super_key { out.push("Meta+") }
+    if c.ctrl { out.push("Ctrl+") }
+    if c.alt { out.push("Alt+") }
+    if c.shift { out.push("Shift+") }
+    if c.key >= NAMED_BASE {
+        for n in NAMED {
+            if n.0.is_empty() || NAMED_BASE + n.1.to_u32() != c.key { continue }
+            out.push(match n.0 {
+                "pageup" => "PgUp", "pagedown" => "PgDown", "escape" => "Esc", "insert" => "Ins", "delete" => "Del"
+                _ => ""
+            })
+            if !(n.0 == "pageup" || n.0 == "pagedown" || n.0 == "escape" || n.0 == "insert" || n.0 == "delete") {
+                let up = n.0.clone()
+                out.push(std.text.ascii_upper_str(up[..1].clone()))
+                out.push(n.0[1..])
+            }
+        }
+    } else {
+        let one: str = ""
+        if std.text.Char.check(c.key) is .Some(ch) { one.push_char(ch) }
+        out.push(std.text.ascii_upper_str(one))
+    }
+    out
+}
+
+@derive(Copy)
+pub struct Binding { pub chord: Chord, pub act: Action }
+
+/// The shortcuts in force: defaults, with the config's replacements. An override replaces every
+/// default chord of its action; an empty one removes them.
+pub struct Keymap { pub binds: Vec<Binding> = [], pub problems: Vec<str> = [] }
+
+pub fn action_named(key: str) -> Option<Action> {
+    for a in ACTIONS { if !a.key.is_empty() && a.key == key { return .Some(a.act) } }
+    .None
+}
+
+pub fn action_title(act: Action) -> str {
+    for a in ACTIONS { if a.act == act && !a.key.is_empty() { return a.title.clone() } }
+    ""
+}
+
+pub fn Keymap.build(overrides: Vec<(str, str)>) -> Keymap {
+    let km = Keymap {}
+    for o in overrides {
+        if action_named(o.0) is .None { km.problems.push("Unknown shortcut name \"${o.0}\".") }
+    }
+    for a in ACTIONS {
+        if a.key.is_empty() { continue }
+        let chords = a.chords.clone()
+        for o in overrides { if o.0 == a.key { chords = o.1.clone() } }
+        for part in chords.split(" ") {
+            if part.trim().is_empty() { continue }
+            let .Some(c) = Chord.parse(part) else {
+                km.problems.push("Can't read the shortcut \"$part\" for ${a.key}.")
+                continue
+            }
+            // The first action to claim a chord keeps it, except that overrides beat defaults.
+            let mine = overrides.any({ o => o.0 == a.key })
+            if km.binds.find_index({ b => b.chord == c }) is .Some(i) {
+                if mine { km.binds[i].act = a.act }
+            } else {
+                km.binds.push(Binding { chord: c, act: a.act })
+            }
+        }
+    }
+    km
+}
+
+pub fn Keymap.find(km: Keymap, c: Chord) -> Option<Action> {
+    for b in km.binds { if b.chord == c { return .Some(b.act) } }
+    .None
+}
+
+/// The first shortcut of an action, for menus.
+pub fn Keymap.hint(km: Keymap, act: Action) -> str {
+    for b in km.binds { if b.act == act { return b.chord.show() } }
+    ""
+}
+
+/// Every shortcut of an action, for the settings page.
+pub fn Keymap.hints(km: Keymap, act: Action) -> str {
+    let out: str = ""
+    for b in km.binds {
+        if b.act != act { continue }
+        if !out.is_empty() { out.push(" or ") }
+        out.push(b.chord.show())
+    }
+    out
+}

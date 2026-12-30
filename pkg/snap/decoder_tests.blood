@@ -1,0 +1,309 @@
+/// Record order, limits and the values that are repaired instead of refused.
+namespace snap
+
+priv fn two_rows() -> Vec<std.bytes.Bytes> { [text_page(4, ["ab", "cd"])] }
+
+priv fn plain() -> std.bytes.Bytes { snapshot(TermArgs {}, ScreenArgs {}, two_rows(), [], "") }
+
+/// Build a stream from `(tag, payload)` pairs and return its error.
+priv fn stream_error(records: Vec<(u16, std.bytes.Bytes)>) -> Option<Error> {
+    let w: Writer = writer()
+    for (tag, payload) in records { rec(mut w, tag, payload.view_of()) }
+    // A complete stream would end in FINISH, so running out of input here means the order was accepted.
+    let d: Decoder = Decoder.new(Limits {})
+    try {
+        let _ = d.push(w.out.view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+test "records in the wrong order are refused like Ghostty refuses them" {
+    let term: std.bytes.Bytes = term_payload(TermArgs {})
+    let both: std.bytes.Bytes = term_payload(TermArgs { screens: 2 })
+    let screen: std.bytes.Bytes = screen_payload(ScreenArgs {})
+    let alt: std.bytes.Bytes = screen_payload(ScreenArgs { key: 1 })
+    let page: std.bytes.Bytes = text_page(4, ["", ""])
+    let none: std.bytes.Bytes = bytes()
+    let hist: std.bytes.Bytes = history_payload(0, 0)
+    let one: [(u16, std.bytes.Bytes); 3] = [(1, term.clone()), (2, screen.clone()), (3, page.clone())]
+    assert stream_error([(2, screen.clone())]) == .Some(.UnexpectedRecord)
+    assert stream_error([(1, term.clone()), (4, hist.clone())]) == .Some(.UnexpectedRecord)
+    assert stream_error([(1, term.clone()), (2, alt.clone())]) == .Some(.InvalidKey)
+    assert stream_error([(1, term.clone()), (2, screen_payload(ScreenArgs { key: 2 }))]) == .Some(.InvalidKey)
+    assert stream_error([(1, term.clone()), (2, screen_payload(ScreenArgs { pages: 0 }))]) == .Some(.InvalidPageCount)
+    assert stream_error([(1, term.clone()), (2, screen.clone()), (3, text_page(4, [""]))]) == .Some(.InsufficientRows)
+    assert stream_error([one[0].clone(), one[1].clone(), one[2].clone(), (5, none.clone())]) == .Some(.UnexpectedRecord)
+    assert stream_error([one[0].clone(), one[1].clone(), one[2].clone(), (7, none.clone()), (7, none.clone())]) == .Some(.UnexpectedRecord)
+    let bad_ready: std.bytes.Bytes = bytes()
+    bad_ready.push_byte(0)
+    assert stream_error([one[0].clone(), one[1].clone(), one[2].clone(), (7, none.clone()), (5, bad_ready.clone())]) == .Some(.TrailingPayload)
+    assert stream_error([(1, both.clone()), (2, screen.clone()), (3, page.clone()), (2, screen.clone())]) == .Some(.DuplicateKey)
+    let ready: Vec<(u16, std.bytes.Bytes)> = [one[0].clone(), one[1].clone(), one[2].clone(), (7, none.clone()), (5, none.clone())]
+    let after_ready: Vec<(u16, std.bytes.Bytes)> = ready.clone()
+    after_ready.push((4, history_payload(1, 0)))
+    assert stream_error(after_ready) == .Some(.InvalidKey)
+    after_ready = ready.clone()
+    after_ready.push((6, none.clone()))
+    assert stream_error(after_ready) == .Some(.UnexpectedRecord)
+    after_ready = ready.clone()
+    after_ready.push((4, hist.clone()))
+    after_ready.push((4, hist.clone()))
+    assert stream_error(after_ready) == .Some(.UnexpectedRecord)
+    assert stream_error([
+        (1, both.clone()), (2, screen.clone()), (3, page.clone()), (2, alt.clone()), (3, page.clone()), (7, none.clone()), (5, none.clone()),
+        (4, hist.clone()), (4, hist.clone()),
+    ]) == .Some(.DuplicateKey)
+}
+
+test "envelope, checksum and dimension errors" {
+    let good: std.bytes.Bytes = plain()
+    assert error_of(good.view_of()) is .None
+    let b: std.bytes.Bytes = good.clone()
+    b.set(8, 2)
+    assert error_of(b.view_of()) == .Some(.UnsupportedVersion)
+    b = good.clone()
+    b.set(0, 'g')
+    assert error_of(b.view_of()) == .Some(.BadMagic)
+    b = good.clone()
+    b.set(20, 5)
+    assert error_of(b.view_of()) == .Some(.BadChecksum)
+    // A damaged unknown record is refused too.
+    let w: Writer = writer()
+    rec(mut w, 0x7777, "skipped"[..])
+    w.out.set(w.out.len() - 1, 'D')
+    assert error_of(w.out.view_of()) == .Some(.BadChecksum)
+    assert stream_error([(1, term_payload(TermArgs { cols: 0 }))]) == .Some(.InvalidDimensions)
+    assert stream_error([(1, term_payload(TermArgs { rows: 0 }))]) == .Some(.InvalidDimensions)
+    assert stream_error([(1, term_payload(TermArgs { screens: 3 }))]) == .Some(.InvalidScreenCount)
+    assert stream_error([(1, term_payload(TermArgs { cols: 4097 }))]) == .Some(.LimitExceeded)
+}
+
+test "lengths are refused before their bytes arrive" {
+    let term: std.bytes.Bytes = term_payload(TermArgs {})
+    let w: Writer = writer()
+    rec(mut w, TAG_TERMINAL, term.view_of())
+    rec(mut w, TAG_SCREEN, screen_payload(ScreenArgs {}).view_of())
+    let huge: std.bytes.Bytes = w.out.clone()
+    huge.push_u16_le(TAG_PAGE)
+    huge.push_u32_le(0xFFFF_FFFF)
+    huge.push_u32_le(0)
+    assert error_of(huge.view_of()) == .Some(.LimitExceeded)
+    // An unknown record of any size only streams by.
+    let unknown: std.bytes.Bytes = w.out.clone()
+    unknown.push_u16_le(0x7777)
+    unknown.push_u32_le(0xFFFF_FFFF)
+    unknown.push_u32_le(0)
+    let d: Decoder = Decoder.new(Limits {})
+    assert (try { d.push(unknown.view_of())? }) == .Ok(Progress.NeedMore)
+    let chunk: std.bytes.Bytes = bytes()
+    push_zeros(mut chunk, 100_000)
+    for _ in 0u64..50 { assert (try { d.push(chunk.view_of())? }) == .Ok(Progress.NeedMore) }
+    let small: Decoder = Decoder.new(Limits { total_bytes: 64 })
+    assert (try { small.push(w.out.view_of())? }) == .Err(Error.LimitExceeded)
+    let short: Decoder = Decoder.new(Limits { continuation_bytes: 3 })
+    assert (try { short.push(snapshot(TermArgs {}, ScreenArgs {}, two_rows(), [], "\x1b[31").view_of())? }) == .Err(Error.LimitExceeded)
+}
+
+test "unfinished input is checked like Ghostty checks it" {
+    for ok in ["", "\x1b", "\x1b[31", "\x1b[?1;2", "\x1b[1$", "\x1b(", "\x1b]2;title", "\x1b]2;t\u{e9}", "\x1bPqdata", "\x1bP1;2q\u{e9}", "\x1bP:x", "\x1b_Gdata", "\x1bXa"] {
+        check_continuation(ok[..])?
+    }
+    assert (try { check_continuation("\x1b[31m"[..])? }) == .Err(Error.NoPendingState)
+    assert (try { check_continuation("text"[..])? }) == .Err(Error.NoPendingState)
+    assert (try { check_continuation("\x1b]2;t\x07"[..])? }) == .Err(Error.NoPendingState)
+    assert (try { check_continuation("\x1b[31\x07"[..])? }) == .Err(Error.ReplayWouldCommit)
+    assert (try { check_continuation("prefix\x1b[31"[..])? }) == .Err(Error.NonCanonicalContinuation)
+    assert (try { check_continuation("\x1b[31\x1b[4"[..])? }) == .Err(Error.NonCanonicalContinuation)
+    assert (try { check_continuation([0x1Bu8, '[', '1', 0x9D, '2'])? }) == .Err(Error.NonCanonicalContinuation)
+    assert (try { check_continuation(['x', 0xF0u8, 0x9F])? }) == .Err(Error.NonCanonicalContinuation)
+    check_continuation([0xF0u8, 0x9F, 0x98])?
+    assert (try { check_continuation([0xE0u8, 0x80])? }) == .Err(Error.NoPendingState)
+}
+
+/// Corpora of Ghostty's own cut test, for the sequences `vt` and Ghostty both know.
+priv const CUTS: [str; 7] = [
+    "\x1b[1;2mstyled\x1b[0m", "\x1b]2;window title\x1b\\text", "\x1bP$$qm\x1b\\text", "\x1b_Ga=q;payload\x1b\\text",
+    "\x1b_25a1;s\x1b\\text", "\u{1F604} utf8", "\x1b[12\x18text",
+]
+
+test "input cut anywhere in a sequence continues as if it never stopped" {
+    for corpus in CUTS {
+        let all: [u8] = corpus[..]
+        let checked: u64 = 0
+        for cut in 1..all.len() {
+            if (try { check_continuation(all[0..cut])? }) is .Err(_) { continue }
+            checked += 1
+            let w: Writer = writer()
+            rec(mut w, TAG_TERMINAL, term_payload(TermArgs { cols: 20, rows: 4 }).view_of())
+            rec(mut w, TAG_SCREEN, screen_payload(ScreenArgs {}).view_of())
+            rec(mut w, TAG_PAGE, text_page(20, ["", "", "", ""]).view_of())
+            rec(mut w, TAG_CONTINUATION, all[0..cut])
+            rec(mut w, TAG_READY, ""[..])
+            rec(mut w, TAG_HISTORY, history_payload(0, 0).view_of())
+            rec(mut w, TAG_FINISH, ""[..])
+            let t: vt.Terminal = decode(w.out.view_of())?.term
+            t.feed(all[cut..all.len()])
+            let whole: vt.Terminal = decode(snapshot(TermArgs { cols: 20, rows: 4 }, ScreenArgs {}, [text_page(20, ["", "", "", ""])], [], "").view_of())?.term
+            whole.feed(all)
+            assert fingerprint(mut t) == fingerprint(mut whole)
+        }
+        assert checked > 0
+    }
+}
+
+test "a wrap can be pending away from the last column" {
+    // Margins at columns 3 and 12, then ten characters that fill them.
+    let setup: str = "\x1b[?69h\x1b[3;12s\x1b[1;3Hten chars!"
+    let live: vt.Terminal = vt.Terminal.new(6, 24)
+    live.feed(setup[..])
+    let modes: u64 = 0x4064002204 | (1 << 19)
+    let term: std.bytes.Bytes = term_payload(TermArgs { cols: 24, rows: 6, modes })
+    term.put_u16_le(16, 2)
+    term.put_u16_le(18, 11)
+    let w: Writer = writer()
+    rec(mut w, TAG_TERMINAL, term.view_of())
+    rec(mut w, TAG_SCREEN, screen_payload(ScreenArgs { x: 11, flags: 1 }).view_of())
+    rec(mut w, TAG_PAGE, text_page(24, ["  ten chars!", "", "", "", "", ""]).view_of())
+    rec(mut w, TAG_CONTINUATION, ""[..])
+    rec(mut w, TAG_READY, ""[..])
+    rec(mut w, TAG_HISTORY, history_payload(0, 0).view_of())
+    rec(mut w, TAG_FINISH, ""[..])
+    let t: vt.Terminal = decode(w.out.view_of())?.term
+    assert t.cursor().pending_wrap && t.cursor().col == 11
+    live.feed("X"[..])
+    t.feed("X"[..])
+    assert text_rows(t) == text_rows(live)
+    assert t.cursor() == live.cursor()
+}
+
+test "bad cursors, regions and keys are repaired" {
+    let t: vt.Terminal = decode(snapshot(TermArgs { active: 1 }, ScreenArgs { x: 0xFFFF, y: 0xFFFF, flags: 1 }, two_rows(), [], "").view_of())?.term
+    assert (t.cursor().row, t.cursor().col) == (1, 3)
+    assert t.cursor().pending_wrap && !t.is_alt_screen()
+    let term: std.bytes.Bytes = term_payload(TermArgs {})
+    // top 5 is past the last row; left 3 is right of 1.
+    term.put_u16_le(12, 5)
+    term.put_u16_le(16, 3)
+    term.put_u16_le(18, 1)
+    let s: TermState = parse_terminal(term.view_of(), Limits {})?
+    assert (s.top, s.bottom, s.left, s.right) == (0, 1, 0, 3)
+}
+
+test "malformed cells are repaired like Ghostty repairs them" {
+    // Wide without a tail, with and without a following cell.
+    let t: vt.Terminal = decode(snapshot(TermArgs { rows: 1 }, ScreenArgs {}, [word_page(4, 0, [word(0, 'A', 0, 1, 0), word(0, 'B', 0, 0, 0)])], [], "").view_of())?.term
+    assert t.row_text(0) == "AB" && t.cell(0, 0).width() is .Narrow
+    t = decode(snapshot(TermArgs { rows: 1 }, ScreenArgs {}, [word_page(4, 0, [word(0, 'W', 0, 1, 0)])], [], "").view_of())?.term
+    assert t.row_text(0) == "W" && t.cell(0, 0).width() is .Narrow && t.cell(0, 1).raw() == 0
+    // A tail alone, a head in the middle, and a wide cell in the last column.
+    let odd: Vec<u64> = [word(0, 'a', 0, 2, 0), word(0, 'b', 0, 3, 0), word(0, 'c', 0, 0, 0), word(0, 'd', 0, 1, 0)]
+    t = decode(snapshot(TermArgs { rows: 1 }, ScreenArgs {}, [word_page(4, 1, odd)], [], "").view_of())?.term
+    for c in 0u64..4 { assert t.cell(0, c).width() is .Narrow }
+    assert t.row_text(0) == "abcd"
+    // Surrogate with semantic 3, noisy palette index, unknown style and link.
+    let reserved: Vec<u64> = [word(0, 0xD800, 0, 0, 0) | (3 << 46), word(2, 0xFFFF07, 0, 0, 0), word(0, 'x', 5, 0, 9) | (1 << 45)]
+    t = decode(snapshot(TermArgs { rows: 1 }, ScreenArgs {}, [word_page(4, 0xCD, reserved)], [], "").view_of())?.term
+    assert t.cell(0, 0).codepoint() == 0xFFFD && t.cell(0, 0).semantic() is .None
+    assert t.cell(0, 1).content() == .BgPalette(7)
+    assert t.style_at(0, 2).is_default() && t.hyperlink_at(0, 2) is .None && !t.cell(0, 2).has_hyperlink()
+    assert t.row_wrapped(0) && t.prompt_marks_len() == 0
+    assert error_of(snapshot(TermArgs { rows: 1 }, ScreenArgs {}, [text_page(4, ["abcde"])], [], "").view_of()) == .Some(.InvalidRowCellCount)
+}
+
+test "grapheme entries that fit no cell are dropped" {
+    let page: std.bytes.Bytes = page_header(4, 1)
+    page.push_byte(0x30)
+    page.push_u16_le(4)
+    for w in [word(1, 'x', 0, 0, 0), word(1, 'y', 0, 0, 0), word(2, 7, 0, 0, 0), 0u64] { page.push_u64_le(w) }
+    page.push_u32_le(5)
+    let entries: [(u16, u16, Vec<u32>); 5] = [
+        (0, 0, [0x301, 0, 0xD800, 0x302]), (0, 0, [0x303]), (0, 2, [0x301]), (0, 3, [0x301]), (7, 0, [0x301]),
+    ]
+    for (row, col, scalars) in entries {
+        page.push_u16_le(row)
+        page.push_u16_le(col)
+        page.push_u16_le(scalars.len().to_u16())
+        for s in scalars { page.push_u32_le(s) }
+    }
+    let t: vt.Terminal = decode(snapshot(TermArgs { rows: 1 }, ScreenArgs {}, [page], [], "").view_of())?.term
+    assert t.grapheme_at(0, 0) == "x\u{0301}\u{0302}"
+    assert t.cell(0, 1).content() == .Scalar('y')
+    assert t.cell(0, 2).content() == .BgPalette(7) && t.cell(0, 3).raw() == 0
+}
+
+test "history pages arrive newest first and end up oldest first" {
+    let hist: Vec<std.bytes.Bytes> = [text_page(4, ["h3", "h4"]), text_page(4, ["h1", "h2\\"])]
+    let t: vt.Terminal = decode(snapshot(TermArgs {}, ScreenArgs {}, two_rows(), hist, "").view_of())?.term
+    assert text_rows(t) == ["h1", "h2", "h3", "h4", "ab", "cd"]
+    t.scroll(.Top)
+    assert !t.row_wrapped(0) && t.row_wrapped(1)
+    // A terminal without scrollback keeps the screen only.
+    t = decode(snapshot(TermArgs { max_bytes: 0 }, ScreenArgs {}, two_rows(), hist, "").view_of())?.term
+    assert text_rows(t) == ["ab", "cd"]
+}
+
+test "history past the limits is dropped from its old end" {
+    let hist: Vec<std.bytes.Bytes> = []
+    for i in 0u64..200 {
+        let rows: Vec<str> = []
+        for r in 0u64..100 { rows.push("${(199 - i) * 100 + r}") }
+        hist.push(text_page(80, rows))
+    }
+    let b: std.bytes.Bytes = snapshot(TermArgs { cols: 80 }, ScreenArgs {}, [text_page(80, ["a", "b"])], hist, "")
+    let t: vt.Terminal = decode(b.view_of())?.term
+    assert t.scrollback_len() == 20_000
+    let d: Decoder = Decoder.new(Limits { scrollback_bytes: 1_048_576 })
+    let _ = d.push(b.view_of())?
+    t = Decoder.finish(move d)
+    let kept: u64 = t.scrollback_len()
+    assert kept > 1000 && kept < 2000
+    assert t.scrollback_row_text(kept - 1) == "19999" && t.scrollback_row_text(0) == "${20_000 - kept}"
+    d = Decoder.new(Limits { held_bytes: 40_000 })
+    let _ = d.push(b.view_of())?
+    t = Decoder.finish(move d)
+    assert t.scrollback_len() > 100 && t.scrollback_len() < 10_000
+    assert t.scrollback_row_text(t.scrollback_len() - 1) == "19999"
+}
+
+test "pages of another width are rewrapped above the screen and cut or padded on it" {
+    // A line of 20 cells wrapped at 8 columns, above a 6 column screen.
+    let hist: Vec<std.bytes.Bytes> = [text_page(8, ["01234567\\", "89abcdef\\", "ghij", "short"])]
+    let t: vt.Terminal = decode(snapshot(TermArgs { cols: 6 }, ScreenArgs {}, [text_page(8, ["screen__", "x"])], hist, "").view_of())?.term
+    assert text_rows(t) == ["012345", "6789ab", "cdefgh", "ij", "short", "screen", "x"]
+    t.scroll(.Top)
+    assert t.row_wrapped(0) && !t.cursor().pending_wrap
+    // Wide cells never split: the third column pair of a 5 column screen starts the next row.
+    let wide: Vec<u64> = []
+    for _ in 0u64..4 {
+        wide.push(word(0, 0x4F60, 0, 1, 0))
+        wide.push(word(0, 0, 0, 2, 0))
+    }
+    let small: vt.Terminal = decode(snapshot(TermArgs { cols: 5 }, ScreenArgs {}, [text_page(5, ["", ""])], [word_page(8, 0, wide)], "").view_of())?.term
+    assert small.scrollback_row_text(0) == "\u{4F60}\u{4F60}" && small.scrollback_row_text(1) == "\u{4F60}\u{4F60}"
+    assert small.scrollback_cell(0, 4).width() is .WideHead
+}
+
+test "locking shifts to G2 show its character set" {
+    // G2 is DEC line drawing and GL points at it.
+    let t: vt.Terminal = decode(snapshot(TermArgs {}, ScreenArgs { charset: (3 << 4) | (2 << 8) }, [text_page(4, ["", ""])], [], "").view_of())?.term
+    t.feed("q"[..])
+    assert t.row_text(0) == "\u{2500}"
+}
+
+test "decoder info names what the terminal cannot hold" {
+    let term: std.bytes.Bytes = term_payload(TermArgs {})
+    // Pointer shape 3, password input on, then a default background after the modes.
+    term.set(37, 3)
+    term.set(38, 1)
+    term.set(63, 1)
+    term.set(64, 9)
+    let w: Writer = writer()
+    rec(mut w, TAG_TERMINAL, term.view_of())
+    let d: Decoder = Decoder.new(Limits {})
+    let _ = d.push(w.out.view_of())?
+    let i: Info = d.info()
+    assert i.mouse_shape == "pointer" && i.password_input
+    assert i.background == .Some(vt.Rgb.new(9, 0, 0)) && i.foreground is .None
+}

@@ -1,0 +1,399 @@
+/// Kitty graphics records: image metadata, placements, an unfinished transmission and pixel payloads.
+namespace snap
+
+priv struct FrameRec {
+    gap_ms: i32,
+    data: std.bytes.Bytes,
+    done: bool,
+}
+
+priv struct ImageRec {
+    id: u32,
+    number: u32,
+    width: u32,
+    height: u32,
+    format: u8,
+    data_len: u64,
+    state: vt.KittyAnimState,
+    loops: u32,
+    current_loop: u32,
+    current_frame: u32,
+    root_gap_ms: i32,
+    /// The still image first, then the animation frames.
+    frames: Vec<FrameRec>,
+}
+
+/// `(image id, external, placement id)`. Internal ids are chosen by the terminal, external ones by the program.
+@derive(Copy, Eq, Show)
+priv struct PlaceKey {
+    image: u32 = 0,
+    external: bool = false,
+    id: u32 = 0,
+}
+
+@derive(Copy, Eq, Show)
+priv enum PlaceAt {
+    /// A cell of the `page`th SCREEN page, or of the `page`th HISTORY page.
+    Pin { history: bool, page: u64, row: u64, col: u64 },
+    Virtual,
+    Relative { parent: PlaceKey, cols: i32, rows: i32 },
+}
+
+@derive(Show)
+priv struct PlaceRec {
+    key: PlaceKey,
+    at: PlaceAt,
+    x_offset: u32,
+    y_offset: u32,
+    src_x: u32,
+    src_y: u32,
+    src_w: u32,
+    src_h: u32,
+    cols: u32,
+    rows: u32,
+    z: i32,
+}
+
+priv struct ImageSet {
+    present: bool,
+    next_id: u32,
+    images: Vec<ImageRec>,
+    /// Positions in `images`, ordered by image id.
+    order: Vec<u32>,
+    places: Vec<PlaceRec>,
+    /// Placements looked at, kept or not, so repeated bad ones cannot make decoding slow.
+    tries: u64,
+    pending: Option<vt.KittyCommand>,
+    pending_data: std.bytes.Bytes,
+    pending_dropped: bool,
+}
+
+priv fn image_set() -> ImageSet {
+    ImageSet {
+        present: false, next_id: 0, images: [], order: [], places: [], tries: 0,
+        pending: .None, pending_data: std.bytes.Bytes.new(), pending_dropped: false,
+    }
+}
+
+/// Bytes of one pixel, or 0 for a format whose size does not follow from the dimensions.
+priv fn pixel_bytes(format: u8) -> u64 {
+    match format { 0 => 3, 1 => 4, 3 => 2, 4 => 1, _ => 0 }
+}
+
+priv fn gap(ms: u32) -> i32 {
+    if ms > 0x7FFF_FFFF { 0x7FFF_FFFF } else { ms.to_i32() }
+}
+
+/// Read one image. Metadata that contradicts itself is consumed and answered with `.None`.
+priv fn rd_image(b: [u8], mut at: u64) -> Option<ImageRec> fails { Error } {
+    let id: u32 = rd_u32(b, mut at)?
+    let number: u32 = rd_u32(b, mut at)?
+    let width: u32 = rd_u32(b, mut at)?
+    let height: u32 = rd_u32(b, mut at)?
+    let format: u8 = rd_u8(b, mut at)?
+    // Transient and implicit-id flags have no counterpart in `vt`.
+    skip(b, mut at, 1)?
+    let data_len: u64 = rd_u64(b, mut at)?
+    let pixels: u64 = width.to_u64() * height.to_u64()
+    let ok: bool = id != 0 && pixels != 0 && pixels <= vt.KITTY_MAX_PIXELS && pixel_bytes(format) != 0
+    if ok { ok = pixels * pixel_bytes(format) == data_len }
+    let img: ImageRec = ImageRec {
+        id, number, width, height, format, data_len, state: .Stopped, loops: 0, current_loop: 0, current_frame: 1, root_gap_ms: 0,
+        frames: [],
+    }
+    img.frames.push(FrameRec { gap_ms: 0, data: std.bytes.Bytes.new(), done: false })
+    if rd_u8(b, mut at)? != 0 {
+        img.state = match rd_u8(b, mut at)? { 1 => .Loading, 2 => .Running, _ => .Stopped }
+        img.loops = rd_u32(b, mut at)?
+        img.current_loop = rd_u32(b, mut at)?
+        let current: u32 = rd_u32(b, mut at)?
+        img.root_gap_ms = gap(rd_u32(b, mut at)?)
+        let count: u64 = rd_u32(b, mut at)?.to_u64()
+        for _ in 0..count {
+            let gap_ms: i32 = gap(rd_u32(b, mut at)?)
+            let len: u64 = rd_u64(b, mut at)?
+            if !ok { continue }
+            if len != pixels * 4 || img.frames.len() >= vt.KITTY_MAX_FRAMES {
+                ok = false
+                continue
+            }
+            img.frames.push(FrameRec { gap_ms, data: std.bytes.Bytes.new(), done: false })
+        }
+        if current.to_u64() < img.frames.len() { img.current_frame = current + 1 }
+    }
+    if !ok { return .None }
+    .Some(move img)
+}
+
+/// Decoded size of an image with all of its frames.
+priv fn image_size(img: ImageRec) -> u64 {
+    img.data_len + (img.frames.len() - 1) * img.width.to_u64() * img.height.to_u64() * 4
+}
+
+/// Position of image `id` in `s.images`.
+priv fn find_image(s: ImageSet, id: u32) -> Option<u64> {
+    let (lo, hi): (u64, u64) = (0, s.order.len())
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let i: u64 = s.order[mid].to_u64()
+        let found: u32 = s.images[i].id
+        if found == id { return .Some(i) }
+        if found < id { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+priv fn rd_place_key(b: [u8], mut at: u64) -> Option<PlaceKey> fails { Error } {
+    let image: u32 = rd_u32(b, mut at)?
+    let tag: u8 = rd_u8(b, mut at)?
+    let id: u32 = rd_u32(b, mut at)?
+    if tag > 1 || (tag == 1 && id == 0) { return .None }
+    .Some(PlaceKey { image, external: tag == 1, id })
+}
+
+/// Read one placement. `history_page` is set for a placement that belongs to a HISTORY page.
+priv fn rd_place(b: [u8], mut at: u64, history_page: Option<u64>) -> Option<PlaceRec> fails { Error } {
+    let key: Option<PlaceKey> = rd_place_key(b, mut at)?
+    let place: Option<PlaceAt> = match rd_u8(b, mut at)? {
+        0 => {
+            let page: u64 = if history_page is .Some(p) { p } else { rd_u16(b, mut at)?.to_u64() }
+            let row: u64 = rd_u16(b, mut at)?.to_u64()
+            let col: u64 = rd_u16(b, mut at)?.to_u64()
+            .Some(.Pin { history: history_page is .Some(_), page, row, col })
+        },
+        1 => if history_page is .Some(_) { .None } else { .Some(.Virtual) },
+        2 => {
+            let parent: Option<PlaceKey> = rd_place_key(b, mut at)?
+            let cols: i32 = rd_i32(b, mut at)?
+            let rows: i32 = rd_i32(b, mut at)?
+            if parent is .Some(p) { .Some(.Relative { parent: p, cols, rows }) } else { .None }
+        },
+        _ => .None,
+    }
+    let x_offset: u32 = rd_u32(b, mut at)?
+    let y_offset: u32 = rd_u32(b, mut at)?
+    let src_x: u32 = rd_u32(b, mut at)?
+    let src_y: u32 = rd_u32(b, mut at)?
+    let src_w: u32 = rd_u32(b, mut at)?
+    let src_h: u32 = rd_u32(b, mut at)?
+    let cols: u32 = rd_u32(b, mut at)?
+    let rows: u32 = rd_u32(b, mut at)?
+    let z: i32 = rd_i32(b, mut at)?
+    if key is .Some(k) && place is .Some(p) {
+        return .Some(PlaceRec { key: k, at: p, x_offset, y_offset, src_x, src_y, src_w, src_h, cols, rows, z })
+    }
+    .None
+}
+
+priv fn has_place(s: ImageSet, key: PlaceKey) -> bool {
+    for p in s.places {
+        if p.key == key { return true }
+    }
+    false
+}
+
+/// Keep a placement whose image, page and parent exist and whose key is new.
+priv fn add_place(mut s: ImageSet, move p: PlaceRec, pages: Vec<PageRec>, limits: Limits) {
+    if s.places.len() >= limits.placements || s.tries >= limits.placements.saturating_mul(4) { return }
+    s.tries += 1
+    if find_image(s, p.key.image) is .None { return }
+    let ok: bool = match p.at {
+        .Pin { page, row, col, .. } => page < pages.len() && row < pages[page].rows && col < pages[page].cols,
+        .Virtual => true,
+        .Relative { parent, .. } => has_place(s, parent),
+    }
+    if ok && !has_place(s, p.key) { s.places.push(p) }
+}
+
+/// Parse a KITTY_IMAGE_STORAGE payload. `room` is the image memory still free, reduced by what is kept.
+priv fn parse_images(b: [u8], alt: bool, pages: Vec<PageRec>, limits: Limits, mut room: u64) -> ImageSet fails { Error } {
+    let at: u64 = 0
+    check_key(b, mut at, alt)?
+    let s: ImageSet = image_set()
+    s.present = true
+    s.next_id = rd_u32(b, mut at)?
+    skip(b, mut at, 4)?
+    let image_count: u64 = rd_u32(b, mut at)?.to_u64()
+    let place_count: u64 = rd_u32(b, mut at)?.to_u64()
+    let loading: bool = rd_u8(b, mut at)? != 0
+    for _ in 0..image_count {
+        let parsed: Option<ImageRec> = rd_image(b, mut at)?
+        match move parsed {
+            .Some(img) => {
+                let size: u64 = image_size(img)
+                if size <= room && s.images.len() < limits.images {
+                    room -= size
+                    s.images.push(move img)
+                }
+            },
+            .None => {},
+        }
+    }
+    for i in 0..s.images.len() { s.order.push(i.to_u32()) }
+    let ids: Vec<u32> = [img.id for img in s.images]
+    // A repeated id replaces the earlier image, so the later one sorts first and wins.
+    s.order.sort_by({ x, y =>
+        let (a, c): (u32, u32) = (ids[x.to_u64()], ids[y.to_u64()])
+        if a < c { .Less } else if a > c { .Greater } else if x > y { .Less } else if x < y { .Greater } else { .Equal }
+    })
+    let unique: Vec<u32> = []
+    for i in s.order {
+        if unique.len() == 0 || ids[unique[unique.len() - 1].to_u64()] != ids[i.to_u64()] { unique.push(i) }
+    }
+    s.order = move unique
+    for _ in 0..place_count {
+        if rd_place(b, mut at, .None)? is .Some(p) { add_place(mut s, p, pages, limits) }
+    }
+    if loading { rd_loading(b, mut at, mut s, limits)? }
+    if at != b.len() { fail .TrailingPayload }
+    s
+}
+
+/// Read a screen key and require it to be `alt`'s.
+priv fn check_key(b: [u8], mut at: u64, alt: bool) fails { Error } {
+    let key: u16 = rd_u16(b, mut at)?
+    if key != (if alt { 1u16 } else { 0u16 }) { fail .InvalidKey }
+}
+
+priv fn image_format(raw: u8) -> Option<vt.KittyFormat> {
+    match raw { 0 => .Some(.Rgb24), 1 => .Some(.Rgba32), 2 => .Some(.Png), _ => .None }
+}
+
+/// Read the transmission that was still receiving chunks. Later chunks arrive in the live stream.
+priv fn rd_loading(b: [u8], mut at: u64, mut s: ImageSet, limits: Limits) fails { Error } {
+    let ok: bool = true
+    let cmd: vt.KittyCommand = vt.KittyCommand.restore_default()
+    cmd.action = .Transmit
+    cmd.image_id = rd_u32(b, mut at)?
+    cmd.image_number = rd_u32(b, mut at)?
+    cmd.width = rd_u32(b, mut at)?
+    cmd.height = rd_u32(b, mut at)?
+    let format: u8 = rd_u8(b, mut at)?
+    if image_format(format) is .Some(f) { cmd.format = f } else { ok = false }
+    let compression: u8 = rd_u8(b, mut at)?
+    if compression > 1 { ok = false }
+    cmd.zlib = compression == 1
+    let flags: u8 = rd_u8(b, mut at)?
+    // Without an id or a number the program expects no reply, which `vt` tells by a zero id.
+    if flags & 2 != 0 && cmd.image_number == 0 { cmd.image_id = 0 }
+    match rd_u8(b, mut at)? {
+        0 => { cmd.quiet = .All },
+        1 => { cmd.quiet = .ErrorsOnly },
+        2 => { cmd.quiet = .Silent },
+        _ => { ok = false },
+    }
+    // The ids Ghostty would answer with. `vt` derives them from the command.
+    skip(b, mut at, 16)?
+    if rd_u8(b, mut at)? != 0 {
+        cmd.action = .TransmitAndDisplay
+        skip(b, mut at, 8)?
+        cmd.placement_id = rd_u32(b, mut at)?
+        cmd.src_x = rd_u32(b, mut at)?
+        cmd.src_y = rd_u32(b, mut at)?
+        cmd.src_w = rd_u32(b, mut at)?
+        cmd.src_h = rd_u32(b, mut at)?
+        cmd.cell_x_off = rd_u32(b, mut at)?
+        cmd.cell_y_off = rd_u32(b, mut at)?
+        cmd.cols = rd_u32(b, mut at)?
+        cmd.rows = rd_u32(b, mut at)?
+        let movement: u8 = rd_u8(b, mut at)?
+        if movement > 1 { ok = false }
+        cmd.no_cursor_move = movement == 1
+        cmd.is_virtual = rd_u8(b, mut at)? != 0
+        cmd.parent_image_id = rd_u32(b, mut at)?
+        cmd.parent_placement_id = rd_u32(b, mut at)?
+        cmd.rel_col = rd_i32(b, mut at)?
+        cmd.rel_row = rd_i32(b, mut at)?
+        cmd.z_index = rd_i32(b, mut at)?
+    }
+    if rd_u8(b, mut at)? != 0 {
+        cmd.action = .Frame
+        if image_format(rd_u8(b, mut at)?) is .Some(f) { cmd.format = f } else { ok = false }
+        if rd_u8(b, mut at)? > 3 { ok = false }
+        cmd.width = rd_u32(b, mut at)?
+        cmd.height = rd_u32(b, mut at)?
+        // Size and offset apply to file transfers, which are never left half received.
+        skip(b, mut at, 8)?
+        cmd.image_id = rd_u32(b, mut at)?
+        cmd.image_number = rd_u32(b, mut at)?
+        cmd.placement_id = rd_u32(b, mut at)?
+        let frame_compression: u8 = rd_u8(b, mut at)?
+        if frame_compression > 1 { ok = false }
+        cmd.zlib = frame_compression == 1
+        skip(b, mut at, 5)?
+        cmd.src_x = rd_u32(b, mut at)?
+        cmd.src_y = rd_u32(b, mut at)?
+        cmd.base_frame = rd_u32(b, mut at)?
+        cmd.edit_frame = rd_u32(b, mut at)?
+        cmd.gap_ms = rd_i32(b, mut at)?
+        let composition: u8 = rd_u8(b, mut at)?
+        if composition > 1 { ok = false }
+        cmd.composition = if composition == 1 { .Overwrite } else { .AlphaBlend }
+        cmd.bg_rgba = rd_u32(b, mut at)?
+    }
+    let len: u64 = rd_u32(b, mut at)?.to_u64()
+    need(b, at, len)?
+    if ok && len <= limits.image_bytes {
+        s.pending_data.push_bytes(b[at..at + len])
+        s.pending = .Some(move cmd)
+    } else {
+        s.pending_dropped = true
+    }
+    at += len
+}
+
+/// Take a KITTY_IMAGE_PAGE_PLACEMENTS payload for the newest entry of `history`.
+priv fn parse_page_places(b: [u8], mut s: ScreenState, limits: Limits) fails { Error } {
+    let at: u64 = 0
+    check_key(b, mut at, s.alt)?
+    let count: u64 = rd_u32(b, mut at)?.to_u64()
+    let page: u64 = s.history.len()
+    for _ in 0..count {
+        let place: Option<PlaceRec> = rd_place(b, mut at, .Some(page.saturating_sub(1)))?
+        // Placements of a page that was not kept go with it.
+        if s.history_full { continue }
+        if place is .Some(p) { add_place(mut s.images, p, s.history, limits) }
+    }
+    if at != b.len() { fail .TrailingPayload }
+}
+
+priv const PIXEL_HEADER_LEN: u64 = 18
+
+/// Store pixels for a frame that waits for them. Anything else is ignored.
+priv fn take_pixels(b: [u8], mut s: ImageSet) fails { Error } {
+    let at: u64 = 2
+    let id: u32 = rd_u32(b, mut at)?
+    let frame: u32 = rd_u32(b, mut at)?
+    let len: u64 = rd_u64(b, mut at)?
+    if frame == 0 { return }
+    let .Some(i) = find_image(s, id) else { return }
+    let f: u64 = frame.to_u64() - 1
+    if f >= s.images[i].frames.len() || s.images[i].frames[f].done { return }
+    let want: u64 = if f == 0 { s.images[i].data_len } else { s.images[i].width.to_u64() * s.images[i].height.to_u64() * 4 }
+    if len != want { return }
+    need(b, at, len)?
+    if at + len != b.len() { fail .TrailingPayload }
+    s.images[i].frames[f].data.push_bytes(b[at..at + len])
+    s.images[i].frames[f].done = true
+}
+
+/// Expand gray and gray+alpha pixels, which `vt` does not store.
+priv fn image_data(format: u8, move raw: std.bytes.Bytes) -> vt.KittyImageData {
+    if format == 0 { return .Rgb(move raw) }
+    if format == 1 { return .Rgba(move raw) }
+    let n: u64 = raw.len()
+    if format == 4 {
+        let rgb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n * 3)
+        for i in 0..n {
+            let g: u8 = raw.byte(i)
+            rgb.push_bytes([g, g, g])
+        }
+        return .Rgb(move rgb)
+    }
+    let rgba: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n * 2)
+    for i in 0..n / 2 {
+        let g: u8 = raw.byte(i * 2)
+        rgba.push_bytes([g, g, g, raw.byte(i * 2 + 1)])
+    }
+    .Rgba(move rgba)
+}

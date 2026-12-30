@@ -1,0 +1,278 @@
+/// PAGE payloads: a structural check while records arrive, and the cell decoding `finish` runs.
+namespace snap
+
+/// A checked PAGE payload. It stays encoded until `finish`, which is several times smaller than cells.
+priv struct PageRec {
+    cols: u64,
+    rows: u64,
+    style_count: u64,
+    link_count: u64,
+    /// Offset of the first row, and of the grapheme table after the last row.
+    rows_at: u64,
+    graphemes_at: u64,
+    data: std.bytes.Bytes,
+}
+
+priv const PAGE_HEADER_LEN: u64 = 20
+
+/// Check every length in a PAGE payload without keeping any of its values.
+///
+/// The capacity hints at offset 8 size Ghostty's own page memory; nothing here depends on them.
+priv fn check_page(b: [u8]) -> PageRec fails { Error } {
+    let at: u64 = 0
+    let cols: u64 = rd_u16(b, mut at)?.to_u64()
+    let rows: u64 = rd_u16(b, mut at)?.to_u64()
+    let style_count: u64 = rd_u16(b, mut at)?.to_u64()
+    let link_count: u64 = rd_u16(b, mut at)?.to_u64()
+    skip(b, mut at, 12)?
+    if cols == 0 || rows == 0 { fail .InvalidDimensions }
+    skip(b, mut at, style_count * (STYLE_LEN + 2))?
+    for _ in 0..link_count {
+        skip(b, mut at, 2)?
+        let _ = rd_link(b, mut at)?
+    }
+    let rows_at: u64 = at
+    for _ in 0..rows {
+        let flags: u8 = rd_u8(b, mut at)?
+        let count: u64 = rd_u16(b, mut at)?.to_u64()
+        if count > cols { fail .InvalidRowCellCount }
+        skip(b, mut at, count << ((flags >> 4) & 3).to_u64())?
+    }
+    let graphemes_at: u64 = at
+    let entries: u64 = rd_u32(b, mut at)?.to_u64()
+    for _ in 0..entries {
+        skip(b, mut at, 4)?
+        let n: u64 = rd_u16(b, mut at)?.to_u64()
+        skip(b, mut at, n * 4)?
+    }
+    if at != b.len() { fail .TrailingPayload }
+    PageRec { cols, rows, style_count, link_count, rows_at, graphemes_at, data: std.bytes.Bytes.new() }
+}
+
+/// Position of one grapheme entry: `key` is `row << 16 | col`.
+@derive(Copy)
+priv struct GraphemeRef {
+    key: u64,
+    at: u64,
+    n: u64,
+}
+
+/// Maps a page's own style and link ids to table positions. The two arrays are kept between pages
+/// and only the entries a page used are cleared.
+priv struct IdMap {
+    slot: Vec<u16>,
+    seen: Vec<bool>,
+    touched: Vec<u16>,
+}
+
+priv fn id_map() -> IdMap {
+    IdMap { slot: Vec.filled<u16>(65536, 0), seen: Vec.filled<bool>(65536, false), touched: [] }
+}
+
+priv fn id_map_reset(mut m: IdMap) {
+    for id in m.touched {
+        m.slot[id.to_u64()] = 0
+        m.seen[id.to_u64()] = false
+    }
+    m.touched.clear()
+}
+
+/// Bind `id` once. The first entry for an id wins, and id 0 always means "none".
+priv fn id_map_put(mut m: IdMap, id: u16, slot: u64) {
+    m.slot[id.to_u64()] = slot.to_u16()
+    m.seen[id.to_u64()] = true
+    m.touched.push(id)
+}
+
+/// What a page's rows need while they are decoded.
+priv struct PageTables {
+    tables: vt.RestoreTables,
+    graphemes: Vec<GraphemeRef>,
+    next_grapheme: u64,
+}
+
+/// Read the style, link and grapheme tables of a checked page.
+priv fn load_tables(p: PageRec, mut styles: IdMap, mut links: IdMap) -> PageTables fails { Error } {
+    id_map_reset(mut styles)
+    id_map_reset(mut links)
+    let out: PageTables = PageTables { tables: vt.RestoreTables.new(), graphemes: [], next_grapheme: 0 }
+    let b: [u8] = p.data.view_of()
+    let at: u64 = PAGE_HEADER_LEN
+    for _ in 0..p.style_count {
+        let id: u16 = rd_u16(b, mut at)?
+        let style: vt.Style = rd_style(b, mut at)?
+        if id == 0 || styles.seen[id.to_u64()] { continue }
+        if style.is_default() {
+            id_map_put(mut styles, id, 0)
+        } else {
+            id_map_put(mut styles, id, out.tables.styles.len())
+            out.tables.styles.push(style)
+        }
+    }
+    for _ in 0..p.link_count {
+        let id: u16 = rd_u16(b, mut at)?
+        let span: LinkSpan = rd_link(b, mut at)?
+        if id == 0 || links.seen[id.to_u64()] { continue }
+        if link_text(b, span) is .Some(link) {
+            id_map_put(mut links, id, out.tables.links.len())
+            out.tables.links.push(link.clone())
+        } else {
+            id_map_put(mut links, id, 0)
+        }
+    }
+    at = p.graphemes_at
+    let entries: u64 = rd_u32(b, mut at)?.to_u64()
+    let sorted: bool = true
+    let last: u64 = 0
+    for _ in 0..entries {
+        let row: u64 = rd_u16(b, mut at)?.to_u64()
+        let col: u64 = rd_u16(b, mut at)?.to_u64()
+        let n: u64 = rd_u16(b, mut at)?.to_u64()
+        let key: u64 = (row << 16) | col
+        if key < last { sorted = false }
+        last = key
+        if row < p.rows && col < p.cols { out.graphemes.push(GraphemeRef { key, at, n }) }
+        skip(b, mut at, n * 4)?
+    }
+    if !sorted {
+        out.graphemes.sort_by({ x, y =>
+            if x.key != y.key {
+                if x.key < y.key { .Less } else { .Greater }
+            } else if x.at < y.at { .Less } else if x.at > y.at { .Greater } else { .Equal }
+        })
+    }
+    out
+}
+
+/// Semantic role of a row (OSC 133), as stored in its header.
+@derive(Copy, Eq, Show)
+priv enum RowKind {
+    Plain,
+    Prompt,
+    Continuation,
+}
+
+@derive(Copy)
+priv struct RowHead {
+    wrap: bool,
+    kind: RowKind,
+    has_links: bool,
+}
+
+/// Snapshot semantic code (output, input, prompt) as `vt` cell bits. Output is `vt`'s unmarked state.
+@inline(always)
+priv fn semantic_bits(code: u64) -> u64 {
+    if code == 1 { 2 } else if code == 2 { 1 } else { 0 }
+}
+
+/// Convert one 8-byte cell word. The style becomes a position in the page's style table.
+@inline
+priv fn cell_word(w: u64, styles: IdMap) -> u64 {
+    if w == 0 { return 0 }
+    let content: u64 = (w >> 2) & 0xFF_FFFF
+    let raw: u64 = match w & 3 {
+        0 | 1 => {
+            let cp: u64 = if is_scalar(content.to_u32()) { content } else { 0xFFFD }
+            cp | (styles.slot[(w >> 26) & 0xFFFF].to_u64() << vt.CELL_STYLE_SHIFT)
+        },
+        2 => (content & 0xFF) | (vt.TAG_BG_PALETTE << vt.CELL_TAG_SHIFT),
+        // The snapshot stores red in the low byte, `vt` in the high one.
+        _ => ((content & 0xFF) << 16) | (content & 0xFF00) | (content >> 16) | (vt.TAG_BG_RGB << vt.CELL_TAG_SHIFT),
+    }
+    raw = raw | (((w >> 42) & 3) << vt.CELL_WIDTH_SHIFT) | (semantic_bits((w >> 46) & 3) << vt.CELL_SEMANTIC_SHIFT)
+    if (w >> 44) & 1 != 0 { raw = raw | vt.CELL_PROTECTED_BIT }
+    raw
+}
+
+@inline(always)
+priv fn width_of(raw: u64) -> u64 {
+    (raw >> vt.CELL_WIDTH_SHIFT) & vt.CELL_WIDTH_MASK
+}
+
+@inline(always)
+priv fn narrowed(raw: u64) -> u64 {
+    raw & ~(vt.CELL_WIDTH_MASK << vt.CELL_WIDTH_SHIFT)
+}
+
+/// Make wide cells and their spacers consistent, left to right, as Ghostty does.
+priv fn normalize_wide(mut cells: Vec<u64>, count: u64, cols: u64, wrap: bool) {
+    for x in 0..count {
+        let w: u64 = width_of(cells[x])
+        let after_wide: bool = x > 0 && width_of(cells[x - 1]) == vt.WIDE_PRIMARY
+        if after_wide && w != vt.WIDE_TAIL { cells[x - 1] = narrowed(cells[x - 1]) }
+        let last: bool = x + 1 == cols
+        if (w == vt.WIDE_PRIMARY && last) || (w == vt.WIDE_TAIL && !after_wide) || (w == vt.WIDE_HEAD && !(last && wrap)) {
+            cells[x] = narrowed(cells[x])
+        }
+    }
+    // A row cut off right after a wide cell has an empty cell where the spacer belongs.
+    if count > 0 && count < cols && width_of(cells[count - 1]) == vt.WIDE_PRIMARY {
+        cells[count - 1] = narrowed(cells[count - 1])
+    }
+}
+
+/// Give a text cell its combining scalars. Entries for other cells, and repeated ones, are ignored.
+priv fn apply_graphemes(b: [u8], row: u64, mut t: PageTables, mut cells: Vec<u64>) {
+    while t.next_grapheme < t.graphemes.len() {
+        let g: GraphemeRef = t.graphemes[t.next_grapheme]
+        if g.key >> 16 != row { break }
+        t.next_grapheme += 1
+        let x: u64 = g.key & 0xFFFF
+        if x >= cells.len() { continue }
+        let raw: u64 = cells[x]
+        let base: u64 = raw & vt.CELL_SCALAR_MASK
+        if (raw >> vt.CELL_TAG_SHIFT) & vt.CELL_TAG_MASK != vt.TAG_CODEPOINT || base == 0 { continue }
+        let offset: u64 = t.tables.scalars.len()
+        t.tables.scalars.push(base.to_u32())
+        let len: u64 = 1
+        for i in 0..g.n {
+            let cp: u32 = le32(b, g.at + i * 4)
+            if cp == 0 || !is_scalar(cp) || len >= vt.MAX_GRAPHEME_SCALARS { continue }
+            t.tables.scalars.push(cp)
+            len += 1
+        }
+        let index: u64 = t.tables.spans.len()
+        if len == 1 || index > vt.CELL_SCALAR_MASK {
+            t.tables.scalars.truncate(offset)
+            continue
+        }
+        t.tables.spans.push(vt.RestoreSpan { offset, len })
+        cells[x] = (raw & ~vt.CELL_SCALAR_MASK) | index | (vt.TAG_GRAPHEME << vt.CELL_TAG_SHIFT)
+    }
+}
+
+/// Decode the row at `at` into `vt` cell words and link positions.
+priv fn read_row(
+    b: [u8], mut at: u64, cols: u64, styles: IdMap, links: IdMap, mut cells: Vec<u64>, mut cell_links: Vec<u16>,
+) -> RowHead fails { Error } {
+    let flags: u8 = rd_u8(b, mut at)?
+    let count: u64 = rd_u16(b, mut at)?.to_u64()
+    let size_log: u64 = ((flags >> 4) & 3).to_u64()
+    need(b, at, count << size_log)?
+    cells.clear()
+    cell_links.clear()
+    let wrap: bool = flags & 1 != 0
+    let any_link: bool = false
+    match size_log {
+        0 => for i in 0..count { cells.push(b[at + i].to_u64()) },
+        1 => for i in 0..count {
+            let cp: u32 = le16(b, at + i * 2).to_u32()
+            cells.push(if is_scalar(cp) { cp.to_u64() } else { 0xFFFD })
+        },
+        2 => for i in 0..count { cells.push(cell_word(le32(b, at + i * 4).to_u64(), styles)) },
+        _ => {
+            for i in 0..count {
+                let w: u64 = le64(b, at + i * 8)
+                cells.push(cell_word(w, styles))
+                let link: u16 = links.slot[w >> 48]
+                if link != 0 { any_link = true }
+                cell_links.push(link)
+            }
+            normalize_wide(mut cells, count, cols, wrap)
+        },
+    }
+    at += count << size_log
+    if !any_link { cell_links.clear() }
+    let kind: RowKind = match (flags >> 2) & 3 { 1 => .Prompt, 2 => .Continuation, _ => .Plain }
+    RowHead { wrap, kind, has_links: any_link }
+}

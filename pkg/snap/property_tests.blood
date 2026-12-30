@@ -1,0 +1,185 @@
+/// Any split of the input decodes to the same terminal, and damaged input is an error or a usable terminal.
+namespace snap
+
+/// Snapshots the damage tests start from.
+priv const SEEDS: [str; 11] = [
+    "complete-v1", "kitty-alternate-v1", "kitty-animation-v1", "kitty-history-v1", "kitty-loading-v1", "kitty-payload-in-history-v1",
+    "kitty-placed-v1", "kitty-relative-v1", "kitty-source-rect-v1", "kitty-virtual-v1", "unknown-records-v1",
+]
+
+priv fn load_seeds() -> Vec<std.bytes.Bytes> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<std.bytes.Bytes> = []
+    for name in SEEDS { out.push(hex_fixture(name)?) }
+    for name in ["snapshot-alt", "snapshot-image", "snapshot-partialosc", "snapshot-prompts"] { out.push(capture(name)?) }
+    out
+}
+
+/// Decode with cuts drawn from `tape`. Answers how many bytes the snapshot used.
+priv fn decode_split(b: [u8], mut tape: std.Tape, longest: u64) -> Option<(vt.Terminal, u64)> {
+    let d: Decoder = Decoder.new(Limits {})
+    let at: u64 = 0
+    while at < b.len() {
+        let n: u64 = std.num.min(b.len() - at, tape.uint_span(0, longest))
+        match try d.push(b[at..at + n]) {
+            .Ok(.Done { consumed }) => return .Some((Decoder.finish(move d), at + consumed)),
+            .Ok(.NeedMore) => {},
+            .Err(_) => return .None,
+        }
+        at += n
+    }
+    .None
+}
+
+/// Use a restored terminal the way the client does. A bad row, id or anchor would trap here.
+priv fn exercise(mut t: vt.Terminal) {
+    let rows: u64 = t.rows()
+    let cols: u64 = t.cols()
+    t.feed("\x1b[1;1Hone\x1b[31m two \x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\ 你 é\r\n\x1b[2;3r\x1b[5S\x1b[L\x1b[M\x1b[@\x1b[P\x1b[X\x1b[r"[..])
+    let _ = t.snapshot()
+    let _ = fingerprint(mut t)
+    if rows * cols > 100_000 { return }
+    t.resize(rows + 3, cols + 5)
+    t.resize(std.num.max(rows / 2, 1), std.num.max(cols / 2, 1))
+    for _ in 0..rows + 2 { t.feed("scroll\r\n"[..]) }
+    let _ = t.format_vt(100)
+    t.feed("\x1b[?1049h\x1b[2J\x1b[?1049l\x1b[3J\x1bc"[..])
+    let _ = t.format_plain(100)
+}
+
+test "any split decodes to the same terminal and stops at the same byte" {
+    provide { std.sys.Host } {
+        for b in load_seeds()? {
+            let whole: Decoded = decode(b.view_of())?
+            let used: u64 = whole.consumed
+            let want: str = fingerprint(mut whole.term)
+            verify.property(name: "snap_split", seed: 0x51A9_0001, trials: 12) { mut tape =>
+                let longest: u64 = [1u64, 7, 40, 700][tape.pick(4)]
+                if decode_split(b.view_of(), mut tape, longest) is .Some((t, n)) {
+                    let term: vt.Terminal = move t
+                    n == used && fingerprint(mut term) == want
+                } else {
+                    false
+                }
+            }
+        }
+    }
+}
+
+test "every prefix of a snapshot asks for more" {
+    provide { std.sys.Host } {
+        for b in load_seeds()? {
+            let used: u64 = decode(b.view_of())?.consumed
+            let d: Decoder = Decoder.new(Limits {})
+            for i in 0..used {
+                assert !d.is_done()
+                let p: Progress = d.push(b.view_of()[i..i + 1])?
+                assert p == (if i + 1 == used { Progress.Done { consumed: 1 } } else { .NeedMore })
+            }
+            assert d.push("live"[..])? == .Done { consumed: 0 }
+        }
+    }
+}
+
+test "an unfinished or failed decoder still yields a terminal" {
+    provide { std.sys.Host } {
+        let b: std.bytes.Bytes = hex_fixture("complete-v1")?
+        for cut in 0..b.len() {
+            let d: Decoder = Decoder.new(Limits {})
+            let _ = d.push(b.view_of()[0..cut])?
+            let t: vt.Terminal = Decoder.finish(move d)
+            exercise(mut t)
+        }
+        let d: Decoder = Decoder.new(Limits {})
+        assert (try { d.push("GHOSTTY!"[..])? }) == .Err(Error.BadMagic)
+        assert (try { d.push("GHOSTSNP"[..])? }) == .Err(Error.BadMagic)
+        assert Decoder.finish(move d).size() == vt.GridSize.new(24, 80)
+    }
+}
+
+test "a flipped bit anywhere is caught by the checksum" {
+    provide { std.sys.Host } {
+        let b: std.bytes.Bytes = hex_fixture("complete-v1")?
+        for i in 0..b.len() {
+            for bit in [0u8, 3, 7] {
+                let bad: std.bytes.Bytes = b.clone()
+                bad.set(i, bad.byte(i) ^ (1u8 << bit))
+                assert error_of(bad.view_of()) is .Some(_)
+            }
+        }
+    }
+}
+
+/// Damage payload bytes and seal the record again, so the checks behind the checksum are reached.
+priv fn damage(b: [u8], mut tape: std.Tape) -> std.bytes.Bytes {
+    let recs: Vec<(u64, u64)> = records(b)
+    let hits: u64 = tape.uint_span(1, 3)
+    let picks: Vec<u64> = []
+    for _ in 0..hits { picks.push(tape.pick(recs.len())) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_bytes(b[0..10])
+    for i in 0..recs.len() {
+        let (at, n): (u64, u64) = recs[i]
+        let rec: std.bytes.Bytes = std.bytes.Bytes.new()
+        rec.push_bytes(b[at..at + n])
+        if picks.contains(i) {
+            let what: u64 = tape.pick(30)
+            if what == 1 { continue }
+            match what {
+                // Swap the tag, or send the record twice.
+                0 => rec.set(0, tape.pick(12).to_u8()),
+                2 => out.push_bytes(b[at..at + n]),
+                3 => rec.truncate(10 + tape.pick(n - 9)),
+                4 => for _ in 0..tape.uint_span(1, 40) { rec.push_byte(tape.pick(256).to_u8()) },
+                _ => if n > 10 {
+                    for _ in 0..tape.uint_span(1, 3) {
+                        // Headers sit at the front, so aim there half of the time.
+                        let span: u64 = if tape.bool() { std.num.min(n - 10, 60) } else { n - 10 }
+                        let value: u64 = [0u64, 1, 2, 0x7F, 0x80, 0xFF, tape.pick(256), tape.pick(256)][tape.pick(8)]
+                        rec.set(10 + tape.pick(span), value.to_u8())
+                    }
+                },
+            }
+            reseal(mut rec)
+        }
+        out.push_bytes(rec.view_of())
+    }
+    out
+}
+
+priv fn check_damage(from: u64, to: u64, seed: u64, trials: u64) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let all: Vec<std.bytes.Bytes> = load_seeds()?
+    for i in from..std.num.min(to, all.len()) {
+        let accepted: u64 = 0
+        verify.property(name: "snap_damage", seed: seed + i, trials: trials) { mut tape =>
+            let bad: std.bytes.Bytes = damage(all[i].view_of(), mut tape)
+            if decode_split(bad.view_of(), mut tape, 4000) is .Some((t, _)) {
+                let term: vt.Terminal = move t
+                exercise(mut term)
+                accepted += 1
+            }
+            true
+        }
+        // Without accepted inputs the restored terminals would go untested.
+        assert accepted > trials / 20
+    }
+}
+
+@timeout(ms: 180000)
+test "damaged records never trap: text snapshots" {
+    provide { std.sys.Host } { check_damage(0, 1, 0x51A9_1000, 20000)? }
+}
+
+@timeout(ms: 180000)
+test "damaged records never trap: image snapshots" {
+    provide { std.sys.Host } { check_damage(1, 6, 0x51A9_2000, 5000)? }
+}
+
+@timeout(ms: 180000)
+test "damaged records never trap: placement snapshots" {
+    provide { std.sys.Host } { check_damage(6, 11, 0x51A9_3000, 5000)? }
+}
+
+@timeout(ms: 180000)
+test "damaged records never trap: captures" {
+    provide { std.sys.Host } { check_damage(11, 15, 0x51A9_4000, 2000)? }
+}

@@ -1,0 +1,359 @@
+/// Files and pictures pasted into or dropped on a pane: takes them as they come, sends them to the pane's
+/// machine, and lists what was sent.
+namespace app
+
+/// The most a server takes in one file.
+const UPLOAD_MAX: u64 = 104_857_600
+/// How much of a file one turn of the loop reads, so that the window keeps drawing.
+const READ_STEP: u64 = 4_194_304
+/// How many files are held and sent at the same time.
+const SENT_AT_ONCE: u64 = 3
+/// How many files the lists keep in all.
+const UPLOADS_KEPT: u64 = 100
+
+@derive(Eq)
+pub enum UploadState { Going, Done, Failed(str) }
+
+/// A file sent to a pane's machine.
+pub struct Upload {
+    pub host: str, pub block: str, pub call: u64, pub name: str, pub size: u64, pub done: u64 = 0, pub state: UploadState = .Going
+    /// What the files that came together share. The server keeps all of them or none.
+    pub batch: str = ""
+}
+
+/// A picture another program is still handing over, or a file being read. One not in the list yet has no `call`.
+linear struct Incoming { at: FocusAt, call: u64, name: str, fd: std.os.Fd, wake: Option<ui.FdWake>, data: Vec<u8>, batch: Option<link.Batch> }
+
+/// What is being read: a picture from another program, and a file of `Live.to_send`.
+linear struct Files { picture: Option<Incoming> = .None, reading: Option<Incoming> = .None }
+
+fn Files.close(move f: Files) needs { ui.WindowHost, std.sys.Net } {
+    let Files { picture, reading } = move f
+    if move picture is .Some(p) { p.close() }
+    if move reading is .Some(p) { p.close() }
+}
+
+/// Reads a bit more of both.
+fn Files.read_on(mut f: Files, mut l: Live, mut u: Ui, mut w: Wires, mut win: Win) needs { ui.WindowHost, ui.LinuxHost, std.os.Libc, std.sys.Net, std.sys.Fs } {
+    // There is none to close by now in these, but the compiler can't know.
+    if move std.mem.replace(mut f.picture, .None) is .Some(p) {
+        if move std.mem.replace(mut f.picture, l.take_in(mut u, mut w, move p)) is .Some(none) { none.close() }
+        if f.picture is .None { win.sh.drag_done() }
+    }
+    if f.reading is .None { if move std.mem.replace(mut f.reading, l.next_file(mut u)) is .Some(none) { none.close() } }
+    if move std.mem.replace(mut f.reading, .None) is .Some(p) {
+        if move std.mem.replace(mut f.reading, l.take_in(mut u, mut w, move p)) is .Some(none) { none.close() }
+    }
+}
+
+fn Files.take_picture(mut f: Files, move p: Incoming) needs { ui.WindowHost, std.sys.Net } {
+    if move std.mem.replace(mut f.picture, .Some(move p)) is .Some(old) { old.close() }
+}
+
+/// Files and pictures for a pane. Gives back what it is not for.
+fn Files.local(mut f: Files, mut l: Live, mut u: Ui, mut win: Win, move o: Out) -> Option<Out> needs { ui.WindowHost, ui.LinuxHost, std.sys.Fs, std.sys.Net, std.sys.Random } {
+    match move o {
+        .GiveFiles { host, session, block, list } => l.give_files(mut u, FocusAt { host, session, block }, list)
+        .TakeDrop { host, session, block } => {
+            let at = FocusAt { host, session, block }
+            let list = win.sh.offered_files(.Drop) ?? ""
+            if !file_urls(list).is_empty() {
+                l.give_files(mut u, at, list)
+                win.sh.drag_done()
+            } else if win.sh.offered_image(.Drop) is .Some((ending, fd)) {
+                f.take_picture(Incoming.picture(at, ending, move fd, win.sh))
+            } else {
+                if win.sh.dropped_text() is .Some(s) { u.paste(at, s) }
+                win.sh.drag_done()
+            }
+        }
+        .AskImage { host, session, block } => if win.sh.offered_image(.Clipboard) is .Some((ending, fd)) {
+            if u.takes_files(block) { f.take_picture(Incoming.picture(FocusAt { host, session, block }, ending, move fd, win.sh)) } else {
+                std.sys.Net.close_quiet(move fd)
+                u.toast = "Images can only be pasted into a terminal."
+                u.dirty = true
+            }
+        }
+        other => return .Some(other)
+    }
+    .None
+}
+
+/// A file that waits to be read and sent.
+struct ToSend { at: FocusAt, call: u64, path: str, name: str, batch: link.Batch }
+
+fn Incoming.picture(at: FocusAt, ending: str, move fd: std.os.Fd, sh: ui.Window) -> Incoming needs { ui.WindowHost, std.sys.Random } {
+    let wake = sh.watch_fd(fd.borrow().raw_fd())
+    // The name the official apps give a pasted picture.
+    let id = std.Uuid.v4() ?? std.Uuid.nil()
+    Incoming { at: at.clone(), call: 0, name: "$PICTURE_NAME${std.text.ascii_upper_str("$id")}.$ending", fd, wake, data: [], batch: .None }
+}
+
+const PICTURE_NAME: str = "rex-clipboard-"
+
+fn Incoming.close(move p: Incoming) needs { ui.WindowHost, std.sys.Net } {
+    let Incoming { fd, wake, .. } = move p
+    if move wake is .Some(w) { w.close() }
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Reads on, and sends the file off once all of it is here. Gives back one that is not whole yet.
+fn Live.take_in(mut l: Live, mut u: Ui, mut w: Wires, move p: Incoming) -> Option<Incoming> needs { ui.WindowHost, std.os.Libc, std.sys.Net } {
+    let most = p.data.len() + READ_STEP
+    let whole = false
+    let bad = false
+    while !whole && !bad && p.data.len() < most && p.data.len() <= UPLOAD_MAX {
+        match try p.data.read_from_fd_upto(p.fd, 65_536) {
+            .Ok(n) => { whole = n == 0 }
+            .Err(e) => { if e.code == std.os.EINTR { continue }; if e.code != std.os.EAGAIN { bad = true }; break }
+        }
+    }
+    if p.data.len() > UPLOAD_MAX {
+        if p.call == 0 { u.toast = "The image is over 100 MB, the most a terminal takes."; u.dirty = true } else { u.upload_failed(p.call, "It is over 100 MB, the most a terminal takes.") }
+        p.close()
+        return .None
+    }
+    if bad {
+        if p.call == 0 { u.toast = "The other program did not hand over the image."; u.dirty = true } else { u.upload_failed(p.call, "It can't be read.") }
+        p.close()
+        return .None
+    }
+    if !whole {
+        if p.wake is .Some(x) { let _ = x.rearm() }
+        return .Some(move p)
+    }
+    let data = std.mem.replace(mut p.data, [])
+    let call = p.call
+    if call == 0 && !data.is_empty() { call = l.list_upload(mut u, p.at, p.name, data.len(), "") }
+    // One that is gone from the list was canceled meanwhile.
+    if u.uploads.any({ x => x.call == call }) && l.wire(p.at.host) is .Some(i) {
+        l.waiting.push(Waiting { call, host: p.at.host.clone(), why: .Upload })
+        let _ = w.client.send(.Upload { host: l.wires[i].num, session: p.at.session.clone(), block: p.at.block.clone(), call, name: p.name.clone(), data, batch: p.batch.clone() })
+    }
+    p.close()
+    .None
+}
+
+/// Puts a file on the list, and gives the number it is known by.
+fn Live.list_upload(mut l: Live, mut u: Ui, at: FocusAt, name: str, size: u64, batch: str) -> u64 {
+    let call = l.next_call
+    l.next_call += 1
+    u.uploads.insert(0, Upload { host: at.host.clone(), block: at.block.clone(), call, name: name.clone(), size, batch: batch.clone() }) ?? ()
+    if u.uploads.len() > UPLOADS_KEPT && !(u.uploads[UPLOADS_KEPT].state is .Going) { drop_at(mut u.uploads, UPLOADS_KEPT) }
+    u.dirty = true
+    call
+}
+
+/// Opens the next file to send, a few at a time.
+fn Live.next_file(mut l: Live, mut u: Ui) -> Option<Incoming> needs { std.sys.Fs } {
+    if l.waiting.count({ x => x.why is .Upload }) >= SENT_AT_ONCE { return .None }
+    while !l.to_send.is_empty() {
+        let f = l.to_send[0].clone()
+        drop_at(mut l.to_send, 0)
+        if !u.uploads.any({ x => x.call == f.call && x.state is .Going }) { continue }
+        match try std.sys.Fs.open(f.path, .Read) {
+            .Ok(fd) => return .Some(Incoming { at: f.at.clone(), call: f.call, name: f.name.clone(), fd, wake: .None, data: [], batch: .Some(f.batch.clone()) })
+            .Err(_) => u.upload_failed(f.call, "It can't be read.")
+        }
+    }
+    .None
+}
+
+/// The `file://` lines of a list of addresses.
+fn file_urls(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in list.lines() { let url = line.trim(); if is_file_url(url) { out.push(url.clone()) } }
+    out
+}
+
+/// Files from another program for a pane: a terminal on this computer gets their paths, and one elsewhere
+/// the files, whose paths its server types once all of them are there.
+fn Live.give_files(mut l: Live, mut u: Ui, at: FocusAt, list: str) needs { std.sys.Fs, std.sys.Random } {
+    u.dirty = true
+    let me = read_file("/proc/sys/kernel/hostname").trim().clone()
+    let paths: Vec<str> = []
+    for url in file_urls(list) { let path = path_in_url(url, me); if !path.is_empty() { paths.push(path) } }
+    if paths.is_empty() { u.toast = "Those files are on another computer."; return }
+    let .Some(h) = u.m.host_ix(at.host) else { return }
+    if u.m.hosts[h].kind is .Local {
+        let words: Vec<str> = []
+        for x in paths { words.push(shell_word(x, l.ctx.home)) }
+        // With a space after them, as a server types those of uploaded files.
+        u.paste(at, "${std.text.join(words, " ")} ")
+        return
+    }
+    let files: Vec<(str, u64)> = []
+    for x in paths {
+        let name = model.base_name(x)
+        let why: str = match try std.sys.Fs.stat(x) {
+            .Err(_) => "It can't be read."
+            .Ok(st) => match st.mode & 0o170000 {
+                0o040000 => "Folders can't be uploaded, only files."
+                0o100000 => if st.len > UPLOAD_MAX { "It is over 100 MB, the most a terminal takes." } else if !can_read(x) { "It can't be read." } else { files.push((x.clone(), st.len)); "" }
+                _ => "It is not a file."
+            }
+        }
+        if !why.is_empty() { u.upload_failed(l.list_upload(mut u, at, name, 0, ""), why) }
+    }
+    let id = std.Uuid.v4() ?? std.Uuid.nil()
+    for i in 0..files.len() {
+        let name = model.base_name(files[i].0).clone()
+        let call = l.list_upload(mut u, at, name, files[i].1, if files.len() == 1 { "" } else { "$id" })
+        l.to_send.push(ToSend { at: at.clone(), call, path: files[i].0.clone(), name, batch: link.Batch { id: "$id", index: i.to_i64(), count: files.len().to_i64() } })
+    }
+}
+
+fn can_read(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.open(path, .Read) { .Ok(fd) => (try std.sys.Fs.close(move fd)) is .Ok(_), .Err(_) => false }
+}
+
+/// The terminal at a point, which takes what is dropped there.
+fn Ui.taker_at(u: Ui, x: f32, y: f32) -> str {
+    if !(u.overlay is .None) { return "" }
+    let .Some(p) = u.pane_at(x, y) else { return "" }
+    if u.takes_files(p.block) { p.block.clone() } else { "" }
+}
+
+/// Only terminals take files. A file browser is drawn as one, but isn't one.
+fn Ui.takes_files(u: Ui, block: str) -> bool {
+    if u.block(block) is .Some(b) { b.creator == model.TERMINAL } else { false }
+}
+
+fn Ui.upload_moved(mut u: Ui, call: u64, done: u64) {
+    for x in mut u.uploads { if x.call == call { x.done = done } }
+    // Only the list shows how far it is.
+    if u.overlay is .Uploads(_) { u.dirty = true }
+}
+
+fn Ui.upload_over(mut u: Ui, call: u64, result: Result<str, link.CallError>) {
+    match result {
+        .Ok(_) => { for x in mut u.uploads { if x.call == call { x.state = .Done } }; u.dirty = true }
+        .Err(.Lost) => u.upload_failed(call, "The connection dropped.")
+        .Err(e) => u.upload_failed(call, call_error(e))
+    }
+}
+
+/// Marks an upload as failed, with the files it came with: the server drops those too.
+fn Ui.upload_failed(mut u: Ui, call: u64, why: str) {
+    let .Some(i) = u.uploads.find_index({ x => x.call == call && x.state is .Going }) else { return }
+    u.uploads[i].state = .Failed(why.clone())
+    let name = u.uploads[i].name.clone()
+    let batch = u.uploads[i].batch.clone()
+    let others = 0u64
+    for x in mut u.uploads {
+        if batch.is_empty() || x.batch != batch || x.state is .Failed(_) { continue }
+        if x.state is .Going { u.out.push(.CancelUpload { host: x.host.clone(), call: x.call }) }
+        x.state = .Failed("Not uploaded, because $name failed.")
+        others += 1
+    }
+    let what: str = if name.starts_with(PICTURE_NAME) { "The image was not uploaded." } else if others == 0 { "$name was not uploaded." } else { "$name was not uploaded, nor were the files with it." }
+    u.toast = "$what $why"
+    u.dirty = true
+}
+
+/// Takes an upload off the list, with the files it came with: the server drops those too.
+fn Ui.cancel_upload(mut u: Ui, call: u64) {
+    let .Some(i) = u.uploads.find_index({ x => x.call == call && x.state is .Going }) else { return }
+    let block = u.uploads[i].block.clone()
+    let batch = u.uploads[i].batch.clone()
+    for x in u.uploads { if x.state is .Going && (x.call == call || (!batch.is_empty() && x.batch == batch)) { u.out.push(.CancelUpload { host: x.host.clone(), call: x.call }) } }
+    u.uploads.retain({ x => x.call != call && (batch.is_empty() || x.batch != batch) })
+    u.leave_uploads(block)
+}
+
+/// Takes what is over off a pane's list.
+fn Ui.clear_uploads(mut u: Ui, block: str) {
+    let host = u.m.host.clone()
+    u.uploads.retain({ x => x.host != host || x.block != block || x.state is .Going })
+    u.leave_uploads(block)
+}
+
+/// Closes a list with nothing left in it: its button goes too.
+fn Ui.leave_uploads(mut u: Ui, block: str) { if (u.overlay is .Uploads(_)) && !u.has_uploads(block) { u.close_overlay() } }
+
+fn Ui.has_uploads(u: Ui, block: str) -> bool { u.uploads.any({ x => x.host == u.m.host && x.block == block }) }
+
+fn upload_line(x: Upload) -> str {
+    match x.state {
+        .Going => "Uploading, ${if x.size == 0 { 0u64 } else { x.done * 100 / x.size }}%"
+        .Done => "Uploaded"
+        .Failed(why) => why.clone()
+    }
+}
+
+/// Cuts the middle out of a name that is wider than `w`: both ends tell files apart.
+fn cut_middle(mut v: ui.View<Msg>, s: str, w: f32, pt: f32, face: u8) -> str {
+    if line_width(mut v, s, pt, face) <= w { return s.clone() }
+    let cuts: Vec<u64> = [0]
+    for i in 1..s.len() { if (s.byte(i) & 0xC0) != 0x80 { cuts.push(i) } }
+    cuts.push(s.len())
+    let n = cuts.len() - 1
+    let keep = n
+    while keep > 2 {
+        keep -= 1
+        let head = keep / 2
+        let out = "${s[..cuts[head]]}…${s[cuts[n - (keep - head)]..]}"
+        if line_width(mut v, out, pt, face) <= w { return out }
+    }
+    "…"
+}
+
+fn draw_uploads(u: Ui, mut v: ui.View<Msg>, block: str) {
+    let p = on_sheet(u.pal)
+    let rows: Vec<Upload> = []
+    for x in u.uploads { if x.host == u.m.host && x.block == block { rows.push(x.clone()) } }
+    let place = u.placement()
+    let r = if place.panes.find_index({ x => x.block == block }) is .Some(k) { place.panes[k].rect } else { u.geo().panes }
+    let row_h: f32 = 54.0
+    let w = std.f32.min(310.0, u.w - 16.0)
+    let y = r.y + HEAD_H - 2.0
+    let fit = std.num.max<u64>(1, (std.f32.max(0.0, u.h - y - 60.0) / row_h).to_u64())
+    let shown = std.num.min<u64>(rows.len(), std.num.min<u64>(fit, 8))
+    let h = 44.0 + shown.to_f32() * row_h + 8.0
+    backdrop(u, mut v, false)
+    sheet(u, mut v, std.f32.round(std.f32.max(8.0, std.f32.min(r.x + r.w - w - 6.0, u.w - w - 8.0))), std.f32.round(y), w, h, 12.0) { mut v =>
+        at(mut v, "h", 16.0, 13.0, w - 100.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Uploads", "", w - 100.0, TEXT_PT, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
+        if rows.any({ x => !(x.state is .Going) }) {
+            let cw = line_width(mut v, "Clear", TEXT_PT, ui.FACE_MEDIUM) + 16.0
+            at(mut v, "clear", w - cw - 10.0, 10.0, cw, 26.0, ui.StyleId.none()) { mut v =>
+                v.button_box("b", "Clear", .Fill, .Fill, v.style(ui.Style {
+                    font: ui.Font.aligned(TEXT_PT, ui.FACE_MEDIUM, .Center), color: .Some(p.accent), text_trim: .Cap
+                    bg: .Some(p.sheet), hover_bg: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.06)), pressed_bg: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.10)), radius: 6.0
+                    focus_for: v.scope_id().child("b")
+                }), .ClearUploads(block.clone()))
+            }
+        }
+        for i in 0..shown {
+            let x = rows.get_view(i)
+            let .Some(x) = x else { break }
+            at(mut v, "row${x.call}", 7.0, 42.0 + i.to_f32() * row_h, w - 16.0, row_h, ui.StyleId.none()) { mut v => upload_row(mut v, p, x, w - 16.0) }
+        }
+    }
+}
+
+fn is_picture(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name)
+    for end in [".png", ".jpg", ".jpeg", ".webp", ".gif"] { if low.ends_with(end) { return true } }
+    false
+}
+
+fn upload_row(mut v: ui.View<Msg>, p: Palette, x: Upload, w: f32) {
+    let line = upload_line(x)
+    let going = x.state is .Going
+    v.describe(0, "${x.name}, $line")
+    at(mut v, "ic", 9.0, 10.0, 30.0, 30.0, ui.StyleId.none()) { mut v => icon(mut v, "g", if is_picture(x.name) { .Picture } else { .Page }, 30.0, p.text_2, 0.9) }
+    let mark: Option<(ui.Color, Icon)> = match x.state { .Done => .Some((activity_ink(.Done, p) ?? p.accent, .ArrowUp)), .Failed(_) => .Some((p.danger, .Close)), .Going => .None }
+    if mark is .Some(m) {
+        at(mut v, "ring", 7.0, 28.0, 16.0, 16.0, v.style(ui.Style { bg: .Some(p.sheet), corners: .Circle })) { mut v => v.decorative() }
+        at(mut v, "mark", 8.5, 29.5, 13.0, 13.0, v.style(ui.Style { bg: .Some(m.0), corners: .Circle })) { mut v => center(mut v, "c") { mut v => icon(mut v, "g", m.1, 9.0, p.sheet, 2.0) } }
+    }
+    let room = w - 48.0 - (if going { 38.0 } else { 12.0 })
+    at(mut v, "n", 48.0, 7.0, room, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "l", cut_middle(mut v, x.name, room, TEXT_PT, ui.FACE_MEDIUM), TEXT_PT, ui.FACE_MEDIUM, p.text) }
+    at(mut v, "s", 48.0, 26.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", line, "", room, SMALL_PT, ui.FACE_REGULAR, if x.state is .Failed(_) { p.danger } else { p.text_2 }, p.text_2, p.sheet) }
+    if going {
+        let full = room * (if x.size == 0 { 0.0 } else { std.num.min(x.done, x.size).to_f32() / x.size.to_f32() })
+        at(mut v, "bar", 48.0, 45.0, room, 3.0, v.style(ui.Style { bg: .Some(p.line), corners: .Capsule })) { mut v => v.decorative() }
+        if full >= 3.0 { at(mut v, "fill", 48.0, 45.0, full, 3.0, v.style(ui.Style { bg: .Some(p.accent), corners: .Capsule })) { mut v => v.decorative() } }
+        at(mut v, "x", w - 32.0, 13.0, 26.0, 26.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Close, if x.batch.is_empty() { "Cancel Upload" } else { "Cancel All of These" }, IconLook { size: 13.0, box: 26.0, ..quiet(p) }, .CancelUpload(x.call)) }
+    }
+}

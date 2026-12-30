@@ -1,0 +1,105 @@
+/// Looks for new versions of the app from time to time, and has them installed.
+namespace app
+
+linear struct Updater {
+    worker: updates.Worker
+    /// The file this program was started from, and when it last changed: a package manager may replace it.
+    program: str, stamp: i64
+    /// Where every window finds when one of them last looked, and what it found.
+    path: str
+    todo: Vec<UpdateJob> = []
+    next_ns: u64 = 0
+    /// The next time it may look by itself.
+    auto_ns: u64
+    /// An update brought this version, and nobody has said so yet.
+    updated: bool
+}
+
+@derive(Copy, Eq, Show)
+enum UpdateJob { Look, Install, ReadDisk }
+
+/// A new window has other things to do first, and a look that failed needs time for the network to come back.
+const FIRST_LOOK_NS: u64 = 10_000_000_000
+const LOOK_AGAIN_NS: u64 = 3_600_000_000_000
+
+fn Updater.open(mut u: Ui, state_dir: str) -> Updater needs { std.sys.Fs, std.sys.Unix, std.sys.Clock } fails { std.sys.IoError } {
+    let program = std.sys.Fs.resolve("/proc/self/exe") ?? ""
+    let path = std.path.join(state_dir, "updates")
+    u.update.own = !(updates.origin(program) is .Unknown)
+    u.update.looked = last_look(path)
+    Updater { worker: updates.Worker.open(program)?, program, stamp: file_stamp(program), path, auto_ns: std.sys.Clock.now() + FIRST_LOOK_NS, updated: is_update(std.path.join(state_dir, "version"), VERSION) }
+}
+
+/// Whether an older version than `now` ran before. `path` keeps which one ran last.
+fn is_update(path: str, now: str) -> bool needs { std.sys.Fs } {
+    let was = read_file(path).trim().clone()
+    if was == now { return false }
+    let _ = write_file(path, now)
+    updates.is_version(was) && updates.is_newer(now, was)
+}
+
+/// When one of the windows last looked. Never, if it found a version that still isn't installed: this one looks again then.
+fn last_look(path: str) -> u64 needs { std.sys.Fs } {
+    let at: u64 = 0
+    for l in read_file(path).lines() {
+        if l.starts_with("looked=") { at = std.num.parse_u64(l[7..]) ?? 0 }
+        if l.starts_with("newest=") && updates.is_newer(l[7..], VERSION) { return 0 }
+    }
+    at
+}
+
+/// Work about updates. Gives back what it is not for.
+fn Updater.local(mut up: Updater, mut u: Ui, move o: Out) -> Option<Out> {
+    match move o {
+        .FindUpdate => up.todo.push(.Look)
+        .InstallUpdate => up.todo.push(.Install)
+        .Restart => { u.restart = true; u.closing = true }
+        other => return .Some(other)
+    }
+    .None
+}
+
+fn Updater.tick(mut up: Updater, mut u: Ui, now: u64) needs { updates.Io } {
+    if up.updated { up.updated = false; u.say_updated() }
+    while up.worker.next() is .Some(news) {
+        match news {
+            .Newest { version, .. } => { u.update.looked = u.wall; let _ = write_file(up.path, "looked=${u.wall}\nnewest=$version\n") }
+            .NoAnswer(_) => up.auto_ns = now + LOOK_AGAIN_NS
+            _ => {}
+        }
+        u.take_update(news)
+    }
+    if now >= up.next_ns {
+        up.next_ns = now + CONFIG_LOOK_NS
+        let stamp = file_stamp(up.program)
+        if stamp != up.stamp && stamp != 0 { up.stamp = stamp; up.todo.push(.ReadDisk) }
+        up.look_by_itself(mut u, now)
+    }
+    if up.todo.is_empty() || up.worker.is_busy() { return }
+    let job = up.todo[0]
+    drop_at(mut up.todo, 0)
+    match job { .Look => up.worker.look(), .Install => up.worker.install(), .ReadDisk => up.worker.read_disk() }
+}
+
+priv fn Updater.look_by_itself(mut up: Updater, mut u: Ui, now: u64) needs { std.sys.Fs } {
+    let every: u64 = match u.cfg.check_updates { .Daily => 86_400, .Weekly => 604_800, .Never => return }
+    if !u.update.own || now < up.auto_ns || u.update.step is .Installing | .Installed || u.wall < u.update.looked + every { return }
+    // Another window may have looked since.
+    u.update.looked = last_look(up.path)
+    if u.wall >= u.update.looked + every { u.look_for_update() }
+}
+
+fn Updater.close(move up: Updater) needs { std.sys.Net } {
+    let Updater { worker, .. } = move up
+    worker.close()
+}
+
+/// `rex-blood --update`, which the button Install runs as root.
+fn update_here() -> u8 needs { std.sys.Stdio, updates.Io } {
+    let program = std.sys.Fs.resolve("/proc/self/exe") ?? ""
+    match updates.update(program, VERSION) {
+        .Ok(.Some(v)) => { say("Rex Blood $v is installed.\n"); 0 }
+        .Ok(.None) => { say("Rex Blood $VERSION is the newest version.\n"); 0 }
+        .Err(e) => { std.sys.Stdio.eprintln("rex-blood: ${e.why}"); 1 }
+    }
+}

@@ -1,0 +1,44 @@
+name: CI
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: check and lint
+            run: blood check && blood lint app && blood lint pkg && blood lint tools
+          - name: project tests
+            run: blood test app pkg tools/apigen --all-reaching
+          - name: terminal emulator tests
+            run: blood test vendor/blood/vt --all-reaching
+          - name: terminal view tests
+            run: blood test vendor/blood/ui/terminal --all-reaching
+          - name: ui tests
+            run: blood test vendor/blood/ui
+            mem: 12g
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -I tools/update/check_test.py
+      - run: tools/dev/dev build
+      # Compiling the ui tests takes 10 GB. The runners of public repositories have 16, those of private ones 8.
+      - if: matrix.mem && github.event.repository.private
+        run: echo "::warning::The ui tests did not run, because the runners of a private repository have too little memory."
+      - if: "!matrix.mem || !github.event.repository.private"
+        env:
+          MEM: ${{ matrix.mem || '6g' }}
+        run: tools/dev/dev sh 'blood pkg fetch && ${{ matrix.run }}'

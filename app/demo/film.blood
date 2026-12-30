@@ -1,0 +1,503 @@
+/// A film of the demo for `--film`: the real app, drawn 60 times for every second, with a pointer and keys that follow
+/// a script. Every run goes the same way, so several can share the frames.
+namespace app
+
+/// Draws the frames whose number is `part` when divided by `parts`, of every `every`th one. `take` is "demo", "header", or
+/// one from `clips.blood`.
+pub struct FilmOptions { pub dir: str, pub take: str = "demo", pub dark: bool = true, pub part: u64 = 0, pub parts: u64 = 1, pub every: u64 = 1 }
+
+/// The pointer in the film: its place, how far a button is down, and its shape.
+@derive(Copy)
+pub struct Ptr { x: f32, y: f32, held: f32, shape: ui.PointerCursor }
+
+/// Something a program prints at a frame.
+struct Feed { at: u64, block: str, text: str }
+
+const FILM_START: u64 = 10_000_000_000
+const FILM_FRAME_NS: u64 = 16_666_667
+const FILM_CTRL: u32 = 1
+const FILM_SHIFT: u32 = 2
+
+/// `n` is the frame, `bad` what the script could not find. `hide` leaves out the pointer, `quiet` stops the agent's clock,
+/// and frames before `first` are not drawn.
+linear struct Film { u: Ui, d: Demo, w: Win, o: FilmOptions, now: u64, n: u64 = 0, x: f32, y: f32, down: bool = false, held: f32 = 0.0, feeds: Vec<Feed> = [], hide: bool = false, quiet: bool = false, first: u64 = 0, marks: Vec<str> = [], bad: Vec<str> = [] }
+
+pub fn run_film(move o: FilmOptions) -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
+    let clip = clip_of(o.take)
+    let (width, height, side, tab): (f32, f32, bool, str) = if clip is .Some(c) { (c.0, c.1, c.2, c.3.clone()) } else { (1280.0, 720.0, true, "") }
+    let u = Ui.new(width, height)
+    u.cfg.scheme = if o.dark { .Dark } else { .Light }
+    u.cfg.tabs = if side { .Side } else { .Top }
+    u.chrome.client = true
+    u.chrome.square = true
+    u.keys = settings.Keymap.build([])
+    let sh = ui.Window.open(u.w, u.h, "Rex", ui.tokens.Theme.Dark, .Headless { scale: .Retina2x })
+    if !sh.is_open() { sh.close(); return 1 }
+    let w = Win.on(move sh, u)
+    w.scale = 2.0
+    w.load_fonts(mut u)
+    load_demo(mut u, FILM_START)
+    u.now_ns = FILM_START
+    // Two panes leave room for a third one.
+    if clip is .None { for h in mut u.m.hosts { for s in mut h.sessions { for t in mut s.tabs { if t.id == "t1" { take_out(mut t, "a2") } } } } }
+    let f = Film { u, d: Demo {}, w, o, now: FILM_START, x: 980.0, y: 610.0 }
+    if clip is .Some(_) { f.clip(tab) } else if f.o.take == "header" { f.header() } else { f.story() }
+    std.sys.Stdio.eprintln("${f.n} frames: ${std.text.join(f.marks, ", ")}")
+    for b in f.bad { std.sys.Stdio.eprintln("rex-blood: $b") }
+    let code: u8 = if f.bad.is_empty() { 0 } else { 1 }
+    let Film { u: _, d: _, w: win, o: _, now: _, n: _, x: _, y: _, down: _, held: _, feeds: _, hide: _, quiet: _, first: _, marks: _, bad: _ } = move f
+    win.close()
+    code
+}
+
+fn Film.send(mut f: Film, kind: u32, a: i32, b: i32, mods: u32) needs { ui.WindowHost, ui.LinuxHost } {
+    let _ = f.w.handle(mut f.u, ui.engine.HostEvent { kind, mods, a, b, t_ns: f.now }, "")
+    f.u.pump()
+}
+
+fn Film.point(mut f: Film, x: f32, y: f32) needs { ui.WindowHost, ui.LinuxHost } {
+    f.x = x
+    f.y = y
+    f.send(ui.engine.EV_MOVE, (x * 16.0).to_i32(), (y * 16.0).to_i32(), 0)
+}
+
+fn Film.frame(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.n += 1
+    f.now += FILM_FRAME_NS
+    f.play()
+    f.held = f.held + ((if f.down { 1.0f32 } else { 0.0f32 }) - f.held) * 0.3
+    // The film's pointer stays while it types.
+    f.u.typed = false
+    f.u.ptr = if f.hide { .None } else { .Some(Ptr { x: f.x, y: f.y, held: f.held, shape: f.u.cursor() }) }
+    let _ = f.w.sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0, a: 0, b: 0, t_ns: f.now }, mut f.w.scene, mut f.u, draw, on_msg)
+    f.w.tick(mut f.u, f.now)
+    f.u.wall = DEMO_NOW + (f.now - FILM_START) / 1_000_000_000
+    for o in f.d.answer(mut f.u) { let _ = f.w.local(mut f.u, o.clone()) }
+    f.u.pump()
+    f.w.follow(mut f.u)
+    fit_panes(mut f.u, f.now)
+    let shot = f.n / f.o.every
+    let mine = f.n >= f.first && f.n % f.o.every == 0 && shot % f.o.parts == f.o.part
+    let kind = f.w.compose(mut f.u, true)
+    if mine {
+        let _ = f.w.sh.present_offscreen(mut f.w.scene, kind, false)
+        let name = "${100_000 + shot}"
+        if !f.w.sh.screenshot("${f.o.dir}/f${name[1..]}.png") { f.bad.push("no picture of frame ${f.n}") }
+    }
+    f.w.give_caret(mut f.u)
+}
+
+/// Programs that go on by themselves.
+fn Film.play(mut f: Film) {
+    let due: Vec<Feed> = []
+    let left: Vec<Feed> = []
+    for x in move std.mem.replace(mut f.feeds, []) { if x.at <= f.n { due.push(move x) } else { left.push(move x) } }
+    f.feeds = move left
+    for x in due { f.write_to(x.block, x.text) }
+    if f.n % 7 == 0 && !f.quiet {
+        let marks: [str; 6] = ["·", "✢", "✳", "✶", "✻", "✽"]
+        let k = (f.n / 7) % 10
+        let all = 48 + f.n / 60
+        let secs: str = if all < 60 { "$all" } else { "${all / 60}m ${all % 60}" }
+        f.redo("a1", "esc to interrupt", "\x1b[38;5;173m${marks[if k < 6 { k } else { 10 - k }]} Adding the unsubscribe link…\x1b[0m \x1b[90m(${secs}s · esc to interrupt)\x1b[0m\x1b[K")
+    }
+    if f.n % 900 == 200 {
+        let secs = 11 + f.n / 60
+        f.write_to("a2", "\x1b[90m14:06:${secs % 60}\x1b[0m \x1b[1;36m[vite]\x1b[0m \x1b[32mhmr update\x1b[0m \x1b[90m/src/alerts/settings.tsx\x1b[0m\r\n")
+    }
+}
+
+fn Film.write_to(mut f: Film, block: str, text: str) {
+    for i in 0..f.u.panes.len() {
+        if f.u.panes[i].block != block { continue }
+        let acts: Vec<ui.terminal.PaneAction> = []
+        f.u.panes[i].term.feed_deferred(std.bytes.of_str(text).view_of(), f.now, mut acts)
+        f.u.dirty = true
+    }
+}
+
+/// Writes a line of a program's screen again.
+fn Film.redo(mut f: Film, block: str, has: str, text: str) {
+    let row: Option<u64> = .None
+    for p in f.u.panes {
+        if p.block != block { continue }
+        for r in 0..p.term.snap.rows.len() {
+            let line = ""
+            for run in p.term.snap.rows[r].runs { line = "$line${run.text}" }
+            if line.contains(has) { row = .Some(r) }
+        }
+    }
+    if row is .Some(r) { f.write_to(block, "\x1b7\x1b[${r + 1};1H$text\x1b8") }
+}
+
+fn Film.rest(mut f: Film, secs: f32) needs { ui.WindowHost, ui.LinuxHost } { for _ in 0u64..(secs * 60.0).to_u64() { f.frame() } }
+
+/// Moves the pointer the way a hand does: slow, fast, slow, and not quite straight.
+fn Film.go(mut f: Film, x: f32, y: f32, secs: f32) needs { ui.WindowHost, ui.LinuxHost } {
+    let (x0, y0) = (f.x, f.y)
+    let n = std.num.max<u64>(2, (secs * 60.0).to_u64())
+    let bend: f32 = if f.down { 0.0 } else { 0.035 }
+    for i in 1..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        let e = t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+        let s = std.f32.sin(std.f32.PI * e) * bend
+        f.point(x0 + (x - x0) * e + (y - y0) * s, y0 + (y - y0) * e - (x - x0) * s)
+        f.frame()
+    }
+}
+
+fn Film.press(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.down = true
+    f.send(ui.engine.EV_DOWN, (f.x * 16.0).to_i32(), (f.y * 16.0).to_i32(), 0)
+    f.frame()
+}
+
+fn Film.release(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.down = false
+    f.send(ui.engine.EV_UP, (f.x * 16.0).to_i32(), (f.y * 16.0).to_i32(), 0)
+    f.frame()
+}
+
+fn Film.click(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.press()
+    for _ in 0..4 { f.frame() }
+    f.release()
+}
+
+/// The middle of something drawn.
+fn Film.mid(mut f: Film, id: ui.Id, what: str) -> (f32, f32) {
+    if f.w.scene.rect_of(id) is .Some(r) { (r.x + r.w / 2.0, r.y + r.h / 2.0) } else { f.bad.push("no $what at frame ${f.n}"); (f.x, f.y) }
+}
+
+fn Film.go_id(mut f: Film, id: ui.Id, what: str, secs: f32) needs { ui.WindowHost, ui.LinuxHost } { let (x, y) = f.mid(id, what); f.go(x, y, secs) }
+
+fn Film.key(mut f: Film, code: i32, mods: u32) needs { ui.WindowHost, ui.LinuxHost } { f.send(ui.engine.EV_KEY, code, 0, mods); f.frame() }
+
+fn Film.type(mut f: Film, text: str) needs { ui.WindowHost, ui.LinuxHost } {
+    let k: u64 = f.n * 7
+    for c in text.chars() {
+        f.send(ui.engine.EV_TEXT, 0, c.to_i32(), 0)
+        k = (k * 73 + 41) % 997
+        for _ in 0..3 + k % 3 + (if c == ' ' { 1u64 } else { 0u64 }) { f.frame() }
+    }
+}
+
+/// Types a command in a shell, which prints `out`: how long after the last one, and what.
+fn Film.run(mut f: Film, block: str, cmd: str, out: [(f32, str)]) needs { ui.WindowHost, ui.LinuxHost } {
+    f.type(cmd)
+    f.rest(0.15)
+    f.d.busy = true
+    f.key(ui.engine.HOST_KEY_ENTER, 0)
+    f.d.busy = false
+    let at = f.n
+    for x in out { at += (x.0 * 60.0).to_u64(); f.feeds.push(Feed { at, block: block.clone(), text: x.1.clone() }) }
+    f.feeds.push(Feed { at: at + 2, block: block.clone(), text: PROMPT })
+}
+
+
+/// Names the part of the film that starts here.
+fn Film.note(mut f: Film, what: str) { f.marks.push("$what ${f.n}") }
+
+fn Film.story(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    let g = "\x1b[32m✓\x1b[0m"
+    let grey = "\x1b[90m"
+    let end = "\x1b[0m"
+    f.u.active = true
+    f.u.claim = true
+    f.point(f.x, f.y)
+    f.rest(1.2)
+
+    f.note("shell")
+    f.go(880.0, 560.0, 0.6)
+    f.click()
+    f.rest(0.3)
+    f.run("a3", "git log --oneline -4", [(0.08, "\x1b[33m8c1f0e2\x1b[0m Send email beside push\r\n\x1b[33m51d7a9b\x1b[0m Settings: pick what to hear about\r\n\x1b[33mf03c6d4\x1b[0m Tide layer keeps its place\r\n\x1b[33m2ab9e17\x1b[0m Berth pins show the zone\r\n")])
+    f.rest(0.6)
+
+    f.note("split")
+    f.go_id(head_btn("a3", "sd"), "split down", 0.8)
+    f.rest(0.75)
+    f.click()
+    f.rest(0.4)
+    let fresh = f.u.m.focused_block()
+    f.run(fresh, "pnpm test", [
+        (0.35, "\r\n\x1b[1;46;30m RUN \x1b[0m \x1b[36mv3.2.4\x1b[0m\r\n\r\n"), (0.25, " $g src/map/layers.test.ts ${grey}(9)$end\r\n"), (0.15, " $g src/map/pins.test.ts ${grey}(4)$end\r\n"), (0.2, " $g src/alerts/email.test.ts ${grey}(6)$end\r\n")
+        (0.1, " $g src/alerts/notify.test.ts ${grey}(8)$end\r\n"), (0.3, " $g src/tide/zones.test.ts ${grey}(21)$end\r\n"), (0.2, "\r\n Tests  \x1b[1;32m48 passed\x1b[0m ${grey}(48)$end\r\n")
+    ])
+    f.rest(0.4)
+
+    f.note("drag pane")
+    f.go_id(title_id(fresh), "title", 0.7)
+    f.rest(0.3)
+    f.press()
+    f.go(330.0, 330.0, 0.9)
+    f.rest(0.3)
+    f.go(505.0, 640.0, 0.5)
+    f.rest(0.3)
+    f.go(505.0, 370.0, 0.5)
+    f.rest(0.5)
+    f.release()
+    f.rest(0.8)
+    f.go_id(title_id("a1"), "Claude title", 0.6)
+    f.press()
+    f.go(505.0, 370.0, 0.8)
+    f.rest(0.3)
+    f.release()
+    f.rest(0.7)
+
+    f.note("zoom")
+    f.go_id(title_id(fresh), "title", 0.6)
+    f.click()
+    f.rest(0.15)
+    f.go_id(head_btn(fresh, "zm"), "zoom", 0.45)
+    f.click()
+    f.rest(0.9)
+    f.go_id(head_btn(fresh, "zm"), "unzoom", 0.35)
+    f.click()
+    f.rest(0.6)
+
+    f.note("float")
+    f.go_id(head_btn(fresh, "fl"), "float", 0.4)
+    f.click()
+    f.rest(0.6)
+    f.go_id(title_id(fresh), "float title", 0.6)
+    f.press()
+    f.go(f.x - 120.0, f.y + 110.0, 0.7)
+    f.go(f.x + 170.0, f.y - 60.0, 0.6)
+    f.release()
+    f.rest(0.4)
+    f.go_id(head_btn(fresh, "cl"), "close", 0.6)
+    f.click()
+    f.rest(0.7)
+
+    f.note("card and tabs")
+    f.go_id(tab_row("1", "t1"), "tab 1", 0.7)
+    f.rest(1.4)
+    f.go_id(tab_row("1", "t2"), "tab 2", 0.35)
+    f.click()
+    f.rest(1.1)
+
+    f.note("drag tab")
+    f.go_id(tab_row("1", "t4"), "tab 4", 0.4)
+    f.press()
+    let (tx, ty) = f.mid(tab_row("1", "t6"), "tab 6")
+    f.go(tx + 14.0, ty + 6.0, 1.0)
+    f.rest(0.35)
+    f.release()
+    f.rest(0.6)
+
+    f.note("drag session")
+    let (sx, sy) = f.mid(session_row("1", "tide"), "tide")
+    f.go(sx - 40.0, sy, 0.5)
+    f.press()
+    let (_, hy) = f.mid(session_row("1", "harbor"), "harbor")
+    f.go(sx - 30.0, hy - 4.0, 1.0)
+    f.rest(0.35)
+    f.release()
+    f.rest(0.7)
+
+    f.note("activity")
+    f.go_id(side_btn("activity"), "eye", 0.6)
+    f.click()
+    f.rest(0.9)
+    f.go_id(watch_item("1", "a1"), "watch a1", 0.5)
+    f.click()
+    f.rest(0.7)
+    f.go_id(side_btn("activity"), "eye", 0.5)
+    f.click()
+    f.rest(0.6)
+
+    f.note("copy")
+    f.go(262.0, 256.0, 0.6)
+    f.press()
+    f.go(610.0, 402.0, 0.8)
+    f.release()
+    f.rest(0.25)
+    f.key('C', FILM_CTRL | FILM_SHIFT)
+    f.rest(1.1)
+    f.go(560.0, 520.0, 0.5)
+    f.click()
+    f.rest(0.3)
+
+    f.note("sidebar")
+    let toggle = lead_btn("toggle")
+    f.go_id(toggle, "toggle", 0.7)
+    f.click()
+    f.rest(0.9)
+    f.click()
+    f.rest(0.7)
+
+    f.note("switcher")
+    f.go_id(side_btn("sessions"), "sessions", 0.4)
+    f.click()
+    f.rest(0.6)
+    f.type("api")
+    f.rest(0.5)
+    f.key(ui.engine.HOST_KEY_ENTER, 0)
+    f.rest(1.1)
+    f.go_id(tab_row("1", "t1"), "tab 1", 0.6)
+    f.click()
+    f.rest(0.6)
+
+    f.note("settings")
+    f.key(',', FILM_CTRL)
+    f.rest(0.9)
+    // Light, and back to dark.
+    let sheet = root_id().child("sheet").child("box")
+    let schemes = settings_page().child("appearance").child("c").child("box")
+    f.go_id(schemes.child("p1").child("box"), "Light", 0.7)
+    f.click()
+    f.write_to("a1", "\x1b[H\x1b[2J${demo_screen("a1", false)}")
+    f.rest(1.6)
+    f.go_id(schemes.child("p2").child("box"), "Dark", 0.4)
+    f.click()
+    f.write_to("a1", "\x1b[H\x1b[2J${demo_screen("a1", true)}")
+    f.rest(0.6)
+    f.go_id(sheet.child("nav1").child("box"), "Themes", 0.6)
+    f.click()
+    f.rest(0.6)
+    for i in [3u64, 5, 7, 0] {
+        f.go_id(settings_page().child("dark_theme").child("t$i").child("box"), "theme $i", 0.45)
+        f.click()
+        f.rest(0.75)
+    }
+    f.go_id(sheet.child("page").child("box").child("x").child("box"), "close", 0.5)
+    f.click()
+    f.rest(0.4)
+    f.go(980.0, 560.0, 0.7)
+    f.rest(1.6)
+}
+
+/// Rests until a frame of the film.
+fn Film.until(mut f: Film, n: u64) needs { ui.WindowHost, ui.LinuxHost } {
+    if f.n > n { f.bad.push("late for $n by ${f.n - n}") }
+    while f.n < n { f.frame() }
+}
+
+/// Moves the pointer so that it arrives at a frame.
+fn Film.reach(mut f: Film, x: f32, y: f32, n: u64) needs { ui.WindowHost, ui.LinuxHost } { f.go(x, y, (n - std.num.min(n - 2, f.n)).to_f32() / 60.0) }
+
+fn Film.reach_id(mut f: Film, id: ui.Id, what: str, n: u64) needs { ui.WindowHost, ui.LinuxHost } { let (x, y) = f.mid(id, what); f.reach(x, y, n) }
+
+fn Film.later(mut f: Film, at: u64, block: str, text: str) { f.feeds.push(Feed { at, block: block.clone(), text: text.clone() }) }
+
+fn Film.look(mut f: Film, dark: bool, theme: str) {
+    f.u.cfg.scheme = if dark { .Dark } else { .Light }
+    if dark { f.u.cfg.dark_theme = theme.clone() } else { f.u.cfg.light_theme = theme.clone() }
+    f.u.repaint()
+    f.write_to("a1", "\x1b[H\x1b[2J${demo_screen("a1", dark)}")
+    f.u.dirty = true
+}
+
+/// The app in the video at the top of the README. tools/film films this take in Blender, so its frames are fixed.
+fn Film.header(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    let g = "\x1b[32m✓\x1b[0m"
+    let grey = "\x1b[90m"
+    let end = "\x1b[0m"
+    f.u.active = true
+    f.u.claim = true
+    f.hide = true
+    f.point(1000.0, 420.0)
+    f.click()
+    f.until(118)
+    f.first = 118
+    f.write_to("a3", "\x1b[H\x1b[2J${PROMPT}git log --oneline -4\r\n\x1b[33m8c1f0e2\x1b[0m Send email beside push\r\n\x1b[33m51d7a9b\x1b[0m Settings: pick what to hear about\r\n\x1b[33mf03c6d4\x1b[0m Tide layer keeps its place\r\n\x1b[33m2ab9e17\x1b[0m Berth pins show the zone\r\n$PROMPT")
+    f.until(384)
+
+    // A new pane, and the tests in it.
+    f.hide = false
+    f.point(980.0, 180.0)
+    f.reach_id(head_btn("a3", "sd"), "split down", 412)
+    f.until(419)
+    f.click()
+    f.until(450)
+    let fresh = f.u.m.focused_block()
+    for c in "pnpm test".chars() {
+        f.send(ui.engine.EV_TEXT, 0, c.to_i32(), 0)
+        for _ in 0..(if c == 'm' { 6u64 } else { 5 }) { f.frame() }
+    }
+    f.until(500)
+    f.d.busy = true
+    f.key(ui.engine.HOST_KEY_ENTER, 0)
+    f.d.busy = false
+    let run = "\x1b[33m❯\x1b[0m"
+    f.later(510, fresh, "\r\n\x1b[1;46;30m RUN \x1b[0m \x1b[36mv3.2.4\x1b[0m\r\n\r\n")
+    f.later(540, fresh, " $g src/map/layers.test.ts ${grey}(9)$end\r\n")
+    f.later(555, fresh, " $g src/map/pins.test.ts ${grey}(4)$end\r\n $run src/alerts/email.test.ts ${grey}2/6$end")
+    f.later(585, fresh, "\r\x1b[K $g src/alerts/email.test.ts ${grey}(6)$end\r\n $run src/alerts/notify.test.ts ${grey}3/8$end")
+    for i in 0u64..4 { f.later(608 + i * 23, fresh, "\r\x1b[K $run src/alerts/notify.test.ts ${grey}${4 + i}/8$end") }
+    f.later(705, fresh, "\r\x1b[K $g src/alerts/notify.test.ts ${grey}(8)$end\r\n $run src/tide/zones.test.ts ${grey}4/21$end")
+    for i in 0u64..8 { f.later(730 + i * 29, fresh, "\r\x1b[K $run src/tide/zones.test.ts ${grey}${5 + i}/21$end") }
+
+    // It trades places with the pane above it.
+    f.until(568)
+    f.reach_id(title_id(fresh), "title", 594)
+    f.until(600)
+    f.press()
+    let (px, py) = (f.x, f.y)
+    f.reach(px + 150.0, py - 150.0, 646)
+    f.until(660)
+    f.release()
+    f.until(716)
+
+    // The themes, one a cut.
+    f.hide = true
+    f.note("themes")
+    for (at, dark, name) in [(749u64, true, "Gruvbox"), (779, true, "Solarized"), (794, true, "Dracula"), (809, true, "Nord"), (824, false, "Default")] { f.until(at); f.look(dark, name) }
+    f.until(899)
+    f.look(true, "Default")
+    f.hide = false
+    f.point(1010.0, 250.0)
+
+    // The window is closed.
+    f.reach(1257.0, 24.0, 944)
+    f.until(966)
+    f.press()
+    f.until(976)
+    f.hide = true
+    f.until(985)
+    f.point(1000.0, 200.0)
+    f.release()
+
+    // What happened meanwhile.
+    f.quiet = true
+    f.write_to(fresh, "\r\x1b[K $g src/tide/zones.test.ts ${grey}(21)$end\r\n\r\n Tests  \x1b[1;32m48 passed\x1b[0m ${grey}(48)$end\r\n Time   ${grey}41.7s$end\r\n$PROMPT")
+    f.redo("a1", "esc to interrupt", "\x1b[97m●\x1b[0m \x1b[1mDone.\x1b[0m Tide warnings now go out by email too, with a\x1b[K\r\n  link to unsubscribe. All 48 tests pass.\x1b[K")
+    for h in mut f.u.m.hosts { if h.blocks.get_cloned("a1") is .Some(b) { b.records = [model.StatusRecord { state: .Done, app: "claude", msg: "", since: DEMO_NOW }]; b.seen = false; h.blocks.insert("a1", move b) } }
+    f.u.dirty = true
+    f.until(1290)
+}
+
+/// The pointer, on top of everything.
+fn draw_ptr(mut v: ui.View<Msg>, p: Ptr) {
+    let size: f32 = 60.0
+    v.stack("ptr_layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.decorative()
+        v.col("ptr", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: std.f32.max(0.0, p.x - 30.0), top: std.f32.max(0.0, p.y - 30.0), right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.canvas_static("c", ui.Size { w: size, h: size }) { c =>
+                c.set_overlay(true)
+                let (x, y) = (p.x - std.f32.max(0.0, p.x - 30.0), p.y - std.f32.max(0.0, p.y - 30.0))
+                if p.held > 0.02 { c.arc(spot(x, y), 13.0 - 2.0 * p.held, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.5, ink: ui.Color.from_rgb(0xFFFFFF, 0.55 * p.held) }) }
+                let (dark, white) = (solid(0x101216), solid(0xFFFFFF))
+                if p.shape is .Text {
+                    for k in 0..2 {
+                        let st = ui.canvas.StrokeStyle { width: if k == 0 { 3.4 } else { 1.4 }, ink: if k == 0 { dark } else { white }, caps: ui.CAP_ROUND }
+                        c.line(spot(x, y - 7.5), spot(x, y + 7.5), st)
+                        c.line(spot(x - 2.6, y - 8.5), spot(x, y - 7.5), st)
+                        c.line(spot(x + 2.6, y - 8.5), spot(x, y - 7.5), st)
+                        c.line(spot(x - 2.6, y + 8.5), spot(x, y + 7.5), st)
+                        c.line(spot(x + 2.6, y + 8.5), spot(x, y + 7.5), st)
+                    }
+                } else {
+                    let k: f32 = 1.0 - 0.06 * p.held
+                    let q: [(f32, f32); 7] = [(0.0, 0.0), (0.0, 16.8), (3.9, 13.2), (6.4, 19.0), (9.0, 17.9), (6.5, 12.2), (11.8, 12.2)]
+                    let at7: Vec<ui.canvas.Pt> = []
+                    for i in 0u64..8 { at7.push(spot(x + q[i % 7].0 * k, y + q[i % 7].1 * k)) }
+                    for i in 0u64..7 { c.line(at7[i], at7[i + 1], ui.canvas.StrokeStyle { width: 2.9, ink: white, caps: ui.CAP_ROUND }) }
+                    for t in [(0u64, 1u64, 2u64), (0, 2, 5), (0, 5, 6), (2, 3, 4), (2, 4, 5)] { c.tri_solid(at7[t.0], at7[t.1], at7[t.2], dark, 0) }
+                    for i in 0u64..7 { c.line(at7[i], at7[i + 1], ui.canvas.StrokeStyle { width: 0.9, ink: dark, caps: ui.CAP_ROUND }) }
+                }
+            }
+        }
+    }
+}

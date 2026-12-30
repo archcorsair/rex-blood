@@ -1,0 +1,121 @@
+$ cmd 0
+out 0
+out 0
+out 0
+$ cmd 1
+out 1
+out 1
+out 1
+$ cmd 2
+out 2
+out 2
+out 2
+$ cmd 3
+out 3
+out 3
+out 3
+$ cmd 4
+out 4
+out 4
+out 4
+$ cmd 5
+out 5
+out 5
+out 5
+$ cmd 6
+out 6
+out 6
+out 6
+$ cmd 7
+out 7
+out 7
+out 7
+$ cmd 8
+out 8
+out 8
+out 8
+$ cmd 9
+out 9
+out 9
+out 9
+$ cmd 10
+out 10
+out 10
+out 10
+$ cmd 11
+out 11
+out 11
+out 11
+$ cmd 12
+out 12
+out 12
+out 12
+$ cmd 13
+out 13
+out 13
+out 13
+$ cmd 14
+out 14
+out 14
+out 14
+$ cmd 15
+out 15
+out 15
+out 15
+$ cmd 16
+out 16
+out 16
+out 16
+$ cmd 17
+out 17
+out 17
+out 17
+$ cmd 18
+out 18
+out 18
+out 18
+$ cmd 19
+out 19
+out 19
+out 19
+$ cmd 20
+out 20
+out 20
+out 20
+$ cmd 21
+out 21
+out 21
+out 21
+$ cmd 22
+out 22
+out 22
+out 22
+$ cmd 23
+out 23
+out 23
+out 23
+$ cmd 24
+out 24
+out 24
+out 24
+$ cmd 25
+out 25
+out 25
+out 25
+$ cmd 26
+out 26
+out 26
+out 26
+$ cmd 27
+out 27
+out 27
+out 27
+$ cmd 28
+out 28
+out 28
+out 28
+$ cmd 29
+out 29
+out 29
+out 29
+$ typed

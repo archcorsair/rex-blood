@@ -1,0 +1,136 @@
+# Vendored Blood packages
+
+Source: `github.com/anomalyco/blood`, tag `v0.0.25`, `pkg/ui` and `pkg/vt`. MIT, see `LICENSES/`.
+
+To update: copy the new tag over these folders, reapply the list below, run every test.
+
+## Changes
+
+- Not copied: `pkg/ui/android`, `pkg/ui/web`, `pkg/ui/examples`, `pkg/ui/inbox`. Nothing here uses them.
+- `package.blood` files: paths point at `vendor/blood`, and packages we don't vendor use `source: .Blood`.
+- Tests run from `vendor/blood`: in every `*_tests.blood`, `sed -E 's#pkg/(ui|vt)([/" ])#vendor/blood/\1\2#g; s#clang-23#clang#g'`,
+  except `ui/terminal/transport_tests.blood` and the two header lines quoted in `ui/win_shell_tests.blood`, which quote
+  text from other files. Reverse it before offering anything upstream.
+- Tests that need files not vendored here: `ui/android_vk_tests.blood` removed; the lines that read `examples/smoke.blood`
+  and `tools/ui-preview/build.sh` removed from the mac, win and rounded-clip tests.
+- Tests that assume macOS when a renderer is present, now correct on Linux: font names in `engine_layout_tests.blood`,
+  glass in `mac_shell_tests.blood`, a transparent clear in `rounded_clip_tests.blood`.
+- `vt/roundtrip_tests.blood` removed (5 tests): it needs `pkg/terminal`, which pulls in a second `ui.tokens`.
+- `vt/restore.blood` added: builds a `Terminal` from decoded state (rows, prompt marks, kitty images). `pkg/snap` uses it.
+  Tests in `vt/restore_tests.blood`.
+- `vt/style.blood`: `Palette.base_extended` holds the host's own base colors 16 to 255. Empty means the xterm defaults, as before.
+  `ui/terminal/session.blood` copies and compares it with the rest of the palette, so it reaches the screen.
+- `vt`: erasing the display (`CSI J`) drops the OSC 133 prompt marks of the erased rows, which stayed at the pane's edge after
+  `clear` (`mk_drop_rows` in `protocol/marks.blood`, called by `op_erase_display`). Test in `ops_m2_tests.blood`.
+- `ui/terminal`: `PaneState.plain_paths` makes paths without a line number links too (`detect_path_at` in `links.blood`). The
+  terminal can't look at files, so the app puts what doesn't open in `dead_link`, and `link_cwd` says where relative paths
+  start. Off and empty by default. New `LinkTarget.key`.
+- `ui/terminal`: a link stays under a pointer at rest when the text around it changes (`PaneState.hover_cell`, `pointer_left`), and
+  `mailto:` addresses are links.
+- `ui/terminal`: `PaneState.set_view_size`, for an app that sizes the grid itself: without it the scrollbar's place for the pointer
+  stayed where the pane's edge was at first. `PaneState.on_scrollbar` says when to show an arrow instead of a text cursor.
+- `ui/terminal`: `PaneState.find_card`, true by default. An app that draws its own find bar sets it to false; the match
+  highlights and scrollbar marks stay.
+
+### `ui/linux` patches
+
+"Backport" means the code comes from upstream `main` after 0.0.25: drop it when the new tag has it.
+
+- **Keys (backport of upstream `8bda538` and what it builds on).** `shell_linux.c`: `linux_chord_sym` makes Ctrl and
+  Super shortcuts work on non-Latin layouts and reports the unshifted key; keypad arrows, Insert and keypad Insert are
+  named keys; holding F11 toggles fullscreen once. Tests: the key-repeat and chord tests from upstream.
+- **Seams at fractional scales (backport from upstream `main`, `59de9f9` and before).** `shaders.wgsl.inc` is upstream's
+  file: points come from the pixel position and the real target size (`target_px`, binding 9 in `wgpu_linux.c`), and quads
+  and clips are half-open, so two panes that share an edge have no gap or overlap at 1.25, 1.5 or 1.75. A live resize
+  configures the swapchain once per frame. Tests: upstream's seam test and its lost-device test.
+- **Input methods.** `third_party/text-input-unstable-v3-*` generated from wayland-protocols 1.44 with wayland-scanner
+  1.23.1 (`client-header` and `private-code`), which turns `UI_LINUX_HAS_TEXT_INPUT` and `UI_CAP_IME` on. In
+  `wayland_linux.c` the text input is enabled once per focus instead of on every cursor move (enabling resets the
+  composition), waits for `enter`, disables on `leave`, sends a rectangle only when it changes, applies `done` in protocol
+  order with an absent preedit clearing the old one, drops a composition from before the last enable, splits commits longer
+  than one event, and turns `delete_surrounding_text` into Backspace for text it committed itself just before. A headless
+  shell accepts `set_ime_cursor` as the Mac's does. `ui.terminal` gains `PaneState.ime_cursor`, draws a composition under a
+  hidden cursor, scrolls to it, and keeps it inside the right edge.
+- **Fractional scaling.** `third_party/fractional-scale-v1-*` and `viewporter-*`, generated as above. When the compositor
+  offers both, `wayland_linux.c` sizes the buffer to `round(surface * scale / 120)`, leaves `buffer_scale` at 1 and gives
+  the surface its size through the viewport; the outputs' whole scales are the fallback, unchanged. `wgpu_linux.c` gains
+  `ui_gpu_resize_px`, which draws exactly `scale` pixels a point over a size that need not be a whole number of points, and
+  `linux_exact_resizes` reports that size to the app in `EV_RESIZE`. `window_display` answers the fractional scale. A
+  scale change repaints like an output change does.
+- **Terminal cells on the pixel grid.** `ui.terminal`: `cell_art.blood` and its tests are upstream `main`'s (`59de9f9`),
+  which draw box lines on whole pixels; `render.blood` now lays cell art, underlines and strikes out in device pixels, and
+  `PaneState.set_metrics` stores `CellMetrics.snapped`, so cells, padding and line widths are whole pixels at any scale.
+- **Window controls and app id.** New `ui/window/linux.blood` and the two functions behind it, `blood_linux_window_defaults`
+  and `blood_linux_window_control` (`shell_linux.c`, `wayland_linux.c`, `wayland_stubs.c`). `set_window_defaults` sets the
+  app id, who draws the title bar, and whether Ctrl+Q and F11 stay with the host; `Window.begin_move`, `begin_resize`,
+  `minimize`, `set_maximized`, `show_window_menu`, `set_decorations` and `set_edge_cursor` are for a title bar of the app's
+  own. `Window.state` and `WindowInfo.state` say whether the window is maximized, fullscreen or tiled and who decorates
+  it, from new bits in `UiDisplayMetrics.flags`. A new state or scale always reaches the app as `EV_RESIZE`, also when the
+  resize was drawn inside `poll_window`; `poll_window` gains `live`, and the runner turns it off on Linux for a window
+  with an `on_change`, which got no resizes there before. On X11 all of it is in `linux/chrome_x11.h`: Motif hints hide the
+  desktop's title bar, and the window manager moves, resizes and maximizes the window. `WindowState.square` says that the
+  corners are never round there.
+- **Font fallback and color emoji.** New `linux/fonts_linux.h`, shared by `text_linux.c` (draws) and `wgpu_linux.c`
+  (measures). A character the run's face lacks comes from the first installed font Fontconfig's sort gives for the face's
+  style, and an emoji from a color font; upstream has DejaVu Sans only and draws no color. Runs are split per font,
+  shaped whole, and cached by character and by run (the shape cache is 16 times larger: a CJK screen no longer shapes
+  again every frame). Color glyphs go to an RGBA atlas (binding 10, `UI_GLYPH_COLOR` in `clip_ix`), at most two cells wide
+  beside a fixed-width face. A fixed-width face's advances are whole pixels, so text lies on the terminal's cells at any
+  scale, and it gets no `liga` or `clig` (from upstream `main`). A face spec may be a generic family at any weight (also
+  upstream) or a Fontconfig pattern such as `JetBrains Mono:italic`, refused when the family has no slanted face.
+  `field/offsets.blood`: a prefix cut inside an Arabic word is measured joined, so the caret has a place of its own after
+  each letter whichever font draws it.
+- **Scrolling both ways.** `wayland_linux.c` takes both axes of a `wl_pointer` frame in one `EV_SCROLL` (upstream drops the
+  horizontal one), a wheel by `axis_value120` (seat version 8) at 40 points a notch, and fingers point for point with
+  `UI_WHEEL_PRECISE` and a beginning and end. `x11_linux.c` maps buttons 6 and 7. `ui.terminal`: `PaneInput.Scroll` gains
+  `delta_cols`, sent as WheelLeft and WheelRight to a program that tracks the mouse; a touchpad scrolls along the axis it
+  moves most on.
+- **Primary selection.** `third_party/primary-selection-unstable-v1-*` generated like the text input's, and new
+  `linux/primary_linux.h`. `Window.primary_write` and `Window.primary_read` (`ui/window/linux.blood`) set and get what a
+  middle click pastes. Text selected in a window of the same process is read from memory, since asking that window for it
+  from the same thread would wait forever. On X11: `linux/offers_x11.h`.
+- **Images and files from other programs.** `Window.offered_image` (`ui/window/linux.blood`, `wayland_offered_image` in
+  `wayland_linux.c`) gives the reading end of a pipe with the clipboard's PNG, JPEG, WebP or GIF, in that order of
+  preference. The app reads it as it arrives, so a large picture never holds up the window. `Window.offered_files` reads
+  `text/uri-list`. Both also read what was dropped on the window, as does `Window.dropped_text`. A drag from another
+  program arrives as an event of its own (`UI_EV_DRAG`, `ui.drag_of`), and the app answers with `Window.take_drag` and
+  `Window.drag_done`; upstream refuses every drag. `wl_data_device_manager` is bound at version 3 for that. On X11, new
+  `linux/offers_x11.h` asks a selection's owner which types it has before anything else (upstream took a picture's bytes
+  for text when the owner sent them, as xclip does), and a thread with a connection of its own brings a picture. New
+  `linux/drag_x11.h` is XDND.
+- **Taking the focus.** `third_party/xdg-activation-v1-*` generated like the text input's. `Window.activate`
+  (`ui/window/linux.blood`) brings the window to the front with a token from the desktop, such as the one that comes with a
+  click on a notification. X11 needs no token: `_NET_ACTIVE_WINDOW` with the server's time.
+- **A new scale on X11.** `x11_follow_scale` (`x11_linux.c`) follows `Xft.dpi` while the window is open; upstream reads it once.
+  `x11_window_scaling` adds Xfce's window scaling, which is only in XSETTINGS (`Gdk/WindowScalingFactor`).
+- **Round corners and a shadow.** `WindowDefaults.corner_radius` and `shadow`, for a window whose title bar the app draws;
+  both go while it is maximized, fullscreen or tiled. New `linux/frame_linux.h`: the shadow is eight subsurfaces below the
+  window that show parts of one image drawn once, so the window's size, coordinates and buffers are untouched and a resize
+  only moves and stretches them. Only the ten units next to the window take the pointer, to resize by. `wayland_dress`
+  sets the opaque region and the window geometry with each new size. `wgpu_linux.c`: `ui_gpu_set_corners` cuts the corners
+  out of the finished frame (`corner_vs`, `corner_fs`; binding 9 now also carries the radius). Wayland only.
+- **Ligatures in pieces.** Some fixed-width fonts draw `==>` as one glyph for each cell. `mark_pieces` (`text_linux.c`) finds them and
+  `raster` loads them without hinting: FreeType 2.15 moves the lines of each differently, so that they don't meet.
+- **Tooltips.** `Scene.unseen_button` (`step.blood`) gives the name and message of a button whose font has no size, so the app can
+  say what an icon is for.
+- **Runs on glibc 2.34.** `shell_linux.c` reads the number after `--frames` without `strtol`, which needs glibc 2.38 to run
+  when it is built against 2.38 or later. `frame_linux.h` uses `sqrtf` instead of `hypotf`, which needs 2.35.
+- **Scrolling by less than a line.** `PaneState.scroll_by` and `scroll_whole` (`ui/terminal/session.blood`) move the view by a part
+  of a line. `Terminal.taller_snapshot_into` (`vt/snapshot.blood`) then adds the row above the viewport, and `view_pane`
+  (`render.blood`) shows the lower part of it and everything else that much lower.
+- **Dots that light up in turn.** `Drift.Pulse` (`canvas.blood`): a stroke that rests and swells once in a period, with an offset.
+  `Scene.only_drifts` (`step.blood`) says that drifting strokes alone ask for frames, so the app can draw those less often.
+  `ui.draws_in_software` (`ui/window/linux.blood`, `wgpu_linux.c`) says that there is no GPU.
+- **The terminal's own cursor shape.** `PaneState.cursor_shape` shows where no program asked for a shape, and with `force_cursor_shape`
+  everywhere (`ui/terminal/render.blood`). `vt.Cursor.chosen` (`vt/screen.blood`, `vt/ops.blood`) says that a program asked.
+- **Pictures at any scale.** `UI_HEADLESS_SCALE`, 1 to 8, sets the scale of a window without a desktop (`shell_linux.c`). `tools/film` draws
+  the app at 6.
+- **A closed hand.** `PointerCursor.Grabbing` (`host/abi.blood`, `ui_host_abi.h`, `wayland_linux.c`, `x11_linux.c`) while something is
+  dragged. Linux only.
+- **No pointer.** `PointerCursor.Hidden` (the same files): no pointer at all, for while the person types.
+- **A selection that is written over goes.** `se_wrote_over_selection` (`ui/terminal/session.blood`) drops a selection when its text is no
+  longer there, as after `clear`; upstream keeps the place highlighted. `PaneState.select` sets one, and can ask for the place
+  instead, which copy mode does.
+- **Where a selection is.** `PaneState.selection_rects` (`ui/terminal/render.blood`) gives the rectangles a selection takes up on
+  screen, so the app can light it up when it is copied.
+- `ui/examples` is ours, not upstream's: a window with a text field and an echoing terminal pane, to look at in KWin.

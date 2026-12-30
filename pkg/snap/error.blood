@@ -1,0 +1,66 @@
+/// Errors and size limits.
+namespace snap
+
+/// Why a snapshot was refused. After any error the decoder stays failed.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The stream does not start with `GHOSTSNP`.
+    BadMagic,
+    /// The format version is not 1.
+    UnsupportedVersion,
+    /// A record's CRC32C does not match its bytes.
+    BadChecksum,
+    /// A known record arrived where another one was required.
+    UnexpectedRecord,
+    /// A payload ended before the values it announced.
+    TruncatedPayload,
+    /// A payload has bytes left after its last value.
+    TrailingPayload,
+    /// Zero columns or rows.
+    InvalidDimensions,
+    /// The terminal declares a number of screens other than one or two.
+    InvalidScreenCount,
+    /// A screen without pages.
+    InvalidPageCount,
+    /// A screen key other than primary or alternate, or one the terminal did not declare.
+    InvalidKey,
+    /// Two screens, or two histories, with the same key.
+    DuplicateKey,
+    /// A screen's pages hold fewer rows than the terminal has.
+    InsufficientRows,
+    /// A row holds more cells than its page has columns.
+    InvalidRowCellCount,
+    /// An undefined hyperlink kind in a page.
+    InvalidKind,
+    /// The unfinished input would leave the parser idle.
+    NoPendingState,
+    /// The unfinished input does not start at the last sequence.
+    NonCanonicalContinuation,
+    /// Replaying the unfinished input would run something twice.
+    ReplayWouldCommit,
+    /// A length or size is above `Limits`.
+    LimitExceeded,
+}
+
+/// Upper bounds checked before anything is allocated.
+@derive(Eq, Show)
+pub struct Limits {
+    /// Bytes from the magic through FINISH.
+    pub total_bytes: u64 = 1_073_741_824,
+    /// Payload of one record that has to be kept. Longer image payloads and unknown records are skipped.
+    pub record_bytes: u64 = 67_174_400,
+    /// Page payloads kept until `finish`. Older history past this is dropped.
+    pub held_bytes: u64 = 268_435_456,
+    /// Terminal size. `vt` itself stops at 4096.
+    pub max_cols: u64 = 4096,
+    pub max_rows: u64 = 4096,
+    /// Memory the restored scrollback may use, on top of the snapshot's own limit.
+    pub scrollback_bytes: u64 = 67_108_864,
+    /// Unfinished input to replay.
+    pub continuation_bytes: u64 = 1_048_576,
+    /// Decoded kitty image data, all screens together.
+    pub image_bytes: u64 = 67_108_864,
+    /// Kitty images and placements per screen. More are dropped.
+    pub images: u64 = 1024,
+    pub placements: u64 = 4096,
+}

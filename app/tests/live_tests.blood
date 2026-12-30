@@ -1,0 +1,131 @@
+/// The parts of `Live` that decide without a server: whose questions wait, who may use the clipboard,
+/// and the list of hosts that several windows share.
+namespace app
+
+fn a_live(dir: str) -> Live needs { std.sys.Fs } {
+    let ctx = hosts.Context {
+        home: dir.clone(), user: "me", uid: 0, config_dir: "$dir/config/rex-blood", runtime_dir: "$dir/run",
+        bin_dir: "$dir/bin", local_sockets: [],
+    }
+    Live { ctx: ctx.clone(), saved: hosts.HostList.load(ctx) }
+}
+
+fn Live.ask_many(mut l: Live, host: str, n: u64) {
+    for i in 0..n { l.later.push(Later { host: host.clone(), method: "terminal.title", payload: "$i", why: .Own }) }
+}
+
+test "a slow host holds up its own questions only, and a removed one takes them along" {
+    provide { std.sys.Host } {
+        let l = a_live("/none")
+        l.ask_many("slow", ASK_MAX + 5)
+        let first = l.next_asks()
+        assert first.len() == ASK_MAX && l.later.len() == 5 && first[0].payload == "0"
+        for i in 0..ASK_MAX { l.waiting.push(Waiting { call: i, host: "slow", why: .Own }) }
+        l.ask_many("quick", 3)
+        let second = l.next_asks()
+        assert second.len() == 3 && second.all({ q => q.host == "quick" })
+        assert l.later.len() == 5
+        // Without this the 24 answers that never come would block the host for good once it is back.
+        l.waiting.push(Waiting { call: 100, host: "quick", why: .Own })
+        l.forget_calls("slow")
+        assert l.later.is_empty() && l.waiting.len() == 1 && l.waiting[0].host == "quick"
+        l.ask_many("slow", 1)
+        assert l.next_asks().len() == 1
+    }
+}
+
+test "a close in another session waits until the server has attached us" {
+    // Sent together, the close often won: the attach then failed with "session not found", and Undo
+    // Close had nothing to bring back.
+    provide { std.sys.Host } {
+        let u = Ui.new(1240.0, 780.0)
+        load_demo(mut u, 1_000_000_000)
+        u.cfg.confirm_close = .Never
+        u.ask_close(.Session { host: "1", id: "tide" })
+        assert u.out.any({ o => o is .CallIn { session, method, .. } && session == "tide" && method == "session.destroy" })
+        assert !u.out.any({ o => o is .Call { .. } })
+        let l = a_live("/none")
+        l.waiting.push(Waiting { call: 1, host: "1", why: .Then { method: "session.destroy", payload: "{}" } })
+        l.on_reply(mut u, 1, .Ok("{}"))
+        assert l.later.len() == 1 && l.later[0].method == "session.destroy" && l.later[0].why == .Asked
+    }
+}
+
+fn copies(mut u: Ui) -> Vec<str> {
+    let got: Vec<str> = []
+    for o in move std.mem.replace(mut u.out, []) { if move o is .Copy(s) { got.push(s) } }
+    got
+}
+
+test "only the program in front of the person changes the clipboard" {
+    let u = Ui.new(1240.0, 780.0)
+    load_demo(mut u, 1_000_000_000)
+    fit_panes(mut u, 1_000_000_000)
+    let host = u.m.host.clone()
+    let front = u.m.focused_block()
+    let back = ""
+    for p in u.panes { if p.host == host && p.block != front { back = p.block.clone() } }
+    assert !front.is_empty() && !back.is_empty()
+    let osc = std.bytes.of_str("\x1b]52;c;aGVsbG8=\x07")
+    u.active = true
+    let _ = copies(mut u)
+    u.take_output(host, front, osc.view_of(), 2_000_000_000)
+    assert copies(mut u) == ["hello"]
+    u.take_output(host, back, osc.view_of(), 2_000_000_000)
+    assert copies(mut u).is_empty()
+    u.active = false
+    u.take_output(host, front, osc.view_of(), 2_000_000_000)
+    assert copies(mut u).is_empty()
+    u.active = true
+    u.cfg.programs_may_copy = false
+    u.take_output(host, front, osc.view_of(), 2_000_000_000)
+    assert copies(mut u).is_empty()
+}
+
+test "two windows that each add a host keep both, and one's change does not undo the other's" {
+    provide { std.sys.Host } {
+        let name = std.enc.hex_str(std.sys.Random.bytes(8) ?? [])
+        let dir = "/tmp/live-test-$name"
+        let (a, b) = (a_live(dir), a_live(dir))
+        let (ua, ub) = (Ui.new(800.0, 600.0), Ui.new(800.0, 600.0))
+        // Both started with an empty list, and neither hears of the other.
+        let one = ""
+        assert a.change(mut ua, { mut s => match try s.add("One", "ssh://me@one") { .Ok(.New(id)) => { one = id; true }, _ => false } })
+        assert b.change(mut ub, { mut s => (try s.add("Two", "ssh://me@two")) is .Ok(.New(_)) })
+        let both = hosts.HostList.load(a.ctx)
+        assert both.hosts.len() == 2 && both.hosts[0].label == "One" && both.hosts[1].label == "Two"
+        assert a.change(mut ua, { mut s => s.rename(one, "First") })
+        assert b.change(mut ub, { mut s => (try s.add("Three", "ssh://me@three")) is .Ok(.New(_)) })
+        assert a.change(mut ua, { mut s => s.remove(one) })
+        let last = hosts.HostList.load(b.ctx)
+        assert last.hosts.len() == 2 && last.hosts[0].label == "Two" && last.hosts[1].label == "Three"
+        assert ua.toast.is_empty() && ub.toast.is_empty()
+        std.sys.Fs.remove_tree(dir) ?? ()
+    }
+}
+
+test "Add Host says why there are no machines to list" {
+    provide { std.sys.Host, hosts.Tools.Live } {
+        let l = a_live("/none")
+        let u = Ui.new(800.0, 600.0)
+        for (answer, note) in [
+            (r#"{"BackendState":"NeedsLogin"}"#, "Tailscale isn't signed in on this computer.")
+            (r#"{"BackendState":"Stopped"}"#, "Tailscale is turned off on this computer.")
+            ("nonsense", "Tailscale gave an answer this client can't read.")
+        ] {
+            let got: Result<Vec<hosts.Machine>, hosts.NoTailnet> = try hosts.parse_tailnet(answer)
+            let .Err(why) = got else { assert false; return }
+            l.on_discovery(mut u, .NoTailnet(why.message))
+            assert u.scan_note == note
+        }
+        u.scan_note = ""
+        l.on_discovery(mut u, .Machines([]))
+        l.on_discovery(mut u, .Finished)
+        assert u.scan_note == "No other machines on your tailnet."
+        let ctx = hosts.Context { tailscale: "/none/tailscale", ..l.ctx.clone() }
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let none: Result<Vec<hosts.Machine>, hosts.NoTailnet> = try hosts.list_tailnet(ctx, stop)
+        assert none is .Err(why) && why.message.starts_with("Tailscale isn't installed on this computer")
+    }
+}

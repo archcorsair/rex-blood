@@ -1,0 +1,437 @@
+/// The probe's scenarios against real servers, one of each channel. `REX_BINS` names a folder with
+/// `<channel>/rex`. Without it these tests are skipped. When `REX_PROOF` names a folder, a file
+/// named after the channel appears there once a terminal of its server was opened, typed in and read,
+/// and `<channel>-snapshot` once a snapshot of it was decoded and compared with our own copy.
+namespace link.probe
+
+/// A server of our own, in a folder of its own.
+priv linear struct Server {
+    home: std.r#test.TempDir
+    child: Option<std.sys.IoChild>
+    /// Serves the server's socket over TLS, when a test asks for it.
+    proxy: Option<std.sys.IoChild>
+    /// Where the server listens on localhost besides its socket. Zero when it does not.
+    port: u16
+}
+
+/// How the client reaches the server when not through its socket.
+@derive(Copy)
+priv enum Way { Tcp, Tls }
+
+/// Something the test needs is not there.
+priv struct Missing { what: str }
+
+/// Where the channel's server is, or nothing after skipping the test.
+priv fn server_program(channel: str) -> Option<str> needs { std.sys.Env, std.test.Asserts } {
+    let bins = std.os.env("REX_BINS") ?? ""
+    if bins.is_empty() {
+        std.test.skip("REX_BINS is not set")
+        return .None
+    }
+    .Some("$bins/$channel/rex")
+}
+
+/// A port nobody listens on.
+priv fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let port = std.sys.Net.local_port(fd) ?? 0
+    std.sys.Net.close_quiet(move fd)
+    if port == 0 { fail std.sys.io(.Invalid, "local_port") }
+    port
+}
+
+/// With `tcp` it listens on localhost as well as on its socket.
+priv fn make_server(program: str, tcp: bool = false) -> Server
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Missing } {
+    let home = std.r#test.TempDir.with_prefix("rexlive")?
+    let s = Server { home, child: .None, proxy: .None, port: 0 }
+    let ready: Option<str> = try {
+        let _ = std.sys.Fs.copy_file(program, s.home.join("rex"))?
+        if tcp { s.port = free_port()? }
+        run_server(mut s)?
+        Option<str>.None
+    } catch {
+        std.sys.IoError { kind, .. } => Option<str>.Some("$kind"),
+        Missing { what } => Option<str>.Some(what),
+    }
+    if ready is .Some(what) {
+        end_server(move s)
+        fail Missing { what: what.clone() }
+    }
+    s
+}
+
+/// Starts the program and waits for its socket.
+priv fn run_server(mut s: Server) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Missing } {
+    let home = s.home.path().clone()
+    let socket = "$home/s"
+    let cmd = std.sys.command("$home/rex")
+    for a in ["server", "run", "--listen", "unix://$socket", "--state-dir", "$home/state"] { std.sys.arg(mut cmd, a) }
+    // Without a password, so only for a container that has no network.
+    if s.port != 0 {
+        for a in ["--extra-listen", "http://127.0.0.1:${s.port}", "--allow-anonymous"] { std.sys.arg(mut cmd, a) }
+    }
+    cmd.cwd = home.clone()
+    cmd.env = .Some(["HOME=$home", "SHELL=/bin/sh", "TERM=xterm-256color", "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=$home"])
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    stop_child(std.mem.replace(mut s.child, .Some(std.sys.spawn_io(cmd, how)?)))
+    for _ in 0u64..200 {
+        if std.sys.Fs.exists(socket)? { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail Missing { what: "a listening server" }
+}
+
+/// Serves the server over TLS too, and returns the port and the certificate to trust.
+priv fn run_proxy(mut s: Server) -> (u16, str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock } fails { std.sys.IoError, Missing } {
+    let port = free_port()?
+    let ca = "${s.home.path()}/ca.pem"
+    let cmd = std.sys.command("tools/dev/tls-proxy")
+    for a in ["${s.home.path()}/s", "$port", ca.clone()] { std.sys.arg(mut cmd, a) }
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    stop_child(std.mem.replace(mut s.proxy, .Some(std.sys.spawn_io(cmd, how)?)))
+    // The proxy listens before it writes the certificate, and moves the file into place whole.
+    for _ in 0u64..200 {
+        if std.sys.Fs.exists(ca)? {
+            let pem = std.sys.Fs.read_text(ca) ?? { fail Missing { what: "a certificate" } }
+            return (port, pem)
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail Missing { what: "a TLS proxy" }
+}
+
+/// Ends the program as a system shutdown does, and waits for it.
+priv fn stop_server(mut s: Server) needs { std.sys.Process } { stop_child(std.mem.replace(mut s.child, .None)) }
+
+priv fn stop_child(move running: Option<std.sys.IoChild>) needs { std.sys.Process } {
+    if move running is .Some(child) {
+        // Gone already is as good.
+        let _ = try std.sys.Process.kill(child.pid().to_u64(), 15)
+        let _ = try child.wait_within(5_000 * MS)
+        child.abort()
+    }
+}
+
+priv fn end_server(move s: Server) needs { std.sys.Process, std.sys.Fs } {
+    let Server { home, child, proxy, .. } = move s
+    stop_child(move proxy)
+    stop_child(move child)
+    std.r#test.TempDir.close_quiet(move home)
+}
+
+priv fn server_url(s: Server) -> str { "unix://${s.home.path()}/s" }
+
+/// Leaves word that a terminal on this channel's server worked, and that its snapshot decoded to
+/// the screen we expected.
+priv fn leave_proof(channel: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let folder = std.os.env("REX_PROOF") ?? ""
+    if folder.is_empty() { return }
+    std.sys.write_text("$folder/$channel", "$channel\n")?
+    std.sys.write_text("$folder/$channel-snapshot", "$channel\n")?
+}
+
+/// Runs a scenario that needs only one server.
+priv fn check_alone(channel: str, scenario: str)
+    needs { std.sys.Host, std.sys.Threads, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, Missing } {
+    let program = server_program(channel) ?? { return }
+    let s = make_server(program)?
+    let p = open_probe(.None) ?? {
+        end_server(move s)
+        fail Missing { what: "a client" }
+    }
+    let _ = (try run_scenario(mut p, scenario, [server_url(s)])).is_ok()
+    let ok = close_probe(move p, scenario)
+    end_server(move s)
+    assert ok
+    if scenario == "session" { leave_proof(channel)? }
+}
+
+/// Runs a scenario over the network instead of the server's socket.
+priv fn check_network(channel: str, scenario: str, way: Way)
+    needs { std.sys.Host, std.sys.Threads, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, Missing } {
+    let program = server_program(channel) ?? { return }
+    let s = make_server(program, true)?
+    let ok = try {
+        match way {
+            .Tcp => run_one(scenario, "http://127.0.0.1:${s.port}", .None)?,
+            .Tls => {
+                let (port, ca) = run_proxy(mut s)?
+                run_one(scenario, "https://localhost:$port", .Some(ca))?
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } | Missing { .. } => false,
+    }
+    end_server(move s)
+    assert ok
+}
+
+priv fn run_one(scenario: str, url: str, ca: Option<str>) -> bool
+    needs { std.sys.Host, std.sys.Threads, std.os.Libc } fails { std.sys.IoError } {
+    let p = open_probe(ca)?
+    let _ = (try run_scenario(mut p, scenario, [url.clone()])).is_ok()
+    close_probe(move p, scenario)
+}
+
+/// A server whose certificate is wrong must never get as far as a connection.
+priv fn check_refusals(channel: str)
+    needs { std.sys.Host, std.sys.Threads, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, Missing } {
+    let program = server_program(channel) ?? { return }
+    let s = make_server(program, true)?
+    let faults = try {
+        let (port, ca) = run_proxy(mut s)?
+        let seen: Vec<str> = [
+            first_fault("https://localhost:$port", .None)?,
+            first_fault("https://127.0.0.1:$port", .Some(ca.clone()))?,
+            first_fault("https://localhost:${s.port}", .Some(ca.clone()))?,
+            first_fault("https://localhost:$port", .Some(ca))?,
+        ]
+        seen
+    } catch {
+        std.sys.IoError { .. } | Missing { .. } => Vec<str>.new(),
+    }
+    end_server(move s)
+    assert faults == [
+        "Fault.Tls { why: certificate refused: CertError.UnknownIssuer }",
+        "Fault.Tls { why: certificate refused: CertError.NameMismatch }",
+        "Fault.Tls { why: Rule.BadRecord }",
+        "connected",
+    ]
+}
+
+/// Why the first attempt to connect failed, or "connected".
+priv fn first_fault(url: str, ca: Option<str>) -> str
+    needs { std.sys.Host, std.sys.Threads, std.os.Libc } fails { std.sys.IoError } {
+    let p = open_probe(ca)?
+    p.hosts.push(Seen {})
+    let _ = p.client.send(.AddHost { host: 0, url: url.clone() })
+    let _ = wait(mut p, 15_000) { q => q.hosts[0].connected > 0 || !q.hosts[0].fault.is_empty() }
+    let seen = if p.hosts[0].connected > 0 { "connected" } else { p.hosts[0].fault.clone() }
+    let _ = close_probe(move p, "refusal")
+    seen
+}
+
+priv fn check_restart(channel: str)
+    needs { std.sys.Host, std.sys.Threads, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, Missing } {
+    let program = server_program(channel) ?? { return }
+    let s = make_server(program)?
+    let p = open_probe(.None) ?? {
+        end_server(move s)
+        fail Missing { what: "a client" }
+    }
+    let ran = try {
+        let (session, block) = before_restart(mut p, server_url(s))?
+        stop_server(mut s)
+        during_restart(mut p, session, block)?
+        run_server(mut s)?
+        after_restart(mut p)?
+        true
+    } catch {
+        Failed {} => false,
+        std.sys.IoError { .. } | Missing { .. } => false,
+    }
+    let ok = close_probe(move p, "restart")
+    end_server(move s)
+    assert ran && ok
+}
+
+/// Two servers, of which the second goes away.
+priv fn check_hosts(channel: str, other: str)
+    needs { std.sys.Host, std.sys.Threads, std.os.Libc, std.test.Asserts } fails { std.sys.IoError, Missing } {
+    let program = server_program(channel) ?? { return }
+    let second = server_program(other) ?? { return }
+    let a = make_server(program)?
+    let b = make_server(second) ?? {
+        end_server(move a)
+        fail Missing { what: "a second server" }
+    }
+    let p = open_probe(.None) ?? {
+        end_server(move a)
+        end_server(move b)
+        fail Missing { what: "a client" }
+    }
+    let ran = try {
+        let session = before_stop(mut p, server_url(a), server_url(b))?
+        stop_server(mut b)
+        after_stop(mut p, session)?
+        true
+    } catch { Failed {} => false }
+    let ok = close_probe(move p, "hosts")
+    end_server(move a)
+    end_server(move b)
+    assert ran && ok
+}
+
+@timeout(ms: 180000)
+test "live stable: session" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("stable", "session")? }
+}
+
+@timeout(ms: 180000)
+test "live stable: resume" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("stable", "resume")? }
+}
+
+@timeout(ms: 180000)
+test "live stable: flood" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("stable", "flood")? }
+}
+
+@timeout(ms: 180000)
+test "live stable: restart" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_restart("stable")? }
+}
+
+@timeout(ms: 180000)
+test "live preview: session" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("preview", "session")? }
+}
+
+@timeout(ms: 180000)
+test "live preview: resume" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("preview", "resume")? }
+}
+
+@timeout(ms: 180000)
+test "live preview: flood" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("preview", "flood")? }
+}
+
+@timeout(ms: 180000)
+test "live preview: restart" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_restart("preview")? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot: session" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("snapshot", "session")? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot: resume" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("snapshot", "resume")? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot: flood" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("snapshot", "flood")? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot: restart" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_restart("snapshot")? }
+}
+
+@timeout(ms: 180000)
+test "live stable beside preview" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_hosts("stable", "preview")? }
+}
+
+@timeout(ms: 180000)
+test "live preview beside snapshot" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_hosts("preview", "snapshot")? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot beside stable" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_hosts("snapshot", "stable")? }
+}
+
+@timeout(ms: 180000)
+test "live stable: session over TCP" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("stable", "session", .Tcp)? }
+}
+
+@timeout(ms: 180000)
+test "live stable: session over TLS" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("stable", "session", .Tls)? }
+}
+
+@timeout(ms: 180000)
+test "live stable: resume over TLS" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("stable", "resume", .Tls)? }
+}
+
+@timeout(ms: 180000)
+test "live preview: session over TCP" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("preview", "session", .Tcp)? }
+}
+
+@timeout(ms: 180000)
+test "live preview: session over TLS" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("preview", "session", .Tls)? }
+}
+
+@timeout(ms: 180000)
+test "live preview: resume over TLS" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("preview", "resume", .Tls)? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot: session over TCP" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("snapshot", "session", .Tcp)? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot: session over TLS" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("snapshot", "session", .Tls)? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot: resume over TLS" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("snapshot", "resume", .Tls)? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot: certificates we must refuse" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_refusals("snapshot")? }
+}
+
+priv fn counted_text(fresh: bool, parts: Vec<str>) -> str {
+    let c = Count { fresh }
+    for part in parts { count_bytes(mut c, std.bytes.of_str(part)) }
+    "${c.lines} ${c.missing} ${c.repeated} ${c.gaps} ${c.torn} ${c.odd} ${if c.ours { "ours" } else { "fine" }}"
+}
+
+test "the count notices what is lost or repeated" {
+    let line = "\x1b[?2004l\r10000001\r\n1000"
+    assert counted_text(false, [line.clone(), "0002\r", "\n10000003\r\n"]) == "3 0 0 0 0 0 fine"
+    // Two lines are missing.
+    let gap = "0002\r\n10000005\r\n10000006\r\n"
+    assert counted_text(false, [line.clone(), gap.clone()]) == "4 2 0 1 0 0 ours"
+    assert counted_text(true, [line.clone(), gap.clone()]) == "4 2 0 1 0 0 fine"
+    // A gap within a line leaves one that belongs to neither side.
+    let torn = "0999\r\n10000008\r\n10000009\r\n"
+    assert counted_text(false, [line.clone(), torn.clone()]) == "3 6 0 1 1 0 ours"
+    assert counted_text(true, [line.clone(), torn.clone()]) == "3 6 0 1 1 0 fine"
+    // Lines come again.
+    let again = "0002\r\n10000001\r\n10000002\r\n10000003\r\n"
+    assert counted_text(false, [line.clone(), again.clone()]) == "5 0 2 1 0 0 ours"
+    assert counted_text(true, [line.clone(), again.clone()]) == "5 0 2 1 0 0 fine"
+    // Too large, and too many.
+    assert counted_text(true, [line.clone(), "0002\r\n10007100\r\n10007101\r\n"]) == "4 7097 0 1 0 0 ours"
+    let twice = "10000005\r\n10000006\r\n10000009\r\n10000010\r\n"
+    assert counted_text(true, [line.clone(), "0002\r\n", twice.clone()]) == "6 4 0 2 0 0 fine"
+    assert counted_text(true, [line.clone(), "0002\r\n", twice, "10000013\r\n10000014\r\n"]) == "8 6 0 3 0 0 ours"
+}
+
+test "only a lost line of output excuses a second try" {
+    let line = "echo pr$$((40+2))obe"
+    let want = "pr42obe"
+    // As a server sent it.
+    let lost = std.bytes.of_str("$line\r\n\x1b[?2004l\r\x1b[?2004hroot@box:~# ")
+    let whole = std.bytes.of_str("$line\r\n\x1b[?2004l\rpr42obe\r\n\x1b[?2004hroot@box:~# ")
+    assert prompt_came(lost, line)
+    assert only_lost(lost, whole, line, want)
+    // The prompt before the command may come late.
+    assert only_lost(lost, std.bytes.of_str("# $line\r\n\x1b[?2004l\rpr42obe\r\n\x1b[?2004hroot@box:~# "), line, want)
+    // No prompt, and no echo.
+    assert !prompt_came(std.bytes.of_str("$line\r\n\x1b[?2004l\r"), line)
+    assert !prompt_came(std.bytes.of_str("root@box:~# "), line)
+    // Lost again, and more than the line lost or repeated.
+    assert !only_lost(lost, lost, line, want)
+    assert !only_lost(std.bytes.of_str("$line\r\nroot@box:~# "), whole, line, want)
+    assert !only_lost(std.bytes.of_str("$line\r\n\x1b[?2004l\r\x1b[?2004hroot@box:~# \x1b[?2004hroot@box:~# "), whole, line, want)
+}

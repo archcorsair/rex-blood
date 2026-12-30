@@ -1,0 +1,6 @@
+/// Turns a Rex server's API description into `pkg/rexapi`, and compares two descriptions.
+Package {
+    name: "apigen"
+    entry: "apigen.main"
+    caps: [.Fs, .Env, .Stdio]
+}

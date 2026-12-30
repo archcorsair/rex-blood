@@ -1,0 +1,569 @@
+/// Turns server replies and events into state. All of it is untrusted: a missing or odd value is
+/// skipped, never a trap, and unknown events are ignored.
+namespace model
+
+/// Work the caller must do after a change.
+@derive(Eq, Show)
+pub enum Effect {
+    /// Ask the server for `session.view`; ours is older.
+    FetchView { pub host: str, pub session: str }
+    /// The block is gone; drop its terminal.
+    Closed { pub host: str, pub block: str }
+    /// The session's last tab went away because its program ended.
+    Emptied { pub host: str, pub session: str }
+    /// A program needs the person, or finished, or failed.
+    Attention { pub host: str, pub block: str, pub activity: Activity, pub msg: str }
+    /// A program asked for a desktop notification.
+    Notify { pub host: str, pub block: str, pub title: str, pub body: str }
+}
+
+/// Limits on what one reply can make the client hold.
+const MAX_SESSIONS: u64 = 2000
+const MAX_TABS: u64 = 1000
+const MAX_LAYERS: u64 = 256
+const MAX_NODES: u64 = 1024
+const MAX_RECORDS: u64 = 256
+const MAX_BLOCKS: u64 = 5000
+
+/// Text from an optional field, made safe to show.
+priv fn line(s: Option<str>) -> str { if s is .Some(x) { clean_line(x) } else { "" } }
+
+/// A tab's label, or nothing for the name the server makes up: `Window ` and the end of the tab's id.
+priv fn tab_label(label: Option<str>, id: str) -> str {
+    let s = line(label)
+    if s.len() == 15 && s.starts_with("Window ") && id.ends_with(s[7..]) { "" } else { s }
+}
+
+priv fn frac(v: Vec<f64>, i: u64, fallback: f32) -> f32 {
+    let .Some(n) = v.get_cloned(i) else { return fallback }
+    let f = n.to_f32()
+    if !std.f32.is_finite(f) { return fallback }
+    std.f32.min(1.0, std.f32.max(0.0, f))
+}
+
+priv fn read_node(v: rexapi.LayoutNode, depth: u64, mut nodes: Vec<Node>) -> Option<u64> {
+    if depth > MAX_DEPTH || nodes.len() >= MAX_NODES { return .None }
+    if v.split is .Some(s) {
+        let a: Option<u64> = if s.before is .Some(b) { read_node(b.get(), depth + 1, mut nodes) } else { .None }
+        let b: Option<u64> = if s.after is .Some(c) { read_node(c.get(), depth + 1, mut nodes) } else { .None }
+        // Half a split shows as the half that exists.
+        let .Some(before) = a else { return b }
+        let .Some(after) = b else { return a }
+        if nodes.len() >= MAX_NODES { return .Some(before) }
+        let axis: Axis = if s.direction is .Vertical { .Vertical } else { .Horizontal }
+        nodes.push(.Split { id: line(s.split_id), axis, ratio: clamp_ratio(s.ratio.to_f32()), before, after })
+        return .Some(nodes.len() - 1)
+    }
+    let block = line(v.block_id)
+    if block.is_empty() { return .None }
+    nodes.push(.Leaf { block: move block })
+    .Some(nodes.len() - 1)
+}
+
+priv fn read_layer(v: rexapi.ViewLayer) -> Layer {
+    let nodes: Vec<Node> = []
+    let root: Option<u64> = if v.layout is .Some(l) { read_node(l, 0, mut nodes) } else { .None }
+    Layer {
+        id: line(v.layer_id), floating: v.kind != "tiled", minimized: line(v.state) == "minimized"
+        bounds: Rect.new(frac(v.bounds, 0, 0.0), frac(v.bounds, 1, 0.0), frac(v.bounds, 2, 1.0), frac(v.bounds, 3, 1.0))
+        nodes: move nodes, root
+    }
+}
+
+/// An older server doesn't say how a block is drawn. There, only terminals are.
+priv fn like_terminal(ui: Option<Vec<str>>, creator: str) -> bool {
+    if ui is .Some(kinds) { kinds.contains("terminal") } else { creator == TERMINAL }
+}
+
+/// Adds or refreshes what a view says about a block, keeping its title, folder and status.
+priv fn note_block(mut h: Host, v: rexapi.ViewBlock) {
+    let id = line(v.block_id)
+    if id.is_empty() || (h.blocks.len() >= MAX_BLOCKS && !h.blocks.contains(id)) { return }
+    let b = h.blocks.remove(id) ?? Block { id: id.clone() }
+    b.label = line(v.label)
+    b.creator = line(v.creator_name)
+    b.flavor = line(v.flavor)
+    b.terminal = like_terminal(v.ui, b.creator)
+    b.unavailable = ""
+    if v.availability is .Some(a) && a.state != "starting" {
+        let why = clean_line(a.message ?? a.reason)
+        b.unavailable = if why.is_empty() { "This pane isn't available." } else { "This pane isn't available: $why." }
+    }
+    h.blocks.insert(move id, move b)
+}
+
+/// Replaces a session's tabs with a `session.view` reply. An older revision is ignored.
+pub fn State.apply_view(mut s: State, host: str, v: rexapi.SessionViewResponse) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    let .Some(hi) = s.host_ix(host) else { return out }
+    let id = line(v.session_id)
+    if id.is_empty() { return out }
+    let si: u64 = if s.hosts[hi].session_ix(id) is .Some(i) { i } else {
+        if s.hosts[hi].sessions.len() >= MAX_SESSIONS { return out }
+        s.hosts[hi].sessions.push(Session { id: id.clone() })
+        s.hosts[hi].sessions.len() - 1
+    }
+    if s.hosts[hi].sessions[si].loaded && v.revision < s.hosts[hi].sessions[si].revision { return out }
+    let old = session_blocks(s.hosts[hi].sessions[si])
+    let tabs: Vec<Tab> = []
+    if v.windows is .Some(ws) {
+        for w in ws {
+            let wid = line(w.window_id)
+            if tabs.len() >= MAX_TABS || wid.is_empty() || tabs.any({ t => t.id == wid }) { continue }
+            let layers: Vec<Layer> = []
+            if w.layers is .Some(ls) {
+                for l in ls {
+                    if layers.len() >= MAX_LAYERS { break }
+                    let read = read_layer(l)
+                    if l.blocks is .Some(bs) {
+                        let shown = read.blocks()
+                        for b in bs { if shown.contains(line(b.block_id)) { note_block(mut s.hosts[hi], b) } }
+                    }
+                    layers.push(move read)
+                }
+            }
+            tabs.push(Tab {
+                label: tab_label(w.label, wid), id: move wid, focused: line(w.focused_block_id)
+                zoomed: line(w.zoomed_block_id), tiled_zoomed: line(w.tiled_zoomed_block_id), layers: move layers
+            })
+        }
+    }
+    let was = s.hosts[hi].sessions[si].clone()
+    if was.steering > 0 {
+        for t in mut tabs { if was.tab_ix(t.id) is .Some(k) && t.blocks().contains(was.tabs[k].focused) { t.focused = was.tabs[k].focused.clone() } }
+    }
+    for t in mut tabs { settle_tab(mut t) }
+    let ses = Session {
+        id: id.clone(), label: line(v.label), revision: v.revision, loaded: true
+        active_tab: line(v.active_window_id), tabs: move tabs, steering: was.steering, strayed: was.steering > 0
+    }
+    if was.steering > 0 && ses.tab_ix(was.active_tab) is .Some(_) { ses.active_tab = was.active_tab.clone() }
+    // A layout can name a block its `blocks` list left out.
+    let now = session_blocks(ses)
+    for b in now {
+        if !s.hosts[hi].blocks.contains(b) && s.hosts[hi].blocks.len() < MAX_BLOCKS {
+            s.hosts[hi].blocks.insert(b.clone(), Block { id: b.clone() })
+        }
+    }
+    s.hosts[hi].sessions[si] = move ses
+    settle_active(mut s.hosts[hi].sessions[si])
+    // A layout still to come may be the one that shows it.
+    let all_known = s.hosts[hi].sessions.all({ x => x.loaded })
+    let waited: Vec<str> = if all_known { std.mem.replace(mut s.hosts[hi].waiting, []) } else { [] }
+    s.hosts[hi].waiting.retain({ w => !now.contains(w) })
+    drop_unplaced(mut s.hosts[hi], waited, mut out)
+    set_waiting(mut s.hosts[hi], old, mut out)
+    s.settle_session()
+    out
+}
+
+/// Focus and zoom always name a pane that is in the tab.
+priv fn settle_tab(mut t: Tab) {
+    let all = t.blocks()
+    if !all.contains(t.focused) { t.focused = if all.len() > 0 { all[0].clone() } else { "" } }
+    if !all.contains(t.zoomed) { t.zoomed = "" }
+    if !all.contains(t.tiled_zoomed) { t.tiled_zoomed = "" }
+}
+
+priv fn settle_active(mut s: Session) {
+    if s.tab_ix(s.active_tab) is .None { s.active_tab = if s.tabs.len() > 0 { s.tabs[0].id.clone() } else { "" } }
+}
+
+pub fn session_blocks(s: Session) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in s.tabs {
+        for b in t.blocks() {
+            if !out.contains(b) { out.push(b.clone()) }
+        }
+    }
+    out
+}
+
+/// Whether some tab shows the block.
+pub fn block_placed(h: Host, block: str) -> bool {
+    h.sessions.any({ s => s.tabs.any({ t => t.layers.any({ l => l.nodes.any({ n => n is .Leaf(b) && b == block }) }) }) })
+}
+
+/// Forgets blocks that no tab of any session shows any more.
+priv fn drop_unplaced(mut h: Host, blocks: Vec<str>, mut out: Vec<Effect>) {
+    for b in blocks {
+        if h.blocks.contains(b) && !block_placed(h, b) {
+            let _ = h.blocks.remove(b)
+            h.waiting.retain({ w => w != b })
+            out.push(.Closed { host: h.id.clone(), block: b.clone() })
+        }
+    }
+}
+
+/// Holds blocks that lost their place until the next view, or drops them when the server closed them.
+priv fn set_waiting(mut h: Host, blocks: Vec<str>, mut out: Vec<Effect>) {
+    for id in blocks {
+        if h.waiting.contains(id) || block_placed(h, id) { continue }
+        let closed = if h.blocks.get_view(id) is .Some(b) { b.closed } else { continue }
+        if closed { drop_unplaced(mut h, [id.clone()], mut out) } else { h.waiting.push(id.clone()) }
+    }
+}
+
+/// Sets the session list, keeping loaded views.
+fn State.apply_sessions(mut s: State, host: str, list: rexapi.SessionListResponse) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    let .Some(hi) = s.host_ix(host) else { return out }
+    let next: Vec<Session> = []
+    if list.sessions is .Some(all) {
+        for v in all {
+            let id = clean_line(v.session_id)
+            if next.len() >= MAX_SESSIONS || id.is_empty() || next.any({ x => x.id == id }) { continue }
+            let ses = if s.hosts[hi].session_ix(id) is .Some(k) { s.hosts[hi].sessions[k].clone() } else { Session { id: move id } }
+            ses.label = clean_line(v.label)
+            next.push(move ses)
+        }
+    }
+    let gone: Vec<str> = []
+    for old in s.hosts[hi].sessions {
+        if !next.any({ x => x.id == old.id }) { gone.append_move(session_blocks(old)) }
+    }
+    s.hosts[hi].sessions = move next
+    drop_unplaced(mut s.hosts[hi], gone, mut out)
+    s.settle_session()
+    out
+}
+
+/// Takes a `session.bootstrap` reply: the server, its sessions, and the first view. Other sessions
+/// keep the layout they had until their next view, since changes may have been missed.
+pub fn State.apply_bootstrap(mut s: State, host: str, v: rexapi.SessionBootstrapResponse) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    let .Some(hi) = s.host_ix(host) else { return out }
+    s.hosts[hi].api_revision = v.server_status.api_revision ?? 0
+    s.hosts[hi].conn = .Online
+    // Answers still owed were lost with the old connection.
+    for ses in mut s.hosts[hi].sessions { ses.loaded = false; ses.steering = 0; ses.strayed = false }
+    out.append_move(s.apply_sessions(host, v.attach_all))
+    if v.selected_session is .Some(sel) {
+        let shown = sel.view.clone()
+        let first = s.host == host && s.session.is_empty()
+        out.append_move(s.apply_view(host, shown))
+        if first { s.session = line(shown.session_id) }
+    }
+    s.settle_session()
+    out
+}
+
+/// Keeps `State.session` on a session that exists on the current host.
+pub fn State.settle_session(mut s: State) {
+    let .Some(hi) = s.host_ix(s.host) else {
+        s.host = if s.hosts.len() > 0 { s.hosts[0].id.clone() } else { "" }
+        s.session = ""
+        if s.hosts.len() > 0 && s.hosts[0].sessions.len() > 0 { s.session = s.hosts[0].sessions[0].id.clone() }
+        return
+    }
+    if s.hosts[hi].session_ix(s.session) is .Some(_) { return }
+    s.session = if s.hosts[hi].sessions.len() > 0 { s.hosts[hi].sessions[0].id.clone() } else { "" }
+}
+
+/// Applies one server event.
+pub fn State.apply_event(mut s: State, host: str, ev: rexapi.Event) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    let .Some(hi) = s.host_ix(host) else { return out }
+    match ev {
+        .SessionCreated(x) => {
+            let id = clean_line(x.session_id)
+            let known = s.hosts[hi].session_ix(id) is .Some(_)
+            if !id.is_empty() && !known && s.hosts[hi].sessions.len() < MAX_SESSIONS {
+                // The event has no layout, and changes to one we never read are ignored.
+                out.push(.FetchView { host: host.clone(), session: id.clone() })
+                s.hosts[hi].sessions.push(Session { id: move id, label: clean_line(x.label) })
+                s.settle_session()
+            }
+        }
+        .SessionDestroyed(id) => {
+            let .Some(k) = s.hosts[hi].session_ix(id) else { return out }
+            let gone = session_blocks(s.hosts[hi].sessions[k])
+            s.hosts[hi].sessions.retain({ x => x.id != id })
+            drop_unplaced(mut s.hosts[hi], gone, mut out)
+            s.settle_session()
+        }
+        .SessionMoved(x) => {
+            let .Some(k) = s.hosts[hi].session_ix(clean_line(x.session_id)) else { return out }
+            let moved = s.hosts[hi].sessions[k].clone()
+            s.hosts[hi].sessions.retain({ y => y.id != moved.id })
+            let end = s.hosts[hi].sessions.len()
+            let to: u64 = s.hosts[hi].session_ix(line(x.before_session_id)) ?? end
+            s.hosts[hi].sessions.insert(to, move moved) ?? ()
+        }
+        .Session { session_id, event } => s.apply_session_event(host, session_id, event, mut out)
+        _ => {}
+    }
+    out
+}
+
+priv fn State.apply_session_event(mut s: State, host: str, session: str, ev: rexapi.SessionEvent, mut out: Vec<Effect>) {
+    let .Some(hi) = s.host_ix(host) else { return }
+    if ev is .Terminal { block_id, event } {
+        note_terminal_event(mut s.hosts[hi], clean_line(block_id), event, mut out)
+        return
+    }
+    // What is drawn as a terminal also reports as one.
+    if ev is .Block { block_id, event, .. } {
+        let id = clean_line(block_id)
+        let same = if s.hosts[hi].blocks.get_view(id) is .Some(b) { b.terminal } else { false }
+        if same { note_terminal_event(mut s.hosts[hi], id, rexapi.TerminalEvent.read(event.name, event.payload), mut out) }
+        return
+    }
+    let .Some(k) = s.hosts[hi].session_ix(session) else { return }
+    match ev {
+        .ViewChanged(revision) => {
+            if s.hosts[hi].sessions[k].loaded && revision > s.hosts[hi].sessions[k].revision {
+                out.push(.FetchView { host: host.clone(), session: session.clone() })
+            }
+        }
+        // Without a readable revision the layout may still have moved.
+        .Unknown(u) => if u.name == "session_view_changed" && s.hosts[hi].sessions[k].loaded {
+            out.push(.FetchView { host: host.clone(), session: session.clone() })
+        }
+        .LabelChanged(label) => s.hosts[hi].sessions[k].label = clean_line(label)
+        .ActiveWindowChanged(w) => {
+            if s.hosts[hi].sessions[k].steering > 0 { s.hosts[hi].sessions[k].strayed = true; return }
+            if s.hosts[hi].sessions[k].tab_ix(w.window_id) is .Some(_) { s.hosts[hi].sessions[k].active_tab = w.window_id.clone() }
+        }
+        .WindowLabelChanged(w) => {
+            if s.hosts[hi].sessions[k].tab_ix(w.window_id) is .Some(t) { s.hosts[hi].sessions[k].tabs[t].label = tab_label(w.label, w.window_id) }
+        }
+        .WindowClosed(w) => {
+            let .Some(t) = s.hosts[hi].sessions[k].tab_ix(w.window_id) else { return }
+            let shown = s.hosts[hi].sessions[k].tabs[t].blocks()
+            s.hosts[hi].sessions[k].tabs.retain({ t => t.id != w.window_id })
+            settle_active(mut s.hosts[hi].sessions[k])
+            set_waiting(mut s.hosts[hi], shown, mut out)
+        }
+        // Its first title and process can arrive before the view that shows it.
+        .BlockCreated(b) => {
+            let id = clean_line(b.block_id)
+            if id.is_empty() || s.hosts[hi].blocks.contains(id) || s.hosts[hi].blocks.len() >= MAX_BLOCKS { return }
+            s.hosts[hi].waiting.push(id.clone())
+            s.hosts[hi].blocks.insert(id.clone(), Block {
+                id: id.clone(), label: line(b.label), creator: line(b.creator_name), flavor: line(b.flavor)
+                terminal: like_terminal(b.ui, line(b.creator_name))
+            })
+        }
+        .BlockClosed(b) => {
+            let id = clean_line(b.block_id)
+            // The tab goes first. A script that closes a pane may still want the session.
+            if line(b.reason) == "exit" && s.hosts[hi].sessions[k].loaded && s.hosts[hi].sessions[k].tabs.is_empty() {
+                out.push(.Emptied { host: host.clone(), session: session.clone() })
+            }
+            let .Some(gone) = s.hosts[hi].blocks.get_cloned(id) else { return }
+            gone.closed = true
+            s.hosts[hi].blocks.insert(id.clone(), move gone)
+            // One still in a tab stays until the view without it.
+            s.hosts[hi].waiting.retain({ w => w != id })
+            drop_unplaced(mut s.hosts[hi], [id], mut out)
+        }
+        _ => {}
+    }
+}
+
+priv fn read_activity(s: str) -> Activity {
+    match s { "working" => .Working, "done" => .Done, "blocked" => .Blocked, "error" => .Error, _ => .Idle }
+}
+
+/// A status record from an event or the `program_status` method.
+fn read_record(v: rexapi.ProgramStatus) -> StatusRecord {
+    let app = line(v.effective_app)
+    StatusRecord {
+        id: line(v.id), state: read_activity(v.state), kind: line(v.kind)
+        progress: if v.progress is .Some(n) { .Some(std.num.min(n, 100u64)) } else { .None }
+        app: if app.is_empty() { line(v.app) } else { move app }
+        title: line(v.title), msg: line(v.msg), since: read_time(v.updated_at)
+    }
+}
+
+priv fn read_time(s: str) -> u64 {
+    let t = std.time.parse_rfc3339(s) ?? { return 0 }
+    if t.ns > 0 { (t.ns / 1_000_000_000).to_u64() } else { 0 }
+}
+
+/// Sets every record of a block, as the `program_status` method lists them.
+pub fn State.set_records(mut s: State, host: str, block: str, records: Vec<rexapi.ProgramStatus>) {
+    let .Some(hi) = s.host_ix(host) else { return }
+    let .Some(b) = s.hosts[hi].blocks.get_cloned(block) else { return }
+    b.records = []
+    for r in records {
+        if b.records.len() < MAX_RECORDS { b.records.push(read_record(r)) }
+    }
+    s.hosts[hi].blocks.insert(block.clone(), move b)
+}
+
+/// What the `process`, `title` and `pwd` methods answer about a block we already know. Events only
+/// tell of later changes.
+pub fn State.set_process(mut s: State, host: str, block: str, foreground: Option<rexapi.Process>) {
+    let .Some(hi) = s.host_ix(host) else { return }
+    let .Some(b) = s.hosts[hi].blocks.get_cloned(block) else { return }
+    take_process(mut b, foreground)
+    s.hosts[hi].blocks.insert(block.clone(), move b)
+}
+
+pub fn State.set_title(mut s: State, host: str, block: str, t: rexapi.TerminalTitleResponse) {
+    let .Some(hi) = s.host_ix(host) else { return }
+    let .Some(b) = s.hosts[hi].blocks.get_cloned(block) else { return }
+    b.title = without_sign(clean_line(t.title))
+    b.title_by = if t.owner is .Some(o) { clean_line(o.name) } else { "" }
+    s.hosts[hi].blocks.insert(block.clone(), move b)
+}
+
+pub fn State.set_folder(mut s: State, host: str, block: str, pwd: str) {
+    let .Some(hi) = s.host_ix(host) else { return }
+    let .Some(b) = s.hosts[hi].blocks.get_cloned(block) else { return }
+    let path = path_of_url(pwd)
+    if !path.is_empty() { b.cwd = move path }
+    s.hosts[hi].blocks.insert(block.clone(), move b)
+}
+
+priv fn take_process(mut b: Block, foreground: Option<rexapi.Process>) {
+    let .Some(f) = foreground else { b.process = ""; return }
+    b.process = process_key(f)
+    b.user = line(f.user)
+    let cwd = line(f.cwd)
+    if !cwd.is_empty() { b.cwd = move cwd }
+}
+
+/// The process's name as the API says to label it: its script, else its first argument, else its
+/// executable.
+priv fn process_key(p: rexapi.Process) -> str {
+    let script = base_name(line(p.script))
+    for end in [".js", ".mjs", ".cjs", ".py", ".rb"] {
+        if script.ends_with(end) && script.len() > end.len() { script = script[..script.len() - end.len()].clone() }
+    }
+    if !script.is_empty() { return move script }
+    let first = base_name(line(p.argv0))
+    if !first.is_empty() && !first.contains(" ") { return move first }
+    base_name(clean_line(p.name))
+}
+
+priv fn note_terminal_event(mut h: Host, block: str, ev: rexapi.TerminalEvent, mut out: Vec<Effect>) {
+    // Events for a new pane can come before the view that places it. Keep a bounded number.
+    if block.is_empty() || (!h.blocks.contains(block) && h.blocks.len() >= MAX_BLOCKS) { return }
+    let host = h.id.clone()
+    if !h.blocks.contains(block) { h.waiting.push(block.clone()) }
+    let b = h.blocks.remove(block) ?? Block { id: block.clone() }
+    match ev {
+        .ProcessChanged(p) => take_process(mut b, p.foreground)
+        .PwdChanged(p) => {
+            let path = path_of_url(p.pwd ?? "")
+            if !path.is_empty() { b.cwd = move path }
+        }
+        .TitleChanged(t) => {
+            b.title = without_sign(line(t.title))
+            b.title_by = if t.owner is .Some(o) { clean_line(o.name) } else { "" }
+        }
+        .ChildExited(x) => b.exit_code = .Some(x.exit_code ?? 0)
+        .Bell => {}
+        .DesktopNotification(n) => out.push(.Notify { host, block: block.clone(), title: line(n.title), body: line(n.body) })
+        .ProgramStatusChanged(p) => {
+            if p.record is .Some(rec) {
+                let r = read_record(rec)
+                if r.id.is_empty() { r.id = line(p.id) }
+                let before = b.activity()
+                let state = r.state
+                let msg = r.msg.clone()
+                // Some programs report first and say what it was a few seconds later. That is the same news.
+                let told = false
+                if b.records.find_index({ x => x.id == r.id }) is .Some(i) {
+                    told = b.records[i].state == state && b.records[i].msg.is_empty() && !msg.is_empty()
+                    b.records[i] = move r
+                } else if b.records.len() < MAX_RECORDS {
+                    b.records.push(move r)
+                }
+                if !told && (state is .Done | .Error) { b.seen = false }
+                let news = if told { state is .Blocked || !b.seen } else { state != before }
+                if news && (state is .Blocked | .Done | .Error) {
+                    out.push(.Attention { host, block: block.clone(), activity: state, msg })
+                }
+            }
+        }
+        .ProgramStatusRemoved(p) => {
+            if p.ids is .Some(ids) { b.records.retain({ r => !ids.contains(r.id) }) }
+        }
+        _ => {}
+    }
+    h.blocks.insert(block.clone(), move b)
+}
+
+/// The person looked at this pane, so its finished or failed mark goes away.
+pub fn State.mark_seen(mut s: State, host: str, block: str) -> bool {
+    let .Some(hi) = s.host_ix(host) else { return false }
+    let .Some(next) = s.hosts[hi].blocks.get_cloned(block) else { return false }
+    if next.seen && !next.marked { return false }
+    next.seen = true
+    next.marked = false
+    s.hosts[hi].blocks.insert(block.clone(), move next)
+    true
+}
+
+/// Marks a pane as unread, until `mark_seen`.
+pub fn State.mark_unread(mut s: State, host: str, block: str) {
+    let .Some(hi) = s.host_ix(host) else { return }
+    let .Some(next) = s.hosts[hi].blocks.get_cloned(block) else { return }
+    next.marked = true
+    s.hosts[hi].blocks.insert(block.clone(), move next)
+}
+
+/// A move of focus was sent to the server. Until every one is answered, ours stands: on a slow link
+/// the server's own words about an earlier move would take the person back.
+pub fn State.steer(mut s: State, host: str, session: str) {
+    let .Some(h) = s.host_ix(host) else { return }
+    if s.hosts[h].session_ix(session) is .Some(x) { s.hosts[h].sessions[x].steering += 1 }
+}
+
+/// The server answered one move. After the last, a fresh view settles what was left aside.
+pub fn State.steered(mut s: State, host: str, session: str) -> Vec<Effect> {
+    let .Some(h) = s.host_ix(host) else { return [] }
+    let .Some(x) = s.hosts[h].session_ix(session) else { return [] }
+    if s.hosts[h].sessions[x].steering == 0 { return [] }
+    s.hosts[h].sessions[x].steering -= 1
+    if s.hosts[h].sessions[x].steering > 0 || !s.hosts[h].sessions[x].strayed { return [] }
+    s.hosts[h].sessions[x].strayed = false
+    [.FetchView { host: host.clone(), session: session.clone() }]
+}
+
+/// Shows a tab before the server confirms it. The next view is the truth.
+pub fn State.focus_tab(mut s: State, tab: str) -> bool {
+    let .Some((h, x)) = s.current() else { return false }
+    if s.hosts[h].sessions[x].tab_ix(tab) is .None || s.hosts[h].sessions[x].active_tab == tab { return false }
+    s.hosts[h].sessions[x].active_tab = tab.clone()
+    true
+}
+
+/// Moves focus before the server confirms it. Leaving a zoomed tiled pane ends its zoom.
+pub fn State.focus_block(mut s: State, block: str) -> bool {
+    let .Some((h, x, t)) = s.current_tab() else { return false }
+    let tab = s.hosts[h].sessions[x].tabs[t].clone()
+    if tab.focused == block || !tab.blocks().contains(block) { return false }
+    tab.focused = block.clone()
+    let tiled = tab.layers.any({ l => !l.floating && l.blocks().contains(block) })
+    if tiled && tab.tiled_zoomed != block { tab.tiled_zoomed = "" }
+    tab.zoomed = if tab.tiled_zoomed == block { block.clone() } else { "" }
+    s.hosts[h].sessions[x].tabs[t] = move tab
+    true
+}
+
+/// Moves a floating window before the server confirms it, so dragging tracks the pointer.
+pub fn State.set_bounds(mut s: State, layer: str, to: Rect) {
+    let .Some((h, x, t)) = s.current_tab() else { return }
+    for l in mut s.hosts[h].sessions[x].tabs[t].layers { if l.floating && l.id == layer { l.bounds = to } }
+}
+
+/// Moves a border before the server confirms it, so dragging tracks the pointer.
+pub fn State.set_ratio(mut s: State, split: str, ratio: f32) -> bool {
+    let .Some((h, x, t)) = s.current_tab() else { return false }
+    for l in mut s.hosts[h].sessions[x].tabs[t].layers {
+        for i in 0..l.nodes.len() {
+            if l.nodes[i] is .Split { id, axis, ratio: old, before, after } && id == split {
+                let r = clamp_ratio(ratio)
+                if r == old { return false }
+                l.nodes[i] = .Split { id: split.clone(), axis, ratio: r, before, after }
+                return true
+            }
+        }
+    }
+    false
+}

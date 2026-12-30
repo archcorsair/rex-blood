@@ -1,0 +1,20 @@
+/// The connection worker: owns every socket to Rex servers, keeps control and terminal streams
+/// alive, and talks to the UI over channels plus a file descriptor that wakes it.
+Package {
+    name: "link"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "wire" }
+        Dep { name: "vt" }
+        Dep { name: "snap" }
+        Dep { name: "rexapi" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    batches: [
+        Batch { name: "link", include: ["pkg/link/*.blood"], exclude: ["pkg/link/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/link/*_tests.blood"] }
+    ]
+}

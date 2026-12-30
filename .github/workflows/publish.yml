@@ -1,0 +1,122 @@
+# Gives people a release, checks from outside that they get it, and goes back by itself if they don't. Runs when a
+# maintainer publishes a draft, and by hand to go back to an earlier release. docs/RELEASING.md has the steps.
+name: Publish
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release people should get, such as 0.0.1, or none
+        required: true
+      withdraw:
+        description: The release to take back, such as 0.0.2. Empty takes nothing back
+permissions: {}
+concurrency:
+  group: publish
+  cancel-in-progress: false
+jobs:
+  switch:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      before: ${{ steps.v.outputs.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+      - id: v
+        env:
+          VERSION: ${{ inputs.version || github.event.release.tag_name }}
+        run: |
+          echo "version=${VERSION#v}" >> "$GITHUB_OUTPUT"
+          echo "before=$(jq -r '.version // "none"' packaging/nix/release.json)" >> "$GITHUB_OUTPUT"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.v.outputs.version }}
+          WITHDRAW: ${{ inputs.withdraw }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          packaging/release/switch "$VERSION" "$WITHDRAW"
+  # Without a token, as anybody would. A private repository has no outside.
+  confirm:
+    needs: switch
+    if: needs.switch.outputs.version != 'none' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: releases page
+            run: |
+              page=https://github.com/$GITHUB_REPOSITORY/releases
+              [ "$(curl -fsSLo /dev/null -w '%{url_effective}' "$page/latest")" = "$page/tag/v$VERSION" ]
+              mkdir -p "$RUNNER_TEMP/files" && cd "$RUNNER_TEMP/files"
+              curl -fsSLO "$page/download/v$VERSION/SHA256SUMS"
+              while read -r _ f; do curl -fsSLO "$page/download/v$VERSION/$f"; done < SHA256SUMS
+              sha256sum --check --strict SHA256SUMS
+          - name: pacman
+            run: docker run --rm -v "$PWD:/src:ro" archlinux:base-devel /src/packaging/arch/check "$VERSION" "${BEFORE#none}"
+          - name: update in the app, on Arch
+            run: docker run --rm -v "$PWD:/src:ro" archlinux:base-devel /src/packaging/release/check-update "$VERSION" "${BEFORE#none}"
+          - name: update in the app, on Debian
+            run: docker run --rm -v "$PWD:/src:ro" debian:13-slim /src/packaging/release/check-update "$VERSION" "${BEFORE#none}"
+          - name: nix
+            run: |
+              said=$(docker run --rm nixos/nix nix --extra-experimental-features 'nix-command flakes' run --refresh "github:$GITHUB_REPOSITORY" -- --version)
+              [ "$said" = "rex-blood $VERSION" ]
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+      # Three tries, because a download that fails once must not take back a good release.
+      - env:
+          VERSION: ${{ needs.switch.outputs.version }}
+          BEFORE: ${{ needs.switch.outputs.before != needs.switch.outputs.version && needs.switch.outputs.before || 'none' }}
+          RUN: ${{ matrix.run }}
+        run: |
+          for wait in 60 120 0; do
+            if bash -euo pipefail -xc "$RUN"; then exit 0; fi
+            sleep "$wait"
+          done
+          exit 1
+  back:
+    needs: [switch, confirm]
+    if: >-
+      failure() && !inputs.withdraw && needs.switch.outputs.before != ''
+      && needs.switch.outputs.before != needs.switch.outputs.version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.switch.outputs.version }}
+          BEFORE: ${{ needs.switch.outputs.before }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          gh auth setup-git
+          packaging/release/switch "$BEFORE" "$VERSION"
+          gh issue create --title "Release $VERSION was taken back" --body "People could not get it the way the README says. They get $BEFORE again, and $VERSION is a draft. What failed: $RUN"

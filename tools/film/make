@@ -1,0 +1,56 @@
+#!/bin/bash
+# Makes the video at the top of the README. The files end up in out/film/videos.
+#
+#   tools/film/make [STEP...]     Without a step: all of them, in this order.
+#
+#   app      The app draws its part, the header take of app/demo/film.blood, at 7680x4320 (3 GB).
+#   shapes   The icon's shape for every frame of its shot (8 GB).
+#   stage    Blender films both: 1560 frames in 4K. About two and a half hours on a fast graphics card. What is there already is kept.
+#   sound    The sound, made by sound.py.
+#   videos   Tone, words and grain, and one file for each use.
+#
+# Needs Docker or Podman, uv, FFmpeg, ImageMagick, the Noto Sans fonts in /usr/share/fonts/noto, a graphics card with
+# Vulkan and OptiX, and Blender 5.3 ($BLENDER, by default blender). For a rough look, run stage.py with "every:30" and
+# --res 25 --spp 32 yourself.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../.." && pwd); export here
+mkdir -p "$repo/out/film/videos"; cd "$repo/out/film"
+grade() { uv run -q "$here/grade.py" light "$@" 2> >(grep -v '^Svt' >&2); }
+stage() { "${BLENDER:-blender}" -b --factory-startup --python-exit-code 1 -P "$here/stage.py" -- "$@" --res 150 --spp 128 >"stage-$2.log" 2>&1 || { tail "stage-$2.log"; exit 1; }; }
+export -f stage
+
+app() {
+  (cd "$repo" && tools/dev/dev run 'blood build app -o out/film/rex-blood && cp /usr/local/lib/libwgpu_native.so out/film/')
+  mkdir -p ui
+  for k in 0 1 2 3 4 5; do LD_LIBRARY_PATH=. UI_HEADLESS_SCALE=6 ./rex-blood --film ui --take header --part $k/6 2>"ui-$k.log" & done
+  for p in $(jobs -p); do wait "$p" || { cat ui-*.log; exit 1; }; done
+}
+shapes() {
+  mkdir -p shapes
+  seq 1267 1442 | GRID=1800 xargs -P 8 -I{} uv run -q "$here/icon_shape.py" shapes {}
+}
+films() {
+  printf '%s\n' 0-389 1170-1559 390-779 780-1169 | xargs -P 2 -I{} bash -c 'stage light {}'
+}
+sound() { uv run -q "$here/sound.py" sound.wav; }
+videos() {
+  [ "$(ls light/*.exr | wc -l)" = 1560 ] || { echo "out/film/light doesn't have all 1560 frames"; exit 1; }
+  local mp4="-movflags +faststart" h264="-c:v libx264 -preset slower -profile:v high -pix_fmt yuv420p"
+  # The dark parts, where blocks would show, get more of the bits.
+  local dark="-x264-params aq-mode=3:zones=0,119,b=1.4/960,1109,b=1.3/1500,1559,b=1.4"
+  # GitHub takes videos and pictures of up to 10 MB in a comment, which is where the README's links come from.
+  grade videos/github.mp4 --height 1080 --grain .3 --sound sound.wav -- $h264 -crf 21.5 $dark -c:a aac -b:a 128k -shortest $mp4
+  # Moves on its own in the README. Without grain and at half the frames, or it doesn't fit.
+  grade videos/readme.webp --height 648 --grain 0 -- -vf fps=30 -c:v libwebp -lossless 0 -q:v 34 -compression_level 5 -loop 0
+  grade videos/film-1080p.mp4 --height 1080 --grain .5 --sound sound.wav -- $h264 -crf 20 -x264-params aq-mode=3:zones=0,119,b=2/960,1109,b=2/1500,1559,b=2 -c:a aac -b:a 192k -shortest $mp4
+  grade videos/film-4k.mp4 --sound sound.wav -- -c:v libx265 -preset medium -crf 15 -pix_fmt yuv420p10le -tag:v hvc1 -x265-params log-level=error -c:a aac -b:a 192k -shortest $mp4
+  # Silent, for a page that plays it in a loop.
+  grade videos/loop-1080p.mp4 --height 1080 --grain .3 -- $h264 -crf 21.5 $dark -an $mp4
+  grade videos/loop-1080p.webm --height 1080 --grain 0 -- -c:v libsvtav1 -preset 4 -crf 30 -svtav1-params film-grain=6:film-grain-denoise=0 -pix_fmt yuv420p10le -an
+  grade stills 0-0; grade stills 1450-1450
+  magick stills/00000.png -resize 1920x -quality 92 videos/poster.jpg; magick stills/01450.png -resize 1920x videos/title.png
+}
+[ $# -gt 0 ] || set -- app shapes stage sound videos
+for step in "$@"; do
+  case $step in app | shapes | sound | videos) $step ;; stage) films ;; *) sed -n '2,/^set/{/^set/d;s/^# \{0,1\}//;p;}' "$0"; exit 2 ;; esac
+done

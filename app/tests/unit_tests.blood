@@ -1,0 +1,91 @@
+/// The parts that read what other programs wrote, such as the desktop's settings.
+namespace app
+
+test "window buttons go where Plasma is set to put them" {
+    assert kwin_buttons("") == ([], [.Minimize, .Maximize, .Close])
+    assert kwin_buttons("[Windows]\nButtonsOnLeft=X\n[org.kde.kdecoration2]\nButtonsOnLeft=XIA\nButtonsOnRight=H\n") == ([.Close, .Minimize, .Maximize], [])
+}
+
+test "edges resize only where the window can grow" {
+    let s = ui.WindowState { client_decorations: true }
+    assert edge_at(800.0, 600.0, s, 1.0, 300.0) == .Some(.Left)
+    assert edge_at(800.0, 600.0, s, 10.0, 1.0) == .Some(.TopLeft)
+    assert edge_at(800.0, 600.0, s, 799.0, 599.0) == .Some(.BottomRight)
+    assert edge_at(800.0, 600.0, s, 400.0, 300.0) is .None
+    assert edge_at(800.0, 600.0, ui.WindowState { client_decorations: true, maximized: true }, 1.0, 300.0) is .None
+    assert edge_at(800.0, 600.0, ui.WindowState { client_decorations: true, tiled_left: true }, 1.0, 300.0) is .None
+}
+
+test "the window's place survives a round trip, and nonsense does not" {
+    let p = Place { w: 900.0, h: 700.0, maximized: true, host: "unix:/x", session: "abc", folded: [("a host", "s1"), ("local", "s2"), ("a host", "")] }
+    assert Place.parse(p.text()) == p
+    let q = Place.parse("width=1e9\nheight=-4\nhost=a\x1bb\n=\nwat")
+    assert q.w == Place {}.w && q.h == Place {}.h
+    assert !q.host.contains("\x1b")
+}
+
+fn one(k: str, v: dbus.Value) -> dbus.Value { dbus.Value.Entry([dbus.Value.Text(k.clone()), v.clone()]) }
+
+test "the desktop's look is read from the portal's answer" {
+    let d = DeskLook {}
+    d.take_all([dbus.Value.List([
+        dbus.Value.Entry([dbus.Value.Text("org.freedesktop.appearance"), dbus.Value.List([one("color-scheme", dbus.Value.Num(2)), one("accent-color", dbus.Value.Entry([dbus.Value.Real(1.0), dbus.Value.Real(0.0), dbus.Value.Real(0.5)]))])])
+        dbus.Value.Entry([dbus.Value.Text("org.kde.kdeglobals.KDE"), dbus.Value.List([one("AnimationDurationFactor", dbus.Value.Text("0"))])])
+    ])])
+    assert d.dark == .Some(false)
+    assert d.accent == .Some(0xff0080)
+    assert d.calm == .Some(true)
+    // Out of range means no accent is set.
+    d.take("org.freedesktop.appearance", "accent-color", dbus.Value.Entry([dbus.Value.Real(-1.0), dbus.Value.Real(0.0), dbus.Value.Real(0.0)]))
+    assert d.accent is .None
+    d.take_all([dbus.Value.Num(4)])
+}
+
+test "a notification shows a program's text as written" {
+    assert escape_markup("<b>rm</b> & go") == "&lt;b&gt;rm&lt;/b&gt; &amp; go"
+}
+
+test "a flood of notifications becomes the newest of each pane, a few a second" {
+    let q = NoteQueue {}
+    for i in 0..500 { q.add(Note { host: "1", block: "p${i % 3}", title: "n$i", body: "" }) }
+    assert q.list.len() == 3
+    let .Some(first) = q.take(1_000_000_000, []) else { assert false; return }
+    assert first.title == "n497"
+    assert q.take(1_000_000_001, []) is .None
+    // One pane has a notification on its way, so another goes first.
+    let .Some(next) = q.take(2_000_000_000, [("1", "p0"), ("1", "p2")]) else { assert false; return }
+    assert next.block == "p1" || next.block == "p2"
+    for i in 0..500 { q.add(Note { host: "1", block: "q$i", title: "n", body: "" }) }
+    assert q.list.len() == NOTES_MAX
+}
+
+test "a new message gets its full time" {
+    let u = Ui.new(800.0, 600.0)
+    u.toast = "One."
+    u.age_toast(1)
+    u.toast = "Two."
+    u.age_toast(TOAST_NS - 1)
+    u.age_toast(TOAST_NS + 5)
+    assert u.toast == "Two."
+    u.age_toast(TOAST_NS * 2)
+    assert u.toast.is_empty()
+}
+
+test "a link to a file finds only files of this computer, and says which could run" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rexblood")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        for n in ["plan v1.md", "app.desktop"] { std.sys.Fs.write(std.path.join(home, n), std.bytes.of_str("x"))? }
+        std.sys.Fs.symlink("/bin/sh", std.path.join(home, "safe.txt"))?
+        for want in [("~/plan v1.md", false), ("~", false), ("~/app.desktop", true), ("/bin/sh", true), ("~/safe.txt", true)] {
+            let .Some(f) = find_file(.File { path: want.0.clone(), line: .None, col: .None }, home) else { assert false; return }
+            assert f.runs == want.1
+        }
+        for p in ["~/gone.md", "plan v1.md", "/dev/null", ""] { assert find_file(.File { path: p.clone(), line: .None, col: .None }, home) is .None }
+        let url = url_of_path(std.path.join(home, "plan v1.md"))
+        assert url.ends_with("/plan%20v1.md")
+        assert find_file(.Url(url.clone()), home) is .Some(_)
+        assert find_file(.Url(url.replace("file://", "file://elsewhere")), home) is .None
+    }
+}

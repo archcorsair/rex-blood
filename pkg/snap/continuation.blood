@@ -1,0 +1,150 @@
+/// Checks that unfinished parser input is safe to replay, with the rules of Ghostty's own check.
+///
+/// The bytes must leave Ghostty's parser inside one sequence or character, start exactly at the
+/// introducer of that sequence, and cause no action on the way.
+namespace snap
+
+@derive(Copy, Eq)
+priv enum Scan {
+    Ground,
+    Escape,
+    EscapeIntermediate,
+    CsiEntry,
+    CsiParam,
+    CsiIntermediate,
+    CsiIgnore,
+    DcsEntry,
+    DcsParam,
+    DcsIntermediate,
+    DcsPassthrough,
+    DcsIgnore,
+    OscString,
+    ApcString,
+}
+
+/// Next state and whether the byte did something that a replay would repeat.
+priv fn scan_step(s: Scan, c: u8) -> (Scan, bool) {
+    // Transitions taken from every state. OSC and DCS strings carry UTF-8, so high bytes stay data there.
+    if c == 0x18 || c == 0x1A { return (.Ground, true) }
+    if c == 0x1B { return (.Escape, s is .OscString | .DcsPassthrough | .ApcString) }
+    if c >= 0x80 {
+        if s is .OscString | .DcsPassthrough | .DcsIgnore { return (s, false) }
+        let next: Scan = match c {
+            0x90 => .DcsEntry,
+            0x98 | 0x9E | 0x9F => .ApcString,
+            0x9B => .CsiEntry,
+            0x9D => .OscString,
+            _ => if c < 0xA0 { .Ground } else { s },
+        }
+        let ended: bool = s is .ApcString && next != s
+        return (next, ended || (next is .Ground && c != 0x9C))
+    }
+    let control: bool = c < 0x20
+    match s {
+        .Ground => (.Ground, true),
+        .Escape => {
+            if control { return (s, true) }
+            if c < 0x30 { return (.EscapeIntermediate, false) }
+            match c {
+                0x7F => (s, false),
+                0x50 => (.DcsEntry, false),
+                0x58 | 0x5E | 0x5F => (.ApcString, false),
+                0x5B => (.CsiEntry, false),
+                0x5D => (.OscString, false),
+                _ => (.Ground, true),
+            }
+        },
+        .EscapeIntermediate => {
+            if control { return (s, true) }
+            if c < 0x30 || c == 0x7F { (s, false) } else { (.Ground, true) }
+        },
+        .CsiEntry | .CsiParam | .CsiIntermediate | .CsiIgnore => {
+            if control { return (s, true) }
+            if c == 0x7F { return (s, false) }
+            if c >= 0x40 { return (.Ground, !(s is .CsiIgnore)) }
+            if s is .CsiIgnore { return (s, false) }
+            if c < 0x30 { return (.CsiIntermediate, false) }
+            if s is .CsiIntermediate { return (.CsiIgnore, false) }
+            if s is .CsiEntry { return (if c == 0x3A { .CsiIgnore } else { .CsiParam }, false) }
+            (if c >= 0x3C { .CsiIgnore } else { .CsiParam }, false)
+        },
+        .DcsEntry | .DcsParam | .DcsIntermediate => {
+            if control || c == 0x7F { return (s, false) }
+            if c >= 0x40 { return (.DcsPassthrough, false) }
+            if c < 0x30 { return (.DcsIntermediate, false) }
+            if s is .DcsIntermediate || c == 0x3A { return (.DcsIgnore, false) }
+            if s is .DcsParam && c >= 0x3C { return (.DcsIgnore, false) }
+            (.DcsParam, false)
+        },
+        .DcsPassthrough | .DcsIgnore | .ApcString => (s, false),
+        // BEL ends an OSC. Whether that dispatched does not matter: the state is ground either way.
+        .OscString => if c == 7 { (.Ground, true) } else { (s, false) },
+    }
+}
+
+/// Bytes a UTF-8 lead still needs, and the range allowed for the next one.
+priv fn utf8_lead(c: u8) -> (u64, u8, u8) {
+    if c >= 0xC2 && c <= 0xDF { return (1, 0x80, 0xBF) }
+    if c == 0xE0 { return (2, 0xA0, 0xBF) }
+    if c == 0xED { return (2, 0x80, 0x9F) }
+    if c >= 0xE1 && c <= 0xEF { return (2, 0x80, 0xBF) }
+    if c == 0xF0 { return (3, 0x90, 0xBF) }
+    if c >= 0xF1 && c <= 0xF3 { return (3, 0x80, 0xBF) }
+    if c == 0xF4 { return (3, 0x80, 0x8F) }
+    (0, 0, 0)
+}
+
+/// Validate a non-empty continuation. An empty one means the parser was idle.
+priv fn check_continuation(b: [u8]) fails { Error } {
+    if b.len() == 0 { return }
+    let state: Scan = .Ground
+    let committed: bool = false
+    let restarted: bool = false
+    let (left, lo, hi): (u64, u8, u8) = (0, 0, 0)
+    let last_esc: u64 = b.len()
+    for i in 0..b.len() {
+        let c: u8 = b[i]
+        if c == 0x1B { last_esc = i }
+        if state is .Ground {
+            if left > 0 {
+                if c >= lo && c <= hi {
+                    left -= 1
+                    lo = 0x80
+                    hi = 0xBF
+                    if left == 0 { committed = true }
+                    continue
+                }
+                // The broken character prints a replacement, then this byte starts over.
+                committed = true
+                left = 0
+            }
+            if c == 0x1B {
+                state = .Escape
+                continue
+            }
+            let (n, l, h): (u64, u8, u8) = utf8_lead(c)
+            left = n
+            lo = l
+            hi = h
+            if n == 0 { committed = true }
+            continue
+        }
+        let (next, acted): (Scan, bool) = scan_step(state, c)
+        // An introducer in its 8-bit form begins a new sequence inside the old one.
+        if c >= 0x80 && next != state && !(next is .Ground) { restarted = true }
+        if acted { committed = true }
+        state = next
+    }
+    if state is .Ground {
+        if left == 0 { fail .NoPendingState }
+        let start: u64 = b.len()
+        while start > 0 && b.len() - start < 3 {
+            start -= 1
+            if b[start] >= 0xC0 { break }
+        }
+        if restarted || start != 0 || b[0] < 0xC0 { fail .NonCanonicalContinuation }
+    } else if restarted || last_esc != 0 {
+        fail .NonCanonicalContinuation
+    }
+    if committed { fail .ReplayWouldCommit }
+}

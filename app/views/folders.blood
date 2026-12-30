@@ -1,0 +1,242 @@
+/// Files and folders of a pane's machine: Insert Path, Go to Folder and Go to Favorite.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum PathFor { Insert, Go, Favorite }
+
+/// What a machine said is in a folder. `asked` and `prefix` are what it was asked for.
+pub struct Listing {
+    pub host: str
+    pub asked: str
+    pub prefix: str = ""
+    pub waiting: bool = true
+    /// Empty while all is well.
+    pub problem: str = ""
+    pub home: str = ""
+    /// Names, and whether each is a file.
+    pub entries: Vec<(str, bool)> = []
+    /// There are more than it sent.
+    pub cut: bool = false
+}
+
+/// `text` is the path as it would be typed.
+struct PathRow { text: str, name: str, note: str = "", file: bool = false }
+
+/// The folder part of a typed path with its slash, and the rest.
+fn split_path(q: str) -> (str, str) {
+    let cut: u64 = 0
+    for i in 0..q.len() { if q.byte(i) == '/' { cut = i + 1 } }
+    (q[..cut].clone(), q[cut..].clone())
+}
+
+fn Ui.path_rows(u: Ui, what: PathFor, query: str) -> Vec<PathRow> {
+    let out: Vec<PathRow> = []
+    let q = query.trim_start()
+    if what is .Favorite {
+        let want = std.text.ascii_lower_str(q.trim())
+        for f in u.cfg.favorites { if has_words(std.text.ascii_lower_str(f), want) { out.push(PathRow { text: f.clone(), name: model.base_name(f), note: f.clone() }) } }
+        return out
+    }
+    let (dir, prefix) = split_path(q)
+    if prefix.is_empty() && (what is .Go || !dir.is_empty()) { out.push(PathRow { text: dir.clone(), name: if dir.is_empty() { "." } else { dir.clone() }, note: "This folder" }) }
+    let .Some(l) = u.listing else { return out }
+    if l.asked != dir || l.waiting { return out }
+    let want = std.text.ascii_lower_str(prefix)
+    for files in [false, true] {
+        for e in l.entries {
+            if e.1 != files || (files && what is .Go) || (e.0.starts_with(".") && !prefix.starts_with(".")) { continue }
+            if std.text.ascii_lower_str(e.0).starts_with(want) { out.push(PathRow { text: "$dir${e.0}", name: e.0.clone(), file: files }) }
+        }
+    }
+    out
+}
+
+/// A terminal of the session on screen to ask about its machine: the focused one, else any.
+fn Ui.some_terminal(u: Ui) -> str {
+    let focused = u.m.focused_block()
+    if u.block(focused) is .Some(b) && b.creator == model.TERMINAL { return focused }
+    let .Some((h, s)) = u.m.current() else { return "" }
+    for t in u.m.hosts[h].sessions[s].tabs {
+        for id in t.blocks() { if u.block(id) is .Some(b) && b.creator == model.TERMINAL { return id.clone() } }
+    }
+    ""
+}
+
+fn Ui.open_paths(mut u: Ui, what: PathFor) {
+    if u.overlay is .Paths { what: w, .. } && w == what { u.close_overlay(); return }
+    let at = u.some_terminal()
+    if at.is_empty() || (what is .Insert && at != u.m.focused_block()) { u.close_overlay(); u.toast = "This needs a terminal."; return }
+    u.open(.Paths { what, query: "", sel: 0 })
+    if !(what is .Favorite) { u.look_in("", "") }
+}
+
+fn Ui.look_in(mut u: Ui, dir: str, prefix: str) {
+    let (host, session, block) = (u.m.host.clone(), u.m.session.clone(), u.some_terminal())
+    u.listing = .Some(Listing { host: host.clone(), asked: dir.clone(), prefix: prefix.clone() })
+    u.out.push(.ListDir { host, session, block, dir: dir.clone(), prefix: prefix.clone(), open: false })
+}
+
+/// Asks for another folder if the typed path left the one listed.
+fn Ui.follow_path(mut u: Ui, what: PathFor, query: str) {
+    if what is .Favorite { return }
+    let (dir, prefix) = split_path(query.trim_start())
+    let fits = if u.listing is .Some(l) { l.asked == dir && l.host == u.m.host && prefix.starts_with(l.prefix) && (!l.cut || prefix == l.prefix) } else { false }
+    if fits { return }
+    let more = if u.listing is .Some(l) { l.asked == dir && l.cut } else { false }
+    u.look_in(dir, if more { prefix } else { "" })
+}
+
+/// Takes the answer to `look_in`, unless something else was asked since.
+pub fn Ui.took_listing(mut u: Ui, dir: str, prefix: str, r: Result<rexapi.TerminalListDirResponse, str>) {
+    let .Some(l) = u.listing.clone() else { return }
+    if l.asked != dir || l.prefix != prefix { return }
+    l.waiting = false
+    match r {
+        .Err(why) => l.problem = why.clone()
+        .Ok(d) => {
+            l.home = model.clean_line(d.home)
+            l.cut = d.truncated
+            l.problem = match d.status { "ok" => "", "denied" => "Rex isn't allowed to read this folder.", _ => "There is no such folder." }
+            if d.entries is .Some(all) {
+                // A name with control characters could do more than name a file once it is typed.
+                for e in all { if !e.name.is_empty() && model.clean_line(e.name) == e.name { l.entries.push((e.name.clone(), e.file ?? false)) } }
+            }
+            l.entries.sort_by_key({ e => std.text.ascii_lower_str(e.0) })
+        }
+    }
+    u.listing = .Some(l)
+    u.reveal = true
+    u.dirty = true
+    // More may have been typed while it was on its way.
+    if u.overlay.clone() is .Paths { what, query, .. } { u.follow_path(what, query) }
+}
+
+/// Tab: writes the chosen row into the field, and looks into it if it is a folder.
+fn Ui.complete_path(mut u: Ui) -> bool {
+    let .Paths { what, query, sel } = u.overlay.clone() else { return false }
+    if what is .Favorite { return true }
+    let rows = u.path_rows(what, query)
+    // The folder itself is there already, so Tab means the first thing in it.
+    let at = if sel == 0 && rows.len() > 1 && !rows[0].note.is_empty() { 1 } else { sel }
+    if at < rows.len() && rows[at].note.is_empty() { u.set_query(if rows[at].file { rows[at].text.clone() } else { "${rows[at].text}/" }) }
+    true
+}
+
+fn Ui.accept_path(mut u: Ui) {
+    let .Paths { what, query, sel } = u.overlay.clone() else { return }
+    let rows = u.path_rows(what, query)
+    let text: str = if sel < rows.len() { rows[sel].text.clone() } else if what is .Favorite { return } else { query.trim() }
+    let home: str = if u.listing is .Some(l) { l.home.clone() } else { "" }
+    if what is .Insert {
+        let block = u.m.focused_block()
+        u.close_overlay()
+        if !text.is_empty() { u.type_into(block, .Text(shell_word(text, home))) }
+    } else { u.open_folder(text) }
+}
+
+/// Opens a tab in a folder, once its machine has said that it is there.
+fn Ui.open_folder(mut u: Ui, dir: str) {
+    let (host, session, block) = (u.m.host.clone(), u.m.session.clone(), u.some_terminal())
+    u.close_overlay()
+    if block.is_empty() { u.toast = "This needs a terminal."; u.dirty = true; return }
+    u.out.push(.ListDir { host, session, block, dir: dir.clone(), prefix: "", open: true })
+}
+
+pub fn Ui.found_folder(mut u: Ui, host: str, session: str, dir: str, r: Result<rexapi.TerminalListDirResponse, str>) {
+    let why: str = match r { .Err(e) => e.clone(), .Ok(d) => if d.status == "ok" { "" } else if d.status == "denied" { "Rex isn't allowed to read $dir." } else { "There is no folder $dir." } }
+    if !why.is_empty() { u.toast = why; u.dirty = true; return }
+    if r is .Ok(d) {
+        call<rexapi.SessionNewWindowRequest>(mut u, host, rexapi.SessionNewWindowRequest { session_id: session.clone(), layout: u.shell_layout(host, model.clean_line(d.path)), focus: .Some(true) })
+    }
+}
+
+/// Adds the focused pane's folder to the favorites, or takes it off them.
+fn Ui.toggle_favorite(mut u: Ui) {
+    u.close_overlay()
+    let dir = if u.block(u.m.focused_block()) is .Some(b) { b.folder() } else { "" }
+    if dir.is_empty() { u.toast = "This pane's folder is not known."; u.dirty = true; return }
+    let all = u.cfg.favorites.clone()
+    let had = all.contains(dir)
+    if had { all.retain({ x => x != dir }) } else { all.push(dir.clone()) }
+    u.apply(.Set { key: "favorites", val: std.text.join(all, "\n"), text: true })
+    u.toast = if had { "$dir is no longer a favorite." } else { "$dir is a favorite now." }
+}
+
+/// A path as one word of a command. The quotes mean the same in every common shell, also in nushell, where a backslash doesn't.
+fn shell_word(path: str, home: str) -> str {
+    // Not an option, another person's home folder, or a command's place.
+    if path.starts_with("-") { return shell_word("./$path", home) }
+    let plain = !path.starts_with("=") && (!path.starts_with("~") || path == "~" || path.starts_with("~/"))
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if c < 128 && !std.text.is_ascii_alnum(c) && !(c is '_' | '@' | '%' | '+' | '=' | ':' | ',' | '.' | '/' | '-' | '~') { plain = false }
+    }
+    if plain { return path.clone() }
+    // Quotes keep ~ from being the home folder.
+    let full = if path.starts_with("~/") && !home.is_empty() { "$home${path[1..]}" } else { path.clone() }
+    if !full.contains("'") { return "'$full'" }
+    let doubles = !full.contains("\"") && !full.contains("$$") && !full.contains("`") && !full.contains("\\") && !full.contains("!")
+    if doubles { "\"$full\"" } else { "'${full.replace("'", "'\\''")}'" }
+}
+
+const PATHS_W: f32 = 420.0
+const PATHS_ROWS: f32 = 8.0
+
+fn draw_paths(u: Ui, mut v: ui.View<Msg>, what: PathFor, query: str, sel: u64) {
+    let p = on_sheet(u.pal)
+    let rows = u.path_rows(what, query)
+    let insert = what is .Insert
+    let b = palette_box(u, 1)
+    if insert { b.w = std.f32.min(PATHS_W, u.w - 24.0) }
+    let tall = PICK_ROW * (if insert { PATHS_ROWS } else { 14.0 })
+    let room = std.f32.max(PICK_ROW, std.f32.min(tall, u.h - (if insert { 0.0 } else { b.y }) - PALETTE_HEAD - 40.0))
+    let list_h = std.f32.min(room, std.num.max<u64>(1, rows.len()).to_f32() * PICK_ROW)
+    let h = PALETTE_HEAD + list_h + PICK_PAD * 2.0 + 3.0
+    if insert {
+        // At the cursor: under its line, or over it near the window's lower edge.
+        let c = u.caret_at()
+        let most = PALETTE_HEAD + tall + PICK_PAD * 2.0 + 3.0
+        b.x = std.f32.max(12.0, std.f32.min(c.x - 42.0, u.w - b.w - 12.0))
+        b.y = if c.y + c.h + 6.0 + most <= u.h - 8.0 || c.y < most { std.f32.min(c.y + c.h + 6.0, std.f32.max(8.0, u.h - most - 8.0)) } else { c.y - h - 6.0 }
+    }
+    backdrop(u, mut v, !insert)
+    sheet(u, mut v, b.x, b.y, b.w, h, 14.0) { mut v =>
+        palette_head(u, mut v, b, match what { .Insert => "Path to insert. Tab completes.", .Go => "Go to folder. Tab completes.", .Favorite => "Go to favorite" }, query)
+        hline(mut v, "hl", 0.0, PALETTE_HEAD, b.w - 2.0, p.line)
+        if rows.is_empty() {
+            let line: str = if what is .Favorite { if u.cfg.favorites.is_empty() { "No favorites yet. Toggle Favorite Folder adds this pane's folder." } else { "No favorite matches." } } else if u.listing is .Some(l) { if l.waiting { "" } else if !l.problem.is_empty() { l.problem.clone() } else { "Nothing matches." } } else { "" }
+            no_rows(mut v, p, b.w, PALETTE_HEAD, line)
+        }
+        at(mut v, "body", 0.0, PALETTE_HEAD + 1.0, b.w - 2.0, list_h + PICK_PAD * 2.0, ui.StyleId.none()) { mut v =>
+            v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: PICK_PAD, right: 6.0, bottom: PICK_PAD } }) { mut v =>
+                for i in 0..rows.len() {
+                    let r = rows[i].clone()
+                    let on = i == sel
+                    let ink = if on { on_lit(p) } else { p }
+                    v.stack("row$i", ui.Box { w: .Fixed { pt: b.w - 14.0 }, h: .Fixed { pt: PICK_ROW }, style: pick_style(mut v, p, on) }) { mut v =>
+                        v.on_click(.Pick(i))
+                        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, r.name)
+                        at(mut v, "ic", 11.0, 7.0, 16.0, 16.0, ui.StyleId.none()) { mut v => icon(mut v, "g", if r.file { .Page } else { .Folder }, 16.0, ink.text_2, 1.2) }
+                        let w = b.w - 14.0 - 37.0 - 12.0
+                        at(mut v, "t", 37.0, 5.0, w, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", r.name, r.note, w, TEXT_PT, ui.FACE_REGULAR, ink.text, ink.text_2, ink.sheet) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The focused terminal's cursor in the window.
+fn Ui.caret_at(u: Ui) -> ui.Rect {
+    let block = u.m.focused_block()
+    for p in u.placement().panes {
+        if p.block != block { continue }
+        let b = u.body_of(p.rect)
+        if u.pane_ix(u.m.host, block) is .Some(i) {
+            let c = u.panes[i].term.ime_cursor(b.x, b.y)
+            if c.active != 0 { return ui.Rect.new(c.x, c.y, c.w, c.h) }
+        }
+        return ui.Rect.new(b.x, b.y, 8.0, 16.0)
+    }
+    ui.Rect.new(u.w / 2.0, u.h / 3.0, 8.0, 16.0)
+}

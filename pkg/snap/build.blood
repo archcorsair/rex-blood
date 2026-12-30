@@ -1,0 +1,525 @@
+/// Turns decoded records into a live `vt.Terminal`.
+namespace snap
+
+/// Scrollback memory for the restored terminal: the snapshot's limits, bounded by ours.
+priv fn scrollback_bytes(t: TermState, limits: Limits) -> u64 {
+    let bytes: u64 = std.num.min(std.num.min(t.max_bytes, limits.scrollback_bytes), vt.MAX_SCROLLBACK_BYTES)
+    std.num.min(bytes, t.max_rows.saturating_mul(vt.row_budget_bytes(t.cols)))
+}
+
+/// Rows of history worth keeping: everything that fits, plus slack for `vt`'s whole-page eviction.
+priv fn history_cap(t: TermState, limits: Limits) -> u64 {
+    let bytes: u64 = scrollback_bytes(t, limits)
+    if bytes == 0 { return 0 }
+    bytes / vt.row_budget_bytes(t.cols) + 2 * (vt.PAGE_CELLS / t.cols)
+}
+
+/// Something attached to a cell of a source row that has to find its place in the new terminal.
+@derive(Copy)
+priv enum Mark {
+    Place(u64),
+    Phase(vt.PromptPhase),
+}
+
+@derive(Copy)
+priv struct Pending {
+    offset: u64,
+    mark: Mark,
+}
+
+/// Fills one `vt.Screen` from pages, oldest row first.
+priv struct Filler {
+    rows: vt.RowRestorer,
+    styles: IdMap,
+    links: IdMap,
+    cells: Vec<u64>,
+    cell_links: Vec<u16>,
+    /// A logical line from pages of another width, rewrapped when it ends.
+    line: Vec<u64>,
+    line_links: Vec<u16>,
+    pending: Vec<Pending>,
+    /// Row and column of each placement, once known.
+    placed: Vec<Option<(u64, u64)>>,
+    phases: Vec<(u64, u64, vt.PromptPhase)>,
+    /// The phase of the last prompt mark.
+    phase: Option<vt.PromptPhase>,
+}
+
+/// Longest logical line kept together while rewrapping.
+priv const MAX_LINE_CELLS: u64 = 1_048_576
+
+priv fn note(mut f: Filler, row: u64, col: u64, mark: Mark) {
+    match mark {
+        .Place(i) => { f.placed[i] = .Some((row, col)) },
+        .Phase(p) => f.phases.push((row, col, p)),
+    }
+}
+
+/// Write the collected logical line at the width of `s`. `wrap` tells that the line goes on.
+priv fn flush_line(mut f: Filler, mut s: vt.Screen, t: vt.RestoreTables, wrap: bool) {
+    let cols: u64 = s.cols
+    let total: u64 = f.line.len()
+    let no_links: [u16] = f.cell_links[0..0]
+    let start: u64 = 0
+    let done: bool = false
+    f.pending.sort_by({ x, y => if x.offset < y.offset { .Less } else if x.offset > y.offset { .Greater } else { .Equal } })
+    let next: u64 = 0
+    while !done {
+        let end: u64 = std.num.min(start + cols, total)
+        let full: bool = end - start == cols
+        // A wide cell that would straddle the edge moves to the next row behind a spacer.
+        let split: bool = full && width_of(f.line[end - 1]) == vt.WIDE_PRIMARY
+        if split && cols == 1 { f.line[end - 1] = 0 }
+        let head: bool = split && cols > 1
+        let held: u64 = if head { f.line[end - 1] } else { 0 }
+        if head { f.line[end - 1] = vt.WIDE_HEAD << vt.CELL_WIDTH_SHIFT }
+        let stop: u64 = if head { end - 1 } else { end }
+        done = stop >= total
+        let links: [u16] = if f.line_links.len() > 0 { f.line_links[start..end] } else { no_links }
+        let row: u64 = f.rows.written
+        s.restore_row(mut f.rows, f.line[start..end], links, wrap || !done, t)
+        if head { f.line[end - 1] = held }
+        while next < f.pending.len() && (done || f.pending[next].offset < stop) {
+            let p: Pending = f.pending[next]
+            note(mut f, row, std.num.min(p.offset - start, cols - 1), p.mark)
+            next += 1
+        }
+        start = stop
+    }
+    f.line.clear()
+    f.line_links.clear()
+    f.pending.clear()
+}
+
+/// Add a row of a page with another width to the logical line.
+priv fn extend_line(mut f: Filler, page_cols: u64, wrap: bool) {
+    let n: u64 = f.cells.len()
+    if wrap && n == page_cols && width_of(f.cells[n - 1]) == vt.WIDE_HEAD {
+        n -= 1
+    } else if wrap {
+        f.cells.reserve(page_cols.saturating_sub(n))
+        while f.cells.len() < page_cols { f.cells.push(0) }
+        n = page_cols
+    } else {
+        while n > 0 && f.cells[n - 1] == 0 { n -= 1 }
+    }
+    if f.cell_links.len() > 0 {
+        while f.line_links.len() < f.line.len() { f.line_links.push(0) }
+        for i in 0..n { f.line_links.push(if i < f.cell_links.len() { f.cell_links[i] } else { 0 }) }
+    }
+    for i in 0..n { f.line.push(f.cells[i]) }
+    if f.line_links.len() > 0 {
+        while f.line_links.len() < f.line.len() { f.line_links.push(0) }
+    }
+}
+
+/// First cell with semantic `bits`, or `.None`.
+priv fn first_semantic(cells: Vec<u64>, bits: u64) -> Option<u64> {
+    for i in 0..cells.len() {
+        if (cells[i] >> vt.CELL_SEMANTIC_SHIFT) & vt.CELL_SEMANTIC_MASK == bits { return .Some(i) }
+    }
+    .None
+}
+
+/// Prompt marks a row implies. The snapshot keeps roles per row and cell, `vt` keeps a list of phase changes.
+///
+/// Where a command's output starts is only visible once a row below the prompt has another role, and
+/// exit codes are not in the snapshot at all.
+priv fn row_phases(f: Filler, head: RowHead, before_cursor: bool) -> Vec<(u64, vt.PromptPhase)> {
+    let out: Vec<(u64, vt.PromptPhase)> = []
+    if head.kind is .Plain {
+        if f.phase is .Some(.Prompt | .Input) && before_cursor { out.push((0, .Output { exit_code: .None })) }
+        return out
+    }
+    let has_input: bool = f.phase is .Some(.Input)
+    if head.kind is .Prompt {
+        out.push((first_semantic(f.cells, 1) ?? 0, .Prompt))
+        has_input = false
+    }
+    if !has_input {
+        if first_semantic(f.cells, 2) is .Some(col) { out.push((col, .Input)) }
+    }
+    out
+}
+
+/// Where in the fill a source row lies.
+@derive(Copy)
+priv struct FillPlan {
+    /// Source rows to leave out: a screen without scrollback keeps its last rows only.
+    skip: u64,
+    /// First source row of the live screen. Rows from here on keep their coordinates.
+    live: u64,
+    cursor: u64,
+}
+
+/// Decode one page into `s`. `at_row` is the page's first source row; `places` holds the placements
+/// ordered by source row and `next` the first one not reached yet.
+priv fn fill_page(
+    mut f: Filler, mut s: vt.Screen, p: PageRec, at_row: u64, plan: FillPlan, places: Vec<(u64, u64, u64)>, mut next: u64,
+) fails { Error } {
+    if at_row + p.rows <= plan.skip { return }
+    let t: PageTables = load_tables(p, mut f.styles, mut f.links)?
+    f.rows.next_tables()
+    let b: [u8] = p.data.view_of()
+    let at: u64 = p.rows_at
+    let cols: u64 = s.cols
+    for r in 0..p.rows {
+        let src: u64 = at_row + r
+        let head: RowHead = read_row(b, mut at, p.cols, f.styles, f.links, mut f.cells, mut f.cell_links)?
+        apply_graphemes(b, r, mut t, mut f.cells)
+        if src < plan.skip { continue }
+        let marks: Vec<Pending> = []
+        while next < places.len() && places[next].0 <= src {
+            if places[next].0 == src { marks.push(Pending { offset: places[next].1, mark: .Place(places[next].2) }) }
+            next += 1
+        }
+        for (col, phase) in row_phases(f, head, src <= plan.cursor) {
+            marks.push(Pending { offset: col, mark: .Phase(phase) })
+            f.phase = .Some(phase)
+        }
+        if p.cols != cols && src < plan.live {
+            let base: u64 = f.line.len()
+            for m in marks { f.pending.push(Pending { offset: base + m.offset, mark: m.mark }) }
+            extend_line(mut f, p.cols, head.wrap)
+            let ends: bool = !head.wrap || r + 1 == p.rows || src + 1 == plan.live || f.line.len() > MAX_LINE_CELLS
+            if ends { flush_line(mut f, mut s, t.tables, head.wrap) }
+        } else {
+            if f.cells.len() > cols && width_of(f.cells[cols - 1]) == vt.WIDE_PRIMARY { f.cells[cols - 1] = 0 }
+            let row: u64 = f.rows.written
+            s.restore_row(mut f.rows, f.cells.view_of(), f.cell_links.view_of(), head.wrap && p.cols == cols, t.tables)
+            for m in marks { note(mut f, row, std.num.min(m.offset, cols - 1), m.mark) }
+        }
+        // Grapheme text is copied into the screen's own page, so the scratch copy can go.
+        t.tables.scalars.clear()
+        t.tables.spans.clear()
+    }
+}
+
+/// Fill `s` with a screen's pages and prompt marks. Returns where each placement ended up.
+priv fn fill_screen(mut s: vt.Screen, move st: ScreenState, mut images: ImageSet) -> Vec<Option<(u64, u64)>> {
+    let total: u64 = st.history_rows + st.rows
+    let live: u64 = total.saturating_sub(s.rows)
+    let plan: FillPlan = FillPlan { skip: if s.has_scrollback { 0 } else { live }, live, cursor: live + st.cursor_y }
+    let places: Vec<(u64, u64, u64)> = place_rows(st, images)
+    let next: u64 = 0
+    let f: Filler = Filler {
+        rows: vt.RowRestorer.new(), styles: id_map(), links: id_map(), cells: [], cell_links: [], line: [], line_links: [],
+        pending: [], placed: Vec.filled<Option<(u64, u64)>>(images.places.len(), .None), phases: [], phase: .None,
+    }
+    let at_row: u64 = 0
+    // Pages were checked when they arrived, so decoding them again cannot fail. If it did, the
+    // rows read so far would still make a usable screen.
+    let whole: bool = true
+    while whole && (try st.history.pop()).ok() is .Some(p) {
+        whole = (try fill_page(mut f, mut s, p, at_row, plan, places, mut next)).is_ok()
+        at_row += p.rows
+    }
+    for p in st.pages {
+        if !whole { break }
+        whole = (try fill_page(mut f, mut s, p, at_row, plan, places, mut next)).is_ok()
+        at_row += p.rows
+    }
+    for (row, col, phase) in f.phases {
+        if s.restored_row(f.rows, row) is .Some((abs_row, row_id)) {
+            s.marks.record(vt.PromptMark { row_id, abs_row, col, phase })
+        }
+    }
+    let out: Vec<Option<(u64, u64)>> = []
+    for p in f.placed { out.push(p) }
+    out
+}
+
+/// Placements pinned to cells as `(source row, column, position in places)`, ordered by row.
+priv fn place_rows(st: ScreenState, images: ImageSet) -> Vec<(u64, u64, u64)> {
+    let out: Vec<(u64, u64, u64)> = []
+    if images.places.len() == 0 { return out }
+    // First source row of each page: history counts back from the live pages.
+    let old: Vec<u64> = []
+    let below: u64 = st.history_rows
+    for p in st.history {
+        below -= p.rows
+        old.push(below)
+    }
+    let recent: Vec<u64> = []
+    let above: u64 = st.history_rows
+    for p in st.pages {
+        recent.push(above)
+        above += p.rows
+    }
+    for i in 0..images.places.len() {
+        if images.places[i].at is .Pin { history, page, row, col } {
+            let first: Option<u64> = if history { old.get_cloned(page) } else { recent.get_cloned(page) }
+            if first is .Some(start) { out.push((start + row, col, i)) }
+        }
+    }
+    out.sort_by({ x, y => if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else { .Equal } })
+    out
+}
+
+/// Move one screen's images and placements into the store both screens share.
+priv fn restore_images(
+    mut term: vt.Terminal, mut images: ImageSet, alt: bool, placed: Vec<Option<(u64, u64)>>, rows: Vec<Option<(u64, vt.RowId)>>,
+) {
+    let kept: Vec<u32> = []
+    for i in 0..images.images.len() {
+        // A later image with the same id replaced this one, or pixels never came.
+        if find_image(images, images.images[i].id) != .Some(i) { continue }
+        let complete: bool = true
+        for f in images.images[i].frames {
+            if !f.done { complete = false }
+        }
+        if !complete { continue }
+        let frames: Vec<FrameRec> = std.mem.replace(mut images.images[i].frames, [])
+        let format: u8 = images.images[i].format
+        let root: vt.KittyImageData = .Rgb(std.bytes.Bytes.new())
+        let extra: Vec<vt.KittyFrame> = []
+        let first: bool = true
+        for f in move frames {
+            let FrameRec { gap_ms, data, .. } = move f
+            if first {
+                root = image_data(format, move data)
+                first = false
+                continue
+            }
+            extra.push(vt.KittyFrame {
+                number: 0, width: 0, height: 0, x: 0, y: 0, gap_ms, base_frame: 0, composition: .Overwrite, bg_rgba: 0,
+                data: .Rgba(move data), data_gen: 0,
+            })
+        }
+        let id: u32 = images.images[i].id
+        let img: vt.KittyImage = vt.KittyImage {
+            id, number: images.images[i].number, width: images.images[i].width, height: images.images[i].height,
+            root: move root, root_gen: 0, root_gap_ms: images.images[i].root_gap_ms, frames: move extra, anim_state: images.images[i].state,
+            anim_gen: 0, loops: images.images[i].loops, current_frame: images.images[i].current_frame, byte_size: 0,
+        }
+        if term.sink.kitty.restore_image(move img, images.images[i].current_loop) { kept.push(id) }
+    }
+    if kept.len() == 0 { return }
+    kept.sort()
+    let grid: vt.GridSize = term.size()
+    let pixels: Option<vt.PixelSize> = term.pixel_size
+    for i in 0..images.places.len() {
+        let p: PlaceRec = images.places[i]
+        if !has_id(kept, p.key.image) { continue }
+        let cmd: vt.KittyCommand = vt.KittyCommand.restore_default()
+        cmd.action = .Place
+        cmd.image_id = p.key.image
+        cmd.placement_id = if p.key.external { p.key.id } else { 0 }
+        cmd.src_x = p.src_x
+        cmd.src_y = p.src_y
+        cmd.src_w = p.src_w
+        cmd.src_h = p.src_h
+        cmd.cell_x_off = p.x_offset
+        cmd.cell_y_off = p.y_offset
+        cmd.cols = p.cols
+        cmd.rows = p.rows
+        cmd.z_index = p.z
+        let (row, col, row_id): (u64, u64, vt.RowId) = (0, 0, vt.RowId.new(0))
+        match p.at {
+            .Pin { .. } => {
+                // Rows above the scrollback limit are gone, and their images with them.
+                let .Some((r, c)) = placed[i] else { continue }
+                let .Some((_, id)) = rows[i] else { continue }
+                row = r
+                col = c
+                row_id = id
+            },
+            .Virtual => { cmd.is_virtual = true },
+            .Relative { parent, cols, rows: down } => {
+                cmd.parent_image_id = parent.image
+                cmd.parent_placement_id = if parent.external { parent.id } else { 0 }
+                cmd.rel_col = cols
+                cmd.rel_row = down
+            },
+        }
+        let _ = term.sink.kitty.restore_placement(cmd, row, row_id, col.to_u32(), alt, grid, pixels)
+    }
+}
+
+priv fn has_id(sorted: Vec<u32>, id: u32) -> bool {
+    let (lo, hi): (u64, u64) = (0, sorted.len())
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        if sorted[mid] == id { return true }
+        if sorted[mid] < id { lo = mid + 1 } else { hi = mid }
+    }
+    false
+}
+
+/// Width of the page that holds the cursor. A page can be narrower than the terminal.
+priv fn cursor_page_cols(st: ScreenState, t: TermState) -> u64 {
+    let below: u64 = t.rows - st.cursor_y
+    for i in 0..st.pages.len() {
+        let p: u64 = st.pages.len() - 1 - i
+        if below <= st.pages[p].rows { return st.pages[p].cols }
+        below -= st.pages[p].rows
+    }
+    t.cols
+}
+
+/// Set the cursor, pen and per-screen modes. Runs after the rows, which the cursor is clamped to.
+priv fn restore_screen_state(mut s: vt.Screen, st: ScreenState, t: TermState) {
+    let c: CharsetState = st.charset
+    s.active_charset = charset_slot(mut c)
+    s.g0 = c.g[0]
+    s.g1 = c.g[1]
+    s.g2 = c.g[2]
+    s.g3 = c.g[3]
+    s.single_shift = c.single
+    s.cursor = vt.Cursor {
+        row: st.cursor_y,
+        col: std.num.min(st.cursor_x, std.num.min(t.cols, cursor_page_cols(st, t)) - 1),
+        shape: st.shape,
+        // Not only in the last column: a right margin leaves a wrap pending before it.
+        pending_wrap: st.pending_wrap,
+        visible: mode(t, 13),
+        blink: mode(t, 12),
+        // The snapshot doesn't say whether a block was asked for.
+        chosen: st.shape != .Block,
+    }
+    s.saved = st.saved
+    s.style = st.pen
+    s.semantic = st.semantic
+    s.protected = st.protected
+    s.active_link = st.link.clone()
+    s.kitty = st.keyboard
+    s.last_cp = t.last_cp
+    s.scroll_top = t.top
+    s.scroll_bottom = t.bottom
+    s.scroll_left = t.left
+    s.scroll_right = t.right
+    s.clear_all_tabs()
+    for i in 0..t.tabs.len() {
+        if t.tabs[i] { s.set_tab(i) }
+    }
+}
+
+/// Bit `n` of the current modes, in the order of Ghostty's mode table.
+priv fn mode(t: TermState, n: u64) -> bool {
+    (t.modes >> n) & 1 != 0
+}
+
+priv fn restore_modes(mut m: vt.Modes, t: TermState) {
+    m.screen = if t.active_alt { .Alternate } else { .Primary }
+    m.insert_mode = mode(t, 1)
+    m.newline_mode = mode(t, 3)
+    m.app_cursor = mode(t, 4)
+    m.reverse_video = mode(t, 7)
+    m.origin = mode(t, 8)
+    m.autowrap = mode(t, 9)
+    m.cursor_blink = mode(t, 12)
+    m.cursor_visible = mode(t, 13)
+    m.app_keypad = mode(t, 17)
+    m.left_right_margin = mode(t, 19)
+    m.focus_events = mode(t, 23)
+    m.alt_scroll = mode(t, 26)
+    m.bracketed_paste = mode(t, 36)
+    m.sync_output = mode(t, 37)
+    m.grapheme_cluster = mode(t, 38)
+    m.color_scheme_reports = mode(t, 39)
+    m.in_band_resize = mode(t, 41)
+    m.win32_input = mode(t, 43)
+    m.modify_other_keys = if t.modify_other_keys { .All } else { .Off }
+    m.set_mouse_tracking_bit(9, mode(t, 11))
+    m.set_mouse_tracking_bit(1000, mode(t, 20))
+    m.set_mouse_tracking_bit(1002, mode(t, 21))
+    m.set_mouse_tracking_bit(1003, mode(t, 22))
+    m.set_mouse_encoding_bit(1005, mode(t, 24))
+    m.set_mouse_encoding_bit(1006, mode(t, 25))
+    m.set_mouse_encoding_bit(1015, mode(t, 27))
+    m.set_mouse_encoding_bit(1016, mode(t, 28))
+    // The last request wins in Ghostty, whichever other mode bits are still set.
+    m.mouse_tracking = match t.mouse_event { 1 => .X10, 2 => .Normal, 3 => .Button, 4 => .Any, _ => .None }
+    m.mouse_encoding = match t.mouse_format { 1 => .Utf8, 2 => .Sgr, 3 => .Urxvt, 4 => .SgrPixel, _ => .X10 }
+}
+
+priv fn restore_palette(mut p: vt.Palette, t: TermState) {
+    for i in 0u64..16 { p.base_ansi[i] = t.palette[i] }
+    let standard: bool = true
+    for i in 16u64..256 {
+        if t.palette[i] != vt.default_palette_rgb(p.base_ansi, i.to_u8()) { standard = false }
+    }
+    if !standard { p.base_extended = [t.palette[i] for i in 16u64..256] }
+    p.overrides = t.overrides.clone()
+    if t.foreground.base is .Some(c) { p.base_fg = c }
+    if t.background.base is .Some(c) { p.base_bg = c }
+    if t.cursor.base is .Some(c) { p.base_cursor = c }
+    p.fg_override = t.foreground.override_
+    p.bg_override = t.background.override_
+    p.cursor_override = t.cursor.override_
+}
+
+/// Build the terminal. Call it once `push` answered `.Done`; before that, or after an error, the
+/// result holds whatever was decoded, down to an empty 80x24 terminal.
+pub fn Decoder.finish(move d: Decoder) -> vt.Terminal {
+    let limits: Limits = d.limits
+    let decoded: Option<TermState> = std.mem.replace(mut d.term, .None)
+    let screens: Vec<ScreenState> = std.mem.replace(mut d.screens, [])
+    let input: std.bytes.Bytes = std.mem.replace(mut d.continuation, std.bytes.Bytes.new())
+    let .Some(t) = move decoded else { return vt.Terminal.new(24, 80) }
+    let bytes: u64 = scrollback_bytes(t, limits)
+    let term: vt.Terminal = vt.Terminal.with_config(vt.Config {
+        size: vt.GridSize.new(t.rows, t.cols),
+        scrollback: if bytes == 0 { .Disabled } else { .Bytes(bytes) },
+    })
+    if t.width_px > 0 && t.height_px > 0 { term.pixel_size = .Some(vt.PixelSize.new(t.width_px, t.height_px)) }
+    restore_modes(mut term.modes, t)
+    restore_palette(mut term.palette, t)
+    term.sink.title_str = t.title.clone()
+    term.sink.cwd_str = t.cwd.clone()
+
+    // `vt` shares one image store between the screens. The visible screen goes first, so its image
+    // stays when both use an id.
+    let sets: Vec<LateImages> = []
+    for st in move screens {
+        let alt: bool = st.alt
+        let images: ImageSet = std.mem.replace(mut st.images, image_set())
+        let late: LateImages = if alt {
+            restore_screen_state(mut term.alt, st, t)
+            restore_screen(mut term.alt, move st, move images)
+        } else {
+            restore_screen_state(mut term.primary, st, t)
+            restore_screen(mut term.primary, move st, move images)
+        }
+        sets.push(move late)
+    }
+    if sets.len() == 2 && sets[1].alt == t.active_alt { sets.reverse() }
+    let next_id: u32 = 0
+    let resumed: bool = false
+    for late in move sets {
+        let LateImages { alt, images, placed, rows } = move late
+        restore_images(mut term, mut images, alt, placed, rows)
+        if next_id == 0 { next_id = images.next_id }
+        if !resumed && images.pending is .Some(cmd) {
+            resumed = term.sink.kitty.restore_pending(cmd.clone(), images.pending_data.view_of())
+        }
+    }
+    term.sink.kitty.restore_next_id(next_id)
+    term.restore_done()
+    // The sender stopped inside a sequence. Feeding its start again leaves the parser waiting for the rest.
+    if input.len() > 0 { term.feed(input.view_of()) }
+    term
+}
+
+/// A screen's images with the rows their placements landed on.
+priv struct LateImages {
+    alt: bool,
+    images: ImageSet,
+    placed: Vec<Option<(u64, u64)>>,
+    rows: Vec<Option<(u64, vt.RowId)>>,
+}
+
+priv fn restore_screen(mut s: vt.Screen, move st: ScreenState, move images: ImageSet) -> LateImages {
+    let alt: bool = st.alt
+    let placed: Vec<Option<(u64, u64)>> = fill_screen(mut s, move st, mut images)
+    let rows: Vec<Option<(u64, vt.RowId)>> = []
+    for p in placed {
+        let at: Option<(u64, vt.RowId)> = .None
+        if p is .Some((row, _)) && row >= s.evicted_rows {
+            let abs_row: u64 = row - s.evicted_rows
+            if abs_row < s.pages.total_rows { at = .Some((abs_row, s.row_meta(abs_row).row_id())) }
+        }
+        rows.push(at)
+    }
+    LateImages { alt, images: move images, placed: move placed, rows: move rows }
+}

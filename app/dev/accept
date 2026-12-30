@@ -1,0 +1,111 @@
+#!/bin/bash
+# The daily things, done by hand through KWin against a real server. Called by `app/dev/try accept`.
+# Each check looks at what the shells in the panes did, not at the app's own idea of it.
+set -uo pipefail
+if [ "${1:-}" != .steps ]; then
+  home=$(dirname "${REX_URL#unix://}")
+  export OUT=$(realpath "$1") HOME=$home XDG_CONFIG_HOME=$home/config XDG_STATE_HOME=$home/xstate
+  "$home/rex" -S "$REX_URL" --autostart=false new harbor --window web >/dev/null
+  export SIZE=${SIZE:-2100x1320}
+  exec tools/dev/kwin/run --scale "${SCALE:-1.5}" --size "$SIZE" --log /tmp/kwin.log -- "$0" .steps
+fi
+bad=0
+# KWin has a mouse and a keyboard only while a kwinctl runs. This one stays, as real ones do: a press
+# in the moment after a new mouse appears never reaches the app.
+kwinctl move 1390 870 sleep 1800000 & hold=$!
+say() { echo "$1: $2"; [ "$1" = ok ] || bad=1; }
+# Types a command in the focused pane and waits for the file it writes.
+typed() { # NAME FILE COMMAND
+  rm -f "$HOME/$2"; kwinctl type "$3"; kwinctl key enter
+  for _ in $(seq 60); do [ -s "$HOME/$2" ] && { say ok "$1"; return 0; }; sleep 0.05; done
+  say FAIL "$1"; return 1
+}
+frames() { grep -c "wl_surface#[0-9]*\.commit" /tmp/app.err; }
+ticks() { awk '{ print $14 + $15 }' "/proc/$P/stat"; }
+
+# The Wayland log counts the frames.
+WAYLAND_DEBUG=client "$APP" --host "$REX_URL" 2>/tmp/app.err & P=$!
+sleep 3
+typed "typing reaches the shell" one 'tty > ~/one'
+kwinctl shot "$OUT/live-connected.png"
+kwinctl key alt+d; sleep 1
+typed "a split right has a shell and the keyboard" two 'tty > ~/two'
+[ "$(cat "$HOME/one")" != "$(cat "$HOME/two" 2>/dev/null)" ] && say ok "the split is another terminal" || say FAIL "the split is another terminal"
+kwinctl key alt+shift+d; sleep 1
+typed "a split down has a shell and the keyboard" three 'tty > ~/three'
+typed "the new pane has a size of its own" size 'stty size > ~/size'
+kwinctl shot "$OUT/live-splits.png"
+kwinctl key alt+left; sleep 0.3
+typed "Alt+Left goes back to the first pane" back 'tty > ~/back'
+[ "$(cat "$HOME/one")" = "$(cat "$HOME/back" 2>/dev/null)" ] && say ok "it is the first terminal" || say FAIL "it is the first terminal"
+kwinctl key ctrl+shift+t; sleep 1
+typed "a new tab has a shell and the keyboard" four 'tty > ~/four'
+kwinctl type 'sleep 1000'; kwinctl key enter; sleep 1.5
+kwinctl key ctrl+alt+w; sleep 0.5
+kwinctl shot "$OUT/live-confirm.png"
+pgrep -x sleep -P "$(pgrep -d, -t "$(sed 's,/dev/,,' "$HOME/four")")" >/dev/null && say ok "closing waits while a program runs" || say FAIL "closing waits while a program runs"
+kwinctl key enter; sleep 1
+typed "after closing, the tab before has the keyboard" five 'tty > ~/five'
+kwinctl key ctrl+shift+r; sleep 1.5; kwinctl key ctrl+c
+typed "Undo Close brings the tab back, and it takes keys" undone 'tty > ~/undone'
+[ "$(cat "$HOME/four")" = "$(cat "$HOME/undone" 2>/dev/null)" ] && say ok "it is the same terminal" || say FAIL "it is the same terminal"
+rm -f "$HOME/pasted"; printf 'echo yes > ~/pasted' | wl-copy; sleep 0.3
+# Both at once, as when the app is busy: it finds them waiting together.
+kill -STOP "$P"; kwinctl key ctrl+shift+v key enter; kill -CONT "$P"; sleep 1
+[ -s "$HOME/pasted" ] && say ok "Enter right after a paste comes after it" || say FAIL "Enter right after a paste comes after it"
+
+# Every text field takes text: Rename, the list of tabs, the palette, Find and the font in Settings. Add Host is last.
+commands() { kwinctl key ctrl+shift+p; sleep 0.5; kwinctl type "$1"; sleep 0.3; kwinctl key enter; sleep 1; }
+go_to() { commands "go to tab"; kwinctl type "$1"; sleep 0.3; kwinctl key enter; sleep 1; }
+pixels() { convert "$1" -alpha off -depth 8 -fill black +opaque "#$2" -fill white -opaque "#$2" -format '%[fx:round(mean*w*h)]' info:; }
+conf=$XDG_CONFIG_HOME/rex-blood
+commands "rename tab"; kwinctl type zebra; kwinctl key enter; sleep 1
+kwinctl key ctrl+tab; sleep 0.7
+typed "Ctrl+Tab goes to the other tab" away 'tty > ~/away'
+[ "$(cat "$HOME/four")" != "$(cat "$HOME/away" 2>/dev/null)" ] && say ok "it is another terminal" || say FAIL "it is another terminal"
+go_to zebra
+typed "the list of tabs takes text" zebra 'tty > ~/zebra'
+[ "$(cat "$HOME/four")" = "$(cat "$HOME/zebra" 2>/dev/null)" ] && say ok "it finds the tab by its new name, so Rename takes text" || say FAIL "it finds the tab by its new name, so Rename takes text"
+commands "split pane right"
+typed "a split picked in the palette has the keyboard" picked 'tty > ~/picked'
+[ "$(cat "$HOME/four")" != "$(cat "$HOME/picked" 2>/dev/null)" ] && say ok "it is a new terminal, so the palette takes text" || say FAIL "it is a new terminal, so the palette takes text"
+# Two matches, low enough for the find bar not to cover them. The current one has a color of its own.
+kwinctl type "clear; printf '\\n\\n\\n\\npicked\\npicked\\n'"; kwinctl key enter; sleep 0.5
+kwinctl key ctrl+shift+f; sleep 0.5; kwinctl type picked; sleep 0.7; kwinctl shot "$OUT/live-find.png"; kwinctl key esc; sleep 0.3
+[ "$(pixels "$OUT/live-find.png" 4e411e)" -gt 100 ] && say ok "Find takes text and marks it" || say FAIL "Find takes text and marks it"
+kwinctl key ctrl+shift+w; sleep 1
+# The font field, at its place in a window of the usual size in the middle of the screen.
+commands settings
+IFS=x read -r sw sh <<<"$SIZE"; ox=$(awk "BEGIN { print int($sw / ${SCALE:-1.5} / 2 - 620) }") oy=$(awk "BEGIN { print int($sh / ${SCALE:-1.5} / 2 - 390) }")
+kwinctl move $((ox + 324)) $((oy + 218)) click left; sleep 0.4
+kwinctl move $((ox + 847)) $((oy + 200)) click left; sleep 0.3
+kwinctl type Hack; sleep 0.7; kwinctl shot "$OUT/live-font.png"
+grep -q '^font = "Hack"' "$conf/config.toml" 2>/dev/null && say ok "the font field takes text" || say FAIL "the font field takes text"
+kwinctl key esc; rm -f "$conf/config.toml"; sleep 1.5
+typed "the terminal has the keyboard again" again 'tty > ~/again'
+
+sleep 2; a=$(ticks) f=$(frames); sleep 10; b=$(ticks)
+echo "only the cursor blinking: $(($(frames) - f)) frames and $((b - a)) ticks of 10 ms in 10 s, with a software renderer"
+# The cursor stops after 60 s without keys, and then nothing moves.
+sleep 52; a=$(ticks) f=$(frames); sleep 10; b=$(ticks)
+cpu=$((b - a)) f=$(($(frames) - f)); echo "idle: $f frames and $cpu ticks of 10 ms in 10 s"
+[ "$f" = 0 ] && say ok "idle draws nothing" || say FAIL "idle draws nothing"
+[ "$cpu" -le 10 ] && say ok "idle stays under 1% of a core" || say FAIL "idle stays under 1% of a core"
+
+# The server goes away and comes back: the last screen stays, and the app reconnects by itself.
+pkill -f "$HOME/rex server run"; sleep 2
+kwinctl shot "$OUT/live-away.png"
+env -i HOME="$HOME" TMPDIR="$HOME" SHELL=/bin/sh TERM=xterm-256color PATH="$PATH" \
+  "$HOME/rex" server run --listen "$REX_URL" --state-dir "$HOME/state" >"$HOME/log2" 2>&1 & N=$!
+sleep 12
+typed "typing works again after the server restarted" six 'tty > ~/six'
+kwinctl shot "$OUT/live-back.png"
+commands "add host"
+kwinctl type "ssh://me@two.example"; sleep 0.3; kwinctl shot "$OUT/live-add-host.png"; kwinctl key enter; sleep 1
+grep -rqF two.example "$conf" 2>/dev/null && say ok "Add Host takes text" || say FAIL "Add Host takes text"
+
+kill -0 $P 2>/dev/null && say ok "the app still runs" || say FAIL "the app still runs"
+err=$(grep -v "^\[" /tmp/app.err | head -20); [ -z "$err" ] && say ok "it printed no errors" || { say FAIL "it printed errors"; echo "$err"; }
+kill $P $N 2>/dev/null; wait $P $N 2>/dev/null
+kill $hold 2>/dev/null
+exit $bad

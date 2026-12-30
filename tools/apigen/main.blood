@@ -1,0 +1,160 @@
+namespace apigen
+
+const USAGE: str = """
+    usage:
+      apigen gen HELP_JSON VERSION_JSON NAMES OUT_DIR           write the generated package
+      apigen gen --check HELP_JSON VERSION_JSON NAMES OUT_DIR   exit 1 if OUT_DIR isn't what gen writes
+      apigen diff [--used FILE] [--json FILE] OLD_JSON NEW_JSON compare two help.json files
+      apigen used HELP_JSON DIR...                              list what the code in DIR uses
+    diff exits with 0 if nothing changed, 10 if only things this client doesn't use were removed or
+    changed, or things were added, and 20 if something it uses was removed or changed.
+
+    """
+
+/// Why the program stopped.
+pub struct Stop {
+    pub message: str
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    try {
+        if args.len() == 5 && args[0] == "gen" { return gen(Job { help: args[1].clone(), version: args[2].clone(), names: args[3].clone(), dir: args[4].clone(), check: false })? }
+        if args.len() == 6 && args[0] == "gen" && args[1] == "--check" {
+            return gen(Job { help: args[2].clone(), version: args[3].clone(), names: args[4].clone(), dir: args[5].clone(), check: true })?
+        }
+        if args.len() >= 3 && args[0] == "diff" { return diff(args)? }
+        if args.len() >= 3 && args[0] == "used" { return list_used(args)? }
+        std.sys.Stdio.eprintln(USAGE)
+        2
+    } catch {
+        Stop { message } => {
+            std.sys.Stdio.eprintln("apigen: $message")
+            2
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("apigen: can't write the output")
+            2
+        }
+    }
+}
+
+/// The paths `gen` works on.
+priv struct Job {
+    help: str
+    version: str
+    names: str
+    dir: str
+    /// Compare with `dir` instead of writing to it.
+    check: bool
+}
+
+priv fn gen(job: Job) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let api = load(job.help)?
+    let info = std.json.Value.parse(read(job.version)?) catch { _ => fail Stop { message: "${job.version} is not JSON" } }
+    let revision: Option<u64> = if info.get_view("api_revision") is .Some(n) { n.as_u64() } else { .None }
+    let .Some(revision) = revision else { fail Stop { message: "${job.version} has no api_revision" } }
+    let files = generate(api, revision, Named.parse(read(job.names)?)) catch {
+        BadHelp { message } => fail Stop { message }
+        _ => ?
+    }
+    if !job.check { std.sys.Fs.make_dir_all(job.dir)? }
+    let same = true
+    for old in std.sys.Fs.list(job.dir)? {
+        if !old.name.ends_with(".blood") || files.any({ f => f.name == old.name }) { continue }
+        same = false
+        if !job.check { std.sys.Fs.remove(std.path.join(job.dir, old.name))? }
+    }
+    for f in files {
+        let path = std.path.join(job.dir, f.name)
+        if std.sys.Fs.exists(path)? && read(path)? == f.text { continue }
+        same = false
+        if !job.check { std.sys.write_text(path, f.text)? }
+    }
+    std.sys.Stdio.write_out(if same { "unchanged: ${job.dir}\n" } else if job.check { "out of date: ${job.dir}\n" } else { "updated: ${job.dir}\n" })?
+    if job.check && !same { 1 } else { 0 }
+}
+
+priv fn diff(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let used: Vec<str> = []
+    let json = ""
+    let paths: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i].starts_with("--") {
+            if i + 1 >= args.len() { fail Stop { message: "${args[i]} needs a file" } }
+            match args[i] {
+                "--used" => { used = read_list(args[i + 1])? }
+                "--json" => { json = args[i + 1].clone() }
+                _ => fail Stop { message: "unknown option ${args[i]}" },
+            }
+            i += 1
+        } else {
+            paths.push(args[i].clone())
+        }
+        i += 1
+    }
+    if paths.len() != 2 { fail Stop { message: "diff takes two help.json files" } }
+    let report = compare(load(paths[0])?, load(paths[1])?, used)
+    report.old_revision = revision_beside(paths[0])
+    report.new_revision = revision_beside(paths[1])
+    if !json.is_empty() { std.sys.write_text(json, "${std.json.encode_pretty(report)}\n")? }
+    std.sys.Stdio.write_out(report.text())?
+    match report.verdict {
+        "none" => 0,
+        "safe" => 10,
+        _ => 20,
+    }
+}
+
+priv fn list_used(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Stop, std.sys.IoError } {
+    let sources: Vec<str> = []
+    for i in 2..args.len() { read_sources(args[i], mut sources)? }
+    let out = "# What this client uses of Rex's API. Written by tools/update/used.\n"
+    for u in find_used(load(args[1])?, sources) { out.push("$u\n") }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+/// Reads the Blood files under `dir`, except tests and pkg/rexapi itself.
+priv fn read_sources(dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { Stop, std.sys.IoError } {
+    let names = [e.name.clone() for e in std.sys.Fs.list(dir)?]
+    names.sort()
+    for name in names {
+        let path = std.path.join(dir, name)
+        if name.ends_with(".blood") {
+            if !name.ends_with("_tests.blood") { out.push(read(path)?) }
+        } else if name != "rexapi" && std.sys.Fs.stat(path)?.kind is .Dir {
+            read_sources(path, mut out)?
+        }
+    }
+}
+
+/// The lines of a list, without comments.
+priv fn read_list(path: str) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
+    let out: Vec<str> = []
+    for line in read(path)?.lines() {
+        let entry = line.split("#")[0].trim()
+        if !entry.is_empty() { out.push(entry.clone()) }
+    }
+    out
+}
+
+/// The API revision in the version.json next to a help.json, if there is one.
+priv fn revision_beside(help: str) -> Option<u64> needs { std.sys.Fs } {
+    let dir = std.path.parent(help) ?? "."
+    let text = (try read(std.path.join(dir, "version.json"))).ok() ?? "null"
+    let info = std.json.Value.parse(text) ?? std.json.Value.Null
+    if info.get_view("api_revision") is .Some(n) { n.as_u64() } else { .None }
+}
+
+priv fn load(path: str) -> Api needs { std.sys.Fs } fails { Stop } {
+    Api.parse(read(path)?) catch {
+        BadHelp { message } => fail Stop { message: "$path: $message" }
+        _ => ?
+    }
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { Stop } {
+    std.sys.Fs.read_text(path) catch { _ => fail Stop { message: "can't read $path" } }
+}

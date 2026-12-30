@@ -1,0 +1,121 @@
+namespace hosts
+
+// A pretend tailnet. Each machine's name says how it behaves.
+priv layer NamedMachines: Tools, Prober needs { std.sys.Clock } {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.program == "tailscale" && cmd.args == ["status", "--json"]
+        let peers: Vec<str> = []
+        for name in ["served", "plain", "both", "none", "mute", "nodns", "nodnsnorex", "off", "stuck"] {
+            peers.push("\"$name\":{\"HostName\":\"$name\",\"DNSName\":\"$name.example.ts.net.\",\"OS\":\"linux\",\"Online\":${name != "off"},\"TailscaleIPs\":[\"100.64.0.${name.len()}\"]}")
+        }
+        fake_out(0, "{\"Peer\":{${std.text.join(peers, ",")}}}", "")
+    }
+    fn probe(target: WebTarget, _roots: tls.TrustStore, stop: std.tasks.CancelSource) -> Answer {
+        let name: str = target.host[0..target.host.find(".") ?? 0].clone()
+        let port = target.dial_port()
+        assert name != "off"
+        if name == "stuck" {
+            while !stop.is_cancelled() { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+            return .Unclear("stopped")
+        }
+        if name == "100" { return if target.host == "100.64.0.5" { fake_rex(target) } else { .Refused } }
+        if name.starts_with("nodns") { return .NoSuchName }
+        if name == "mute" { return if port == 443 { .Unclear("timed out") } else { .Refused } }
+        if name == "served" && port == 443 { return fake_rex(target) }
+        if name == "plain" && target.scheme is .Http { return fake_rex(target) }
+        if name == "both" && target.scheme is .Http { return fake_rex(target) }
+        if name == "both" && port == 443 {
+            std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+            return fake_rex(target)
+        }
+        .Refused
+    }
+}
+
+priv fn fake_rex(t: WebTarget) -> Answer {
+    .Rex(RexServer { endpoint: t.text(), api_revision: 75, listeners: [], trouble: "" })
+}
+
+priv struct Seen { steps: Vec<Discovery> }
+
+priv fn last_check(seen: Seen, name: str) -> Option<Check> {
+    let out: Option<Check> = .None
+    for step in seen.steps {
+        if step is .Checked { address, check } && address == "$name.example.ts.net" { out = .Some(check.clone()) }
+    }
+    out
+}
+
+test "machines come first, then each online one's answer, then the end" {
+    provide { std.sys.Host, std.sys.Threads.Live, NamedMachines } {
+        let seen = Seen { steps: [] }
+        let stop = std.tasks.CancelSource.new()
+        // "stuck" never answers, so the look is stopped once every other machine has.
+        discover(Context.from_env(), stop) { step =>
+            seen.steps.push(step.clone())
+            let done: u64 = 0
+            for name in ["served", "plain", "none", "mute", "nodns", "nodnsnorex"] {
+                if last_check(seen, name) is .Some(_) { done += 1 }
+            }
+            if done == 6 && last_check(seen, "both") is .Some(.Rex(s)) && s.endpoint.starts_with("https") { stop.cancel() }
+        }
+        stop.close()
+        assert seen.steps[0] is .Machines(all) && all.len() == 9
+        assert seen.steps[seen.steps.len() - 1] is .Finished
+        assert last_check(seen, "served") is .Some(.Rex(s)) && s.endpoint == "https://served.example.ts.net"
+        assert last_check(seen, "plain") is .Some(.Rex(s)) && s.endpoint == "http://plain.example.ts.net:7297"
+        assert last_check(seen, "none") is .Some(.Nothing)
+        assert last_check(seen, "mute") is .Some(.Unknown(why)) && why == "https 443: timed out"
+        assert last_check(seen, "nodns") is .Some(.Rex(s)) && s.endpoint == "http://100.64.0.5:7297"
+        assert last_check(seen, "nodnsnorex") is .Some(.Unknown(why)) && why == NO_NAME_WORDS
+        assert last_check(seen, "off") is .None && last_check(seen, "stuck") is .None
+    }
+}
+
+test "a better address replaces a worse one and never the other way round" {
+    let t = Tally { left: 3 }
+    let plain = WebTarget { scheme: .Http, host: "m", port: .Some(REX_PORT) }
+    let tls_one = WebTarget { scheme: .Https, host: "m" }
+    assert count_in(mut t, Told { group: 0, rank: 2, label: "http 7297", answer: fake_rex(plain) }) is .Some(.Rex(s)) && s.endpoint == "http://m:7297"
+    assert count_in(mut t, Told { group: 0, rank: 0, label: "https 443", answer: fake_rex(tls_one) }) is .Some(.Rex(s)) && s.endpoint == "https://m"
+    assert count_in(mut t, Told { group: 0, rank: 1, label: "https 7297", answer: .Unclear("timed out") }) is .None
+}
+
+test "reasons are told together, once when they are the same" {
+    let t = Tally { left: 3 }
+    let _ = count_in(mut t, Told { group: 0, rank: 2, label: "http 7297", answer: .Refused })
+    let _ = count_in(mut t, Told { group: 0, rank: 1, label: "https 7297", answer: .Unclear("odd") })
+    assert count_in(mut t, Told { group: 0, rank: 0, label: "https 443", answer: .Unclear("timed out") }) == .Some(.Unknown("https 443: timed out; https 7297: odd"))
+    let all = Tally { left: 2, unclear: [(2, "http 7297", "no answer in time")] }
+    assert verdict(mut all) == .Unknown("no answer in time")
+}
+
+// No tailscale here.
+priv layer NoTools: Tools {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        fail std.sys.io(.NotFound, cmd.program)
+    }
+}
+
+test "without tailscale there is one sentence and the end" {
+    provide { std.sys.Host, std.sys.Threads.Live, NoTools, Prober.Live } {
+        let seen = Seen { steps: [] }
+        let stop = std.tasks.CancelSource.new()
+        discover(Context.from_env(), stop) { step => seen.steps.push(step.clone()) }
+        stop.close()
+        assert seen.steps.len() == 2 && seen.steps[0] is .NoTailnet(why) && why.contains("isn't installed") && seen.steps[1] is .Finished
+    }
+}
+
+test "a typed address is checked at each place it may mean" {
+    provide { std.sys.Host, std.sys.Threads.Live, NamedMachines } {
+        let stop = std.tasks.CancelSource.new()
+        let served = check_endpoints(expand_address("both.example.ts.net") ?? [], stop)
+        let refused = check_endpoints(expand_address("none.example.ts.net:7297") ?? [], stop)
+        let ssh = check_endpoints(expand_address("ssh://box") ?? [], stop)
+        stop.close()
+        assert served is .Rex(s) && s.endpoint == "https://both.example.ts.net"
+        assert refused == .Nothing
+        assert ssh is .Unknown(_)
+    }
+}

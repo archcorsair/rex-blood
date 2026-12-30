@@ -1,0 +1,89 @@
+/// What this package needs to know about the person's machine, read once from the environment so that
+/// background threads need no `std.sys.Env`.
+namespace hosts
+
+/// The folder name used under the config and runtime directories.
+const APP: str = "rex-blood"
+
+/// The host services the blocking calls here use. `main` provides `std.sys.Host` and
+/// `std.sys.Threads.Live`, which cover them.
+pub bundle Io = {
+    std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+    std.sys.Random, std.sys.Threads, std.sys.TlsRoots
+}
+
+pub struct Context {
+    pub home: str,
+    pub user: str,
+    pub uid: u32,
+    /// `$XDG_CONFIG_HOME/rex-blood`, or the same under `~/.config`.
+    pub config_dir: str,
+    /// `$XDG_RUNTIME_DIR`, or `""` when it is not set.
+    pub runtime_dir: str,
+    /// `$XDG_BIN_HOME` or `~/.local/bin`, looked in after `PATH`: an app started from a desktop
+    /// often has neither on its `PATH`.
+    pub bin_dir: str,
+    /// Sockets a Rex server of this person's may be at, best first, then the shared server's.
+    pub local_sockets: Vec<str>,
+    /// Where tunnels put their private folder; `""` picks one from `runtime_dir`.
+    pub tunnel_dir: str = "",
+    /// The SSH agent to use instead of the inherited `SSH_AUTH_SOCK`.
+    pub ssh_agent: Option<str> = .None,
+    /// The inherited environment, for a child that gets one entry changed.
+    pub env: Vec<(str, str)> = [],
+    pub ssh: str = "ssh",
+    pub ssh_keyscan: str = "ssh-keyscan",
+    pub ssh_add: str = "ssh-add",
+    pub tailscale: str = "tailscale",
+    pub rex: str = "rex",
+}
+
+priv fn absolute_var(name: str) -> str needs { std.sys.Env } {
+    let v = std.sys.Env.var(name) ?? ""
+    if v.starts_with("/") { v } else { "" }
+}
+
+pub fn Context.from_env() -> Context needs { std.sys.Env } {
+    let home = absolute_var("HOME")
+    let config = absolute_var("XDG_CONFIG_HOME")
+    let config_dir = std.path.join(if config.is_empty() { std.path.join(home, ".config") } else { config }, APP)
+    let runtime_dir = absolute_var("XDG_RUNTIME_DIR")
+    let uid = std.os.current_euid() ?? 0
+    let bin = absolute_var("XDG_BIN_HOME")
+    let state = absolute_var("XDG_STATE_HOME")
+    let sockets: Vec<str> = []
+    let own = absolute_var("REX_RUNTIME_DIR")
+    if !own.is_empty() {
+        sockets.push(std.path.join(own, "server.sock"))
+    } else {
+        sockets.push(std.path.join(if runtime_dir.is_empty() { "/run/user/$uid" } else { runtime_dir.clone() }, "rex/server.sock"))
+        // Where Rex keeps it on a machine without /run/user, such as many containers.
+        sockets.push(std.path.join(if state.is_empty() { std.path.join(home, ".local/state") } else { state }, "rex/run/server.sock"))
+    }
+    sockets.push("/run/rex/server.sock")
+    Context {
+        user: std.sys.Env.var("USER") ?? "",
+        uid,
+        config_dir,
+        runtime_dir,
+        bin_dir: if bin.is_empty() { std.path.join(home, ".local/bin") } else { bin },
+        local_sockets: sockets,
+        env: std.sys.Env.vars(),
+        home,
+    }
+}
+
+/// Whether a socket stands at `path`. It says nothing about who listens on it.
+pub fn is_socket(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) ?? return false
+    st.mode & 61440 == 49152
+}
+
+/// The endpoint of the Rex server on this machine: the first of `local_sockets` that is there, else
+/// the first, which is where the person's own server would be.
+pub fn Context.local_endpoint(ctx: Context) -> Endpoint needs { std.sys.Fs } {
+    for path in ctx.local_sockets {
+        if is_socket(path) { return .Unix(path.clone()) }
+    }
+    .Unix(ctx.local_sockets[0].clone())
+}

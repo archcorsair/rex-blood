@@ -1,0 +1,335 @@
+/// Asking one address whether a Rex server answers there. The check opens a control connection, says
+/// hello, reads `server.status` and leaves: it never attaches to a session or changes anything.
+///
+/// `Prober` is the only place that speaks the control protocol here, so that `pkg/wire` can take over
+/// the message handling without touching discovery.
+namespace hosts
+
+/// One listener a server reports. Facts from the server, not a promise that the address is reachable
+/// from this computer or that it lets this person in.
+@derive(Eq, Show)
+pub struct Listener {
+    pub endpoint: str,
+    pub transport: str,
+    /// Who it lets in, in Rex's own word, or `""` when the server did not say.
+    pub admission: str,
+    pub addresses: Vec<str>,
+    pub primary: bool,
+}
+
+/// Who a listener lets in, in words. An unknown rule is shown as the server wrote it.
+pub fn Listener.access(l: Listener) -> str {
+    match l.admission {
+        "peer_credentials" => "local programs, identified by the operating system",
+        "anonymous" => "anyone who can reach it",
+        "tailscale_owner" => "only the Tailscale user who signed this device in",
+        "tailscale_identified" => "anyone Tailscale can identify",
+        "login_server" => "people the login server knows",
+        "" => "access rules not reported",
+        other => other.clone(),
+    }
+}
+
+/// A Rex server that answered.
+@derive(Eq, Show)
+pub struct RexServer {
+    /// The endpoint that answered, ready to save.
+    pub endpoint: str,
+    /// The API revision it agreed on, or 0 when `trouble` says why there is none.
+    pub api_revision: u32,
+    /// Empty when the server reported none: "listener details unavailable".
+    pub listeners: Vec<Listener>,
+    /// Why the server could not be used, or `""`.
+    pub trouble: str,
+}
+
+@derive(Eq, Show)
+pub enum Answer {
+    Rex(RexServer),
+    /// The connection was refused: nothing listens on that port.
+    Refused,
+    /// The machine's name does not resolve on this computer.
+    NoSuchName,
+    /// It could not be told, with why. A server may still be there.
+    Unclear(str),
+}
+
+pub shareable service Prober {
+    /// Checks one address. `roots` are the certificates to trust, which the caller loads once.
+    fn probe(target: WebTarget, roots: tls.TrustStore, stop: std.tasks.CancelSource) -> Answer;
+}
+
+/// The newest API revision offered. The server picks one no newer than its own.
+priv const PROBE_REVISION: u64 = rexapi.API_REVISION
+
+/// To connect and upgrade, to be welcomed, to read the status, and to say goodbye.
+priv const CONNECT_NS: u64 = 6 * SECOND_NS
+priv const WELCOME_NS: u64 = 4 * SECOND_NS
+priv const STATUS_NS: u64 = 2 * SECOND_NS
+priv const CLOSE_MS: u64 = 500
+
+priv enum Dialed {
+    Open(std.os.Fd),
+    Not(Answer),
+}
+
+priv fn is_code(e: std.sys.IoError, code: i32) -> bool { e.kind is .Other { code: got } && got == code }
+
+/// Whether an address can't be reached from here at all, which says nothing about another address of
+/// the same machine: IPv6 on a computer without it, for example.
+priv fn is_no_route(e: std.sys.IoError) -> bool {
+    is_code(e, std.os.ENETUNREACH) || is_code(e, std.os.EHOSTUNREACH) || is_code(e, std.os.EADDRNOTAVAIL) || is_code(e, std.os.EAFNOSUPPORT)
+}
+
+/// Connects to the first address of `t` that accepts, sharing the time among them.
+priv fn dial(t: WebTarget, deadline: u64, stop: std.tasks.CancelSource) -> Dialed
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net } {
+    let literal = is_ipv6(t.host, false) || (try std.sys.Ipv4Addr.parse(t.host)) is .Ok(_)
+    let ips: Vec<str> = if literal { [t.host.clone()] } else { std.sys.Dns.resolve(t.host) ?? [] }
+    if ips.is_empty() { return .Not(.NoSuchName) }
+    let refused = false
+    let why = ""
+    for i in 0..ips.len() {
+        if stop.is_cancelled() { return .Not(.Unclear("stopped")) }
+        let addr = std.sys.SocketAddr.parse_ip(ips[i], t.dial_port()) ?? continue
+        let now = std.sys.Clock.now()
+        if now >= deadline {
+            why = "timed out"
+            break
+        }
+        let share = (deadline - now) / (ips.len() - i)
+        let limit = std.os.Timespec { sec: (share / SECOND_NS).to_i64(), nsec: (share % SECOND_NS).to_i64() }
+        let got: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.connect(addr, .Some(limit))
+        match move got {
+            .Ok(fd) => {
+                // Without this a read waits for as long as the server is silent, whatever the deadline.
+                if (try std.sys.Net.set_nonblocking(fd, true)) is .Err(_) {
+                    std.sys.Net.close_quiet(move fd)
+                    return .Not(.Unclear("this computer couldn't use the connection"))
+                }
+                return .Open(move fd)
+            },
+            .Err(e) => if is_code(e, std.os.ECONNREFUSED) {
+                refused = true
+            } else if e.kind is .TimedOut {
+                why = "timed out"
+            } else if !is_no_route(e) || (why.is_empty() && ips.len() == 1) {
+                why = lower(e.kind.message())
+            },
+        }
+    }
+    if !why.is_empty() { return .Not(.Unclear(why)) }
+    if refused { .Not(.Refused) } else { .Not(.Unclear("no route to the machine")) }
+}
+
+priv fn tls_words(e: tls.Error) -> str {
+    match e {
+        .Cert { fault, .. } => match fault {
+            .UnknownIssuer => "its certificate isn't trusted on this computer",
+            .NameMismatch => "its certificate is for another name",
+            .Expired => "its certificate has expired",
+            .NotYetValid => "its certificate isn't valid yet",
+            _ => "its certificate was refused",
+        },
+        .Alert { .. } => "it refused a secure connection",
+        .Io(fault) => lower(fault.kind.message()),
+        _ => "it doesn't speak HTTPS",
+    }
+}
+
+priv fn io_words(e: std.sys.IoError) -> str {
+    if e.kind is .TimedOut { "timed out" } else { lower(e.kind.message()) }
+}
+
+priv fn conn_words(e: http.WsConnError) -> str {
+    match e {
+        .Protocol(p) => match p {
+            .BadUpgrade { status, .. } => match status {
+                401 | 403 => "it refused this device (HTTP $status)",
+                101 => "it isn't a Rex server",
+                _ => "another web server answers there (HTTP $status)",
+            },
+            _ => "it isn't a Rex server",
+        },
+        .Transport(f) => match f {
+            .Timeout {} => "timed out",
+            .Tls(t) => tls_words(t),
+            .Network(io) => io_words(io),
+            _ => "the connection closed",
+        },
+    }
+}
+
+priv struct Unusable { why: str }
+
+/// Turns a dialed descriptor into a socket, with TLS when the endpoint asks for it.
+priv fn secure(move fd: std.os.Fd, t: WebTarget, roots: tls.TrustStore, deadline: u64) -> http.Socket
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Unusable } {
+    if t.scheme is .Http {
+        return try { http.Socket.from_fd(move fd)? } catch { e => fail Unusable { why: io_words(e) } }
+    }
+    let name: Result<tls.ServerName, tls.BadServerName> = try tls.ServerName.parse(t.host)
+    let random: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(32)
+    let .Ok(server_name) = name else {
+        std.sys.Net.close_quiet(move fd)
+        fail Unusable { why: "its name can't be on a certificate" }
+    }
+    let .Ok(bytes) = random else {
+        std.sys.Net.close_quiet(move fd)
+        fail Unusable { why: "this computer has no random numbers to give" }
+    }
+    let seed: [u8; 32] = [0; 32]
+    for i in 0..32 { seed[i] = bytes[i] }
+    let client = tls.Client.from_config(tls.ClientConfig { server_name, roots: roots.clone(), alpn: ["http/1.1"] })
+    let handshake = tls.io.Handshake.from_client_manual(client, move fd, seed, std.sys.Clock.wall())
+    client.close()
+    try { http.Socket.handshake(move handshake, deadline)? } catch {
+        std.sys.IoError { kind, path } => fail Unusable { why: io_words(std.sys.IoError { kind, path }) },
+        tls.Error.Cert { fault, depth } => fail Unusable { why: tls_words(.Cert { fault, depth }) },
+        tls.Error.Alert { code, at } => fail Unusable { why: tls_words(.Alert { code, at }) },
+        tls.Error.Protocol { rule, at } => fail Unusable { why: tls_words(.Protocol { rule, at }) },
+        tls.Error.Truncated { at } => fail Unusable { why: tls_words(.Truncated { at }) },
+        tls.Error.Io { fault } => fail Unusable { why: tls_words(.Io { fault }) },
+    }
+}
+
+/// The next text message, or why there is none.
+priv fn next_text(mut c: http.WsConn, deadline: u64) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } fails { Unusable } {
+    loop {
+        let event = try { c.next_event(deadline)? } catch { e => fail Unusable { why: conn_words(e) } }
+        match move event {
+            .Some(.Message(.Text(text))) => return text,
+            .Some(.Closed(.Clean(.Status { reason, .. }))) => {
+                let said: str = clean_text(reason, 120)
+                fail Unusable { why: if said.is_empty() { "the server closed the connection" } else { said } }
+            },
+            .Some(.Closed(_)) | .None => fail Unusable { why: "the server closed the connection" },
+            .Some(_) => {},
+        }
+    }
+}
+
+priv fn hello() -> str {
+    "{\"type\":\"hello\",\"api_revision\":$PROBE_REVISION,\"api_min_revision\":0,\"client\":{\"kind\":\"other\",\"platform\":\"linux\",\"name\":\"Rex Blood (discovery)\"}}"
+}
+
+/// The revision in a WELCOME, or why the server said something else.
+priv fn read_welcome(text: str) -> u32 fails { Unusable } {
+    let doc = std.json.Value.parse(text) ?? fail Unusable { why: "the server's welcome can't be read" }
+    if json_text(doc, "type") == "error" || doc.get_view("error") is .Some(_) {
+        let said = match doc.get_view("error") {
+            .Some(e) => json_text(e, "message"),
+            .None => json_text(doc, "message"),
+        }
+        fail Unusable { why: if said.is_empty() { "the server refused this client" } else { clean_text(said, 160) } }
+    }
+    if json_text(doc, "type") != "welcome" { fail Unusable { why: "the server's welcome can't be read" } }
+    let revision: u64 = match doc.get_view("api_revision") {
+        .Some(v) => v.as_u64() ?? 0,
+        .None => 0,
+    }
+    if revision > PROBE_REVISION { fail Unusable { why: "the server is newer than this client (API $revision)" } }
+    revision.to_u32()
+}
+
+/// The listeners in a `server.status` response. Anything malformed is left out.
+priv fn read_listeners(text: str) -> Vec<Listener> {
+    let out: Vec<Listener> = []
+    let doc = std.json.Value.parse(text) ?? return out
+    let .Some(payload) = doc.get_view("payload") else { return out }
+    let .Some(all) = payload.get_view("listeners") else { return out }
+    for i in 0..all.len() {
+        let .Some(l) = all.at_view(i) else { break }
+        let endpoint = clean_text(json_text(l, "endpoint"), 200)
+        if endpoint.is_empty() || out.len() >= 32 { continue }
+        let addresses: Vec<str> = []
+        if l.get_view("addresses") is .Some(list) {
+            for j in 0..list.len() {
+                if list.at_view(j) is .Some(a) && a.as_str() is .Some(s) && addresses.len() < 32 { addresses.push(clean_text(s, 200)) }
+            }
+        }
+        out.push(Listener {
+            endpoint,
+            transport: clean_text(json_text(l, "transport"), 40),
+            admission: clean_text(json_text(l, "admission"), 80),
+            addresses,
+            primary: json_bool(l, "primary"),
+        })
+    }
+    out
+}
+
+priv fn is_response(text: str) -> bool {
+    let doc = std.json.Value.parse(text) ?? return false
+    json_text(doc, "type") == "response" && json_text(doc, "id") == "1"
+}
+
+/// Says hello and reads the status. Failing to read the status hides nothing: the server is there.
+priv fn converse(mut c: http.WsConn, endpoint: str) -> RexServer
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    let server = RexServer { endpoint: endpoint.clone(), api_revision: 0, listeners: [], trouble: "" }
+    let until = std.sys.Clock.now() + WELCOME_NS
+    let sent: Result<(), http.WsConnError> = try c.send_text(hello(), until)
+    if sent is .Err(e) {
+        server.trouble = conn_words(e)
+        return server
+    }
+    let welcomed: Result<u32, Unusable> = try { read_welcome(next_text(mut c, until)?)? }
+    match welcomed {
+        .Ok(revision) => server.api_revision = revision,
+        .Err(e) => {
+            server.trouble = e.why.clone()
+            return server
+        },
+    }
+    let status_by = std.sys.Clock.now() + STATUS_NS
+    let asked: Result<(), http.WsConnError> = try c.send_text("{\"type\":\"request\",\"id\":\"1\",\"method\":\"server.status\",\"payload\":{}}", status_by)
+    if asked is .Err(_) { return server }
+    // Events may come first. The deadline bounds how many are read.
+    while std.sys.Clock.now() < status_by {
+        let text = next_text(mut c, status_by) ?? return server
+        if is_response(text) {
+            server.listeners = read_listeners(text)
+            return server
+        }
+    }
+    server
+}
+
+pub layer Prober.Live: Prober needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    fn probe(target: WebTarget, roots: tls.TrustStore, stop: std.tasks.CancelSource) -> Answer { probe_within(target, roots, stop, CONNECT_NS) }
+}
+
+/// `connect_ns` is how long connecting and upgrading may take.
+priv fn probe_within(target: WebTarget, roots: tls.TrustStore, stop: std.tasks.CancelSource, connect_ns: u64) -> Answer
+    needs { std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
+    let deadline = std.sys.Clock.now() + connect_ns
+    let fd: std.os.Fd = match move dial(target, deadline, stop) {
+        .Open(fd) => move fd,
+        .Not(answer) => return answer,
+    }
+    let sock: http.Socket = try { secure(move fd, target, roots, deadline)? } catch { e => return .Unclear(e.why.clone()) }
+    let random: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(16)
+    let nonce: [u8; 16] = [0; 16]
+    if random is .Ok(bytes) { for i in 0..16 { nonce[i] = bytes[i] } }
+    let named = WebTarget { scheme: target.scheme, host: target.host.clone(), port: target.port }
+    let after_scheme: u64 = if target.scheme is .Https { 8 } else { 7 }
+    let host_header: str = named.text()[after_scheme..].clone()
+    let built: Result<http.WsClient, http.WsError> = try http.WsClient.connect(host_header, "/api/control", nonce, [], .Some("rex.control.v1"), http.WsClientConfig {})
+    let client: http.WsClient = match move built {
+        .Ok(c) => c,
+        .Err(_) => {
+            sock.close()
+            return .Unclear("its name can't be used in a request")
+        },
+    }
+    let conn: http.WsConn = try { http.WsConn.from_socket(move sock, move client, deadline)? } catch { e => return .Unclear(conn_words(e)) }
+    if conn.protocol_cloned() != .Some("rex.control.v1") {
+        conn.abort()
+        return .Unclear("it isn't a Rex server")
+    }
+    let server = converse(mut conn, target.text())
+    conn.close(http.WsClose.normal(), CLOSE_MS)
+    .Rex(server)
+}

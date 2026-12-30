@@ -1,0 +1,190 @@
+# Follows new Rex builds. Every hour it reads the release feeds; for a new build it captures the API, regenerates
+# pkg/rexapi, builds, and tests against the servers of all three channels. If that passes, it commits to master and
+# starts a release when the program changed. If not, it changes nothing and keeps one issue up to date.
+# See tools/update/check, which does the same on your own machine.
+name: Update
+on:
+  # Paused until the first release is out: an update that passes also publishes the app.
+  # schedule:
+  #   - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Try the current builds again, even if they are known or held
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: update
+  cancel-in-progress: false
+env:
+  ISSUE_TITLE: A Rex update is held
+jobs:
+  # Reads the feeds and downloads. Runs nothing that it downloads.
+  find:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      wanted: ${{ steps.skip.outputs.wanted }}
+      key: ${{ steps.find.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/update/check_test.py
+      - id: find
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          if [ "$FORCE" = true ]; then set -- --force; fi
+          tools/update/check find "$RUNNER_TEMP/work" "$@"
+      # The issue names the last attempt that was held: these builds with this version of the client.
+      - id: skip
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FORCE: ${{ inputs.force }}
+          WANTED: ${{ steps.find.outputs.wanted }}
+          KEY: ${{ steps.find.outputs.key }}
+        run: |
+          if [ "$WANTED" = true ] && [ "$FORCE" != true ]; then
+            gh api -X GET "repos/$GH_REPO/issues" -f state=open -f creator='github-actions[bot]' -F per_page=100 \
+              --jq '.[] | select(.title == env.ISSUE_TITLE) | .body' > held.txt
+            if grep -qF "attempt $KEY" held.txt; then
+              echo "This attempt is held already."
+              WANTED=false
+            fi
+          fi
+          echo "wanted=$WANTED" >> "$GITHUB_OUTPUT"
+      - if: steps.skip.outputs.wanted == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: builds
+          path: ${{ runner.temp }}/work/builds.json
+          retention-days: 7
+      - if: steps.skip.outputs.wanted == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs
+          path: ${{ runner.temp }}/work/rex
+          retention-days: 1
+  # The only job that runs the downloaded programs, in containers without a network. It has no secrets and can't write.
+  try:
+    needs: find
+    if: needs.find.outputs.wanted == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.try.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/dev/dev build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: builds
+          path: ${{ runner.temp }}/work
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: programs
+          path: ${{ runner.temp }}/work/rex
+      - id: try
+        run: |
+          code=0
+          tools/update/check try "$RUNNER_TEMP/work" || code=$?
+          # 10 is "pass" and 20 is "held". Anything else is an error.
+          [ "$code" = 10 ] || [ "$code" = 20 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report
+          path: ${{ runner.temp }}/work/report.md
+          retention-days: 7
+      - if: steps.try.outputs.verdict == 'pass'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: capture
+          path: ${{ runner.temp }}/work/capture
+          retention-days: 7
+  # Commits. It takes only checked JSON from the job above, and generates the code again by itself.
+  publish:
+    needs: [find, try]
+    if: needs.try.outputs.verdict == 'pass'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/dev/dev build
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: builds
+          path: ${{ runner.temp }}/work
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: capture
+          path: ${{ runner.temp }}/work/capture
+      - id: apply
+        run: tools/update/check apply "$RUNNER_TEMP/work"
+      # If master has moved since this run started, the push fails and the next run tries again.
+      - if: steps.apply.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ steps.apply.outputs.release }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A -- fixtures/rex pkg/rexapi/generated tools/update/used.txt
+          git commit -F "$RUNNER_TEMP/work/message.txt"
+          gh auth setup-git
+          git push origin HEAD:refs/heads/master
+          if [ "$RELEASE" = true ]; then gh workflow run release.yml --ref master -f publish=true; fi
+  # Opens, updates or closes the one issue.
+  report:
+    needs: [find, try, publish]
+    if: ${{ !cancelled() && (needs.try.outputs.verdict == 'held' || needs.publish.result == 'success') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERDICT: ${{ needs.try.outputs.verdict }}
+          KEY: ${{ needs.find.outputs.key }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          issue=$(gh api -X GET "repos/$GH_REPO/issues" -f state=open -f creator='github-actions[bot]' -F per_page=100 \
+            --jq '[.[] | select(.title == env.ISSUE_TITLE) | .number][0] // empty')
+          if [ "$VERDICT" = pass ]; then
+            if [ -n "$issue" ]; then gh issue close "$issue" --comment "A later attempt passed: $RUN"; fi
+            exit 0
+          fi
+          {
+            echo "The updater didn't take over the newest Rex builds, and changed nothing. It tries again when Rex"
+            echo "publishes another build or master changes. \`tools/update/check --force\` does the same on your machine."
+            echo
+            head -c 50000 report.md | iconv -c -f utf-8 -t utf-8
+            echo
+            echo
+            echo "Run: $RUN (attempt $KEY)"
+          } > body.md
+          if [ -n "$issue" ]; then
+            gh issue edit "$issue" --body-file body.md
+          else
+            gh issue create --title "$ISSUE_TITLE" --body-file body.md
+          fi

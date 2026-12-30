@@ -1,0 +1,12 @@
+/// Rex protocol state machines: the control connection and terminal data streams. They take and
+/// give whole WebSocket messages. `caps: []` proves there is no I/O; `link` owns the sockets.
+Package {
+    name: "wire"
+    caps: []
+    test_caps: [.Fs]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+    batches: [
+        Batch { name: "wire", include: ["pkg/wire/*.blood"], exclude: ["pkg/wire/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/wire/*_tests.blood"] }
+    ]
+}

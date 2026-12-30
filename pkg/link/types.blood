@@ -1,0 +1,185 @@
+/// What the UI and the connection worker say to each other.
+namespace link
+
+/// A file's place among those whose paths are typed together, once all of them are there.
+pub struct Batch { pub id: str, pub index: i64, pub count: i64 }
+
+/// What the UI asks for. The UI picks each `host` number. Nothing here blocks, and nothing is sent
+/// twice.
+pub enum Command {
+    /// Connect to `url` (`unix:///path`, `http://`, `https://`, or `ws`/`wss`) and stay connected.
+    /// `session` is the session to attach first, if it still exists; otherwise the server picks one.
+    AddHost { host: u32, url: str, session: Option<str> = .None }
+    /// Disconnect and forget the host with its terminals. No event about it follows.
+    RemoveHost { host: u32 }
+    /// Try again now rather than when the wait is over.
+    Reconnect { host: u32 }
+    /// Call any API method. `payload` is a JSON object. A `.Reply` with the same `call` always
+    /// follows, unless the host is removed first.
+    Call { host: u32, call: u64, method: str, payload: str, timeout_ms: u64 = 35_000 }
+    /// Show a terminal: attaches its session if needed, sends `size`, and streams until
+    /// `CloseTerminal` or a `.TerminalClosed`.
+    OpenTerminal { host: u32, session: str, block: str, size: Option<wire.Size> = .None }
+    CloseTerminal { host: u32, block: str }
+    /// The size this client wants. The server uses it while we own the block or nobody does. It is
+    /// sent again after a reconnect. Only the newest of several waiting sizes is sent.
+    Resize { host: u32, block: str, size: wire.Size }
+    /// Send a file to a terminal's machine. Once it is there, the terminal types its path as if it was
+    /// pasted. `.Uploading` says how far it is, and a `.Reply` with the same `call` follows as for
+    /// `Call`, unless it is canceled.
+    Upload { host: u32, session: str, block: str, call: u64, name: str, data: Vec<u8>, batch: Option<Batch> = .None }
+    CancelUpload { host: u32, call: u64 }
+    /// Type, click or paste. Input goes out in order, and is dropped while the host is offline.
+    Input { host: u32, session: str, block: str, input: Input }
+}
+
+pub enum Input {
+    /// A key press, repeat or release. Key bindings on the server see it first.
+    Key(Key)
+    /// Text without a key, such as what an input method commits.
+    Text(str)
+    Paste(str)
+    Mouse(Mouse)
+    Wheel(Wheel)
+    /// The pane gained (`true`) or lost keyboard focus.
+    Focus(bool)
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum KeyAction { Press, Repeat, Release }
+
+/// A key as the server wants it. `mods` are joined with `+` in the order shift, ctrl, alt, super,
+/// caps_lock, num_lock, shift_side, ctrl_side, alt_side, super_side.
+pub struct Key {
+    /// The physical key: its W3C code in snake case, such as `key_a`, `arrow_up` or `enter`.
+    pub key: str = "unidentified"
+    pub action: KeyAction = .Press
+    pub mods: str = ""
+    /// Modifiers the layout used up to make `text`.
+    pub consumed_mods: str = ""
+    pub text: str = ""
+    /// The code point the key types without shift, or 0.
+    pub unshifted: u32 = 0
+    /// The key is part of an unfinished composition.
+    pub composing: bool = false
+    /// The keys before this one when it ends a sequence, such as `ctrl+b`.
+    pub prefix: Vec<str> = []
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum MouseAction { Press, Release, Motion }
+
+/// A pointer event at a cell, counted from 0.
+pub struct Mouse {
+    pub action: MouseAction
+    /// `left`, `right`, `middle`, or another button name. Empty for motion with none held.
+    pub button: str = ""
+    pub x: u32
+    pub y: u32
+    pub mods: str = ""
+}
+
+/// Wheel steps at a cell. Negative is up or left.
+@derive(Copy)
+pub struct Wheel {
+    pub x: u32
+    pub y: u32
+    pub delta_x: i32 = 0
+    pub delta_y: i32 = 0
+}
+
+/// What happened. Terminal events for one block arrive in stream order.
+pub enum Event {
+    Connecting { host: u32, attempt: u32 }
+    /// The server answered. `.Bootstrapped` follows.
+    Connected { host: u32, welcome: wire.Welcome }
+    /// The result of `session.bootstrap`, without its data tickets. It replaces everything known
+    /// about the host: events may have been missed. Apply server events with a higher `seq` on top.
+    Bootstrapped { host: u32, seq: u64, json: str }
+    /// The connection failed or dropped. `retry_ms` is the wait before the next attempt; `.None`
+    /// means only `Reconnect` tries again.
+    Disconnected { host: u32, fault: Fault, retry_ms: Option<u64> }
+    /// Something changed on the server. An event we have no type for is `.Unknown`.
+    Server { host: u32, seq: u64, event: rexapi.Event }
+    Reply { host: u32, call: u64, seq: u64, result: Result<str, CallError> }
+    /// How many bytes of a file have left. The end is a `.Reply`.
+    Uploading { host: u32, call: u64, done: u64 }
+    /// The result of a `session.attach` that opening a terminal needed.
+    Attached { host: u32, session: str, seq: u64, json: str }
+
+    /// A complete terminal. It replaces the one the block had, if any. `info` is what the terminal
+    /// itself has no place for, such as its pointer shape.
+    Restored { host: u32, block: str, terminal: vt.Terminal, info: snap.Info }
+    /// Bytes to feed to the block's terminal.
+    Output { host: u32, block: str, bytes: Vec<u8> }
+    /// The terminal's real size. It can differ from what `Resize` asked for.
+    Resized { host: u32, block: str, size: wire.Size, owner: Option<str> }
+    Themed { host: u32, block: str, theme: wire.Theme }
+    /// The program ended. The terminal stays.
+    Exited { host: u32, block: str, code: i64 }
+    /// The stream dropped (`false`) or is live again (`true`). After a drop, output either goes on
+    /// where it stopped or starts over with `.Restored`.
+    Live { host: u32, block: str, live: bool }
+    /// The stream is over for good. Opening the block again is up to the UI.
+    TerminalClosed { host: u32, block: str, reason: TerminalEnd }
+    /// Input was thrown away because the host is offline or far behind. Sent once per outage.
+    InputDropped { host: u32, block: str }
+}
+
+/// Why a host is not connected. Texts are for people.
+@derive(std.Eq, std.Show)
+pub enum Fault {
+    BadUrl { why: str }
+    /// The name does not resolve, or nothing answers there.
+    Unreachable { why: str }
+    /// The certificate or the TLS handshake was refused.
+    Tls { why: str }
+    /// The HTTP server refused the upgrade, such as 403 for a caller it does not admit.
+    Refused { status: u16 }
+    /// It answers, but does not speak Rex's protocol as we know it.
+    Protocol { why: str }
+    /// The server closed the connection and said why.
+    Closed { code: u16, reason: str }
+    /// The connection ended without a word.
+    Dropped
+    /// The server stopped answering.
+    Timeout
+}
+
+@derive(std.Eq, std.Show)
+pub enum CallError {
+    /// The server refused.
+    Api(wire.ApiError)
+    /// The host is not connected. Nothing was sent.
+    Offline
+    /// The connection dropped before the answer. The server may have done it: check, don't repeat.
+    Lost
+    /// No answer in time. The server may still do it.
+    Timeout
+    /// The request is over the server's size limit, or too many calls are waiting. Nothing was sent.
+    TooLarge
+    Busy
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum TerminalEnd {
+    /// The block closed.
+    BlockClosed
+    /// The session or block does not exist (any more).
+    NotFound
+    /// The block does not serve a terminal.
+    Unsupported
+    /// It kept failing.
+    Failed
+}
+
+/// What the worker needs to know at the start.
+pub struct Options {
+    /// This program's name and version, for the server to show.
+    pub name: str
+    pub version: str
+    /// The newest API revision to offer. Any older one is accepted too.
+    pub revision: u64 = rexapi.API_REVISION
+    /// Certificates to trust instead of the system's, as PEM.
+    pub ca_pem: Option<str> = .None
+}

@@ -1,0 +1,106 @@
+namespace apigen
+
+/// A description with one method, `thing.do`, that takes and answers objects with these fields.
+priv fn one(input: str, output: str) -> Api {
+    let text = "{\"methods\":[{\"name\":\"thing.do\",\"description\":\"d\",\"input_schema\":$input,\"output_schema\":$output}],\"block_types\":[]}"
+    Api.parse(text) catch { BadHelp { .. } => Api { methods: [] } }
+}
+
+priv fn object(fields: str, required: str) -> str {
+    "{\"type\":\"object\",\"properties\":{$fields},\"required\":[$required]}"
+}
+
+const TEXT: str = "{\"type\":\"string\"}"
+const NOTHING: str = "{\"type\":\"object\",\"additionalProperties\":false}"
+
+/// `verdict: kind path (detail)[*]; ..`, with a star for a change to something in `used`.
+priv fn said(old: Api, new: Api, used: Vec<str>) -> str {
+    let r = compare(old, new, used.clone())
+    let out = r.verdict.clone()
+    for c in r.changes { out.push("; ${c.kind} ${c.path} (${c.detail})${if c.used { "*" } else { "" }}") }
+    out
+}
+
+test "no change" {
+    let a = one(object("\"a\":$TEXT", ""), NOTHING)
+    assert said(a, a, ["thing.do"]) == "none"
+}
+
+test "a removed field breaks only a client that uses it" {
+    let old = one(NOTHING, object("\"a\":$TEXT,\"b\":$TEXT", ""))
+    let new = one(NOTHING, object("\"a\":$TEXT", ""))
+    assert said(old, new, ["thing.do", "thing.do.out.b"]) == "breaking; field_removed thing.do.out.b ()*"
+    assert said(old, new, ["thing.do", "thing.do.out.a"]) == "safe; field_removed thing.do.out.b ()"
+    assert said(old, new, ["thing.do.*"]) == "breaking; field_removed thing.do.out.b ()*"
+    assert said(new, old, ["thing.do.*"]) == "safe; field_added thing.do.out.b ()*"
+}
+
+test "removing an object counts for a client that uses a field inside it" {
+    let old = one(NOTHING, object("\"o\":${object("\"x\":$TEXT", "")}", ""))
+    assert said(old, one(NOTHING, NOTHING), ["thing.do.out.o.x"]) == "breaking; field_removed thing.do.out.o ()*"
+    assert said(old, one(NOTHING, NOTHING), ["thing.do.out.other"]) == "safe; field_removed thing.do.out.o ()"
+}
+
+test "a removed method" {
+    let old = one(NOTHING, NOTHING)
+    let new = Api { methods: [] }
+    assert said(old, new, ["thing.do"]) == "breaking; method_removed thing.do ()*"
+    assert said(old, new, ["thing.done"]) == "safe; method_removed thing.do ()"
+    assert said(new, old, []) == "safe; method_added thing.do ()"
+}
+
+test "a newly required input breaks every caller of the method" {
+    let old = one(object("\"a\":$TEXT", ""), NOTHING)
+    assert said(old, one(object("\"a\":$TEXT", "\"a\""), NOTHING), ["thing.do"]) == "breaking; input_required thing.do.in.a (was optional)*"
+    let more = one(object("\"a\":$TEXT,\"n\":$TEXT", "\"n\""), NOTHING)
+    assert said(old, more, ["thing.do"]) == "breaking; input_required thing.do.in.n (is new)*"
+    assert said(old, more, []) == "safe; input_required thing.do.in.n (is new)"
+}
+
+test "an answer that can be missing or null" {
+    let old = one(NOTHING, object("\"a\":$TEXT", "\"a\""))
+    assert said(old, one(NOTHING, object("\"a\":$TEXT", "")), ["thing.do.out.a"]) == "breaking; output_optional thing.do.out.a (can now be left out)*"
+    let null = one(NOTHING, object("\"a\":{\"type\":[\"string\",\"null\"]}", "\"a\""))
+    assert said(old, null, []) == "safe; output_optional thing.do.out.a (can now be null)"
+}
+
+test "types and enum values" {
+    let old = one(object("\"a\":{\"type\":\"string\",\"enum\":[\"x\",\"y\"]}", ""), NOTHING)
+    let new = one(object("\"a\":{\"type\":\"string\",\"enum\":[\"x\",\"z\"]}", ""), NOTHING)
+    assert said(old, new, ["thing.do.in.a"]) == "breaking; values_added thing.do.in.a (z)*; values_removed thing.do.in.a (y)*"
+    let number = one(object("\"a\":{\"type\":\"integer\",\"minimum\":0}", ""), NOTHING)
+    assert said(old, number, ["thing.do.in.a"]) == "breaking; type_changed thing.do.in.a (one of a list of strings -> unsigned integer)*"
+    let list = one(object("\"a\":{\"type\":\"array\",\"items\":$TEXT}", ""), NOTHING)
+    let numbers = one(object("\"a\":{\"type\":\"array\",\"items\":{\"type\":\"number\"}}", ""), NOTHING)
+    assert said(list, numbers, ["thing.do.in.a"]) == "breaking; type_changed thing.do.in.a[] (string -> number)*"
+}
+
+test "what a client uses" {
+    let api = one(object("\"a\":$TEXT,\"b\":$TEXT", ""), object("\"rows\":{\"type\":\"array\",\"items\":${object("\"c\":$TEXT", "")}}", ""))
+    let typed = "fn f() {\n    // b is only in a comment\n    let r = rexapi.ThingDoRequest { a: \"1\" }\n    r.rows[0].c\n}"
+    assert std.text.join(find_used(api, [typed]), " ") == "thing.do thing.do.in.a thing.do.out.rows thing.do.out.rows[].c"
+    assert std.text.join(find_used(api, ["call(\"thing.do\")"]), " ") == "thing.do.*"
+    assert find_used(api, ["let a = 1"]).is_empty()
+}
+
+test "names that would end up as code are refused" {
+    let method = r#"{"methods":[{"name":"a.b\"\n}"}]}"#
+    assert (try Api.parse(method)).is_err()
+    let field = r#"{"methods":[{"name":"a.b","input_schema":{"type":"object","properties":{"x: u64\n}":{"type":"string"}}}}]}"#
+    assert (try Api.parse(field)).is_err()
+    let value = r#"{"methods":[{"name":"a.b","input_schema":{"type":"object","properties":{"x":{"type":"string","enum":["\" => 1"]}}}}]}"#
+    assert (try Api.parse(value)).is_err()
+    assert (try Api.parse("{}")).is_err() && (try Api.parse("nope")).is_err()
+}
+
+@timeout(ms: 60000)
+test "generating twice gives the same files" {
+    provide { std.sys.Host } {
+        let api = Api.parse(std.sys.Fs.read_text("fixtures/rex/snapshot/help.json")?)?
+        let names = std.sys.Fs.read_text("tools/apigen/names.txt")?
+        let a = generate(api, 1, Named.parse(names))?
+        let b = generate(api, 1, Named.parse(names))?
+        assert a.len() == b.len() && a.len() > 10
+        for i in 0..a.len() { assert a[i].name == b[i].name && a[i].text == b[i].text }
+    }
+}

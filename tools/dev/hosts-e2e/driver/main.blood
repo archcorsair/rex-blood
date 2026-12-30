@@ -1,0 +1,102 @@
+/// One request per run, and a line on stdout for everything that comes back:
+///   driver discover | check ADDRESS | connect ENDPOINT | key ENDPOINT | trust ENDPOINT | rexhosts
+/// `connect` holds the tunnel until a file named by `STOP` appears.
+namespace driver
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+priv fn ssh_target(text: str) -> hosts.SshTarget {
+    if (try hosts.Endpoint.parse(text)) is .Ok(.Ssh(t)) { return t.clone() }
+    hosts.SshTarget { host: "not-an-ssh-endpoint" }
+}
+
+priv fn show_check(c: hosts.Check) -> str {
+    match c {
+        .Rex(s) => {
+            let out = "rex ${s.endpoint} api=${s.api_revision}"
+            for l in s.listeners { out.push(" [${l.endpoint}: ${l.access()}]") }
+            if !s.trouble.is_empty() { out.push(" trouble: ${s.trouble}") }
+            out
+        },
+        .Nothing => "nothing",
+        .Unknown(why) => "unknown: $why",
+    }
+}
+
+/// `UnknownHostKey`, without the type's name or what it carries.
+priv fn problem_name(f: hosts.Failure) -> str {
+    let all = "${f.problem}"
+    let from = if all.starts_with("Problem.") { 8u64 } else { 0 }
+    let to = from
+    while to < all.len() && all.byte(to) != '(' && all.byte(to) != ' ' { to += 1 }
+    all[from..to].clone()
+}
+
+/// The line for an event, and whether it is the job's last.
+priv fn show(what: hosts.What) -> (str, bool) {
+    match what {
+        .Discovery(.Machines(all)) => {
+            let out = "machines"
+            for m in all { out.push(" ${m.name}=${if m.online { "online" } else { "offline" }}/${m.address}") }
+            (out, false)
+        },
+        .Discovery(.NoTailnet(why)) => ("no tailnet: $why", false),
+        .Discovery(.Checked { address, check }) => ("checked $address ${show_check(check)}", false),
+        .Discovery(.Finished) => ("finished", true),
+        .Checked(check) => ("checked ${show_check(check)}", true),
+        .TunnelReady { path, remote } => ("ready $path $remote", false),
+        .TunnelRefused(f) => ("refused ${problem_name(f)} ${f.message}", false),
+        .TunnelEnded(f) => ("ended ${problem_name(f)} ${f.message}", true),
+        .KeyOffered(k) => ("offered ${k.key_type} ${k.fingerprint} ${k.name} ${k.file}", true),
+        .KeyTrusted => ("trusted", true),
+        .KeyFailed(f) => ("key failed ${problem_name(f)} ${f.message}", true),
+        .RexHosts(all) => {
+            let out = "rex hosts"
+            for h in all { out.push(" ${h.label}=${std.text.join(h.endpoints, ",")}") }
+            (out, true)
+        },
+        .NoRexHosts(why) => ("no rex hosts: $why", true),
+        .Agent(look) => ("agent ${look.says}", true),
+    }
+}
+
+priv fn run(ctx: hosts.Context, args: Vec<str>) -> u8
+    needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let w = hosts.Worker.open(ctx)?
+    let target = if args.len() > 1 { args[1].clone() } else { "" }
+    let verb: str = args[0].clone()
+    let trusting = verb == "trust"
+    let _ = match verb {
+        "discover" => w.discover(),
+        "check" => w.check(hosts.expand_address(target) ?? []),
+        "connect" => w.connect(ssh_target(target)),
+        "key" | "trust" => w.check_key(ssh_target(target)),
+        _ => w.find_rex_hosts(),
+    }
+    let started = std.sys.Clock.now()
+    let stop_file = std.sys.Env.var("STOP") ?? ""
+    loop {
+        if w.next() is .Some(e) {
+            let (line, last) = show(e.what)
+            say("${(std.sys.Clock.now() - started) / 1_000_000}ms $line")
+            if trusting && e.what is .KeyOffered(offer) {
+                trusting = false
+                let _ = w.trust_key(offer)
+            } else if last { break }
+            continue
+        }
+        if !stop_file.is_empty() && (std.sys.Fs.exists(stop_file) ?? false) { break }
+        std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 })
+    }
+    w.close()
+    say("closed")
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Threads } {
+    provide { std.sys.Host, hosts.Tools.Live, hosts.Prober.Live } {
+        let args = std.os.args()
+        if args.is_empty() { return 2 }
+        run(hosts.Context.from_env(), args) ?? 1
+    }
+}

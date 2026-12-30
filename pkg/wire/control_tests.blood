@@ -1,0 +1,94 @@
+namespace wire
+
+const WELCOME: str = r#"{"type":"welcome","protocol":"rex.control.v1","limits":{"max_message_bytes":65536},"client":{"id":"client:1","reconnect_token":"secret","resumed":true},"features":["device_policy"],"api_revision":31,"api_server_revision":75}"#
+
+
+priv fn info() -> ClientInfo { ClientInfo { name: "test", version: "1.2.3" } }
+
+priv fn ready() -> Control fails { Error } {
+    let (c, _) = Control.hello(info())?
+    let _ = c.receive(WELCOME)?
+    c
+}
+
+test "the hello offers a revision range and stays under the limit" {
+    let (_, text) = Control.hello(info())?
+    let want = r#"{"type":"hello","api_revision":75,"api_min_revision":0,"client":{"kind":"app","platform":"linux","name":"test","version":"1.2.3"}}"#
+    assert text == want
+    let long = ClientInfo { name: "n".repeat(600), version: "1" }
+    assert (try Control.hello(long)) is .Err(.TooLarge { .. })
+}
+
+test "a welcome is read, and its token goes into the next hello" {
+    let c = ready()?
+    let .Some(w) = c.welcome() else { fail Error.NotReady }
+    assert w.api_revision == 31 && w.server_revision == 75 && w.resumed && w.client_id == "client:1"
+    assert w.supports(.IdempotentCreate) && !w.supports(.UndoCloseSecs)
+    let (_, text) = Control.hello(info(), Revisions { min: 3, max: 9 }, c.token())?
+    assert text.contains(r#""reconnect_token":"secret""#) && text.contains(r#""api_revision":9,"api_min_revision":3"#)
+}
+
+test "the server must stay inside the offered range and speak the protocol" {
+    let (c, _) = Control.hello(info(), Revisions { min: 0, max: 30 })?
+    assert (try c.receive(WELCOME)) is .Err(.Revision { chosen: 31 })
+    let (d, _) = Control.hello(info())?
+    assert (try d.receive(r#"{"type":"event","seq":1,"payload":{"type":"x","payload":{}}}"#)) is .Err(.Protocol { .. })
+    let (e, _) = Control.hello(info())?
+    assert (try e.receive(WELCOME.replace("control.v1", "control.v2"))) is .Err(.Protocol { .. })
+    let f = ready()?
+    assert (try f.receive(WELCOME)) is .Err(.Protocol { .. })
+}
+
+test "requests carry fresh ids, and refuse to pass the size limit" {
+    let (c, _) = Control.hello(info())?
+    assert (try c.request("session.list", "{}")) is .Err(.NotReady)
+    let c = ready()?
+    let (a, text) = c.request("session.list", r#"{"a":1}"#)?
+    assert text == "{\"type\":\"request\",\"id\":\"$a\",\"method\":\"session.list\",\"payload\":{\"a\":1}}"
+    let (b, bare) = c.request("server.version", "")?
+    assert b == a + 1 && !bare.contains("payload")
+    assert (try c.request("m", "\"${"x".repeat(66_000)}\"")) is .Err(.TooLarge { .. })
+    let (next, _) = c.request("m", "{}")?
+    assert next == b + 1
+}
+
+test "responses, refusals and events keep their payload text" {
+    let c = ready()?
+    let ok = c.receive(r#"{"type":"response","id":"7","seq":3,"payload":{"a": [1, 2]}}"#)?
+    assert ok is .Some(.Response { id, seq, payload }) && id == 7 && seq == 3 && payload == r#"{"a": [1, 2]}"#
+    let empty = c.receive(r#"{"type":"response","id":"8","seq":0}"#)?
+    assert empty is .Some(.Response { payload, .. }) && payload == "{}"
+    let no = c.receive(r#"{"type":"response","id":"9","seq":0,"error":{"code":"not_found","message":"gone","status":404}}"#)?
+    assert no is .Some(.Refused { id, error, .. }) && id == 9 && error == ApiError { code: "not_found", message: "gone", status: 404 }
+    let e = c.receive(r#"{"type":"event","seq":4,"payload":{"type":"session_event","payload":{"session_id":"session:1","event":{"type":"block_closed","payload":{"block_id":"b"}}}}}"#)?
+    let .Some(.Event(event)) = e else { fail Error.NotReady }
+    assert event.seq == 4 && event.name == "block_closed" && event.session == .Some("session:1")
+    assert event.json.starts_with(r#"{"type":"session_event""#)
+    let top = c.receive(r#"{"type":"event","seq":5,"payload":{"type":"hosts_changed"}}"#)?
+    assert top is .Some(.Event(ev)) && ev.session is .None && ev.name == "hosts_changed"
+}
+
+test "unknown message types and foreign ids are skipped" {
+    let c = ready()?
+    assert c.receive(r#"{"type":"from_the_future","id":"1"}"#)? is .None
+    assert c.receive(r#"{"type":"response","id":"abc","seq":0,"payload":{}}"#)? is .None
+}
+
+test "cut or altered messages are errors, never traps" {
+    let message = r#"{"type":"event","seq":4,"payload":{"type":"session_event","payload":{"session_id":"s","event":{"type":"x\u00e9","payload":{"n":[1.5,true,null]}}}}}"#
+    for n in 0u64..message.len() {
+        let c = ready()?
+        assert (try c.receive(message[0..n])) is .Err(.Protocol { .. })
+    }
+    verify.property(seed: 75, trials: 400) { mut t =>
+        let bytes = std.bytes.of_str(message)
+        for _ in 0u64..1 + t.pick(4) { bytes[t.pick(bytes.len())] = t.pick(256).to_u8() }
+        let text = std.bytes.to_str(bytes) ?? ""
+        let c = try { ready()? } catch { Error.Protocol { .. } | Error.TooLarge { .. } | Error.NotReady | Error.Revision { .. } => return false }
+        let _ = try c.receive(text)
+        true
+    }
+    let c = ready()?
+    let deep = "[".repeat(100_000)
+    assert (try c.receive("{\"type\":\"event\",\"payload\":$deep")) is .Err(_)
+}

@@ -1,0 +1,216 @@
+namespace link
+
+priv fn target_text(url: str) -> str {
+    match try parse_target(url) {
+        .Ok(t) => "${t.header} ${t.place} ${t.port} ${if t.unix { "unix" } else if t.secure { "tls" } else { "tcp" }}",
+        .Err(f) => "$f",
+    }
+}
+
+test "addresses" {
+    assert target_text("unix:///run/user/1000/rex.sock") == "localhost /run/user/1000/rex.sock 0 unix"
+    assert target_text("http://10.0.0.2:7070") == "10.0.0.2:7070 10.0.0.2 7070 tcp"
+    assert target_text("https://Rex.Example") == "rex.example rex.example 443 tls"
+    assert target_text("wss://rex.example:8443/") == "rex.example:8443 rex.example 8443 tls"
+    assert target_text("http://[::1]:80") == "[::1] ::1 80 tcp"
+    for url in ["", "rex.example", "unix://relative", "ftp://rex.example", "http://", "http://u:p@rex.example", "http://rex.example/path", "http://rex.example?a=b", "http://rex.example:99999", "https://a b"] {
+        assert (try parse_target(url)) is .Err(.BadUrl { .. })
+    }
+}
+
+test "waits double, stay under the cap and vary" {
+    assert backoff(0, 30 * SECOND, 0) == 125 * MS
+    assert backoff(0, 30 * SECOND, 999) < 250 * MS
+    assert backoff(3, 30 * SECOND, 0) == 1000 * MS
+    assert backoff(4_000_000_000, 30 * SECOND, 999) <= 30 * SECOND
+    assert backoff(4_000_000_000, 30 * SECOND, 0) == 15 * SECOND
+}
+
+priv fn closed(code: u16, why: str) -> Sequel { sequel(.Closed { code, reason: why.clone() }) }
+
+test "what follows a lost data connection" {
+    assert closed(4000, "block closed") == .End(.BlockClosed)
+    assert closed(1008, "data provider unavailable") == .End(.Unsupported)
+    assert closed(1001, "keepalive timeout") == .Resume
+    assert closed(1001, "data provider canceled") == .Fresh
+    assert closed(1013, "data reconnect required") == .Fresh
+    assert sequel(.Dropped) == .Resume
+    assert sequel(.Timeout) == .Resume
+    assert sequel(.Protocol { why: "x" }) == .Fresh
+}
+
+test "a bootstrap result loses its tickets" {
+    let text = r#"{"client_id":"client:1","selected_session":{"session":{"session_id":"s1"},"view":{"a":"\"x"}},"data_tickets":[{"session_id":"s1","block_id":"b1","ticket":"AAAAAAAAAAAAAAAAAAAAAA","expires_in_ms":60000},{"session_id":"s1","block_id":"b2","ticket":"bad"}],"attached_sessions":[{"session":{"session_id":"s2"}}],"z":null}"#
+    let boot = read_bootstrap(text, 5)?
+    assert boot.json == r#"{"client_id":"client:1","selected_session":{"session":{"session_id":"s1"},"view":{"a":"\"x"}},"attached_sessions":[{"session":{"session_id":"s2"}}],"z":null}"#
+    assert boot.sessions == ["s1", "s2"]
+    assert boot.passes.len() == 1
+    assert boot.passes[0].block == "b1" && boot.passes[0].until == 5 + 60_000 * MS
+    assert take_pass(mut boot.passes, "b2", 5) is .None
+    assert take_pass(mut boot.passes, "b1", 60_000 * MS) is .None
+    assert boot.passes.is_empty()
+    assert read_bootstrap("{}", 0)?.sessions.is_empty()
+    for bad in ["", "[]", "{", r#"{"selected_session":{}}"#, r#"{"data_tickets":[{}]}"#] { assert (try read_bootstrap(bad, 0)) is .Err(_) }
+}
+
+test "the bootstrap request" {
+    let first = bootstrap_payload(true, [], .Some("s1"))
+    assert first == r#"{"event_scope":"all","preferred_session_id":"s1","data_tickets":[{"creator_name":"com.superlogical.terminal","data_ref_id":"terminal","subprotocol":"rex.data.terminal.v1"}]}"#
+    assert bootstrap_payload(false, ["a", "b"], .Some("s1")) == r#"{"event_scope":"all","attach_session_ids":["a","b"]}"#
+}
+
+test "resize requests" {
+    let size = wire.Size { cols: 80, rows: 0, cell_width: 9, cell_height: 70_000 }
+    let (method, payload) = resize_request("s", "b", size, false)
+    assert method == "com.superlogical.terminal.resize"
+    assert payload == r#"{"session_id":"s","block_id":"b","args":{"columns":80,"rows":1,"cell_width_px":9,"cell_height_px":65535}}"#
+    let (plugin, wrapped) = resize_request("s", "b", wire.Size { cols: 80, rows: 24, cell_width: 9 }, true)
+    assert plugin == "block.method"
+    assert wrapped == r#"{"session_id":"s","block_id":"b","method":"resize","args":{"columns":80,"rows":24}}"#
+}
+
+priv fn encoded(input: Input, limit: u64 = 65_536) -> Vec<Queued> {
+    let queue = std.VecDeque.new<Queued>()
+    input_requests(Place { session: "s", block: "b" }, input, limit, mut queue)
+    let out: Vec<Queued> = []
+    while queue.pop_front() is .Some(q) { out.push(move q) }
+    out
+}
+
+test "input requests" {
+    let key = encoded(.Key(Key { key: "key_c", action: .Repeat, mods: "ctrl", unshifted: 99, prefix: ["ctrl+b"] }))
+    assert key.len() == 1 && key[0].method == "client.key"
+    assert key[0].payload == r#"{"session_id":"s","block_id":"b","key":{"key":"key_c","mods":"ctrl","consumed_mods":"","text":"","unshifted_codepoint":99,"composing":false,"action":"repeat"},"prefix":["ctrl+b"]}"#
+    let mouse = encoded(.Mouse(Mouse { action: .Press, button: "left", x: 3, y: 4, mods: "shift" }))
+    assert mouse[0].method == "block.event"
+    assert mouse[0].payload == r#"{"session_id":"s","block_id":"b","event":{"type":"mouse","payload":{"action":"press","button":"left","x":3,"y":4,"mods":"shift"}}}"#
+    let wheel = encoded(.Wheel(Wheel { x: 1, y: 2, delta_y: -3 }))
+    assert wheel[0].payload == r#"{"session_id":"s","block_id":"b","event":{"type":"wheel","payload":{"x":1,"y":2,"delta_x":0,"delta_y":-3}}}"#
+    assert encoded(.Focus(false))[0].payload == r#"{"session_id":"s","block_id":"b","event":{"type":"focus","payload":{"action":"out"}}}"#
+    assert encoded(.Text("")).is_empty()
+}
+
+test "a long paste is split between characters and keeps its order" {
+    let text = ""
+    for i in 0u64..400 { text.push(if i % 3 == 0 { "é\"" } else if i % 3 == 1 { "\u{1f600}" } else { "\n" }) }
+    for limit in [100u64, 137, 500, 100_000] {
+        let whole = ""
+        let parts = encoded(.Paste(text.clone()), limit)
+        assert (parts.len() == 1) == (limit == 100_000)
+        for q in parts {
+            let c = std.json.Cursor.new(std.bytes.of_str(q.payload))
+            whole.push(c.field("event")?.field("payload")?.field("text")?.as_str()?)
+        }
+        assert whole == text
+    }
+    let typed = ""
+    for q in encoded(.Text(text.clone()), 300) {
+        assert q.payload.len() <= 300
+        typed.push(std.json.Cursor.new(std.bytes.of_str(q.payload)).field("key")?.field("text")?.as_str()?)
+    }
+    assert typed == text
+}
+
+test "only motion with the same buttons is merged" {
+    let inputs = std.VecDeque.new<Queued>()
+    assert !last_motion(inputs, "b", "left ")
+    for q in encoded(.Mouse(Mouse { action: .Motion, button: "left", x: 1, y: 1 })) { inputs.push_back(q.clone()) }
+    assert last_motion(inputs, "b", "left ")
+    assert !last_motion(inputs, "b", " ")
+    assert !last_motion(inputs, "c", "left ")
+    for q in encoded(.Text("a")) { inputs.push_back(q.clone()) }
+    assert !last_motion(inputs, "b", "left ")
+}
+
+priv const SEED: [u8; 32] = [7; 32]
+
+priv fn new_socket() -> Socket fails { Fault } {
+    open_socket(Upgrade { host: "h", path: "/p", protocol: "proto", max_message: 100_000 }, SEED)?
+}
+
+/// The server's half of the upgrade `s` asked for, and a few messages.
+priv fn server_bytes(s: Socket) -> Vec<u8> {
+    let asked = std.bytes.to_str(s.ws.tx_view()) ?? ""
+    let key = ""
+    for line in asked.split("\r\n") { if line.starts_with("Sec-WebSocket-Key: ") { key = line.replace("Sec-WebSocket-Key: ", "") } }
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Protocol: proto\r\nSec-WebSocket-Accept: ")
+    out.push_str(http.websocket_accept_key(key))
+    out.push_str("\r\n\r\n")
+    out.push_bytes([0x81, 5, 'h', 'e', 'l', 'l', 'o'])
+    out.push_bytes([0x89, 1, 'p'])
+    out.push_bytes([0x01, 2, 'a', 'b', 0x80, 1, 'c'])
+    out.push_bytes([0x82, 126, 1, 0])
+    for i in 0u64..256 { out.push_byte(i.to_u8()) }
+    out.push_bytes([0x88, 6, 0x0f, 0xa0, 'b', 'y', 'e', '!'])
+    out.into_vec()
+}
+
+priv fn heard(arrived: Vec<Incoming>) -> str {
+    let out = ""
+    for m in arrived {
+        match m {
+            .Opened => out.push("opened "),
+            .Text(t) => out.push("text $t "),
+            .Binary(b) => out.push("binary ${b.len()} ${b[255]} "),
+            .Closed(f) => out.push("$f"),
+        }
+    }
+    out
+}
+
+test "a WebSocket is read the same however TCP cuts it" {
+    let first = new_socket()?
+    let bytes = server_bytes(first)
+    let whole: Vec<Incoming> = []
+    socket_feed(mut first, bytes, mut whole)?
+    let want = heard(whole)
+    assert want.starts_with("opened text hello text abc binary 256 255 ") && want.contains("4000") && want.contains("bye!")
+    for cut in 0u64..=bytes.len() {
+        let s = new_socket()?
+        let out: Vec<Incoming> = []
+        socket_feed(mut s, bytes.view_of()[0..cut], mut out)?
+        socket_feed(mut s, bytes.view_of()[cut..], mut out)?
+        assert heard(out) == want
+    }
+    let s = new_socket()?
+    let out: Vec<Incoming> = []
+    for i in 0u64..bytes.len() { socket_feed(mut s, bytes.view_of()[i..i + 1], mut out)? }
+    assert heard(out) == want
+}
+
+priv fn refused(answer: str) -> str {
+    let s = new_socket() ?? { return "no socket" }
+    let out: Vec<Incoming> = []
+    match try socket_feed(mut s, std.bytes.of_str(answer), mut out) {
+        .Ok(_) => "accepted ${out.len()}",
+        .Err(.Refused { status }) => "refused $status",
+        .Err(.Protocol { .. }) => "protocol",
+        .Err(f) => "$f",
+    }
+}
+
+test "a server that answers something else is refused" {
+    assert refused("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n") == "refused 403"
+    assert refused("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wrong\r\n\r\n") == "protocol"
+    assert refused("SSH-2.0-OpenSSH_9.9\r\n\r\n") == "protocol"
+}
+
+test "damaged WebSocket bytes never trap" {
+    verify.property(seed: 11, trials: 300) { mut t =>
+        let s = new_socket() ?? { return false }
+        let bytes = server_bytes(s)
+        for _ in 0u64..1 + t.pick(6) {
+            let at = t.pick(bytes.len())
+            bytes[at] = t.pick(256).to_u8()
+        }
+        let out: Vec<Incoming> = []
+        let from: u64 = 0
+        while from < bytes.len() {
+            let end = std.num.min(from + 1 + t.pick(200), bytes.len())
+            if (try socket_feed(mut s, bytes.view_of()[from..end], mut out)) is .Err(_) { break }
+            from = end
+        }
+        out.len() <= 12
+    }
+}

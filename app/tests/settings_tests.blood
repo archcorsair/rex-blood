@@ -1,0 +1,128 @@
+/// The search in Settings, and that its list of rows is the one the pages draw.
+namespace app
+
+priv fn Rig.row_there(r: Rig, key: str) -> bool { r.scene.rect_of(settings_page().child(key)) is .Some(_) }
+
+test "every row of Settings is on its page, and its name finds it" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.update.own = true
+    let lost: Vec<str> = []
+    for row in SETTING_ROWS {
+        r.u.apply(.SettingsAt(row.page))
+        r.settle()
+        let shown = r.row_there(row.key)
+        r.u.apply(.Seek(row.name.clone()))
+        r.settle()
+        if !shown || !r.row_there(row.key) { lost.push(row.key.clone()) }
+        r.u.apply(.Seek("no such thing"))
+        r.settle()
+        if r.row_there(row.key) { lost.push(row.key.clone()) }
+        r.u.apply(.Dismiss)
+    }
+    assert std.text.join(lost, " ") == ""
+}
+
+test "the rows of a card in Settings follow each other as the list of rows has them" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.update.own = true
+    let wrong: Vec<str> = []
+    let (page, below): (SettingsPage, f32) = (.Look, 0.0)
+    for row in SETTING_ROWS {
+        if row.page != page || below == 0.0 { r.u.apply(.SettingsAt(row.page)); r.settle(); below = 0.0; page = row.page }
+        let .Some(at) = r.scene.rect_of(settings_page().child(row.key)) else { wrong.push(row.key.clone()); continue }
+        if at.y < below { wrong.push(row.key.clone()) }
+        below = at.y + at.h - 1.0
+    }
+    assert std.text.join(wrong, " ") == ""
+}
+
+test "a setting with a menu takes the choice, and Settings stay open under it" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.SettingsAt(.Behavior))
+    r.settle()
+    assert r.click_id(settings_page().child("undo_close").child("c").child("box").child("pick").child("box").child("b"))
+    assert r.u.overlay is .Menu { of: .Choice(k), .. } && k == "undo_close" && r.row_there("undo_close")
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.overlay is .Settings
+    r.u.apply(.Open(.Menu { of: .Choice("undo_close"), x: 0.0, y: 0.0 }))
+    r.settle()
+    // The pointer chooses a line, as in every menu.
+    let .Some(line) = r.scene.rect_of(root_id().child("over").child("sheet").child("box").child("body").child("box").child("list").child("it3")) else { assert false; return }
+    r.press(line.x + 20.0, line.y + 10.0)
+    r.release(line.x + 20.0, line.y + 10.0)
+    assert r.u.overlay is .Settings && settings.secs_text(r.u.cfg.undo_close) == "5m"
+}
+
+test "a shortcut recorded in Settings works, and takes its keys from the action that had them" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.SettingsAt(.Shortcuts))
+    r.settle()
+    assert r.click_id(settings_page().child("a0").child("k").child("box").child("b"))
+    assert r.u.recording is .Some(_)
+    // What types a letter alone is refused, and doesn't reach the search either.
+    r.char('y', 0)
+    assert r.u.recording is .Some(k) && k.refused && r.u.settings_query.is_empty()
+    r.key('y' | 0i32, CS)
+    assert r.u.recording is .None && r.u.cfg.keys == [("new_tab", "ctrl+shift+y")]
+    assert r.left.any({ o => o is .SaveKeys(all) && all == [("new_tab", .Some("ctrl+shift+y"))] })
+    assert r.u.keys.hints(.NewTab) == "Ctrl+Shift+Y"
+    // From an action with keys of its own. Only those it loses go.
+    r.u.set_keys([("find", .Some("f7 ctrl+shift+y"))])
+    r.u.apply(.Record(.NewTab))
+    r.key(ui.engine.HOST_KEY_F7, 0)
+    assert r.u.keys.hints(.NewTab) == "F7" && r.u.own_keys("find") == .Some("ctrl+shift+y")
+    // And from one that has them by default. The shortcut of Settings itself doesn't close it meanwhile.
+    r.u.apply(.Record(.NewTab))
+    r.key(',' | 0i32, CTRL)
+    assert r.u.overlay is .Settings && r.u.keys.hints(.NewTab) == "Ctrl+," && r.u.keys.hints(.Settings) == "Ctrl+Shift+,"
+    r.u.apply(.Record(.NewTab))
+    r.key(ui.engine.HOST_KEY_BACKSPACE, 0)
+    assert r.u.keys.hints(.NewTab).is_empty() && r.u.own_keys("new_tab") == .Some("")
+    r.u.apply(.ResetKeys(.NewTab))
+    r.settle()
+    assert r.u.keys.hints(.NewTab) == "Ctrl+Shift+T" && r.u.keys.hints(.Settings).starts_with("Ctrl+, ")
+    r.u.apply(.Record(.NewTab))
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.recording is .None && r.u.overlay is .Settings
+}
+
+test "Escape leaves the search first, and a setting from the command palette opens its page where it is" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.SettingsAt(.Terminal))
+    r.u.apply(.Seek("undo"))
+    r.settle()
+    assert r.row_there("undo_close") && !r.row_there("font")
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.overlay is .Settings && r.row_there("font")
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.overlay is .None
+    r.u.apply(.Open(.Commands { query: "programs may copy", sel: 0 }))
+    r.settle()
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.overlay is .Settings && r.u.settings_page is .Terminal
+    pick_tick(mut r.u, mut r.scene)
+    r.settle()
+    let (.Some(page), .Some(row)) = (r.scene.rect_of(settings_page()), r.scene.rect_of(settings_page().child("programs_may_copy"))) else { assert false; return }
+    assert row.y >= page.y && row.y + row.h <= page.y + page.h
+}
+
+test "the debug info has versions and the desktop, but not what hosts are called or where they are" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.system = "Fedora Linux 45, KDE, Wayland, x86_64"
+    r.u.m.hosts[1].conn = .Failed { why: "ssh: build-1 refused mira" }
+    r.u.apply(.Do(.CopyDebugInfo))
+    r.settle()
+    let got = ""
+    for o in r.left { if o is .Copy(s) { got = s.clone() } }
+    assert got.contains(VERSION) && got.contains("Fedora Linux 45, KDE") && got.contains("Rex server 1.1.0") && got.contains("over SSH: Couldn't connect")
+    for h in r.u.m.hosts { assert !got.contains(h.name) && !got.contains(short_address(h.endpoint)) }
+    assert !got.contains("mira")
+    // Only servers that answer are in the version info.
+    assert r.u.version_info() == "Rex Blood $VERSION\nRex server 1.1.0 on this computer\nRex server 1.0.1 over Tailscale"
+}

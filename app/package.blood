@@ -1,0 +1,23 @@
+/// Rex Blood, the app.
+Package {
+    name: "app"
+    entry: "app.main"
+    // For `std.os.Libc`, which the connection worker needs.
+    ffi: .Some { value: Ffi {} }
+    deps: [
+        Dep { name: "model" }
+        Dep { name: "rexapi" }
+        Dep { name: "wire" }
+        Dep { name: "settings" }
+        Dep { name: "dbus" }
+        Dep { name: "link", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "snap" }
+        Dep { name: "updates", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "hosts", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.terminal", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "vt" }
+        Dep { name: "image", source: .Blood }
+    ]
+}

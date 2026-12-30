@@ -1,0 +1,240 @@
+/// The requests the worker sends by itself, and the parts of their results it reads.
+namespace link
+
+priv const TERMINAL_KIND: str = "com.superlogical.terminal"
+priv const TERMINAL_DATA: str = "terminal"
+
+/// Session ids to attach again, or none to let the server choose, preferring `first`.
+priv fn bootstrap_payload(tickets: bool, sessions: Vec<str>, first: Option<str>) -> str {
+    let wanted = rexapi.SessionBootstrapRequestDataTicket {
+        creator_name: TERMINAL_KIND,
+        data_ref_id: TERMINAL_DATA,
+        subprotocol: .Some(wire.TERMINAL_SUBPROTOCOL),
+    }
+    let request = rexapi.SessionBootstrapRequest { event_scope: "all" }
+    if tickets { request.data_tickets = .Some([wanted]) }
+    if sessions.is_empty() {
+        request.preferred_session_id = first.clone()
+    } else {
+        request.attach_session_ids = .Some(sessions.clone())
+    }
+    std.json.encode(request)
+}
+
+/// A data ticket that came with the bootstrap. It has no `Show`, so it can't be logged.
+priv struct Pass {
+    session: str
+    block: str
+    ticket: wire.Ticket
+    /// When it expires.
+    until: u64
+}
+
+/// What the worker keeps of a bootstrap result.
+priv struct Bootstrap {
+    /// The result without its tickets.
+    json: str
+    sessions: Vec<str>
+    passes: Vec<Pass>
+}
+
+priv fn read_bootstrap(text: str, now: u64) -> Bootstrap fails { std.json.Bad } {
+    let boot = Bootstrap { json: "", sessions: [], passes: [] }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    out.push_byte('{')
+    let root = std.json.Cursor.new(std.bytes.of_str(text))
+    while root.next_field()? is .Some(f) {
+        if f.key_eq("data_tickets") {
+            read_passes(f.value, now, mut boot.passes)?
+            continue
+        }
+        if f.key_eq("selected_session") && !(f.value.kind()? is .Null) {
+            boot.sessions.push(f.value.field("session")?.field("session_id")?.as_str()?)
+        } else if f.key_eq("attached_sessions") && !(f.value.kind()? is .Null) {
+            let list = f.value
+            while list.next_elem()? is .Some(item) {
+                boot.sessions.push(item.field("session")?.field("session_id")?.as_str()?)
+            }
+        }
+        if out.len() > 1 { out.push_byte(',') }
+        std.json.push_str(mut out, f.key_str()?)
+        out.push_byte(':')
+        out.push_bytes(f.value.raw()?)
+    }
+    out.push_byte('}')
+    boot.json = try { out.into_str()? } catch {
+        std.Malformed { .. } => fail std.json.Bad { at: 0, expected: "UTF-8", found: .Other },
+    }
+    boot
+}
+
+priv fn read_passes(found: std.json.Cursor, now: u64, mut out: Vec<Pass>) fails { std.json.Bad } {
+    if found.kind()? is .Null { return }
+    let list = found
+    while list.next_elem()? is .Some(item) {
+        // A ticket we can't read is one we ask for later.
+        let text = item.field("ticket")?.as_str()?
+        let .Ok(ticket) = (try wire.Ticket.parse(text)) else { continue }
+        out.push(Pass {
+            session: item.field("session_id")?.as_str()?,
+            block: item.field("block_id")?.as_str()?,
+            ticket,
+            until: now + std.num.min(item.u64_or("expires_in_ms", 0)?, 600_000) * MS,
+        })
+    }
+}
+
+priv fn attach_payload(session: str) -> str {
+    std.json.encode(rexapi.SessionAttachRequest { session_id: session.clone() })
+}
+
+priv fn ticket_payload(session: str, block: str) -> str {
+    std.json.encode(rexapi.DataConnectRequest {
+        session_id: session.clone(),
+        block_id: block.clone(),
+        data_ref_id: TERMINAL_DATA,
+        subprotocol: .Some(wire.TERMINAL_SUBPROTOCOL),
+    })
+}
+
+/// The method and payload that set a terminal's size. `indirect` is for a plugin's terminal, which
+/// takes the method only by its short name.
+priv fn resize_request(session: str, block: str, size: wire.Size, indirect: bool) -> (str, str) {
+    let args = rexapi.TerminalResizeRequest { columns: dimension(size.cols), rows: dimension(size.rows) }
+    if size.cell_width > 0 && size.cell_height > 0 {
+        args.cell_width_px = .Some(dimension(size.cell_width))
+        args.cell_height_px = .Some(dimension(size.cell_height))
+    }
+    let session_id = session.clone()
+    let block_id = block.clone()
+    if indirect {
+        let call = rexapi.BlockMethodRequest { session_id, block_id, method: "resize", args: std.json.encode(args) }
+        return ("block.method", std.json.encode(call))
+    }
+    (rexapi.TerminalResizeRequest.method(), std.json.encode(rexapi.BlockCall { session_id, block_id, args }))
+}
+
+priv fn dimension(n: u32) -> u64 { std.num.clamp(n.to_u64(), 1, 65_535) }
+
+/// Which terminal input is for.
+priv struct Place { session: str, block: str }
+
+/// One input request waiting for its turn.
+priv struct Queued {
+    block: str
+    method: str
+    payload: str
+    /// Two motions with the same held buttons are one: only the newest matters.
+    motion: Option<str> = .None
+}
+
+/// The requests that carry `input`, in order. No payload is over `limit` unless one character is.
+priv fn input_requests(at: Place, input: Input, limit: u64, mut out: std.VecDeque<Queued>) {
+    match input {
+        .Key(key) => out.push_back(key_request(at, key)),
+        .Text(text) => split_text(at, "", text, limit, mut out),
+        .Paste(text) => split_text(at, "paste", text, limit, mut out),
+        .Mouse(m) => {
+            let action = match m.action {
+                .Press => "press",
+                .Release => "release",
+                .Motion => "motion",
+            }
+            let body = mouse_payload(action, m)
+            let motion: Option<str> = if m.action is .Motion { .Some("${m.button} ${m.mods}") } else { .None }
+            out.push_back(event_request(at, "mouse", body, move motion))
+        }
+        .Wheel(w) => {
+            let body = "{\"x\":${w.x},\"y\":${w.y},\"delta_x\":${w.delta_x},\"delta_y\":${w.delta_y}}"
+            out.push_back(event_request(at, "wheel", body, .None))
+        }
+        .Focus(on) => {
+            let body = if on { "{\"action\":\"in\"}" } else { "{\"action\":\"out\"}" }
+            out.push_back(event_request(at, "focus", body, .None))
+        }
+    }
+}
+
+priv fn mouse_payload(action: str, m: Mouse) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"action\":")
+    std.json.push_str(mut out, action)
+    if !m.button.is_empty() {
+        out.push_str(",\"button\":")
+        std.json.push_str(mut out, m.button)
+    }
+    out.push_str(",\"x\":")
+    out.push_u64(m.x.to_u64())
+    out.push_str(",\"y\":")
+    out.push_u64(m.y.to_u64())
+    out.push_str(",\"mods\":")
+    std.json.push_str(mut out, m.mods)
+    out.push_byte('}')
+    out.to_str() ?? "{}"
+}
+
+priv fn event_request(at: Place, kind: str, payload: str, move motion: Option<str>) -> Queued {
+    let request = rexapi.BlockEventRequest {
+        session_id: at.session.clone(),
+        block_id: at.block.clone(),
+        event: rexapi.BlockEventRequestEvent { type: kind.clone(), payload: payload.clone() },
+    }
+    Queued { block: at.block.clone(), method: "block.event", payload: std.json.encode(request), motion }
+}
+
+priv fn key_request(at: Place, key: Key) -> Queued {
+    let action = match key.action {
+        .Press => "press",
+        .Repeat => "repeat",
+        .Release => "release",
+    }
+    let out = std.bytes.Bytes.with_capacity(320)
+    out.push_str("{\"session_id\":")
+    std.json.push_str(mut out, at.session)
+    out.push_str(",\"block_id\":")
+    std.json.push_str(mut out, at.block)
+    out.push_str(",\"key\":{\"key\":")
+    std.json.push_str(mut out, key.key)
+    out.push_str(",\"mods\":")
+    std.json.push_str(mut out, key.mods)
+    out.push_str(",\"consumed_mods\":")
+    std.json.push_str(mut out, key.consumed_mods)
+    out.push_str(",\"text\":")
+    std.json.push_str(mut out, key.text)
+    out.push_str(",\"unshifted_codepoint\":")
+    out.push_u64(key.unshifted.to_u64())
+    out.push_str(if key.composing { ",\"composing\":true" } else { ",\"composing\":false" })
+    out.push_str(",\"action\":")
+    std.json.push_str(mut out, action)
+    out.push_byte('}')
+    if !key.prefix.is_empty() {
+        out.push_str(",\"prefix\":")
+        out.push_str(std.json.encode(key.prefix))
+    }
+    out.push_byte('}')
+    Queued { block: at.block.clone(), method: "client.key", payload: out.to_str() ?? "{}" }
+}
+
+/// Sends `text` as one paste (`kind` is `paste`) or one key without a key code, or as several when
+/// it is too long for one message.
+priv fn split_text(at: Place, kind: str, text: str, limit: u64, mut out: std.VecDeque<Queued>) {
+    let from: u64 = 0
+    // Escaping makes a byte six at most. Try the whole rest first: that is nearly always short.
+    while from < text.len() {
+        let end = text.len()
+        loop {
+            let part: view str = text[from..end]
+            let one = if kind.is_empty() {
+                key_request(at, Key { text: part.to_owned() })
+            } else {
+                event_request(at, kind, "{\"text\":${std.json.encode(part.to_owned())}}", .None)
+            }
+            if one.payload.len() <= limit || end - from < 8 {
+                out.push_back(move one)
+                break
+            }
+            end = text.floor_char_boundary(from + (end - from) / 2)
+        }
+        from = end
+    }
+}

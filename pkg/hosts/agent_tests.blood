@@ -1,0 +1,34 @@
+namespace hosts
+
+priv layer FakeAgent: Tools {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.args == ["-l"]
+        let at: str = if cmd.env is .Some(env) { std.text.join(env, " ") } else { "inherited" }
+        match cmd.program {
+            "keys" => fake_out(0, if at.contains("SSH_AUTH_SOCK=/a.sock") { "256 SHA256:a one (ED25519)\n3072 SHA256:b two (RSA)\n" } else { "256 SHA256:c three (ED25519)\n" }, ""),
+            "none" => fake_out(1, "The agent has no identities.\n", ""),
+            "gone" => fake_out(2, "", "Error connecting to agent: Connection refused\n"),
+            "slow" => fail std.sys.io(.TimedOut, "ssh-add"),
+            _ => fail std.sys.io(.NotFound, "ssh-add"),
+        }
+    }
+}
+
+priv fn says(program: str, agent: str) -> AgentSays needs { Tools, std.sys.Env } {
+    let ctx = Context.from_env()
+    ctx.ssh_add = program.clone()
+    if !agent.is_empty() { ctx.ssh_agent = .Some(agent.clone()) }
+    let stop = std.tasks.CancelSource.new()
+    let got = ask_agent(ctx, stop)
+    stop.close()
+    got
+}
+
+test "the chosen agent is the one that is asked, and each answer of ssh-add means something" {
+    provide { std.sys.Env.Empty, FakeAgent } {
+        assert says("keys", "") == .Keys(1) && says("keys", "/a.sock") == .Keys(2)
+        assert says("none", "") == .Keys(0)
+        assert says("gone", "") == .Silent && says("slow", "") == .Silent
+        assert says("absent", "") is .Failed(why) && why.contains("isn't installed")
+    }
+}

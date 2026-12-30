@@ -1,0 +1,404 @@
+/// Dragging a pane, a tab or a session to another place on its host, or a host to another place in Settings.
+namespace app
+
+/// How far the pointer goes before a press is a drag.
+const DRAG_START: f32 = 6.0
+/// How near a pane's edge, as a part of its size, another one goes beside it. Farther in, the two swap.
+const SPLIT_EDGE: f32 = 0.25
+/// How long a pane rests on a tab before that tab shows.
+const HOLD_NS: u64 = 700_000_000
+/// How near the sidebar's ends a drag scrolls it, and how far each time.
+const SCROLL_EDGE: f32 = 26.0
+const SCROLL_STEP: f32 = 7.0
+const SCROLL_NS: u64 = 16_000_000
+
+@derive(Eq)
+pub enum Load { Pane(str), Tab, Session, Host }
+
+/// Where the load goes if the button is let go now.
+@derive(Eq)
+pub enum Drop {
+    Nowhere
+    /// Into one half of a pane's place.
+    Beside { pub block: str, pub axis: model.Axis, pub after: bool }
+    /// This pane and the load change places.
+    Swap(str)
+    /// Into this tab, beside the pane that has the keyboard there.
+    Into { pub session: str, pub tab: str }
+    /// To a tab of its own before this one, or at the session's end.
+    Slot { pub session: str, pub before: str }
+    /// Before this session or host, or after the last one.
+    Order(str)
+    /// A floating window, to this place in its tab.
+    Float(model.Rect)
+}
+
+/// A press on something that can be dragged. It is a drag once `on`.
+@derive(Eq)
+pub struct Carry {
+    pub load: Load
+    pub host: str
+    /// Nothing for a host.
+    pub session: str = ""
+    /// The tab it is or is in. Nothing for a session.
+    pub tab: str = ""
+    pub x: f32
+    pub y: f32
+    pub on: bool = false
+    pub drop: Drop = .Nowhere
+    /// What shows where it would go: a line between two rows, or an area.
+    pub mark: model.Rect = model.Rect {}
+    /// Since when it would go there.
+    pub since_ns: u64 = 0
+    /// The tab on screen when it began.
+    pub back: Option<(str, str, str)> = .None
+    pub scroll_ns: u64 = 0
+    /// The floating window it is in, and that window's place when it began. Its header moves it.
+    pub float: Option<(str, model.Rect)> = .None
+    /// Ctrl is held: a floating pane goes back into the layout.
+    pub dock: bool = false
+}
+
+pub fn Ui.dragging(u: Ui) -> bool { u.carry is .Some(c) && c.on }
+
+/// Runs a drag before anything else sees the event. False when that was all the event is for.
+fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> bool {
+    see_covers(mut u, scene, ev)
+    let k = ev.kind
+    let (x, y) = point_of(ev)
+    let left = ui.engine.button_from_mods(ev.mods) is .Left
+    if k == ui.engine.EV_DOWN {
+        if left && u.carry is .None && u.grab is .None && (u.overlay is .None || u.lists_hosts()) { u.carry = load_under(scene, u, x, y) }
+        return true
+    }
+    let .Some(c) = u.carry.clone() else { return true }
+    if k == ui.engine.EV_BLUR { u.stop_carry(); return true }
+    if k == ui.engine.EV_UP {
+        if !left { return !c.on }
+        u.carry = .None
+        if c.on { u.let_go(c); u.dirty = true }
+        return true
+    }
+    if k == ui.engine.EV_MOVE {
+        if !c.on {
+            if std.f32.abs(x - c.x) + std.f32.abs(y - c.y) < DRAG_START { return true }
+            if !(if c.load is .Host { u.lists_hosts() } else { u.overlay is .None }) { u.carry = .None; return true }
+            // What was pressed gets no click any more, and nothing under the drag lights up.
+            scene.input_with(mut u, .Cancel, draw, on_msg)
+            scene.input_with(mut u, .Move { x: -100.0, y: -100.0 }, draw, on_msg)
+            u.grab = .Elsewhere
+            c = Carry { on: true, back: u.here(), ..c }
+            // A tab that is dragged is the one on screen, also afterwards.
+            if !(c.load is .Pane(_)) { u.lift_row(scene, c) }
+            if c.load is .Tab { u.show_tab(c.host, c.session, c.tab); c.back = .None }
+        }
+        u.carry = .Some(Carry { dock: ui.terminal.mods_from_host_for(ev.mods, .Other).ctrl, ..c })
+        u.aim(scene, x, y)
+        u.dirty = true
+        return true
+    }
+    if !c.on || (k != ui.engine.EV_KEY && k != ui.engine.EV_TEXT) { return true }
+    if k == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE { u.stop_carry() }
+    false
+}
+
+/// Ends a drag that changes nothing, and shows again what was on screen when it began.
+fn Ui.stop_carry(mut u: Ui) {
+    let .Some(c) = std.mem.replace(mut u.carry, .None) else { return }
+    if c.on { u.land_row(false); u.go_back(c) }
+    u.dirty = true
+}
+
+fn Ui.go_back(mut u: Ui, c: Carry) {
+    if c.float is .Some((layer, from)) { u.m.set_bounds(layer, from) }
+    if c.back is .Some(b) && u.here() != c.back { u.show_tab(b.0, b.1, b.2) }
+}
+
+/// What a press at a point would drag.
+fn load_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<Carry> {
+    if u.lists_hosts() {
+        for h in u.m.hosts { if is_saved(h.id) && hit(scene, host_grip(h.id), x, y) is .Some(_) { return .Some(Carry { load: .Host, host: h.id.clone(), x, y }) } }
+        return .None
+    }
+    // A button in a row or header is for clicking.
+    if scene.unseen_button(scene.hovered()) is .Some(_) || u.divider_at(x, y) is .Some(_) || u.on_side_edge(x, y) || u.float_edge(x, y) is .Some(_) { return .None }
+    if u.pane_at(x, y) is .Some(p) {
+        let .Some((host, session, tab)) = u.here() else { return .None }
+        if y >= p.rect.y + u.head_h() { return .None }
+        let floats = u.floats()
+        let float: Option<(str, model.Rect)> = if floats.find_index({ l => l.blocks().contains(p.block) }) is .Some(i) { .Some((floats[i].id.clone(), floats[i].bounds)) } else { .None }
+        return .Some(Carry { load: .Pane(p.block), host, session, tab, x, y, float })
+    }
+    let .Some((spot, _)) = spot_under(scene, u, x, y) else { return .None }
+    match spot {
+        // Programs are in the order of what they do.
+        .Tab { .. } if u.watch_shown() => .None
+        .Tab { host, session, id } => .Some(Carry { load: .Tab, host: host.clone(), session: session.clone(), tab: id.clone(), x, y })
+        .Session { host, id } => if u.side_shown() { .Some(Carry { load: .Session, host: host.clone(), session: id.clone(), x, y }) } else { .None }
+        _ => .None
+    }
+}
+
+/// Works out where the load would go from this point.
+fn Ui.aim(mut u: Ui, scene: ui.Scene<Msg>, x: f32, y: f32) {
+    let .Some(c) = u.carry.clone() else { return }
+    let float = u.float_to(c, x, y)
+    let row: Option<RowSpot> = if u.lift is .Some(l) && l.land is .None { .Some(aim_row(scene, u, l, x, y)) } else { .None }
+    if row is .Some(to) { u.carry = .Some(Carry { drop: u.make_room(to), ..c }); return }
+    let (drop, mark) = if float is .Some(to) { (Drop.Float(to), model.Rect {}) } else if c.load is .Session | .Host { NO_DROP } else { aim_tab(scene, u, c, x, y) }
+    if c.float is .Some((layer, from)) { u.m.set_bounds(layer, float ?? from) }
+    if drop == c.drop && mark == c.mark { return }
+    u.carry = .Some(Carry { since_ns: if drop == c.drop { c.since_ns } else { u.now_ns }, drop, mark, ..c })
+    u.dirty = true
+}
+
+/// Where a floating window goes with the pointer. Nowhere over the tabs, or while it is to be docked.
+fn Ui.float_to(u: Ui, c: Carry, x: f32, y: f32) -> Option<model.Rect> {
+    let (_, b) = c.float?
+    let area = u.geo().panes
+    if c.dock || (if u.side_shown() { x < area.x } else { y < area.y }) { return .None }
+    let to = b
+    to.x = std.f32.max(0.0, std.f32.min(b.x + (x - c.x) / std.f32.max(1.0, area.w), 1.0 - b.w))
+    to.y = std.f32.max(0.0, std.f32.min(b.y + (y - c.y) / std.f32.max(1.0, area.h), 1.0 - b.h))
+    .Some(to)
+}
+
+const NO_DROP: (Drop, model.Rect) = (.Nowhere, model.Rect {})
+
+fn aim_tab(scene: ui.Scene<Msg>, u: Ui, c: Carry, x: f32, y: f32) -> (Drop, model.Rect) {
+    let .Some(h) = u.m.host_ix(c.host) else { return NO_DROP }
+    let side = u.side_shown()
+    if spot_under(scene, u, x, y) is .Some((spot, r)) {
+        match spot {
+            .Tab { host, session, id } => {
+                if host != c.host { return NO_DROP }
+                let along = if side { (y - r.y) / r.h } else { (x - r.x) / r.w }
+                let edge: f32 = if u.watch_shown() { 0.0 } else if c.load is .Pane(_) { 0.25 } else { 0.5 }
+                if along >= edge && along < 1.0 - edge {
+                    return (.Into { session: session.clone(), tab: id.clone() }, if id == c.tab { model.Rect {} } else { r })
+                }
+                let first = along < edge
+                let before = if first { id.clone() } else { next_tab(u.m.hosts[h], session, id) }
+                if u.stays(c, session, before) { return NO_DROP }
+                let line = if side { model.Rect.new(r.x + 8.0, (if first { r.y } else { r.y + r.h }) - 1.0, r.w - 16.0, 2.0) } else { model.Rect.new((if first { r.x } else { r.x + r.w }) - 1.0, r.y + 4.0, 2.0, r.h - 8.0) }
+                return (.Slot { session: session.clone(), before }, line)
+            }
+            .Session { host, id } => {
+                if !side || host != c.host { return NO_DROP }
+                if id != c.session { return (.Slot { session: id.clone(), before: "" }, r) }
+                let before = if u.m.hosts[h].session_ix(id) is .Some(s) && !u.m.hosts[h].sessions[s].tabs.is_empty() { u.m.hosts[h].sessions[s].tabs[0].id.clone() } else { "" }
+                if u.stays(c, id, before) { return NO_DROP }
+                return (.Slot { session: id.clone(), before }, model.Rect.new(r.x + 8.0, r.y + r.h - 1.0, r.w - 16.0, 2.0))
+            }
+            _ => return NO_DROP
+        }
+    }
+    // The empty bar after the last tab.
+    if !side && y < BAR_H && c.host == u.m.host && !u.stays(c, u.m.session, "") && scene.rect_of(bar_part("strip")) is .Some(s) && x >= s.x + s.w {
+        return (.Slot { session: u.m.session.clone(), before: "" }, model.Rect.new(s.x + s.w - 3.0, s.y + 6.0, 2.0, s.h - 12.0))
+    }
+    let .Pane(own) = c.load else { return NO_DROP }
+    let .Some(p) = u.pane_behind(x, y, if c.float is .Some(_) { own } else { "" }) else { return NO_DROP }
+    if p.block == own || c.host != u.m.host { return NO_DROP }
+    let r = p.rect
+    let (dx, dy) = ((x - r.x) / r.w, (y - r.y) / r.h)
+    let near = std.f32.min(std.f32.min(dx, 1.0 - dx), std.f32.min(dy, 1.0 - dy))
+    if near > SPLIT_EDGE && c.float is .None && c.session == u.m.session { return (.Swap(p.block.clone()), r) }
+    let (axis, after): (model.Axis, bool) = if near == dx { (.Horizontal, false) } else if near == 1.0 - dx { (.Horizontal, true) } else { (.Vertical, near != dy) }
+    let half = if axis is .Horizontal { model.Rect { x: if after { r.x + r.w / 2.0 } else { r.x }, w: r.w / 2.0, ..r } } else { model.Rect { y: if after { r.y + r.h / 2.0 } else { r.y }, h: r.h / 2.0, ..r } }
+    (.Beside { block: p.block.clone(), axis, after }, half)
+}
+
+/// The tab after this one, or nothing for the last.
+fn next_tab(h: model.Host, session: str, tab: str) -> str {
+    let .Some(s) = h.session_ix(session) else { return "" }
+    let .Some(t) = h.sessions[s].tab_ix(tab) else { return "" }
+    if t + 1 < h.sessions[s].tabs.len() { h.sessions[s].tabs[t + 1].id.clone() } else { "" }
+}
+
+/// Whether a whole tab put there stays where it is.
+fn Ui.stays(u: Ui, c: Carry, session: str, before: str) -> bool {
+    let .Some(h) = u.m.host_ix(c.host) else { return true }
+    session == c.session && (c.load is .Tab || u.panes_of(c) == 1) && (before == c.tab || before == next_tab(u.m.hosts[h], session, c.tab))
+}
+
+/// How many panes share the tab a load comes from.
+fn Ui.panes_of(u: Ui, c: Carry) -> u64 { if u.tab_of(c.host, c.session, c.tab) is .Some(t) { t.blocks().len() } else { 0 } }
+
+fn Ui.tab_of(u: Ui, host: str, session: str, tab: str) -> Option<model.Tab> {
+    let h = u.m.host_ix(host)?
+    let s = u.m.hosts[h].session_ix(session)?
+    let t = u.m.hosts[h].sessions[s].tab_ix(tab)?
+    .Some(u.m.hosts[h].sessions[s].tabs[t].clone())
+}
+
+/// A block without a view or a program, to hold a new tab open until the pane is in it.
+const HOLDER: str = "{\"block\":{\"flavor\":\"com.superlogical.fs.fs\"}}"
+
+fn step<T: rexapi.Method + std.Json>(req: T) -> (str, str) { (rexapi.Method.method<T>(), std.json.encode(req)) }
+
+/// Moves the load to where it was let go.
+fn Ui.let_go(mut u: Ui, c: Carry) {
+    let (host, from) = (c.host.clone(), c.session.clone())
+    u.land_row(c.drop is .Slot { .. } | .Order(_))
+    if c.drop is .Float(to) { if c.float is .Some((layer, _)) { u.place_layer(layer, to) }; return }
+    if c.load is .Host {
+        if c.drop is .Order(before) && u.host_there(host, before) is .Some(at) { u.out.push(.PlaceHost { host, at }) }
+        return
+    }
+    if c.drop is .Order(before) {
+        let (method, payload) = step(rexapi.SessionMoveRequest { session_id: from.clone(), before_session_id: some_id(before) })
+        u.out.push(.CallIn { host, session: from, method, payload })
+        return
+    }
+    // It may have closed meanwhile.
+    let panes = u.panes_of(c)
+    let whole = c.load is .Tab || panes == 1
+    let own: str = if c.load is .Pane(b) { b.clone() } else { "" }
+    if panes == 0 || (!own.is_empty() && !(u.tab_of(host, from, c.tab) is .Some(t) && t.blocks().contains(own))) { u.go_back(c); return }
+    if c.drop is .Swap(other) {
+        // The dragged pane keeps the keyboard, also in another tab.
+        let swap = step(rexapi.SessionSwapBlocksRequest { session_id: from.clone(), block_id: .Some(own.clone()), other_block_id: .Some(other.clone()) })
+        u.out.push(.Calls { host, calls: [swap, step(rexapi.SessionFocusBlockRequest { session_id: from, block_id: .Some(own) })] })
+        return
+    }
+    let (to, before, near, axis, after): (str, str, str, model.Axis, bool) = match c.drop {
+        .Slot { session, before } => (session.clone(), before.clone(), "", .Horizontal, true)
+        .Beside { block, axis, after } => (u.m.session.clone(), "", block.clone(), axis, after)
+        .Into { session, tab } => {
+            let anchor: str = if tab != c.tab && u.tab_of(host, session, tab) is .Some(t) { docked(t) } else { "" }
+            if anchor.is_empty() { u.go_back(c); return }
+            (session.clone(), "", anchor, .Horizontal, true)
+        }
+        _ => { u.go_back(c); return }
+    }
+    let calls: Vec<(str, str)> = []
+    if !near.is_empty() && to == from { calls.push(beside(from, own, near, axis, after)) } else {
+        // Only a whole tab can change sessions or have a place among the tabs, so a pane first gets its own.
+        let tab: str = if whole { c.tab.clone() } else { MADE_TAB }
+        if !whole {
+            calls.push(step(rexapi.SessionNewWindowRequest { session_id: from.clone(), layout: HOLDER, focus: .Some(false) }))
+            calls.push(step(rexapi.SessionMoveBlockRequest { session_id: from.clone(), block_id: .Some(own.clone()), anchor_block_id: .Some(MADE_BLOCK) }))
+            calls.push(step(rexapi.BlockCloseRequest { session_id: from.clone(), block_id: .Some(MADE_BLOCK) }))
+        }
+        // What the person was looking at stays in front of them.
+        let follow = c.load is .Tab || c.back == .Some((host.clone(), from.clone(), c.tab.clone()))
+        if to != from {
+            calls.push(step(rexapi.SessionTransferWindowRequest { session_id: from.clone(), window_id: tab, to_session_id: to.clone(), before_window_id: some_id(before), focus: .Some(follow) }))
+            if !near.is_empty() { calls.push(beside(to, own, near, axis, after)) }
+            if follow { u.show_session(host, to) }
+        } else if whole || !before.is_empty() {
+            calls.push(step(rexapi.SessionMoveWindowRequest { session_id: from.clone(), window_id: .Some(tab), before_window_id: some_id(before) }))
+        }
+    }
+    u.out.push(.Calls { host, calls })
+}
+
+/// The call that puts a pane on one side of another.
+fn beside(session: str, block: str, near: str, axis: model.Axis, after: bool) -> (str, str) {
+    step(rexapi.SessionMoveBlockRequest {
+        session_id: session.clone(), block_id: some_id(block), anchor_block_id: some_id(near)
+        direction: .Some(if axis is .Horizontal { .Horizontal } else { .Vertical }), side: .Some(if after { .After } else { .Before })
+    })
+}
+
+fn some_id(id: str) -> Option<str> { if id.is_empty() { .None } else { .Some(id.clone()) } }
+
+/// The pane of a tab's layout that a new one goes beside.
+fn docked(t: model.Tab) -> str {
+    let first: str = ""
+    for l in t.layers {
+        if l.floating { continue }
+        for b in l.blocks() { if b == t.focused { return b.clone() } else if first.is_empty() { first = b.clone() } }
+    }
+    first
+}
+
+/// Stand for the tab and the block that the first of several calls makes, in the ones after it.
+const MADE_TAB: str = "@tab"
+const MADE_BLOCK: str = "@block"
+
+/// Puts what a call made into the calls that wait for it.
+fn fill_made(calls: Vec<(str, str)>, tab: str, block: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for c in calls { out.push((c.0.clone(), c.1.replace("\"$MADE_TAB\"", "\"$tab\"").replace("\"$MADE_BLOCK\"", "\"$block\""))) }
+    out
+}
+
+/// The host that has the place now which this one gets when it goes before another, or after the last.
+fn Ui.host_there(u: Ui, host: str, before: str) -> Option<str> {
+    let ids: Vec<str> = []
+    for h in u.m.hosts { if is_saved(h.id) { ids.push(h.id.clone()) } }
+    let from = ids.find_index({ x => x == host })?
+    let to = ids.find_index({ x => x == before }) ?? ids.len()
+    // Its own place is free once it has left.
+    let k = if to > from { to - 1 } else { to }
+    if k == from { .None } else { .Some(ids[k].clone()) }
+}
+
+/// Which way the list under the drag scrolls: the sidebar, or the hosts in Settings.
+fn Ui.drag_scroll(u: Ui) -> f32 {
+    if u.lift is .Some(l) && l.of_host() && l.land is .None && u.dragging() {
+        let r = settings_rect(u)
+        if !r.contains(u.px, u.py) { return 0.0 }
+        return if u.py < r.y + GAP + SCROLL_EDGE { -SCROLL_STEP } else if u.py > r.y + r.h - GAP - SCROLL_EDGE { SCROLL_STEP } else { 0.0 }
+    }
+    if !u.dragging() || !u.side_shown() || u.px >= u.geo().side.w { return 0.0 }
+    if u.py < BAR_H + SCROLL_EDGE { -SCROLL_STEP } else if u.py > u.h - 44.0 - SCROLL_EDGE { SCROLL_STEP } else { 0.0 }
+}
+
+/// The tab a pane rests on, if it isn't on screen.
+fn Ui.rests_on(u: Ui) -> Option<(str, str, str)> {
+    let c = u.carry.clone()?
+    if !c.on || !(c.load is .Pane(_)) { return .None }
+    let .Into { session, tab } = c.drop else { return .None }
+    let at = (c.host.clone(), session.clone(), tab.clone())
+    if u.here() == .Some(at.clone()) { .None } else { .Some(at) }
+}
+
+/// Moves a drag that rests: it scrolls the sidebar at its ends, and shows the tab a pane is held over.
+fn carry_tick(mut u: Ui, mut scene: ui.Scene<Msg>, now: u64) {
+    let .Some(c) = u.carry.clone() else { return }
+    let dy = u.drag_scroll()
+    if dy != 0.0 && now >= c.scroll_ns {
+        u.carry = .Some(Carry { scroll_ns: now + SCROLL_NS, ..c.clone() })
+        let (x, y) = (u.px, u.py)
+        u.aim(scene, x, y)
+        scene.input_with(mut u, .Wheel { x, y, dy }, draw, on_msg)
+    }
+    if u.rests_on() is .Some(t) && now >= c.since_ns + HOLD_NS { u.show_tab(t.0, t.1, t.2) }
+}
+
+/// When a drag that rests has something to do.
+fn Ui.carry_wake(u: Ui) -> Option<u64> {
+    let c = u.carry.clone()?
+    if u.drag_scroll() != 0.0 { return .Some(c.scroll_ns) }
+    if u.rests_on() is .Some(_) { .Some(c.since_ns + HOLD_NS) } else { .None }
+}
+
+/// The dragged thing's name at the pointer.
+fn draw_carry(u: Ui, mut v: ui.View<Msg>, c: Carry) {
+    let p = u.pal
+    let .Some(h) = u.m.host_ix(c.host) else { return }
+    let host = u.m.hosts.get_view(h)
+    let .Some(host) = host else { return }
+    let programs: Vec<str> = []
+    let name: str = match c.load {
+        .Pane(b) => if host.blocks.get_view(b) is .Some(x) { programs.push(x.program()); x.name() } else { "" }
+        .Tab => if u.tab_of(c.host, c.session, c.tab) is .Some(t) { programs = tab_programs(host, t); host.tab_title(t).main } else { "" }
+        .Session => if host.session_ix(c.session) is .Some(s) { session_name(host.sessions[s]) } else { "" }
+        .Host => host.name.clone()
+    }
+    let from: f32 = if programs.is_empty() { 14.0 } else { 9.0 + tiles_width(programs.len() - 1) + 8.0 }
+    let room = std.f32.min(line_width(mut v, name, TEXT_PT, ui.FACE_MEDIUM), 220.0)
+    let w = from + room + 14.0
+    let at_x = u.motion.chip ?? (u.px, u.py)
+    let x = std.f32.max(4.0, std.f32.min(u.w - w - 4.0, at_x.0 - w / 2.0))
+    let y = std.f32.max(4.0, std.f32.min(u.h - SIDE_ROW - 4.0, at_x.1 - SIDE_ROW / 2.0))
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.raised), corners: .Capsule, border: .Some(p.raised_edge), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.45 } else { 0.2 } })
+    at(mut v, "chip", x, y, w, SIDE_ROW, st) { mut v =>
+        v.decorative()
+        if !programs.is_empty() { at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0, tiles_width(programs.len() - 1) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), .Idle, p, p.raised) } }
+        at(mut v, "t", from, 7.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, "", room, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.raised) }
+    }
+}

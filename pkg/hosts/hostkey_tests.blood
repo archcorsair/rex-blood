@@ -1,0 +1,99 @@
+namespace hosts
+
+// A throwaway key made for these tests, and what `ssh-keygen -lf` says of it.
+priv const TEST_KEY: str = "AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"
+
+priv fn plain_context() -> Context needs { std.sys.Env } {
+    let ctx = Context.from_env()
+    ctx.home = "/h"
+    ctx
+}
+
+priv fn config_of(extra: str) -> Result<KeyConfig, Failure> needs { std.sys.Env } {
+    try parse_key_config(plain_context(), "user me\nhostname Box.Example\nport 22\nstricthostkeychecking ask\nuserknownhostsfile /h/.ssh/known_hosts /h/.ssh/known_hosts2\n$extra")
+}
+
+test "the key is filed as ssh itself files it" {
+    provide { std.sys.Env.Empty } {
+        assert config_of("hashknownhosts no\nproxyjump none\n") == .Ok(KeyConfig { host: "box.example", port: 22, name: "box.example", file: "/h/.ssh/known_hosts", hash: false })
+        assert config_of("port 2222\nhashknownhosts yes\n") is .Ok(c) && c.name == "[box.example]:2222" && c.hash
+        assert config_of("port 2222\nhostkeyalias work\n") is .Ok(c) && c.name == "work" && c.host == "box.example"
+        assert config_of("userknownhostsfile ~/.ssh/mine\n") is .Ok(c) && c.file == "/h/.ssh/mine"
+        for unclear in [
+            "proxyjump gate\n", "proxycommand nc %h %p\n", "stricthostkeychecking no\n", "userknownhostsfile relative\n",
+            "userknownhostsfile /a b/known\n", "hostkeyalias a,b\n", "hostkeyalias *\n", "port x\n", "hostname -oX\n",
+        ] {
+            assert config_of(unclear) is .Err(_)
+        }
+        assert (try parse_key_config(plain_context(), "")) is .Err(_)
+    }
+}
+
+test "the best key is picked, and one that lies about its type is not" {
+    let picked = pick_key("# box:22 SSH-2.0-x\nbox ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB\nbox ssh-ed25519 $TEST_KEY\n")
+    assert picked is .Some(p) && p.0 == 0 && p.1 == TEST_KEY
+    assert picked is .Some(p) && fingerprint(p.2) == "SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA"
+    assert pick_key("box ssh-rsa $TEST_KEY\nbox ssh-ed25519 !!!\nbox ssh-dss AAAA\nbox\n") is .None
+    assert pick_key("") is .None
+}
+
+test "a hashed name is what ssh-keygen -H writes" {
+    let salt: Vec<u8> = []
+    for i in 0..20 { salt.push(i.to_u8()) }
+    assert hashed_name("box.example", salt) == "|1|AAECAwQFBgcICQoLDA0ODxAREhM=|G0JUiygqwpuuJnBgvfNZ0WQx2z0="
+}
+
+test "a line is added after an unfinished one, to a file only the person can read" {
+    provide { std.sys.Host } {
+        let t = temp_ctx()
+        let path = "${t.dir}/known"
+        append_line(path, "a ssh-ed25519 x")?
+        assert std.sys.Fs.stat(path)?.mode & 511 == 384
+        std.sys.Fs.write(path, std.bytes.of_str("old"))?
+        append_line(path, "b")?
+        append_line(path, "c")?
+        assert std.sys.Fs.read_text(path)? == "old\nb\nc\n"
+        std.sys.Fs.symlink(path, "${t.dir}/link")?
+        assert (try append_line("${t.dir}/link", "d")) is .Err(_)
+        assert (try append_line(t.dir, "d")) is .Err(_)
+        assert std.sys.Fs.read_text(path)? == "old\nb\nc\n"
+        std.sys.Fs.remove_tree(t.dir)?
+    }
+}
+
+// An `ssh` whose known keys are the file the test names in the host's configuration.
+priv layer KeySsh(file: str): Tools needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == "ssh-keyscan" { return fake_out(0, "box ssh-ed25519 $TEST_KEY\n", "") }
+        if cmd.args.contains("-G") { return fake_out(0, "hostname box\nport 2222\nuserknownhostsfile $file\nstricthostkeychecking true\n", "") }
+        assert cmd.args.contains("StrictHostKeyChecking=yes")
+        if cmd.args.contains("changed") { return fake_out(255, "", "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\n") }
+        if (std.sys.Fs.read_text(file) ?? "").contains("[box]:2222 ssh-ed25519 $TEST_KEY\n") {
+            return fake_out(255, "", "me@box: Permission denied (publickey).\n")
+        }
+        fake_out(255, "", "No ED25519 host key is known for box and you have requested strict checking.\n")
+    }
+}
+
+test "a key is offered, then trusted once the person says so, and never when it changed" {
+    provide { std.sys.Host } {
+        let t = temp_ctx()
+        let file = "${t.dir}/.ssh/known_hosts"
+        provide { KeySsh(file.clone()) } {
+            let stop = std.tasks.CancelSource.new()
+            let changed: Result<KeyOffer, Failure> = try check_host_key(t.ctx, SshTarget { host: "changed" }, stop)
+            let offered: Result<KeyOffer, Failure> = try check_host_key(t.ctx, SshTarget { host: "box" }, stop)
+            let untouched = !(std.sys.Fs.exists(file) ?? true)
+            let trusted: Result<(), Failure> = .Err(failure(.Other, "no offer"))
+            if offered is .Ok(offer) { trusted = try trust_host_key(t.ctx, offer, stop) }
+            let again: Result<KeyOffer, Failure> = try check_host_key(t.ctx, SshTarget { host: "box" }, stop)
+            stop.close()
+            assert changed is .Err(c) && c.problem == .ChangedHostKey
+            assert offered is .Ok(o) && o.name == "[box]:2222" && o.key_type == "ED25519" && o.file == file
+            assert untouched && trusted is .Ok(_)
+            assert again is .Err(a) && a.message == TRUSTED_WORDS
+            assert std.sys.Fs.stat("${t.dir}/.ssh")?.mode & 511 == 448
+        }
+        std.sys.Fs.remove_tree(t.dir)?
+    }
+}

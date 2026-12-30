@@ -1,0 +1,29 @@
+# Builds from dist/rex-blood-VERSION-ARCH.tar.gz, copied beside this file by packaging/arch/build.
+pkgname=rex-blood
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Unofficial native client for Rex terminal servers'
+arch=('x86_64')
+url='https://github.com/archcorsair/rex-blood'
+# The licenses of the code it includes are installed below.
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libxcb' 'freetype2' 'harfbuzz' 'fontconfig' 'dbus'
+         'vulkan-icd-loader' 'xdg-utils' 'libnotify' 'hicolor-icon-theme')
+optdepends=('openssh: hosts over SSH' 'tailscale: finding hosts on your tailnet' 'noto-fonts-cjk: Chinese, Japanese and Korean text'
+            'noto-fonts-emoji: color emoji' 'polkit: installing updates from the app')
+options=('!strip' '!debug')
+source=("rex-blood-${pkgver}-x86_64.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+    cd "rex-blood-${pkgver}-x86_64"
+    install -Dm755 rex-blood "$pkgdir/usr/bin/rex-blood"
+    install -Dm755 lib/libwgpu_native.so "$pkgdir/usr/lib/rex-blood/libwgpu_native.so"
+    install -Dm644 share/io.github.archcorsair.RexBlood.desktop -t "$pkgdir/usr/share/applications"
+    install -Dm644 share/io.github.archcorsair.RexBlood.policy -t "$pkgdir/usr/share/polkit-1/actions"
+    # The app updates itself through pacman when it finds this. Leave it out of a package that isn't in Rex Blood's releases.
+    echo pacman | install -Dm644 /dev/stdin "$pkgdir/usr/lib/rex-blood/package"
+    (cd share && find icons -type f -exec install -Dm644 {} "$pkgdir/usr/share/{}" \;)
+    install -Dm644 share/licenses/* -t "$pkgdir/usr/share/licenses/rex-blood"
+    install -Dm644 share/BUILD-INFO -t "$pkgdir/usr/share/doc/rex-blood"
+}

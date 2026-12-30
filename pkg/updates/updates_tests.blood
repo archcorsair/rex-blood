@@ -1,0 +1,39 @@
+namespace updates
+
+test "only a later version is newer" {
+    for x in [("0.0.2", "0.0.1"), ("0.0.10", "0.0.9"), ("0.1.0", "0.0.9.7"), ("0.0.1.7", "0.0.1"), ("0.0.1.10", "0.0.1.9"), ("1.0.0", "0.9.9")] {
+        assert is_newer(x.0, x.1) && !is_newer(x.1, x.0) && !is_newer(x.0, x.0)
+    }
+    // Nothing but a version gets into an address or a path.
+    for bad in ["", "1.0", "1.0.0-rc1", "1.0.0/../x", "v1.0.0", "1..0", "1.0.0.0.0", "9999999.0.0"] { assert !is_version(bad) && !is_newer(bad, "0.0.1") }
+}
+
+fn asked(status: u16, to: str) -> str {
+    let headers = http.ClientHeaders.new()
+    if !to.is_empty() { headers.set("location", to) ?? () }
+    provide { http.Client.Stub(http.ClientStubConfig.empty().with_route(http.StubRoute.ok(.Head, .Url { url: "$PAGE/latest" }, status, headers, []))) } {
+        match try newest() { .Ok(v) => v.clone(), .Err(e) => e.why.clone() }
+    }
+}
+
+test "the newest version is in the address GitHub leads to" {
+    assert asked(302, "$PAGE/tag/v0.0.2") == "0.0.2"
+    // Without a release, and before the repository is public.
+    assert asked(302, PAGE) == "GitHub has no release of Rex Blood."
+    assert asked(404, "") == "GitHub has no release of Rex Blood."
+    assert asked(302, "$PAGE/tag/v0.0.2-beta") == "GitHub has no release of Rex Blood."
+}
+
+test "a package is named and checked as the release lists it" {
+    let sum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let sums = "${sum.replace("0", "f")}  rex-blood-0.0.2-1-x86_64.pkg.tar.zst.sig\n$sum  rex-blood-0.0.2-1-x86_64.pkg.tar.zst\n"
+    assert listed_sum(sums, package_name(.Pacman, "0.0.2", false)) == sum
+    assert listed_sum(sums, package_name(.Deb, "0.0.2", false)) == ""
+    assert package_name(.Deb, "0.0.2", true) == "rex-blood_0.0.2_arm64.deb" && package_name(.Rpm, "0.0.2", false) == "rex-blood-0.0.2-1.x86_64.rpm"
+}
+
+test "the line that says what went wrong is found in a package manager's output" {
+    assert reason("warning: x\nerror: failed to init transaction (unable to lock database)\nerror: could not lock database: File exists\n") == "failed to init transaction (unable to lock database)"
+    assert reason("E: Could not get lock /var/lib/dpkg/lock\nrex-blood: The package manager did not install 0.0.2.\n") == "Could not get lock /var/lib/dpkg/lock"
+    assert reason("rex-blood: Can't reach GitHub.\n") == "Can't reach GitHub."
+}

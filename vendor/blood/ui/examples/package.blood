@@ -1,0 +1,15 @@
+/// `ui.examples`: a window with a text field and a terminal pane, for trying out the Linux host.
+/// Not vendored: written for this repository.
+Package {
+    name: "ui.examples"
+    entry: "ui.examples.linux_demo.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.terminal", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "vt" }
+    ]
+    batches: [
+        Batch { name: "ui.examples", marks: [.Leaf], include: ["vendor/blood/ui/examples/*.blood"] }
+    ]
+}

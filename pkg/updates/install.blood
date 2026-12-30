@@ -1,0 +1,125 @@
+/// Installing the newest release, as root. It takes nothing from whoever starts it: the address is fixed, the version has to
+/// be newer than this one, and the package has to be the one that the release's list of checksums names.
+namespace updates
+
+/// Which of our own packages this copy came from. Each has a file with its kind beside the program's library.
+@derive(Copy, Eq, Show)
+pub enum Origin { Pacman, Deb, Rpm, Nix, Unknown }
+
+pub fn origin(program: str) -> Origin needs { std.sys.Fs } {
+    let top = std.path.parent(std.path.parent(program) ?? "") ?? ""
+    let kind: str = match try std.sys.Fs.read_regular_bounded(std.path.join(top, "lib/rex-blood/package"), 64) { .Ok(b) => std.text.from_utf8_lossy(b.view_of()), .Err(_) => "" }
+    match kind.trim() { "pacman" => .Pacman, "deb" => .Deb, "rpm" => .Rpm, "nix" => .Nix, _ => .Unknown }
+}
+
+/// How this copy gets a new version.
+@derive(Eq, Show)
+pub enum Way {
+    /// By `install`.
+    Install
+    /// With everything else on the system, by this command.
+    Command(str)
+    /// The way it was installed, which only the person knows.
+    Page
+}
+
+pub fn way(o: Origin) -> Way needs { std.sys.Fs, std.sys.Process } {
+    match o {
+        // Whoever added the repository gets updates from there, and only together with the rest of the system.
+        .Pacman => if ran(["pacman", "-Si", "rex-blood"]) { .Command("sudo pacman -Syu") } else { .Install }
+        .Deb => .Install
+        // The system's image is not to be changed in place there.
+        .Rpm => if std.sys.Fs.exists("/run/ostree-booted") ?? false { .Page } else { .Install }
+        .Nix => if std.sys.Fs.exists("/run/current-system/sw/bin/rex-blood") ?? false { .Page } else { .Command("nix profile upgrade rex-blood") }
+        .Unknown => .Page
+    }
+}
+
+priv fn ran(argv: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { cmd.args.push(argv[i].clone()) }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    (try std.sys.Process.run_status(cmd)) is .Ok(out) && out.status is .Code(c) && c == 0
+}
+
+/// What a release calls the package of a kind.
+fn package_name(o: Origin, version: str, arm: bool) -> str {
+    match o {
+        .Pacman => "rex-blood-$version-1-${if arm { "aarch64" } else { "x86_64" }}.pkg.tar.zst"
+        .Deb => "rex-blood_${version}_${if arm { "arm64" } else { "amd64" }}.deb"
+        .Rpm => "rex-blood-$version-1.${if arm { "aarch64" } else { "x86_64" }}.rpm"
+        .Nix | .Unknown => ""
+    }
+}
+
+/// The checksum of a file in the output of `sha256sum`.
+fn listed_sum(sums: str, name: str) -> str {
+    for l in sums.lines() { if l.len() > 66 && l[66..] == name { return l[..64].clone() } }
+    ""
+}
+
+/// Only root can write here, so nobody can swap a package between the check and the installation.
+priv const KEPT_IN: str = "/var/cache/rex-blood"
+priv const PACKAGE_MAX: u64 = 268_435_456
+
+/// Installs the newest release and gives its version, or nothing if this one is it.
+pub fn install(program: str, now: str) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let o = origin(program)
+    match way(o) {
+        .Install => {}
+        .Command(c) => fail Trouble { why: "This copy gets updates with: $c" }
+        .Page => fail Trouble { why: "This copy did not come from a package that can be updated here. Update it the way you installed it." }
+    }
+    if (try std.sys.Fs.make_dir_all(KEPT_IN)) is .Err(_) || (try std.sys.Fs.write_atomic("$KEPT_IN/try", std.bytes.of_str("").view_of())) is .Err(_) {
+        fail Trouble { why: "Only root can do this. Try: sudo rex-blood --update" }
+    }
+    let got: Result<Option<str>, Trouble> = try install_newest(o, now)
+    std.sys.Fs.remove_tree(KEPT_IN) ?? ()
+    match got { .Ok(v) => v.clone(), .Err(e) => fail e.clone() }
+}
+
+priv fn install_newest(o: Origin, now: str) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let version = newest()?
+    if !is_newer(version, now) { return .None }
+    install_version(o, version)?
+    .Some(version)
+}
+
+priv fn install_version(o: Origin, version: str) needs { http.Client, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let name = package_name(o, version, std.os.host_arch_raw() is .Some(.Aarch64))
+    let sums = std.text.from_utf8_lossy(download("$PAGE/download/v$version/SHA256SUMS")?)
+    let sum = listed_sum(sums, name)
+    if sum.is_empty() { fail Trouble { why: "Release $version has no package for this computer." } }
+    let data = download("$PAGE/download/v$version/$name")?
+    if hex(std.crypto.sha256(data)) != sum { fail Trouble { why: "The package of $version arrived damaged." } }
+    let path = "$KEPT_IN/$name"
+    if (try std.sys.Fs.write_atomic(path, data)) is .Err(e) { fail Trouble { why: "Can't write $path: ${e.kind.message()}." } }
+    let cmd = std.sys.command("env")
+    cmd.args = match o {
+        .Pacman => ["LC_ALL=C", "pacman", "-U", "--noconfirm", path]
+        .Deb => ["LC_ALL=C", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=60", path]
+        // openSUSE has no dnf by default.
+        _ => if std.sys.Fs.exists("/usr/bin/dnf") ?? false { ["LC_ALL=C", "dnf", "install", "-y", path] } else { ["LC_ALL=C", "zypper", "--non-interactive", "install", "--allow-unsigned-rpm", path] }
+    }
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let done = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => fail Trouble { why: "Can't start the package manager." } }
+    if !(done.status is .Code(c) && c == 0) { fail Trouble { why: "The package manager did not install $version." } }
+}
+
+priv fn download(url: str) -> Vec<u8> needs { http.Client } fails { Trouble } {
+    let req = http.ClientRequest.get(url).with_max_response_bytes(PACKAGE_MAX).with_timeout(http.ClientTimeout { total_ms: 1_800_000 })
+    let got: Result<http.ClientResponse, http.ClientError> = try http.execute_with_redirects(req, http.RedirectConfig {})
+    match got {
+        .Ok(r) => { if !r.is_ok() { fail Trouble { why: "GitHub answered ${r.status} for $url." } }; r.body.clone() }
+        .Err(e) => fail Trouble { why: "Can't download $url: ${e.describe()}" }
+    }
+}
+
+priv fn hex(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for b in bytes { out.push_byte(digits.byte((b >> 4).to_u64())); out.push_byte(digits.byte((b & 15).to_u64())) }
+    out.to_str() ?? ""
+}

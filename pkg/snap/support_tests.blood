@@ -1,0 +1,184 @@
+/// Shared test helpers: fixture loading and whole-terminal comparison.
+namespace snap
+
+/// Decode a commented hex fixture: `#` starts a comment, whitespace separates bytes.
+priv fn hex_fixture(name: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text: str = std.sys.Fs.read_text("fixtures/snap/ghostty/$name.hex")?
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for line in text.lines() {
+        let end: u64 = line.find("#") ?? line.len()
+        for word in line[0..end].clone().split(" ") {
+            if word.len() > 0 { let _ = out.push_hex_decoded(word)? }
+        }
+    }
+    out
+}
+
+priv fn capture(name: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.bytes.Bytes.from_vec(std.sys.Fs.read("fixtures/snap/rex/$name.bin")?)
+}
+
+priv struct Decoded {
+    term: vt.Terminal,
+    consumed: u64,
+}
+
+/// Decode `b` in one push and require it to be complete.
+priv fn decode(b: [u8]) -> Decoded fails { Error } {
+    let d: Decoder = Decoder.new(Limits {})
+    match d.push(b)? {
+        .Done { consumed } => Decoded { term: Decoder.finish(move d), consumed },
+        .NeedMore => fail .TruncatedPayload,
+    }
+}
+
+priv fn error_of(b: [u8]) -> Option<Error> {
+    try {
+        let _ = decode(b)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+}
+
+/// Every row of the visible screen, scrollback included, as text that shows each cell's look.
+/// Trailing blank rows are left out, because servers do not print them.
+priv fn describe(mut t: vt.Terminal, protection: bool, wraps: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let (rows, cols): (u64, u64) = (t.rows(), t.cols())
+    let total: u64 = t.scrollback_len() + rows
+    let kept: u64 = 0
+    for r in 0..total {
+        // Bring row `r` to the top of the viewport, or as near as the last page allows.
+        let up: u64 = t.scrollback_len().saturating_sub(r)
+        t.scroll(.Bottom)
+        if up > 0 { t.scroll(.Delta(up.to_i64())) }
+        let line: str = describe_row(t, if up > 0 { 0 } else { r - t.scrollback_len() }, cols, protection, wraps)
+        out.push(line)
+        if out[r].len() > 0 { kept = r + 1 }
+    }
+    t.scroll(.Bottom)
+    out.truncate(kept)
+    out
+}
+
+priv fn describe_row(t: vt.Terminal, row: u64, cols: u64, protection: bool, wraps: bool) -> str {
+    let s: str = ""
+    let blank: u64 = 0
+    for c in 0..cols {
+        let cell: vt.Cell = t.cell(row, c)
+        let style: vt.Style = t.style_at(row, c)
+        let link: Option<vt.Hyperlink> = t.hyperlink_at(row, c)
+        let text: str = t.grapheme_at(row, c)
+        let cp: u32 = cell.codepoint()
+        // Servers print a blank cell as a space, so the two count as the same.
+        if cp != 0 && cp != ' ' { text = "$cp" }
+        if cell.width() is .WideHead { style = vt.Style.default() }
+        if text.len() == 0 && style.is_default() && link is .None && !(cell.width() is .WideTail) {
+            blank += 1
+            continue
+        }
+        if blank > 0 { s.push("_$blank ") }
+        blank = 0
+        s.push("$c[$text")
+        if !style.is_default() { s.push("|$style") }
+        if cell.width() is .Wide { s.push("|wide") }
+        if link is .Some(l) { s.push("|${l.id}=${l.uri}") }
+        if protection && cell.is_protected() { s.push("|protected") }
+        s.push("] ")
+    }
+    if wraps && t.row_wrapped(row) { s.push("wrap") }
+    s
+}
+
+/// First difference between two descriptions, or an empty string.
+priv fn first_diff(a: Vec<str>, b: Vec<str>) -> str {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i] != b[i] { return "row $i:\n  ${a[i]}\n  ${b[i]}" }
+    }
+    if a.len() != b.len() { return "${a.len()} rows, not ${b.len()}" }
+    ""
+}
+
+/// Print what differs before failing: an `assert` in a helper shows no operands.
+priv fn check_same(name: str, diff: str) needs { std.sys.Stdio } {
+    if diff.len() > 0 { std.sys.Stdio.eprintln("$name: $diff") }
+    assert diff == ""
+}
+
+/// The visible screen's rows as plain text, one per grid row, scrollback first.
+priv fn text_rows(t: vt.Terminal) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in 0..t.scrollback_len() { out.push(t.scrollback_row_text(r)) }
+    for r in 0..t.rows() { out.push(t.row_text(r)) }
+    trimmed(out)
+}
+
+/// Rows without spaces at their ends and without blank rows at the end.
+priv fn trimmed(rows: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let kept: u64 = 0
+    for r in rows {
+        let n: u64 = r.len()
+        while n > 0 && (r.byte(n - 1) == ' ' || r.byte(n - 1) == '\r') { n -= 1 }
+        out.push(r[0..n].clone())
+        if n > 0 { kept = out.len() }
+    }
+    out.truncate(kept)
+    out
+}
+
+/// Everything observable about a terminal, both screens included, as one string.
+priv fn fingerprint(mut t: vt.Terminal) -> str {
+    let s: str = ""
+    let screen: vt.ActiveScreen = t.modes.screen
+    s.push("${t.size()} ${t.modes} title=${t.title()} cwd=${t.cwd()} px=${t.pixel_size}\n")
+    for side in [vt.ActiveScreen.Primary, vt.ActiveScreen.Alternate] {
+        t.modes.screen = side
+        for line in describe(mut t, true, true) { s.push(line); s.push("\n") }
+        for i in 0..t.prompt_marks_len() {
+            if t.prompt_mark_at(i) is .Some(m) { s.push("mark ${m.abs_row} ${m.col} ${m.phase}\n") }
+        }
+        s.push(screen_state(if side is .Primary { t.primary } else { t.alt }))
+        for p in t.kitty_placements_sorted(side is .Alternate) { s.push("$p\n") }
+    }
+    t.modes.screen = screen
+    for i in t.sink.kitty.images {
+        s.push("image ${i.id} ${i.number} ${i.width}x${i.height} frames=${i.frames.len()} at=${i.current_frame} bytes=${i.byte_size}\n")
+    }
+    for i in 0u64..256 { s.push("${t.palette_color(.Palette(i.to_u8()))}") }
+    s.push("${t.palette_color(.Foreground)} ${t.palette_color(.Background)} ${t.palette_color(.Cursor)} pending=${t.kitty_has_pending()}")
+    s
+}
+
+priv fn screen_state(x: vt.Screen) -> str {
+    let s: str = "rows=${x.pages.total_rows} ${x.cursor} ${x.saved} region=${x.scroll_top},${x.scroll_bottom},${x.scroll_left},${x.scroll_right}"
+    s.push(" pen=${x.style} ${x.semantic} ${x.protected} ${x.g0}${x.g1}${x.g2}${x.g3} ${x.active_charset} ${x.single_shift} last=${x.last_cp}")
+    if x.active_link is .Some(l) { s.push(" link=${l.id}|${l.uri}") }
+    s.push(" keys=${x.kitty.current().bits()}/${x.kitty.len()} tabs=")
+    for c in 0..x.cols { if x.has_tab(c) { s.push("$c,") } }
+    s.push("\n")
+    s
+}
+
+/// Offset and total length of every record after the envelope.
+priv fn records(b: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at: u64 = 10
+    while at + 10 <= b.len() {
+        let n: u64 = 10 + le32(b, at + 2).to_u64()
+        if at + n > b.len() || le16(b, at) > 10 && le16(b, at) < 0x100 { break }
+        out.push((at, n))
+        let last: bool = le16(b, at) == TAG_FINISH
+        at += n
+        if last { break }
+    }
+    out
+}
+
+/// Recompute the checksum and length of the record in `rec`, header first.
+priv fn reseal(mut rec: std.bytes.Bytes) {
+    rec.put_u32_le(2, (rec.len() - 10).to_u32())
+    let crc: u32 = std.hash.crc32c_from(std.hash.crc32c(rec.view_of()[0..6]), rec.view_of()[10..rec.len()])
+    rec.put_u32_le(6, crc)
+}

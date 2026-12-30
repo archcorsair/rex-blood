@@ -1,0 +1,103 @@
+/// The hosts in Settings and the form for one of them, by clicks against the demo.
+namespace app
+
+/// The button of a host's row that opens its form, an icon there, and the buttons at the lower right: `no` and `yes`.
+priv fn host_edit(host: str) -> ui.Id { host_line(host).child("in").child("box").child("edit").child("box").child("b") }
+priv fn host_icon_btn(word: str) -> ui.Id { host_fields().child("icons").child("box").child("r").child(word) }
+priv fn over_btn(key: str) -> ui.Id { host_form().child("btns").child("box").child("r").child(key) }
+
+fn Rig.at_hosts(mut r: Rig) { r.u.apply(.SettingsAt(.Hosts)); r.settle() }
+
+fn Rig.host_ids(r: Rig) -> str { std.text.join(r.u.m.hosts.map({ h => h.id.clone() }), " ") }
+
+test "a host gets another address, name and icon in its form, which stays while the address is refused" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.at_hosts()
+    assert r.click_id(host_edit("2"))
+    assert r.u.overlay is .EditHost { host, to, .. } && host == "2" && to.endpoint == "ssh://mira@build-1"
+    for bad in ["", "ftp://build-2", "https://homelab.example.ts.net", "https://mira@rex.example.com"] {
+        r.u.apply(.Form(.Address(bad.clone())))
+        r.settle()
+        assert r.click_id(over_btn("yes"))
+        assert r.u.overlay is .EditHost { problem, .. } && !problem.is_empty()
+    }
+    r.u.apply(.Form(.Address("mira@build-2")))
+    r.u.apply(.Form(.Name("rack")))
+    r.settle()
+    assert r.click_id(host_icon_btn("tower"))
+    assert r.click_id(over_btn("yes"))
+    assert r.u.lists_hosts()
+    let h = r.u.m.hosts[1].name.clone()
+    assert r.u.m.hosts[1].id == "2" && h == "rack" && r.u.m.hosts[1].endpoint == "ssh://mira@build-2" && host_icon(r.u.m.hosts[1]) == .Tower
+}
+
+test "an icon this version doesn't know shows as the usual one" {
+    let h = model.Host.new("h", "h", .Web, "https://h.example")
+    assert host_icon(h) == .Globe
+    h.icon = "spaceship"
+    assert host_icon(h) == .Globe
+    h.icon = "cloud"
+    assert host_icon(h) == .Sky
+}
+
+test "every way out of a host's form and its question leads back to the hosts" {
+    let r = Rig.open(true)
+    defer r.close()
+    r.u.apply(.EditHost("2"))
+    r.settle()
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.lists_hosts()
+    assert r.click_id(host_edit("2")) && r.click_id(over_btn("no")) && r.u.lists_hosts()
+    r.u.apply(.EditHost("2"))
+    r.u.apply(.CloseAsk(.Host("2")))
+    r.settle()
+    assert r.u.overlay is .Confirm { .. } && r.click_id(over_btn("no")) && r.u.lists_hosts()
+    r.u.apply(.CloseAsk(.Host("2")))
+    r.settle()
+    assert r.click_id(over_btn("yes")) && r.u.lists_hosts() && r.host_ids() == "1 3"
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.overlay is .None
+}
+
+test "a host dragged by its handle takes the place it has passed the middle of" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.at_hosts()
+    let .Some(g) = r.scene.rect_of(host_grip("1")) else { assert false; return }
+    let at = (g.x + 8.0, g.y + 20.0)
+    r.drag(at, (at.0, at.1 + HOST_H * 0.4))
+    assert r.host_ids() == "1 2 3"
+    r.u.lift = .None
+    r.settle()
+    r.drag(at, (at.0, at.1 + HOST_H * 1.7))
+    assert r.host_ids() == "2 3 1"
+    let ticks: u64 = 0
+    while r.u.lift is .Some(_) && ticks < 200 { r.t += 8_000_000; r.u.tick_lift(r.scene, r.t); r.settle(); ticks += 1 }
+    assert ticks > 5 && ticks < 100 && r.u.lists_hosts()
+    r.drag((at.0, at.1 + HOST_H * 2.0), at)
+    assert r.host_ids() == "1 2 3"
+    // Escape puts it back, and the page stays open.
+    r.u.lift = .None
+    r.settle()
+    r.pull(at, (at.0, at.1 + HOST_H * 1.7))
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    r.release(at.0, at.1)
+    assert r.host_ids() == "1 2 3" && r.u.lists_hosts()
+}
+
+test "Try Now over a terminal connects again, and the terminal gets nothing of the click" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.m.hosts[0].conn = .Off
+    r.settle()
+    let .Some(b) = r.scene.rect_of(root_id().child("offline").child("box").child("b").child("box").child("go")) else { assert false; return }
+    r.press(b.x + 5.0, b.y + 5.0)
+    assert r.u.grab is .Controls
+    r.release(b.x + 5.0, b.y + 5.0)
+    assert r.u.m.hosts[0].conn is .Online
+    // The strip is gone, so the same place is the terminal's again.
+    r.press(b.x + 5.0, b.y + 5.0)
+    assert r.u.grab is .Pane(_)
+    r.release(b.x + 5.0, b.y + 5.0)
+}

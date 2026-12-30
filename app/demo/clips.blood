@@ -1,0 +1,129 @@
+/// The short films of the website, for `--film DIR --take clip-NAME`: one thing the app does in each. The website's own
+/// repository turns the pictures into videos.
+namespace app
+
+/// The takes: the window's size, whether the tabs are in the sidebar, and the tab it starts with.
+priv const CLIPS: [(str, f32, f32, bool, str); 5] = [
+    ("clip-panes", 1100.0, 690.0, false, "t1"), ("clip-hosts", 880.0, 552.0, true, "t3"), ("clip-activity", 880.0, 552.0, true, "t4")
+    ("clip-commands", 880.0, 552.0, false, "t2"), ("clip-copy", 880.0, 552.0, true, "t1")
+]
+
+fn clip_of(take: str) -> Option<(f32, f32, bool, str)> {
+    for c in CLIPS { if c.0 == take { return .Some((c.1, c.2, c.3, c.4.clone())) } }
+    .None
+}
+
+fn Film.clip(mut f: Film, tab: str) needs { ui.WindowHost, ui.LinuxHost } {
+    f.u.active = true
+    f.u.claim = true
+    f.u.m.hosts[0].sessions[0].active_tab = tab.clone()
+    f.u.dirty = true
+    // Two columns, so that a new pane has room.
+    if f.o.take == "clip-panes" { take_out(mut f.u.m.hosts[0].sessions[0].tabs[0], "a2") }
+    if f.o.take == "clip-copy" { zoom(mut f.u.m.hosts[0].sessions[0].tabs[0], "a1") }
+    let sized = fit_panes(mut f.u, f.now)
+    redraw(mut f.u, sized, f.now)
+    let (x0, y0): (f32, f32) = (f.u.w * 0.66, f.u.h * 0.72)
+    f.point(x0, y0)
+    f.rest(0.8)
+    f.first = f.n + 1
+    f.rest(0.5)
+    match f.o.take {
+        "clip-panes" => f.clip_panes()
+        "clip-hosts" => f.clip_hosts()
+        "clip-activity" => f.clip_activity()
+        "clip-commands" => f.clip_commands()
+        _ => f.clip_copy()
+    }
+    f.go(x0, y0, 0.7)
+    f.rest(0.5)
+}
+
+/// Split, swap, float.
+fn Film.clip_panes(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    let g = "\x1b[32m✓\x1b[0m"
+    let (grey, end) = ("\x1b[90m", "\x1b[0m")
+    f.go_id(head_btn("a3", "sd"), "split down", 0.8)
+    f.rest(0.15)
+    f.click()
+    f.rest(0.45)
+    let fresh = f.u.m.focused_block()
+    f.run(fresh, "pnpm test", [
+        (0.2, "\r\n\x1b[1;46;30m RUN \x1b[0m \x1b[36mv3.2.4\x1b[0m\r\n\r\n"), (0.2, " $g src/map/layers.test.ts ${grey}(9)$end\r\n"), (0.12, " $g src/map/pins.test.ts ${grey}(4)$end\r\n"), (0.15, " $g src/alerts/email.test.ts ${grey}(6)$end\r\n")
+        (0.2, " $g src/alerts/notify.test.ts ${grey}(8)$end\r\n"), (0.1, "\r\n Tests  \x1b[1;32m27 passed\x1b[0m ${grey}(27)$end\r\n")
+    ])
+    f.go_id(title_id(fresh), "title", 0.6)
+    f.press()
+    f.go(300.0, 330.0, 0.9)
+    f.rest(0.35)
+    f.release()
+    f.rest(0.7)
+    f.go_id(head_btn(fresh, "fl"), "float", 0.55)
+    f.click()
+    f.rest(0.5)
+    f.go_id(title_id(fresh), "float title", 0.5)
+    f.press()
+    f.go(f.x - 110.0, f.y + 80.0, 0.7)
+    f.go(f.x + 200.0, f.y - 20.0, 0.7)
+    f.release()
+    f.rest(0.6)
+}
+
+/// From host to host in the sidebar.
+fn Film.clip_hosts(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.go_id(host_row("1"), "workstation", 0.8)
+    f.click()
+    f.rest(0.8)
+    f.go_id(tab_row("2", "t7"), "docker", 0.5)
+    f.click()
+    f.rest(1.0)
+    f.go_id(tab_row("3", "t9"), "k9s", 0.5)
+    f.click()
+    f.rest(1.2)
+    f.go_id(host_row("1"), "workstation", 0.6)
+    f.click()
+    f.rest(0.6)
+    f.go_id(tab_row("1", "t3"), "lazygit", 0.45)
+    f.click()
+    f.rest(0.7)
+}
+
+/// Which program waits, and its answer.
+fn Film.clip_activity(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.go_id(side_btn("activity"), "eye", 0.8)
+    f.click()
+    f.rest(1.0)
+    f.go_id(watch_item("1", "a4"), "waiting", 0.6)
+    f.rest(0.25)
+    f.click()
+    f.rest(1.1)
+    f.d.busy = true
+    f.key(ui.engine.HOST_KEY_ENTER, 0)
+    f.d.busy = false
+    f.write_to("a4", "\r\n\x1b[90m•\x1b[0m Ran \x1b[36mpnpm db:migrate\x1b[0m\r\n    \x1b[32m✓\x1b[0m 0031_email_opt_out\r\n")
+    for h in mut f.u.m.hosts { if h.blocks.get_cloned("a4") is .Some(b) { b.records = [model.StatusRecord { state: .Working, app: "codex", msg: "Writing the settings page", since: DEMO_NOW }]; h.blocks.insert("a4", move b) } }
+    f.u.dirty = true
+    f.rest(1.7)
+}
+
+/// A command by its name.
+fn Film.clip_commands(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.key('P', FILM_CTRL | FILM_SHIFT)
+    f.rest(0.9)
+    f.type("float")
+    f.rest(0.8)
+    f.key(ui.engine.HOST_KEY_ENTER, 0)
+    f.rest(1.5)
+}
+
+/// Copied text lights up.
+fn Film.clip_copy(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    // Two lines of the agent's change.
+    f.go(388.0, 322.0, 0.7)
+    f.press()
+    f.go(655.0, 340.0, 0.9)
+    f.release()
+    f.rest(0.35)
+    f.key('C', FILM_CTRL | FILM_SHIFT)
+    f.rest(1.5)
+}

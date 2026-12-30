@@ -1,0 +1,93 @@
+/// SSH agents: the programs that keep the person's keys and sign in for `ssh`. Which ones this desktop has,
+/// and what the one in use says.
+namespace hosts
+
+/// A program that keeps SSH keys, and the socket it answers at.
+@derive(Eq, Show)
+pub struct Agent { pub name: str, pub path: str }
+
+/// What an agent said when asked for its keys.
+@derive(Eq, Show)
+pub enum AgentSays {
+    Keys(u64),
+    /// Nobody answers at its socket, or there is no socket at all.
+    Silent,
+    /// Why it could not be asked, as a sentence.
+    Failed(str),
+}
+
+/// The agents of this desktop, and what the one that `ssh` uses said.
+@derive(Eq, Show)
+pub struct AgentLook { pub agents: Vec<Agent>, pub says: AgentSays }
+
+/// Where agents put their sockets: under the home folder, or else under the runtime directory. GNOME has moved
+/// its own once.
+priv const PLACES: [(str, bool, str); 5] = [
+    ("1Password", true, ".1password/agent.sock"), ("Bitwarden", true, ".bitwarden-ssh-agent.sock"),
+    ("GNOME Keyring", false, "keyring/ssh"), ("GNOME Keyring", false, "gcr/ssh"), ("GnuPG", false, "gnupg/S.gpg-agent.ssh"),
+]
+
+/// Every agent there may be, whether its socket is there or not.
+fn known_agents(ctx: Context) -> Vec<Agent> {
+    let out: Vec<Agent> = []
+    for p in PLACES {
+        if !p.1 && ctx.runtime_dir.is_empty() { continue }
+        out.push(Agent { name: p.0.clone(), path: if p.1 { std.path.join(ctx.home, p.2) } else { std.path.join(ctx.runtime_dir, p.2) } })
+    }
+    out
+}
+
+/// The agent `ssh` finds without being told, or `""`.
+priv fn inherited(ctx: Context) -> str {
+    for pair in ctx.env { if pair.0 == "SSH_AUTH_SOCK" { return pair.1.clone() } }
+    ""
+}
+
+/// The agents that have a socket here, and the chosen one in any case. The one `ssh` finds by itself is not among
+/// them unless it was chosen.
+priv fn agents_here(ctx: Context) -> Vec<Agent> needs { std.sys.Fs } {
+    let chosen: str = if ctx.ssh_agent is .Some(path) { path.clone() } else { "" }
+    let own = inherited(ctx)
+    let out: Vec<Agent> = []
+    for a in known_agents(ctx) {
+        if a.path != chosen && (a.path == own || !is_socket(a.path)) { continue }
+        if out.find_index({ x => x.name == a.name }) is .Some(i) { if a.path == chosen { out[i] = a.clone() } } else { out.push(a.clone()) }
+    }
+    if !chosen.is_empty() && !out.any({ x => x.path == chosen }) { out.push(Agent { name: "Other", path: chosen }) }
+    out
+}
+
+/// Gives a program the chosen agent instead of the inherited one.
+fn use_agent(ctx: Context, mut cmd: std.sys.Command) {
+    let .Some(agent) = ctx.ssh_agent else { return }
+    let env: Vec<str> = []
+    for pair in ctx.env { if pair.0 != "SSH_AUTH_SOCK" { env.push("${pair.0}=${pair.1}") } }
+    env.push("SSH_AUTH_SOCK=$agent")
+    cmd.env = .Some(env)
+}
+
+/// Asks the agent in use how many keys it has.
+priv fn ask_agent(ctx: Context, stop: std.tasks.CancelSource) -> AgentSays needs { Tools } {
+    let cmd = std.sys.command(ctx.ssh_add)
+    cmd.args = ["-l"]
+    // One that is locked may ask the person first.
+    cmd.timeout_ns = 30 * SECOND_NS
+    use_agent(ctx, mut cmd)
+    let out = try { Tools.run(cmd, stop)? } catch {
+        e => return match e.kind {
+            .NotFound => .Failed("ssh-add isn't installed on this computer, so it can't be asked."),
+            .TimedOut => .Silent,
+            _ => .Failed("Couldn't run ssh-add: ${e.kind.message()}."),
+        },
+    }
+    match out.status {
+        .Code(0) => .Keys(out.stdout.lines().count({ l => !l.trim().is_empty() })),
+        // It answers, and has none.
+        .Code(1) => .Keys(0),
+        _ => .Silent,
+    }
+}
+
+priv fn look_at_agent(ctx: Context, stop: std.tasks.CancelSource) -> AgentLook needs { Tools, std.sys.Fs } {
+    AgentLook { agents: agents_here(ctx), says: ask_agent(ctx, stop) }
+}

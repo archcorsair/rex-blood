@@ -1,0 +1,300 @@
+/// The top bar: the main menu, session and host, the tabs, three actions, and the window's own buttons. It is also
+/// the title bar, so its empty parts drag the window.
+namespace app
+
+const TAB_MAX: f32 = 268.0
+const TAB_MIN: f32 = 46.0
+/// Below this width a tab shows only its tile.
+const TAB_TEXT_MIN: f32 = 92.0
+/// How wide the buttons at the right are. The session name opens the sessions, so they have none here.
+fn actions_w(u: Ui) -> f32 {
+    let n: f32 = 0.0
+    for a in settings.BAR_BUTTONS { if a != .SwitchSession && u.cfg.has_button(a) { n += 1.0 } }
+    std.f32.max(0.0, n * 36.0 - 8.0)
+}
+
+/// Where everything in the bar sits, so drawing and hit testing agree.
+@derive(Copy)
+struct BarPlan { menu_x: f32, place_x: f32, place_w: f32, strip_x: f32, strip_w: f32, tab_w: f32, first: u64, count: u64, actions_x: f32, hidden: u64 }
+
+fn win_buttons_w(n: u64) -> f32 { if n == 0 { 0.0 } else { n.to_f32() * WIN_BTN + 6.0 } }
+const WIN_BTN: f32 = 30.0
+
+fn bar_plan(u: Ui, place_w: f32) -> BarPlan {
+    let left = 8.0 + (if u.chrome.client { win_buttons_w(u.chrome.left.len()) } else { 0.0 })
+    let right = 8.0 + (if u.chrome.client { win_buttons_w(u.chrome.right.len()) } else { 0.0 })
+    let actions_x = u.w - right - actions_w(u)
+    let place_x = left + 36.0
+    let strip_x = place_x + place_w + 10.0
+    let n = if u.m.current() is .Some((h, s)) { u.m.hosts[h].sessions[s].tabs.len() } else { 0u64 }
+    // A little empty bar always stays, to drag the window by.
+    let room = std.f32.max(0.0, actions_x - strip_x - 28.0)
+    if n == 0 || room < TAB_MIN { return BarPlan { menu_x: left + 2.0, place_x, place_w, strip_x, strip_w: 0.0, tab_w: 0.0, first: 0, count: 0, actions_x, hidden: n } }
+    let active = if u.m.current_tab() is .Some((_, _, t)) { t } else { 0u64 }
+    let fit = std.num.max<u64>(1, ((room - 4.0) / TAB_MIN).to_u64())
+    let (count, more): (u64, f32) = if n <= fit { (n, 0.0) } else { (std.num.max<u64>(1, ((room - 4.0 - 38.0) / TAB_MIN).to_u64()), 38.0) }
+    let first = if active >= count { active + 1 - count } else { 0u64 }
+    let tab_w = std.f32.floor(std.f32.min(TAB_MAX, (room - 4.0 - more) / count.to_f32()))
+    BarPlan { menu_x: left + 2.0, place_x, place_w, strip_x, strip_w: tab_w * count.to_f32() + 4.0 + more, tab_w, first, count, actions_x, hidden: n - count }
+}
+
+fn place_label(u: Ui) -> (str, str, Icon, bool) {
+    let .Some(h) = u.m.host_ix(u.m.host) else { return ("No host", "", .Server, false) }
+    let host = u.m.hosts[h].name.clone()
+    let ic = if is_lost(u.m.hosts[h]) { Icon.Warning } else { host_icon(u.m.hosts[h]) }
+    let ok = u.m.hosts[h].conn is .Online
+    let ses: str = if u.m.current() is .Some((_, s)) { session_name(u.m.hosts[h].sessions[s]) } else { "No session" }
+    (move ses, move host, ic, ok)
+}
+
+fn session_name(s: model.Session) -> str { if s.label.is_empty() { "Session" } else { s.label.clone() } }
+
+fn place_width(u: Ui, mut v: ui.View<Msg>) -> f32 {
+    let (ses, host, _, _) = place_label(u)
+    let w = std.f32.max(line_width(mut v, ses, TEXT_PT, ui.FACE_SEMIBOLD), line_width(mut v, host, 10.5, ui.FACE_REGULAR))
+    std.f32.min(w, std.f32.max(70.0, u.w * 0.2)) + 44.0
+}
+
+fn draw_toolbar(u: Ui, mut v: ui.View<Msg>) {
+    let p = u.pal
+    let plan = bar_plan(u, place_width(u, mut v))
+    v.stack("bar", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: BAR_H } }) { mut v =>
+        if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.chrome.left) }
+        at(mut v, "menu", plan.menu_x, (BAR_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => menu_button(mut v, quiet(p)) }
+        at(mut v, "place", plan.place_x, 4.0, plan.place_w, BAR_H - 8.0, ui.StyleId.none()) { mut v => draw_place(u, mut v, plan.place_w) }
+        if plan.count > 0 {
+            let st = v.style(ui.Style { bg: .Some(p.strip), corners: .Capsule })
+            at(mut v, "strip", plan.strip_x, (BAR_H - TAB_H) / 2.0, plan.strip_w, TAB_H, st) { mut v => draw_strip(u, mut v, plan) }
+        }
+        at(mut v, "acts", plan.actions_x, (BAR_H - ICON_BTN) / 2.0, actions_w(u), ICON_BTN, ui.StyleId.none()) { mut v => draw_actions(u, mut v) }
+        if u.chrome.client { win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.chrome.right) }
+    }
+}
+
+/// Session name over host name, which opens the switcher.
+fn draw_place(u: Ui, mut v: ui.View<Msg>, w: f32) {
+    let p = u.pal
+    let (ses, host, ic, ok) = place_label(u)
+    v.button_box("hit", "Change Session, $ses on $host", .Fill, .Fill, v.style(ui.Style {
+        font: ui.Font.sized(0.0, 0), bg: .Some(p.hover.with_alpha(0.0)), hover_bg: .Some(p.hover), pressed_bg: .Some(p.press), radius: 9.0, focus_for: v.scope_id().child("hit")
+    }), .Do(.SwitchSession))
+    let waiting = others_waiting(u)
+    at(mut v, "ic", 9.0, 9.0, 24.0, 20.0, ui.StyleId.none()) { mut v =>
+        v.decorative()
+        at(mut v, "i", 0.0, 1.0, 18.0, 18.0, ui.StyleId.none()) { mut v => icon(mut v, "g", ic, 18.0, if ic is .Warning { p.warn } else if ok { p.text_2 } else { p.text_3 }, if ic is .Warning { 1.4 } else { 1.15 }) }
+        if waiting || (!ok && !host.is_empty() && !(ic is .Warning)) {
+            at(mut v, "d", 14.5, 1.0, 6.0, 6.0, v.style(ui.Style { bg: .Some(if ok { p.accent } else { p.danger }), corners: .Circle })) { mut v => v.decorative() }
+        }
+    }
+    let tw = w - 44.0
+    at(mut v, "names", 36.0, 1.0, tw, 36.0, ui.StyleId.none()) { mut v =>
+        v.decorative()
+        at(mut v, "s", 0.0, if host.is_empty() { 8.0 } else { 1.0 }, tw, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", ses, "", tw, TEXT_PT, ui.FACE_SEMIBOLD, if u.active { p.soft() } else { p.text_2 }, p.text_2, p.ground) }
+        at(mut v, "h", 0.0, 18.0, tw, 16.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", host, "", tw, 10.5, ui.FACE_REGULAR, p.text_2, p.text_2, p.ground) }
+    }
+}
+
+/// Whether a tab outside the session on screen needs the person.
+fn others_waiting(u: Ui) -> bool {
+    for h in u.m.hosts {
+        for s in h.sessions {
+            if h.id == u.m.host && s.id == u.m.session { continue }
+            for t in s.tabs { if h.tab_activity(t) is .Blocked { return true } }
+        }
+    }
+    false
+}
+
+/// Programs of a tab for its tiles, the focused one first.
+fn tab_programs(h: model.Host, t: model.Tab) -> Vec<str> {
+    let out: Vec<str> = []
+    if h.blocks.get_view(t.focused) is .Some(b) { out.push(b.program()) }
+    for id in t.blocks() {
+        if id == t.focused { continue }
+        if h.blocks.get_view(id) is .Some(b) { out.push(b.program()) }
+    }
+    if out.is_empty() { out.push("shell") }
+    out
+}
+
+fn draw_strip(u: Ui, mut v: ui.View<Msg>, plan: BarPlan) {
+    let p = u.pal
+    let .Some((h, s, on)) = u.m.current_tab() else { return }
+    let n = u.m.hosts[h].sessions[s].tabs.len()
+    let hot: u64 = n
+    for i in plan.first..plan.first + plan.count {
+        if v.hover_within(v.scope_id().child("t$i").child("box")) { hot = i }
+    }
+    for i in plan.first..plan.first + plan.count {
+        let x = 2.0 + (i - plan.first).to_f32() * plan.tab_w
+        if i > plan.first && i != on && i != on + 1 && i != hot && i != hot + 1 {
+            at(mut v, "sep$i", x, 10.0, 1.0, TAB_H - 20.0, v.style(ui.Style { bg: .Some(p.hair) })) { mut v => v.decorative() }
+        }
+        draw_tab(u, mut v, h, s, i, x, plan.tab_w, i == on, i == hot)
+    }
+    if plan.hidden > 0 {
+        at(mut v, "more", 5.0 + plan.count.to_f32() * plan.tab_w, (TAB_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v =>
+            icon_button(mut v, "b", .ChevronDown, "Show ${plan.hidden} More Tabs", quiet(p), .Do(.GoToTab))
+        }
+    }
+}
+
+/// The right end of a tab, in the bar and in the sidebar: a close button under the pointer, else how far a working program
+/// is, or dots if it doesn't say.
+fn tab_end(u: Ui, mut v: ui.View<Msg>, w: f32, h: f32, hot: bool, act: model.Activity, done: Option<u64>, what: Target) {
+    let m = (h - 22.0) / 2.0
+    if what is .Tab { host, id, .. } && u.mute_w(host, id) > 0.0 {
+        let left: f32 = if hot || done is .Some(_) || act is .Working { 44.0 } else { 23.0 }
+        at(mut v, "mute", w - left - m, h / 2.0 - 7.0, 14.0, 14.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Muted, 14.0, u.pal.text_3) }
+    }
+    if hot {
+        let look = IconLook { size: 14.0, box: 22.0, ..quiet(u.pal) }
+        at(mut v, "close", w - 26.0 - m, m - 1.0, 22.0, 22.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Close, if what is .Pane { .. } { "Close Pane" } else { "Close Tab" }, look, .CloseAsk(what.clone())) }
+    } else if done is .Some(n) {
+        at(mut v, "pie", w - 22.0 - m, h / 2.0 - 8.0, 14.0, 14.0, ui.StyleId.none()) { mut v => progress_pie(mut v, "d", 14.0, n, u.pal) }
+    } else if act is .Working {
+        // In the middle of where the pointer brings up the close button.
+        at(mut v, "busy", w - 15.0 - m - DOTS_W / 2.0, h / 2.0 - 1.0 - DOTS_H / 2.0, DOTS_W, DOTS_H, ui.StyleId.none()) { mut v => working_dots(mut v, "d", u.stilled(), u.pal) }
+    }
+}
+
+/// The room for the crossed-out speaker of a muted tab.
+fn Ui.mute_w(u: Ui, host: str, tab: str) -> f32 { if u.muted.any({ m => m.0 == host && m.1 == tab }) { 20.0 } else { 0.0 } }
+
+priv fn draw_tab(u: Ui, mut v: ui.View<Msg>, h: u64, s: u64, i: u64, x: f32, w: f32, on: bool, hot: bool) {
+    let p = u.pal
+    let host = u.m.hosts.get_view(h)
+    let .Some(host) = host else { return }
+    let ses = host.sessions.get_view(s)
+    let .Some(ses) = ses else { return }
+    let tab = ses.tabs.get_view(i)
+    let .Some(tab) = tab else { return }
+    let title = host.tab_title(tab)
+    let act = host.tab_activity(tab)
+    let ground = if on { p.raised } else if hot { ui.Color.over_srgb(p.strip, p.text, if p.dark { 0.05 } else { 0.04 }) } else { p.strip }
+    let st = v.style(ui.Style {
+        bg: .Some(if on || hot { ground } else { ground.with_alpha(0.0) }), corners: .Capsule
+        border: .Some(if on { p.raised_edge } else { p.raised_edge.with_alpha(0.0) }), border_w: 1.0
+        shadow_blur: if on && !p.dark { 5.0 } else { 0.0 }, shadow_dy: 1.0, shadow_alpha: if on && !p.dark { 0.12 } else { 0.0 }
+    })
+    at(mut v, "t$i", x, 2.0, w, TAB_H - 4.0, st) { mut v =>
+        v.on_click(Msg.ShowTab { host: host.id.clone(), session: ses.id.clone(), tab: tab.id.clone() })
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title.text())
+        let programs = tab_programs(host, tab)
+        let tw = tiles_width(programs.len() - 1)
+        let in_h = TAB_H - 4.0
+        let show_text = w >= TAB_TEXT_MIN
+        let left: f32 = if show_text { 9.0 } else { std.f32.round((w - tw) / 2.0) }
+        at(mut v, "tiles", left, (in_h - TILE_H) / 2.0 - 4.0, tw + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground) }
+        if show_text {
+            let done = host.tab_progress(tab)
+            let working = act is .Working || done is .Some(_)
+            let tail: f32 = (if hot || working { 34.0 } else { 14.0 }) + u.mute_w(host.id, tab.id)
+            let from = left + tw + 9.0
+            let room = std.f32.max(8.0, w - from - tail)
+            let ink = if on { p.text } else if hot { ui.Color.mix_srgb(p.text_2, p.text, 0.5) } else { p.text_2 }
+            at(mut v, "title", from, (in_h - 20.0) / 2.0, room, 20.0, ui.StyleId.none()) { mut v =>
+                title_line(mut v, "l", title.main, title.sub, room, TEXT_PT, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, ink, ink, ground)
+            }
+            tab_end(u, mut v, w, in_h, hot, act, done, .Tab { host: host.id.clone(), session: ses.id.clone(), id: tab.id.clone() })
+        }
+    }
+}
+
+/// What is most worth a look in any tab: a program that waits, or one that failed or finished while nobody looked.
+fn Ui.latest(u: Ui) -> model.Activity {
+    let best: model.Activity = .Idle
+    for h in u.m.hosts {
+        // What a host said before it went away can't be looked at.
+        if !(h.conn is .Online) { continue }
+        for s in h.sessions { for t in s.tabs { let a = h.tab_activity(t); if a.rank() > best.rank() { best = a } } }
+    }
+    best
+}
+
+/// Carries a dot while there is something to look at.
+fn activity_button(u: Ui, mut v: ui.View<Msg>, look: IconLook) {
+    let news = if u.watch_shown() { model.Activity.Idle } else { u.latest() }
+    let label = news_label(news, if u.watch_shown() { "Show Sessions" } else { "Show Activity" })
+    v.stack("activity", ui.Box.fixed(look.box, look.box)) { mut v =>
+        if u.watch_shown() {
+            let lit = ui.Color.over_srgb(u.pal.ground, u.pal.text, PRESS)
+            at(mut v, "lit", 0.0, 0.0, look.box, look.box, v.style(ui.Style { bg: .Some(lit), corners: .Circle })) { mut v => v.decorative() }
+            icon_button(mut v, "b", .Activity, label, IconLook { ink: lit, ink_hover: lit, ..look }, .Do(.Activity))
+            center(mut v, "open") { mut v => eye_open(mut v, "g", look.size, u.pal.text, lit) }
+        } else { icon_button(mut v, "b", .Activity, label, look, .Do(.Activity)) }
+        news_dot(u, mut v, news, look)
+    }
+}
+
+fn news_label(news: model.Activity, what: str) -> str {
+    match news { .Blocked => "$what, a program is waiting", .Error => "$what, a program failed", .Done => "$what, something is unread", .Idle | .Working => what.clone() }
+}
+
+fn news_dot(u: Ui, mut v: ui.View<Msg>, news: model.Activity, look: IconLook) {
+    if news is .Idle | .Working { return }
+    at(mut v, "dot", look.box / 2.0 + 5.0, look.box / 2.0 - 9.0, 7.0, 7.0, v.style(ui.Style { bg: .Some(u.pal.accent), corners: .Circle })) { mut v => v.decorative() }
+}
+
+fn menu_button(mut v: ui.View<Msg>, look: IconLook) { icon_button(mut v, "menu", .Lines, "Main Menu", look, .Open(.Menu { of: .Main, x: 0.0, y: 0.0 })) }
+
+fn draw_actions(u: Ui, mut v: ui.View<Msg>) {
+    let look = quiet(u.pal)
+    v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .End }) { mut v =>
+        if u.cfg.has_button(.Activity) { activity_button(u, mut v, look) }
+        if u.cfg.has_button(.Commands) { icon_button(mut v, "commands", .Command, "Command Palette", look, .Do(.Commands)) }
+        if u.cfg.has_button(.NewTab) { icon_button(mut v, "new", .Plus, "New Tab", look, .Do(.NewTab)) }
+    }
+}
+
+/// The window buttons in the sidebar layout, in a corner cut out of the pane under them.
+fn draw_corner(u: Ui, mut v: ui.View<Msg>) {
+    let p = u.pal
+    let w = u.corner_w()
+    let r = PANE_R
+    // Only the left and lower edges show, with the corner between them. Without pane headers it is empty ground.
+    if u.cfg.pane_headers {
+        let lit = u.active && u.pane_at(u.w - GAP - 2.0, CORNER_H + 1.0) is .Some(on) && on.block == u.m.focused_block()
+        let h = CORNER_H - GAP
+        let ground = v.style(ui.Style { bg: .Some(p.ground) })
+        let round = v.style(ui.Style { bg: .Some(p.ground), radius: r })
+        let edge = if lit { p.pane_edge } else { p.pane_edge_idle }
+        // One point more covers the end of the pane's own edge, and the row above it that the edge touches at a scale like 1.25.
+        at(mut v, "corner", u.w - GAP - w, GAP - 1.0, w + 1.0, h + 1.0, ui.StyleId.none()) { mut v =>
+            v.decorative()
+            at(mut v, "top", 0.0, 0.0, w + 1.0, h - r + 1.0, ground) { mut v => v.decorative() }
+            at(mut v, "low", 0.0, h - r * 2.0 + 1.0, w, r * 2.0, round) { mut v => v.decorative() }
+            at(mut v, "end", w - r, h - r + 1.0, r + 1.0, r, ground) { mut v => v.decorative() }
+            v.canvas_static("edge", ui.Size { w, h: h + 1.0 }) { c =>
+                let st = ui.canvas.StrokeStyle { width: 1.0, ink: edge }
+                c.line(ui.canvas.Pt { x: 0.5, y: 1.0 }, ui.canvas.Pt { x: 0.5, y: h - r + 1.0 }, st)
+                c.arc(ui.canvas.Pt { x: r, y: h - r + 1.0 }, r - 0.5, std.f32.HALF_PI, std.f32.PI, st)
+                c.line(ui.canvas.Pt { x: r, y: h + 0.5 }, ui.canvas.Pt { x: w, y: h + 0.5 }, st)
+            }
+        }
+    }
+    win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.chrome.right)
+}
+
+/// Minimize, maximize and close, drawn the way Plasma's own title bars do.
+fn win_buttons(u: Ui, mut v: ui.View<Msg>, key: str, x: f32, list: Vec<WinButton>) {
+    if list.is_empty() { return }
+    let p = u.pal
+    at(mut v, key, x, u.bar_mid() - 12.0, list.len().to_f32() * WIN_BTN, 24.0, ui.StyleId.none()) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for b in list {
+                let (ic, label) = match b {
+                    .Minimize => (Icon.WinMin, "Minimize")
+                    .Maximize => if u.chrome.maximized { (Icon.WinRestore, "Restore") } else { (Icon.WinMax, "Maximize") }
+                    .Close => (Icon.WinClose, "Close")
+                }
+                v.row("$label", ui.Box { w: .Fixed { pt: WIN_BTN }, h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                    icon_button(mut v, "b", ic, label, IconLook {
+                        size: 16.0, box: 22.0, stroke: 1.2, ink: if u.active { p.soft() } else { p.text_3 }, ink_hover: if b == .Close { p.on_accent } else { p.ground }
+                        hover: if b == .Close { p.danger } else { p.text }, press: if b == .Close { p.danger } else { p.text_2 }
+                    }, .Win(b))
+                }
+            }
+        }
+    }
+}

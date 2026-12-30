@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Installs dist/deb's package with its real dependencies in a clean Debian or Ubuntu container and starts it.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq --no-install-recommends /src/dist/deb/rex-blood_*_"$(dpkg --print-architecture)".deb >/dev/null
+if ldd /usr/bin/rex-blood | grep 'not found'; then exit 1; fi
+rex-blood --version
+# Draws the demo with a software Vulkan driver, which loads the bundled wgpu-native and the fonts.
+apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers >/dev/null
+rex-blood --screenshot /tmp/demo.png --scene tabs --size 1240x780
+[[ $(head -c 4 /tmp/demo.png | tail -c 3) == PNG && $(stat -c %s /tmp/demo.png) -gt 20000 ]]
+if [[ -d /out ]]; then cp /tmp/demo.png /out/; fi
+dpkg -L rex-blood
+echo "package check passed"

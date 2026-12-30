@@ -1,0 +1,122 @@
+/// The window's own title bar: moving and resizing it, and the buttons the desktop is set up to show.
+namespace app
+
+/// How close to the window's edge a press resizes it.
+const EDGE: f32 = 5.0
+const DOUBLE_NS: u64 = 400_000_000
+
+/// Which edge a point resizes by. A side that touches the screen's edge or a tiled neighbour has none.
+fn edge_at(w: f32, h: f32, s: ui.WindowState, x: f32, y: f32) -> Option<ui.WindowEdge> {
+    if !s.client_decorations || s.maximized || s.fullscreen { return .None }
+    // A corner reaches further along the side than the side reaches in.
+    let near = x < EDGE || y < EDGE || x >= w - EDGE || y >= h - EDGE
+    if !near { return .None }
+    let c = EDGE * 3.0
+    let (left, right) = (x < c && !s.tiled_left, x >= w - c && !s.tiled_right)
+    let (top, bottom) = (y < c && !s.tiled_top, y >= h - c && !s.tiled_bottom)
+    if top && left { return .Some(.TopLeft) }
+    if top && right { return .Some(.TopRight) }
+    if bottom && left { return .Some(.BottomLeft) }
+    if bottom && right { return .Some(.BottomRight) }
+    if y < EDGE && !s.tiled_top { return .Some(.Top) }
+    if y >= h - EDGE && !s.tiled_bottom { return .Some(.Bottom) }
+    if x < EDGE && !s.tiled_left { return .Some(.Left) }
+    if x >= w - EDGE && !s.tiled_right { return .Some(.Right) }
+    .None
+}
+
+/// Reads which title bar buttons go where from Plasma's `kwinrc`. Plasma leaves the keys out while
+/// they are at their defaults.
+fn kwin_buttons(text: str) -> (Vec<WinButton>, Vec<WinButton>) {
+    let left: str = "MS"
+    let right: str = "HIAX"
+    let here = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") { here = line == "[org.kde.kdecoration2]"; continue }
+        if !here { continue }
+        if line.starts_with("ButtonsOnLeft=") { left = line["ButtonsOnLeft=".len()..].clone() }
+        if line.starts_with("ButtonsOnRight=") { right = line["ButtonsOnRight=".len()..].clone() }
+    }
+    (win_letters(left), win_letters(right))
+}
+
+fn win_letters(s: str) -> Vec<WinButton> {
+    let out: Vec<WinButton> = []
+    for c in s.chars() {
+        if c == 'I' { out.push(.Minimize) } else if c == 'A' { out.push(.Maximize) } else if c == 'X' { out.push(.Close) }
+    }
+    out
+}
+
+/// Reads GNOME's `button-layout`, such as `appmenu:minimize,maximize,close`: the left side, a colon
+/// and the right side.
+fn gnome_buttons(text: str) -> (Vec<WinButton>, Vec<WinButton>) {
+    let sides: Vec<Vec<WinButton>> = [[], []]
+    let parts = text.split(":")
+    for i in 0..std.num.min(parts.len(), 2) {
+        for w in parts[i].split(",") {
+            let b: WinButton = match w.trim() { "minimize" => .Minimize, "maximize" => .Maximize, "close" => .Close, _ => continue }
+            if !sides.any({ s => s.contains(b) }) { sides[i].push(b) }
+        }
+    }
+    (sides[0].clone(), sides[1].clone())
+}
+
+/// Whether a point is on the empty part of the title bar.
+fn Win.on_empty_bar(w: Win, u: Ui, x: f32, y: f32) -> bool {
+    let g = u.geo()
+    let taken: Vec<ui.Id> = if u.cfg.tabs is .Side {
+        let buttons = [root_id().child("wl").child("box"), root_id().child("wr").child("box"), lead_btn("menu"), lead_btn("toggle")]
+        if u.side_hidden() {
+            // The headers along the window's top are its title bar, but for what they hold.
+            if y >= CORNER_H { return false }
+            if u.pane_at(x, y) is .Some(p) {
+                if p.floating || y >= p.rect.y + u.head_h() { return false }
+                buttons.push(title_id(p.block))
+                buttons.push(head_acts(p.block))
+            }
+        } else {
+            // Over the panes only what is around the window buttons is title bar.
+            if x >= g.side.w && (u.corner_w() == 0.0 || y >= CORNER_H || (u.cfg.pane_headers && x < u.w - GAP - u.corner_w())) { return false }
+            if y >= BAR_H { return false }
+            for b in ["activity", "commands", "sessions", "new"] { buttons.push(side_btn(b)) }
+        }
+        buttons
+    } else {
+        if y >= BAR_H { return false }
+        [bar_part("wl"), bar_part("wr"), bar_part("menu"), bar_part("place"), bar_part("strip"), bar_part("acts")]
+    }
+    for id in taken { if inside(w.scene, id, x, y) { return false } }
+    true
+}
+
+/// A press on the window's edge or the empty title bar. True when it was one.
+fn Win.press_chrome(mut w: Win, mut u: Ui, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    if !u.chrome.client || !(u.overlay is .None) { return false }
+    let (x, y) = point_of(ev)
+    let button = ui.engine.button_from_mods(ev.mods)
+    if button is .Left && edge_at(u.w, u.h, w.state, x, y) is .Some(e) { return w.sh.begin_resize(e) }
+    if w.state.fullscreen || !w.on_empty_bar(u, x, y) { return false }
+    let pane = u.pane_at(x, y)
+    match button {
+        .Left => {
+            if pane is .Some(p) { u.focus_pane(p.block) }
+            let twice = ev.t_ns - w.bar_press_ns < DOUBLE_NS
+            w.bar_press_ns = if twice { 0 } else { ev.t_ns }
+            if twice { w.sh.set_maximized(!w.state.maximized) } else { w.sh.begin_move() }
+        }
+        // A pane's header has a menu of its own.
+        .Right => pane is .None && w.sh.show_window_menu(x, y)
+        .Middle => false
+    }
+}
+
+/// Takes the window's state after the desktop changed it.
+fn Win.read_state(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
+    w.state = w.sh.state()
+    u.chrome.client = w.state.client_decorations && !w.state.fullscreen
+    u.chrome.maximized = w.state.maximized
+    u.chrome.square = w.state.square_corners()
+    u.dirty = true
+}

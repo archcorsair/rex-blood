@@ -1,0 +1,269 @@
+# Rex Blood
+
+An unofficial Linux client for [Rex](https://www.superlogical.com/rex/docs) terminal servers, written in
+[Blood](https://blood-lang.org). It runs on Wayland and X11, and has been used on KDE Plasma, GNOME, Cinnamon and Xfce.
+The [website](https://archcorsair.com/rex-blood) has a demo you can click through.
+
+<a href="https://github.com/user-attachments/assets/4b2a060a-6d78-4b03-81c1-6168f1cd9f37">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="docs/images/light.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/dark.png">
+    <img src="https://github.com/user-attachments/assets/124a60a8-a460-44f1-ba17-8c015be32553" alt="A short film of the Rex Blood window: hosts and sessions in the sidebar, terminal panes that split and swap places, and the change from dark to light">
+  </picture>
+</a>
+
+Click the film to watch it with sound. The app in it is the real one, showing made-up sessions. The dock, the room
+around it and the icon at the end were made for the film.
+
+Rex Blood is not made or supported by Superlogical. Expect bugs: this is a first version, and Blood itself is
+pre-alpha.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/light.png">
+  <img src="docs/images/dark.png" alt="The Rex Blood window: four tabs across the top and three terminal panes">
+</picture>
+
+This is the built-in demo. `rex-blood --demo` opens it, and no server is needed for it.
+
+## Install
+
+You need a Vulkan driver and a CPU with x86-64-v3 (Intel Haswell, AMD Zen, or newer) or 64-bit ARM. The ARM packages have
+only run under emulation so far, not on an ARM computer. There is none for Arch.
+
+### Arch or CachyOS
+
+Download `rex-blood-*.pkg.tar.zst` from the [releases page](https://github.com/archcorsair/rex-blood/releases), then:
+
+```sh
+sudo pacman -U ./rex-blood-*.pkg.tar.zst
+```
+
+To get new versions with `pacman -Syu`, add the repository to `/etc/pacman.conf`:
+
+```ini
+[rex-blood]
+SigLevel = Optional TrustAll
+Server = https://github.com/archcorsair/rex-blood/releases/download/arch
+```
+
+`Optional TrustAll` accepts packages that are not signed, which they are not yet.
+
+### Debian or Ubuntu
+
+The package is for Debian 12, Ubuntu 22.04, and newer releases. On GNOME it has only been tried on Ubuntu 26.04.
+
+Download `rex-blood_*_amd64.deb` from the [releases page](https://github.com/archcorsair/rex-blood/releases), or
+`rex-blood_*_arm64.deb` for a 64-bit ARM computer. Then:
+
+```sh
+sudo apt install ./rex-blood_*.deb
+```
+
+There is no apt repository. The app [updates itself](#updates).
+
+### Fedora, RHEL or openSUSE
+
+The package is for Fedora 45, RHEL 9 and its rebuilds, openSUSE Leap 16 and Tumbleweed. It has been installed and started
+on Fedora, AlmaLinux 9 and both openSUSE releases, but not yet used on a desktop there. On ARM it needs RHEL 10, because
+RHEL 9 has no Vulkan driver for it.
+
+Download `rex-blood-*.x86_64.rpm` from the [releases page](https://github.com/archcorsair/rex-blood/releases), or
+`rex-blood-*.aarch64.rpm` for a 64-bit ARM computer. Then, on Fedora or RHEL:
+
+```sh
+sudo dnf install ./rex-blood-*.rpm
+```
+
+On openSUSE, where `zypper` has to be told to accept a package that is not signed:
+
+```sh
+sudo zypper install --allow-unsigned-rpm ./rex-blood-*.rpm
+```
+
+There is no dnf or zypper repository. The app [updates itself](#updates).
+
+### Nix
+
+You need Nix with flakes turned on. The first command starts the app without installing it, the second installs it:
+
+```sh
+nix run github:archcorsair/rex-blood
+nix profile add github:archcorsair/rex-blood
+```
+
+To get a new version, run `nix profile upgrade rex-blood`. On NixOS, add it to the flake of your system instead:
+
+```nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
+  inputs.rex-blood.url = "github:archcorsair/rex-blood";
+  inputs.rex-blood.inputs.nixpkgs.follows = "nixpkgs";
+
+  outputs = { nixpkgs, rex-blood, ... }: {
+    nixosConfigurations.HOSTNAME = nixpkgs.lib.nixosSystem {
+      modules = [
+        ./configuration.nix
+        ({ pkgs, ... }: {
+          environment.systemPackages = [ rex-blood.packages.${pkgs.stdenv.hostPlatform.system}.default ];
+        })
+      ];
+    };
+  };
+}
+```
+
+It has only been started in a container with a software graphics driver, not on a NixOS desktop, and not on ARM.
+
+On other distributions, programs from Nix do not find the graphics driver, and the app stops with "No suitable graphics
+adapter found". [Home Manager](https://github.com/nix-community/home-manager/blob/master/docs/manual/usage/gpu-non-nixos.md)
+can set the driver up for them.
+
+### Updates
+
+Once a day Rex Blood asks GitHub for the newest version, and says so when there is one. Install downloads the package, compares
+its checksum and gives it to your package manager, after your desktop has asked for the password. Your sessions keep running
+while the app restarts. Check for Updates in the main menu, or Alt+Shift+U, looks right away. In a terminal,
+`sudo rex-blood --update` does the same.
+
+If you get the app from the pacman repository or with Nix, it only tells you the command for the update. A package that somebody
+else made never looks by itself. How often it looks, or never, is in Settings > About.
+
+## Connect
+
+Rex Blood opens the server on your own computer. To add another, choose Add Host in the main menu at the
+top left. It lists the machines on your tailnet that run Rex, if you use Tailscale. You can also type an address:
+
+| Address | Connects over |
+| --- | --- |
+| `ssh://user@machine` | SSH, with your own SSH keys and settings |
+| `https://machine` | a Rex server's web address |
+| `/path/to/server.sock` | a socket on this computer |
+
+`rex-blood --host ADDRESS` opens one server without saving it.
+
+Right click on a host in the sidebar to disconnect it. It then stays at the end of the list, also after a restart, until you
+press Connect. Edit Host in the same menu changes its address, name and icon.
+
+Settings > Hosts lists every host. Drag one by the dots at its left to change the order. For hosts over SSH, choose there which
+agent has your keys: the desktop's own, 1Password, Bitwarden, GNOME Keyring or GnuPG.
+
+## Shortcuts
+
+They are the shortcuts of the official Windows app, except where Linux uses the keys for something else.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+Shift+T, Ctrl+Alt+W | New tab, close tab |
+| Ctrl+Tab, Ctrl+Shift+1 to 8, Ctrl+Shift+9 | Next tab, go to that tab, go to the last tab. Alt with the number works too |
+| Alt+D, Alt+Shift+D, Ctrl+Shift+D | Split right, split down, split the longer side |
+| Alt+arrow, Alt+], Alt+[ | Move to the pane beside, the next, the previous |
+| Alt+Shift+arrow, Ctrl+Alt+Shift+arrow | Swap the pane with its neighbor, move its border |
+| Ctrl+Shift+W, Ctrl+Shift+R | Close pane, undo close |
+| Ctrl+Shift+Enter, Ctrl+Alt+Enter | Zoom the pane, float it |
+| Alt+N | New window |
+| Ctrl+Shift+N, Alt+K | New session, change session. A name typed into the list can become a new session |
+| Alt+/, Alt+. | Toggle the sidebar, show what programs do in it |
+| Ctrl+1, Ctrl+2, Ctrl+3 | In the open list: sessions, panes, activity |
+| Ctrl+Alt+U | Mark the tab as unread, to come back to it later. The next visit clears the mark |
+| Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste. A pasted image is uploaded and its path typed. Copied files are uploaded too, or just their paths typed when the terminal is on this computer. Dropping files, images or text on a terminal does the same |
+| Ctrl+Shift+M | Copy mode, see below |
+| Ctrl+Shift+I | Insert a path: a list of the files and folders there. Tab completes |
+| Ctrl+Shift+G, Alt+G | Open a tab in a folder, or in a favorite one. Toggle Favorite Folder in the Favorites menu adds the pane's folder |
+| Ctrl+Shift+Up, Ctrl+Shift+Down | Previous prompt, next prompt |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+wheel | Font size |
+| Ctrl+Shift+F, F3, Shift+F3 | Find, next match, previous match |
+| Ctrl+click | Open a link, or a file on this computer |
+| Ctrl+Insert, Ctrl+Shift+Insert | Send the next key to the program, or all of them until pressed again |
+| Ctrl+Shift+P | Command palette, with every other action |
+| Ctrl+, or Ctrl+Shift+, | Settings |
+| Alt+Shift+U | Check for updates. The same keys then install one and restart the app |
+| Ctrl+Shift+. | Dismiss a notice |
+
+Panes, tabs and sessions move when you drag them, a pane by its header. Dropped near an edge of another pane it goes beside
+that one, and in the middle the two change places. A floating pane goes where you drop it. Hold Ctrl to put it back beside
+another pane. The gaps between panes, the edges of a floating pane and the sidebar's edge can be dragged too. With the sidebar
+hidden, the empty part of the headers along the top moves the window.
+
+To change a shortcut, click it in Settings under Shortcuts and press other keys. A program in the terminal doesn't get the
+keys of a shortcut. To give them back, press Backspace there instead, or set it to nothing under `[keys]` in the config file:
+`split_right = ""`.
+
+### Copy mode
+
+Ctrl+Shift+M starts a cursor that moves through the terminal's text with the keyboard. The keys are the vi keys of tmux.
+
+| Keys | Action |
+| --- | --- |
+| h j k l, arrows, w b e, 0 ^ $, { }, %, g G, H M L | Move. A number before a key repeats it |
+| Ctrl+U, Ctrl+D, PgUp, PgDn | Half a page, a page |
+| v, Shift+V, Ctrl+V, Shift+arrows | Select characters, lines, a block. o goes to the other end |
+| / ? n Shift+N, f t ; | Search the text, find a letter in the line |
+| y or Enter, Shift+D | Copy the selection, or up to the end of the line, and leave |
+| q or Esc | Leave |
+
+## Settings
+
+Settings are kept in `~/.config/rex-blood/config.toml`. You can also edit that file; changes apply when you save.
+Ctrl+F in Settings searches all pages, and the command palette finds settings too.
+
+```toml
+tabs = "sidebar"            # or "top"
+appearance = "auto"         # follows the desktop; or "light", "dark"
+dark_theme = "Tokyo Night"
+light_theme = "Default"
+app_icon = "crimson"        # blood red; or "sunset", the one it starts with
+sidebar_width = 250
+pane_headers = true         # each pane's program and folder, above it
+desktop_title_bar = false   # true: the desktop's own title bar above the toolbar
+font = "JetBrains Mono"
+font_size = 13
+line_height = 1.0           # 0.8 to 2
+padding = 10                # around the text in a pane
+cursor_blink = true
+cursor_shape = "bar"        # or "block", "underline"; a program can ask for another one
+force_cursor_shape = false  # true: programs can't
+improve_contrast = false    # true: text that is hard to tell from its background gets lighter or darker
+session_folder = "~/code"   # where new sessions start; ~ works on this computer only
+confirm_close = "auto"      # asks when a program is running; or "always", "never"
+closing_last_tab = "close_session"  # or "keep_session", which leaves it with no tabs
+check_updates = "daily"     # looks for a new version of the app; or "weekly", "never"
+undo_close = "30s"          # how long something closed can come back: up to "10m", or "off"
+favorites = ["~/code"]      # the folders Go to Favorite lists
+animation = true            # panes move to their place, and pop in and out
+hide_buttons = ["new_tab"]  # or "activity", "commands", "switch_session", "split_right", "split_down",
+                            # "float_pane", "zoom_pane", "close_pane"
+copy_on_select = false      # a middle click pastes the selection either way
+focus_follows_mouse = false # true: the pane the pointer moves onto gets the keyboard, without a click
+programs_may_copy = true    # the program in the focused pane can set the clipboard
+notifications = true        # and one switch for each kind: notify_waiting, notify_failed, notify_finished,
+                            # and notify_messages for those a program sends itself
+idle_in_activity = true     # programs that say they are idle stay in Activity
+ssh_agent = ""              # the socket of the agent with your SSH keys, such as "~/.1password/agent.sock".
+                            # Empty is the desktop's own
+
+[keys]
+new_tab = "ctrl+shift+t"
+```
+
+## Known limits
+
+- Servers behind a login page can't be added
+- Secure connections need TLS 1.3
+- On X11 there are no input methods or round corners, and a shadow only where the desktop draws one
+- Slanted text needs a font with a real italic, and emoji fonts in the COLRv1 and SVG formats are skipped
+- Arabic letters in a terminal are not joined
+- A change to Plasma's title bar buttons shows after you restart the app
+- Output can be missing or repeated right after a busy pane opens or reconnects. Open the pane again when it is quiet
+
+## Contribute
+
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to build the app and what fits. [docs/feature-gaps.md](docs/feature-gaps.md) lists what
+the official apps can do and this one can't yet.
+
+## Thanks
+
+A big thank you to [@steelbrain](https://github.com/steelbrain) for supporting this project early on.
+
+## License
+
+[MIT](LICENSE). [THIRD_PARTY.md](THIRD_PARTY.md) lists the code of others in it.

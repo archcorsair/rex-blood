@@ -1,0 +1,13 @@
+#!/bin/sh
+# Writes tools/update/used.txt: the methods and fields of Rex's API that this client's code uses.
+# With --check, only says whether the file is up to date. Runs in the dev container.
+set -eu
+cd "$(dirname "$0")/../.."
+new=$(mktemp)
+trap 'rm -f "$new"' EXIT
+tools/apigen/apigen used fixtures/rex/snapshot/help.json app pkg >"$new"
+if [ "${1:-}" = --check ]; then
+  cmp "$new" tools/update/used.txt || { echo "used.txt is out of date: run tools/update/used" >&2; exit 1; }
+else
+  cat "$new" >tools/update/used.txt
+fi

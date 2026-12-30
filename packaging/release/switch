@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Decides which release people get: packaging/release/switch VERSION [WITHDRAW]
+#
+# VERSION becomes the latest on the releases page, the one in the pacman repository and the one the flake installs. "none"
+# is for when there is nothing to go back to. WITHDRAW is taken off the releases page first and becomes a draft again, with
+# all its files. So going forward and going back are the same steps. Running it twice does no harm.
+#
+# publish.yml runs this on master, with GH_TOKEN and GH_REPO set. It commits packaging/nix/release.json.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+fail() { echo "switch: $*" >&2; exit 1; }
+version=${1:-} withdraw=${2:-}
+[[ $version == none || $version =~ ^[0-9]+(\.[0-9]+){2,3}$ ]] || fail "which version?"
+[[ -z $withdraw || $withdraw =~ ^[0-9]+(\.[0-9]+){2,3}$ ]] || fail "withdraw which version?"
+[[ $version != "$withdraw" ]] || fail "$version can't be both"
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+
+# Nothing changes before the files are here and right.
+if [[ $version != none ]]; then
+    gh release download "v$version" --dir "$work"
+    (cd "$work" && sha256sum --check --strict --quiet SHA256SUMS)
+fi
+if [[ -n $withdraw ]]; then gh release edit "v$withdraw" --draft; fi
+
+if [[ $version == none ]]; then
+    if gh release view arch >/dev/null 2>&1; then gh release delete arch --yes --cleanup-tag; fi
+    echo '{"version": null}' | jq . > packaging/nix/release.json
+else
+    gh release edit "v$version" --draft=false --latest
+    # The "arch" release is the pacman repository: the package first, the database last.
+    gh release view arch >/dev/null 2>&1 || gh release create arch --title "pacman repository" --notes "Used by pacman. See the README." --latest=false
+    gh release upload arch "$work"/*.pkg.tar.zst* --clobber
+    for f in "$work"/rex-blood.{db,files}.tar.gz*; do mv "$f" "${f/.tar.gz/}"; done
+    gh release upload arch "$work"/rex-blood.{db,files}* --clobber
+    hash() { openssl dgst -sha256 -binary "$work/rex-blood-$version-$1.tar.gz" | base64 -w0; }
+    jq -n --arg v "$version" --arg x "$(hash x86_64)" --arg a "$(hash aarch64)" \
+        '{version: $v, x86_64: "sha256-\($x)", aarch64: "sha256-\($a)"}' > packaging/nix/release.json
+fi
+
+# The flake can only learn about a release after it, because a commit can't hold the hashes of what is built from it.
+if git diff --quiet -- packaging/nix/release.json; then exit 0; fi
+git commit --quiet -m "nix: $version" -- packaging/nix/release.json
+# Only this writes the file, so if master has moved, the commit goes on top of it.
+for _ in 1 2 3; do
+    if git push --quiet origin HEAD:refs/heads/master; then exit 0; fi
+    git pull --quiet --rebase origin master
+done
+fail "can't push to master"

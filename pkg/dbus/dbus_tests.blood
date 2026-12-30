@@ -1,0 +1,49 @@
+/// Messages from other programs: read whole, in part, and damaged.
+namespace dbus
+
+test "the bus address gives its socket" {
+    assert socket_path("unix:path=/run/user/1000/bus,guid=0f") == "/run/user/1000/bus"
+    assert socket_path("tcp:host=a;unix:path=/tmp/a%20b") == "/tmp/a b"
+    assert socket_path("unix:abstract=/tmp/x") == ""
+    assert socket_path("") == ""
+}
+
+fn sample_call() -> std.bytes.Bytes {
+    let w = Writer.new()
+    w.text("Rex Blood")
+    w.u32(7)
+    let list = w.open(4)
+    w.text("default")
+    w.text("Show")
+    w.shut(list)
+    let none = w.open(8)
+    w.shut(none)
+    call(3, Target { dest: "org.freedesktop.Notifications", path: "/org/freedesktop/Notifications", iface: "org.freedesktop.Notifications", member: "Notify", sig: "suasa{sv}" }, w)
+}
+
+test "a bus message reads back as written, and half of one waits" {
+    let b = sample_call()
+    let whole = b.view_of()
+    let .Ok(.Some((m, used))) = (try read(whole)) else { assert false; return }
+    assert used == whole.len
+    assert m.serial == 3 && m.member == "Notify" && m.iface == "org.freedesktop.Notifications"
+    assert m.body == [Value.Text("Rex Blood"), Value.Num(7), Value.List([Value.Text("default"), Value.Text("Show")]), Value.List([])]
+    for n in 0..whole.len { assert !((try read(whole[..n])) is .Ok(.Some(_))) }
+}
+
+test "damaged bus messages never trap" {
+    let b = sample_call()
+    let n = b.len()
+    let seed: u64 = 9
+    for i in 0..n {
+        for _ in 0..24 {
+            seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+            let c = std.bytes.Bytes.new()
+            c.push_bytes(b.view_of())
+            c.set(i, (seed >> 12 & 255).to_u8())
+            c.set((seed >> 7) % n, (seed >> 20 & 255).to_u8())
+            let fits = match try read(c.view_of()) { .Ok(.Some((_, used))) => used <= n, _ => true }
+            assert fits
+        }
+    }
+}

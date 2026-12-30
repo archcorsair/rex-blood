@@ -1,0 +1,23 @@
+# Fails while the text of a pull request has the line that an agent puts there and a person removes. See "Send it" in
+# CONTRIBUTING.md.
+name: Pull request
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+permissions: {}
+concurrency:
+  group: pull-request-${{ github.event.number }}
+  cancel-in-progress: true
+jobs:
+  read:
+    name: read by a person
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          TEXT: ${{ github.event.pull_request.body }}
+        run: |
+          if grep -qiE '^[^[:alnum:]]*AGENT-DRAFT' <<< "$TEXT"; then
+            echo "::error::The text still says AGENT-DRAFT. Read the diff, try the change, then remove that line. See Send it in CONTRIBUTING.md."
+            exit 1
+          fi

@@ -1,0 +1,60 @@
+# Types that appear in more than one place, and the one name each gets everywhere.
+# `path Name`, or only `path` for a method's whole request or response, which is already named.
+# A path is the method's name, `.in` or `.out`, then field names, `[]` for a list and `{}` for a map.
+# Every other type is named after its own path, so a new method never renames an old type.
+
+session.view.out
+session.view.out.windows[] ViewWindow
+session.view.out.windows[].layers[] ViewLayer
+session.view.out.windows[].layers[].blocks[] ViewBlock
+session.view.out.windows[].layers[].blocks[].availability Availability
+session.view.out.windows[].layers[].layout LayoutNode
+session.view.out.windows[].layers[].layout.split LayoutSplit
+session.view.out.windows[].layers[].layout.split.direction Direction
+session.new_split.in.side Side
+session.list.out
+session.list.out.sessions[] SessionInfo
+session.list_blocks.out.blocks[] BlockInfo
+session.own_block.out.blocks[] OwnedBlock
+session.describe_block.out.api BlockApi
+session.describe_block.out.api.methods{} BlockApiMethod
+session.describe_block.out.api.methods{}.actions[] BlockApiAction
+session.describe_block.out.api.keys[] BlockApiKey
+
+server.status.out
+server.status.out.config ServerConfig
+server.status.out.listeners[] ServerListener
+server.status.out.plugins[] ServerPlugin
+server.status.out.network_plugins[] NetworkPlugin
+server.status.out.tailscale TailscaleStatus
+server.status.out.pairing PairingStatus
+server.status.out.device_policy DevicePolicy
+server.status.out.device_policy.remote_access PolicySetting
+server.status.out.device_policy.disabled[] PolicyNotice
+server.whoami.out.principal Principal
+
+client.list.out.clients[] ClientInfo
+client.list.out.clients[].info ClientProgram
+client.keymap.out.diagnostics[] ConfigDiagnostic
+client.inspect.out.actions[] ActionInfo
+client.keymap.out.actions[].keys[] ActionKey
+client.keymap.out.bindings[] KeyBinding
+client.keymap.in.defaults[] KeymapLayer
+client.keymap.in.defaults[].removals[] KeyRemoval
+
+hosts.list.out.hosts[] HostEntry
+target.resolve.in.context TargetContext
+target.resolve.in.scope TargetScope
+target.resolve.out.results[].candidates[] Target
+
+com.superlogical.terminal.drop.in.items[] DropItem
+com.superlogical.terminal.drop.in.at DropPoint
+com.superlogical.terminal.drop.out.send[] DropSend
+com.superlogical.terminal.process.out.foreground Process
+com.superlogical.terminal.process.out.ancestors[] ProcessParent
+com.superlogical.terminal.program_status.out.records[].owner ProcessOwner
+com.superlogical.fs.shortcuts.out.actions[] ShortcutAction
+
+# Used by the hand-written events in pkg/rexapi/events.blood.
+com.superlogical.terminal.ports.out.ports[] ListeningPort
+com.superlogical.terminal.program_status.out.records[] ProgramStatus

@@ -1,0 +1,316 @@
+/// Every test vector of Ghostty's snapshot format, checked for the values its own tests expect.
+namespace snap
+
+test "vector complete: history, both screens and terminal state" {
+    provide { std.sys.Host } {
+        let b: std.bytes.Bytes = hex_fixture("complete-v1")?
+        let d: Decoded = decode(b.view_of())?
+        assert d.consumed == b.len()
+        let t: vt.Terminal = d.term
+        assert t.size() == vt.GridSize.new(3, 2)
+        assert t.pixel_size() == .Some(vt.PixelSize.new(800, 600))
+        assert t.title() == "complete snapshot"
+        assert t.cwd() == "file:///tmp/snapshot"
+        assert t.modes.bracketed_paste
+        assert t.palette_color(.Palette(7)) == vt.Rgb.new(1, 2, 3)
+        assert t.is_alt_screen()
+        assert t.alt.cursor.row == 2 && t.alt.cursor.col == 1
+        t.modes.screen = .Primary
+        assert t.scrollback_len() == 4
+        assert text_rows(t) == ["A", "", "B", "", "C", "D", "E"]
+        // Dropping the override brings the palette's own color back.
+        t.palette.reset(.Palette(7))
+        assert t.palette_color(.Palette(7)) == vt.Rgb.new(0xC5, 0xC8, 0xC6)
+    }
+}
+
+test "vector unknown-records: they change nothing" {
+    provide { std.sys.Host } {
+        let with: Decoded = decode(hex_fixture("unknown-records-v1")?.view_of())?
+        let without: Decoded = decode(hex_fixture("kitty-history-v1")?.view_of())?
+        assert fingerprint(mut with.term) == fingerprint(mut without.term)
+    }
+}
+
+/// Replay kitty commands like the ones Ghostty's vector was made from and compare the image stores.
+priv fn check_images(name: str, setup: Vec<(str, Vec<u8>)>, rows: u64) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Error } {
+    let d: Decoded = decode(hex_fixture(name)?.view_of())?
+    let want: vt.Terminal = vt.Terminal.new(rows, 4)
+    want.pixel_size = .Some(vt.PixelSize.new(40, (rows * 20).to_u32()))
+    for (keys, pixels) in setup { kitty(mut want, keys, pixels.view_of()) }
+    check_same(name, first_diff(store_lines(d.term), store_lines(want)))
+}
+
+priv fn kitty(mut t: vt.Terminal, keys: str, pixels: [u8]) {
+    let body: str = std.enc.base64_str(pixels, .Standard)
+    t.feed("\x1b_G$keys;$body\x1b\\"[..])
+}
+
+priv fn store_lines(t: vt.Terminal) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in t.sink.kitty.images {
+        let line: str = "image ${i.id} #${i.number} ${i.width}x${i.height} gap=${i.root_gap_ms} ${i.anim_state} ${i.loops} at=${i.current_frame} "
+        push_pixels(mut line, i.root)
+        for f in i.frames {
+            line.push(" [${f.number} gap=${f.gap_ms} ")
+            push_pixels(mut line, f.data)
+            line.push("]")
+        }
+        out.push(line)
+    }
+    for alt in [false, true] {
+        for p in t.kitty_placements_sorted(alt) { out.push("$p") }
+    }
+    out.push("used=${t.kitty_used_bytes()} pending=${t.kitty_has_pending()}")
+    out
+}
+
+priv fn push_pixels(mut s: str, d: vt.KittyImageData) {
+    match d {
+        .Rgb(b) => { s.push("rgb"); for x in b.view_of() { s.push(" $x") } },
+        .Rgba(b) => { s.push("rgba"); for x in b.view_of() { s.push(" $x") } },
+        .Png { .. } => s.push("png"),
+    }
+}
+
+priv fn pixels(n: u64, r: u8, g: u8, b: u8, a: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..n {
+        out.push(r)
+        out.push(g)
+        out.push(b)
+        out.push(a)
+    }
+    out
+}
+
+test "vectors kitty: placed, source rectangle, virtual, relative and animation match the commands behind them" {
+    provide { std.sys.Host } {
+        check_images("kitty-placed-v1", [("a=T,f=32,s=8,v=8,i=1,c=2,r=1,C=1,q=2", pixels(64, 255, 0, 0, 255))], 2)?
+        check_images("kitty-source-rect-v1",
+            [("a=T,f=32,s=4,v=4,i=2,p=7,x=1,y=1,w=2,h=2,X=3,Y=4,z=-5,C=1,q=2", pixels(16, 0, 255, 0, 255))], 2)?
+        check_images("kitty-virtual-v1", [("a=T,U=1,f=32,s=2,v=2,i=3,c=2,r=1,q=2", pixels(4, 0, 0, 255, 255))], 2)?
+        check_images("kitty-relative-v1", [
+            ("a=t,f=32,s=1,v=1,i=1,q=2", pixels(1, 1, 2, 3, 4)), ("a=t,f=32,s=1,v=1,i=2,q=2", pixels(1, 1, 2, 3, 4)),
+            ("a=p,i=1,C=1,q=2", []), ("a=p,i=2,p=5,P=1,H=1,V=1,q=2", []), ("a=p,i=1,p=6,P=2,Q=5,H=-1,V=1,q=2", []),
+        ], 3)?
+        check_images("kitty-animation-v1", [
+            ("a=T,f=32,s=2,v=1,i=5,C=1,q=2", pixels(2, 255, 0, 0, 255)), ("a=f,i=5,f=32,s=2,v=1,z=50,q=2", pixels(2, 0, 255, 0, 255)),
+            ("a=f,i=5,f=32,s=1,v=1,z=70,q=2", pixels(1, 0, 0, 255, 255)), ("a=a,i=5,r=1,z=30,q=2", []), ("a=a,i=5,c=2,q=2", []),
+            ("a=a,i=5,s=3,v=3,q=2", []),
+        ], 2)?
+    }
+}
+
+test "vector kitty-virtual: placeholder cells keep their diacritics" {
+    provide { std.sys.Host } {
+        let t: vt.Terminal = decode(hex_fixture("kitty-virtual-v1")?.view_of())?.term
+        assert t.grapheme_at(0, 0) == "\u{10EEEE}\u{0305}\u{0305}"
+        assert t.grapheme_at(0, 1) == "\u{10EEEE}\u{0305}\u{030D}"
+        assert t.style_at(0, 0).fg() == .Indexed(3)
+    }
+}
+
+test "vector kitty-history: placements land on the rows of their pages" {
+    provide { std.sys.Host } {
+        for name in ["kitty-history-v1", "kitty-payload-in-history-v1"] {
+            let t: vt.Terminal = decode(hex_fixture(name)?.view_of())?.term
+            assert text_rows(t) == ["A", "", "B", "", "C"]
+            let found: Vec<str> = []
+            for p in t.kitty_placements_sorted(false) {
+                found.push(match p.anchor {
+                    .Absolute { abs_row, col, .. } => "${p.placement_id}@$abs_row,$col",
+                    .Relative { parent_image_id, parent_placement_id, offset_col, offset_row } =>
+                        "${p.placement_id}>$parent_image_id/$parent_placement_id+$offset_col,$offset_row",
+                    .Virtual => "virtual",
+                })
+            }
+            assert found == ["1@1,1", "2@2,0", "3@5,0", "9>4/1+1,0"]
+        }
+    }
+}
+
+test "vector kitty-loading: the rest of the transmission completes the image" {
+    provide { std.sys.Host } {
+        let t: vt.Terminal = decode(hex_fixture("kitty-loading-v1")?.view_of())?.term
+        assert t.kitty_has_pending()
+        let all: Vec<u8> = pixels(4, 7, 7, 7, 255)
+        let whole: vt.Terminal = vt.Terminal.new(2, 4)
+        whole.pixel_size = t.pixel_size()
+        kitty(mut whole, "a=T,f=32,s=2,v=2,i=6,c=1,r=1,q=2,m=1", all.view_of()[0..6])
+        assert store_lines(t) == store_lines(whole)
+        kitty(mut whole, "m=0", all.view_of()[6..16])
+        kitty(mut t, "m=0", all.view_of()[6..16])
+        assert t.kitty_image_count() == 1 && t.kitty_placement_count() == 1 && !t.kitty_has_pending()
+        assert store_lines(t) == store_lines(whole)
+    }
+}
+
+test "vector kitty-alternate: the visible screen keeps an image id both screens use" {
+    provide { std.sys.Host } {
+        let t: vt.Terminal = decode(hex_fixture("kitty-alternate-v1")?.view_of())?.term
+        assert t.is_alt_screen()
+        assert store_lines(t)[0] == "image 1 #0 1x1 gap=0 KittyAnimState.Stopped 0 at=1 rgb 2 2 2"
+        assert t.kitty_placements_sorted(true).len() == 1
+        assert t.kitty_placements_sorted(false).len() == 0
+    }
+}
+
+test "vectors continuation: every unfinished state is accepted and resumes" {
+    provide { std.sys.Host } {
+        let ends: [(str, str); 6] = [
+            ("utf8", "\u{1F604}"), ("esc", ""), ("csi", ""), ("osc", ""), ("dcs", ""), ("apc", ""),
+        ]
+        for (name, _) in ends {
+            let input: std.bytes.Bytes = payload_of(hex_fixture("continuation-$name-v1")?, 0)
+            check_continuation(input.view_of())?
+            let text: Option<str> = .None
+            if name != "utf8" { text = .Some(input.to_str()?) }
+            let b: std.bytes.Bytes = snapshot(TermArgs {}, ScreenArgs {}, [text_page(4, ["", ""])], [], text ?? "")
+            let t: vt.Terminal = decode(b.view_of())?.term
+            if name == "csi" { t.feed("mX"[..]) }
+            if name == "osc" { t.feed(" end\x07X"[..]) }
+            if name == "esc" { t.feed("[31mX"[..]) }
+            if name == "dcs" || name == "apc" { t.feed("\x1b\\X"[..]) }
+            if name == "utf8" { t.feed("X"[..]) }
+            assert t.row_text(0) == "X"
+            if name == "csi" || name == "esc" { assert t.style_at(0, 0).fg() == .Indexed(1) }
+            if name == "osc" { assert t.title() == "title end" }
+        }
+        assert payload_of(hex_fixture("continuation-ground-v1")?, 0).len() == 0
+    }
+}
+
+test "a character cut in half resumes with its last byte" {
+    provide { std.sys.Host } {
+        let cut: std.bytes.Bytes = payload_of(hex_fixture("continuation-utf8-v1")?, 0)
+        let w: Writer = writer()
+        rec(mut w, TAG_TERMINAL, term_payload(TermArgs {}).view_of())
+        rec(mut w, TAG_SCREEN, screen_payload(ScreenArgs {}).view_of())
+        rec(mut w, TAG_PAGE, text_page(4, ["", ""]).view_of())
+        rec(mut w, TAG_CONTINUATION, cut.view_of())
+        rec(mut w, TAG_READY, ""[..])
+        rec(mut w, TAG_HISTORY, history_payload(0, 0).view_of())
+        rec(mut w, TAG_FINISH, ""[..])
+        let t: vt.Terminal = decode(w.out.view_of())?.term
+        assert t.row_text(0) == ""
+        t.feed([0x84u8, 'X'])
+        assert t.row_text(0) == "\u{1F604}X"
+    }
+}
+
+test "vectors envelope, record-page-header, checkpoint-ready and history-header" {
+    provide { std.sys.Host } {
+        assert hex_fixture("envelope-v1")?.view_of() == writer().out.view_of()
+        // The header alone, sealed over the 24-byte payload its own test uses.
+        let head: std.bytes.Bytes = hex_fixture("record-page-header-v1")?
+        assert le16(head.view_of(), 0) == TAG_PAGE && le32(head.view_of(), 2) == 24
+        let ready: Writer = writer()
+        ready.out.clear()
+        rec(mut ready, TAG_READY, ""[..])
+        assert hex_fixture("checkpoint-ready-v1")?.view_of()[3..13] == ready.out.view_of()
+        assert hex_fixture("history-header-v1")?.view_of() == history_payload(1, 0x01020304).view_of()
+    }
+}
+
+test "vector terminal-header" {
+    provide { std.sys.Host } {
+        let b: std.bytes.Bytes = hex_fixture("terminal-header-v1")?
+        // The vector stops before the tab stops, palette and strings.
+        push_zeros(mut b, (0x0102 + 7) / 8 + 768 + 32 + 8)
+        let t: TermState = parse_terminal(b.view_of(), Limits {})?
+        assert t.cols == 0x0102 && t.rows == 0x0304
+        assert t.width_px == 0x05060708 && t.height_px == 0x090A0B0C
+        assert (t.top, t.bottom, t.left, t.right) == (1, 2, 3, 4)
+        assert t.active_alt && t.screens == 2 && t.last_cp == 'A'
+        assert t.modify_other_keys && t.mouse_event == 4 && t.mouse_format == 4 && t.mouse_shape == 33 && t.password_input
+        assert t.background == DynColor { base: .Some(vt.Rgb.new(1, 2, 3)), override_: .None }
+        assert t.foreground == DynColor { base: .None, override_: .Some(vt.Rgb.new(4, 5, 6)) }
+        assert t.cursor == DynColor { base: .Some(vt.Rgb.new(7, 8, 9)), override_: .Some(vt.Rgb.new(10, 11, 12)) }
+        assert t.max_bytes == std.u64.MAX && t.max_rows == 0x0102030405060708
+        // Every shorter payload is refused.
+        for n in 0..b.len() { assert (try { parse_terminal(b.view_of()[0..n], Limits {})? }) is .Err(.TruncatedPayload | .InvalidDimensions) }
+    }
+}
+
+test "vectors screen-header and screen-saved-cursor" {
+    provide { std.sys.Host } {
+        let b: std.bytes.Bytes = hex_fixture("screen-header-v1")?
+        b.push_bytes(hex_fixture("screen-saved-cursor-v1")?.view_of())
+        b.push_bytes(hex_fixture("hyperlink-explicit-v1")?.view_of())
+        let all: std.bytes.Bytes = term_payload(TermArgs { cols: 0x200, rows: 0x700, screens: 2 })
+        let term: TermState = parse_terminal(all.view_of(), Limits {})?
+        let s: ScreenState = parse_screen(b.view_of(), term)?
+        assert s.alt && s.pages_left == 0x0203 && s.cursor_x == 0x0405 && s.cursor_y == 0x0607
+        assert s.shape is .Block && s.pending_wrap && !s.protected && s.semantic is .Prompt
+        assert s.pen == style_at(hex_fixture("style-v1")?.view_of(), 0)
+        assert s.charset == CharsetState { g: [.Ascii, .Ascii, .Ascii, .DecSpecial], gl: 1, single: .Some(.G2) }
+        // Index 7: the ring's oldest entry is slot 0 and the newest slot 7.
+        assert s.keyboard.len() == 8 && s.keyboard.current().bits() == 17
+        let .Some(c) = s.saved else { fail Error.TruncatedPayload }
+        assert (c.row, c.col) == (0x0304, 0x0102)
+        assert c.protected && c.pending_wrap && c.origin && c.active_charset is .G1
+        let .Some(l) = s.link else { fail Error.TruncatedPayload }
+        assert l.id == "id" && l.uri == "uri"
+    }
+}
+
+test "vectors style and hyperlink-implicit" {
+    provide { std.sys.Host } {
+        let s: vt.Style = style_at(hex_fixture("style-v1")?.view_of(), 0)
+        assert s.fg() is .Default && s.bg() == .Indexed(0x7F) && s.underline_color() == .Rgb { r: 0x12, g: 0x34, b: 0x56 }
+        assert s.attrs == vt.STYLE_ATTR_MASK && s.underline() is .Curly
+        let b: std.bytes.Bytes = hex_fixture("hyperlink-implicit-v1")?
+        let at: u64 = 0
+        let span: LinkSpan = rd_link(b.view_of(), mut at)?
+        assert at == b.len()
+        let .Some(l) = link_text(b.view_of(), span) else { fail Error.InvalidKind }
+        assert l.id == "" && l.uri == "uri"
+    }
+}
+
+test "vectors page and page-header" {
+    provide { std.sys.Host } {
+        let b: std.bytes.Bytes = hex_fixture("page-v1")?
+        let t: vt.Terminal = decode(snapshot(TermArgs { cols: 3 }, ScreenArgs {}, [b.clone()], [], "").view_of())?.term
+        let c: vt.Cell = t.cell(0, 0)
+        assert c.codepoint() == 'A' && c.width() is .Wide && c.is_protected() && c.semantic() is .Prompt
+        assert t.style_at(0, 0).attrs == vt.ATTR_BOLD
+        assert t.cell(0, 1).width() is .WideTail && t.style_at(0, 1).bg() == .Indexed(42)
+        assert t.cell(0, 2).content() == .BgPalette(7)
+        let links: [str; 3] = ["a=alpha", "=beta", "a=alpha"]
+        for col in 0u64..3 {
+            let .Some(l) = t.hyperlink_at(0, col) else { fail Error.InvalidKind }
+            assert "${l.id}=${l.uri}" == links[col]
+            assert t.hyperlink_at(1, col) is .None
+        }
+        assert t.grapheme_at(1, 0) == "x\u{0301}\u{0302}"
+        assert t.cell(1, 1).content() == .BgRgb { r: 0xAA, g: 0xBB, b: 0xCC } && t.cell(1, 1).is_protected()
+        assert t.cell(1, 2).width() is .WideHead && t.row_wrapped(1)
+        for n in 0..b.len() { assert (try { check_page(b.view_of()[0..n])? }) is .Err(_) }
+        let h: std.bytes.Bytes = hex_fixture("page-header-v1")?
+        assert le16(h.view_of(), 0) == 0x0102 && le16(h.view_of(), 2) == 0x0304
+        // Without its rows the header is an incomplete page.
+        assert (try { check_page(h.view_of())? }) is .Err(.TruncatedPayload)
+        let empty: std.bytes.Bytes = payload_of(hex_fixture("page-empty-record-v1")?, 0)
+        let p: PageRec = check_page(empty.view_of())?
+        assert (p.cols, p.rows, p.style_count, p.link_count) == (1, 1, 0, 0)
+    }
+}
+
+test "vector grid: every cell kind and row width" {
+    provide { std.sys.Host } {
+        let page: std.bytes.Bytes = page_header(3, 4)
+        page.push_bytes(hex_fixture("grid-v1")?.view_of())
+        let t: vt.Terminal = decode(snapshot(TermArgs { cols: 3, rows: 4 }, ScreenArgs {}, [page], [], "").view_of())?.term
+        let c: vt.Cell = t.cell(0, 0)
+        assert c.codepoint() == 'A' && c.width() is .Wide && c.is_protected() && c.semantic() is .Prompt
+        assert t.cell(0, 1).width() is .WideTail && t.cell(0, 1).semantic() is .Input
+        assert t.grapheme_at(0, 2) == "x\u{0301}\u{0302}"
+        assert t.cell(1, 0).content() == .BgPalette(7)
+        assert t.cell(1, 1).content() == .BgRgb { r: 0xAA, g: 0xBB, b: 0xCC } && t.cell(1, 1).is_protected()
+        assert t.cell(1, 2).width() is .WideHead && t.row_wrapped(1)
+        assert t.row_text(2) == "h i" && t.cell(2, 1).raw() == 0
+        assert t.row_text(3) == "\u{0416}!"
+    }
+}

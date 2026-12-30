@@ -1,0 +1,43 @@
+name: Feature request
+description: Something Rex Blood should be able to do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        The [list of missing features](https://github.com/archcorsair/rex-blood/blob/master/docs/feature-gaps.md) has what the official
+        Rex apps can do and this one can't yet. What is on it needs no request.
+  - type: textarea
+    id: what
+    attributes:
+      label: What you want to do
+      description: What you are trying to get done, and what gets in the way today
+    validations:
+      required: true
+  - type: dropdown
+    id: official
+    attributes:
+      label: Which official Rex apps have it?
+      description: Where they have a feature, Rex Blood does it the same way
+      multiple: true
+      options:
+        - Mac
+        - Windows
+        - iPhone or iPad
+        - None of them
+        - I don't know
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How it works there, or how it should work here
+      description: >-
+        A link to the [Rex docs](https://www.superlogical.com/rex/docs), a picture or a short video helps. Look through it first: other
+        people can read the names of your computers and whatever is in your terminals
+  - type: checkboxes
+    id: work
+    attributes:
+      label: Your part
+      options:
+        - label: I'd like to work on this myself

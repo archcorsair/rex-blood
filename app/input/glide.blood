@@ -1,0 +1,95 @@
+/// Scrolling with fingers on a touchpad: by less than a line at a time, and on for a while once they are lifted.
+namespace app
+
+/// In this time the text slows down to about a third of its speed, or gets that much nearer to a whole line.
+const GLIDE_SECS: f32 = 0.325
+const SETTLE_SECS: f32 = 0.05
+/// The slowest movement that goes on, and the fastest, in points a second.
+const GLIDE_MIN: f32 = 80.0
+const GLIDE_MAX: f32 = 8000.0
+/// Fingers that rested this long before they were lifted leave the text where it is.
+const GLIDE_REST_NS: u64 = 60_000_000
+
+/// A pane that fingers scroll, or that still moves after them. Up into the past is positive.
+@derive(Eq)
+pub struct Glide {
+    pub block: str
+    /// In points a second, and when the fingers last moved.
+    pub speed: f32 = 0.0
+    pub moved_ns: u64
+    /// Once they are lifted: since when, how far it goes from there in points, and how far it has gone.
+    pub from_ns: u64 = 0
+    pub far: f32 = 0.0
+    pub gone: f32 = 0.0
+    pub secs: f32 = GLIDE_SECS
+}
+
+/// Whether scrolling moves a pane's own text. A full-screen program or one that uses the mouse gets wheel events.
+fn Ui.scrolls_text(u: Ui, i: u64, shift: bool) -> bool {
+    let m = u.panes[i].term.term.modes()
+    !u.panes[i].term.term.is_alt_screen() && u.panes[i].copying is .None && (m.mouse_tracking is .None || shift)
+}
+
+/// Fingers move over a pane, or are lifted.
+fn Ui.on_fingers(mut u: Ui, block: str, ev: ui.engine.HostEvent) {
+    let host = u.m.host.clone()
+    let phase = ui.engine.wheel_phase(ev.mods)
+    if phase is .Ended | .Cancelled {
+        let .Some(g) = u.glide.clone() else { return }
+        let at = if ev.t_ns > g.moved_ns + GLIDE_REST_NS || std.f32.abs(g.speed) < GLIDE_MIN { 0.0 } else { g.speed }
+        let far: f32 = at * GLIDE_SECS
+        let .Some(i) = u.pane_ix(host, g.block) else { u.glide = .None; return }
+        if u.scrolls_text(i, true) {
+            // It ends with a whole line at the top.
+            let (line, part) = (u.panes[i].term.metrics.cell_h, u.panes[i].term.part_scrolled())
+            far = (std.f32.round(part + far / line) - part) * line
+        }
+        u.glide = if far == 0.0 { .None } else { .Some(Glide { from_ns: ev.t_ns, far, secs: if at == 0.0 { SETTLE_SECS } else { GLIDE_SECS }, ..g }) }
+        return
+    }
+    let .Some(i) = u.pane_ix(host, block) else { return }
+    let g = Glide { block: block.clone(), moved_ns: ev.t_ns }
+    if phase is .Changed && u.glide is .Some(old) && old.block == block && old.from_ns == 0 { g = old.clone() } else { u.stop_glide() }
+    // Fingers never move along one axis only: the larger movement is the one meant.
+    let by: f32 = if std.i32.abs(ev.a) > std.i32.abs(ev.b) { 0.0 } else { ev.b.to_f32() / 16.0 }
+    let secs = (ev.t_ns - std.num.min(ev.t_ns, g.moved_ns)).to_f32() / 1_000_000_000.0
+    if secs > 0.0 {
+        let new = secs / (secs + 0.03)
+        g.speed = std.f32.max(-GLIDE_MAX, std.f32.min(GLIDE_MAX, g.speed * (1.0 - new) + by / secs * new))
+        g.moved_ns = ev.t_ns
+    }
+    u.glide = .Some(g)
+    let shift = ui.terminal.mods_from_host_for(ev.mods, .Other).shift
+    if u.scrolls_text(i, shift) { let _ = u.panes[i].term.scroll_by(by / u.panes[i].term.metrics.cell_h, u.now_ns) } else { u.to_pane(block, ev) }
+}
+
+/// Stops the text where it is, with a whole line at the top.
+fn Ui.stop_glide(mut u: Ui) {
+    let .Some(g) = std.mem.replace(mut u.glide, .None) else { return }
+    if u.pane_ix(u.m.host, g.block) is .Some(i) { u.panes[i].term.scroll_whole() }
+}
+
+fn Ui.gliding(u: Ui) -> bool { u.glide is .Some(g) && g.from_ns > 0 }
+
+/// Moves a pane on after the fingers are lifted.
+fn Ui.tick_glide(mut u: Ui, now: u64) {
+    let .Some(g) = u.glide.clone() else { return }
+    if g.from_ns == 0 { return }
+    let host = u.m.host.clone()
+    let .Some(i) = u.pane_ix(host, g.block) else { u.glide = .None; return }
+    if !u.shown().contains(i) { u.stop_glide(); return }
+    let left = g.far * std.f32.exp(-(now - std.num.min(now, g.from_ns)).to_f32() / 1_000_000_000.0 / g.secs)
+    let last = std.f32.abs(left) < 0.4
+    let by = (if last { g.far } else { g.far - left }) - g.gone
+    if u.scrolls_text(i, false) {
+        g.gone += by
+        // Nothing comes after either end.
+        if !u.panes[i].term.scroll_by(by / u.panes[i].term.metrics.cell_h, now) && std.f32.abs(by) > 0.4 { last = true }
+    } else {
+        let step = (by * 16.0).to_i32()
+        g.gone += step.to_f32() / 16.0
+        if step != 0 { u.to_pane(g.block, ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: ui.engine.WHEEL_PRECISE | (ui.engine.WHEEL_PHASE_CHANGED << ui.engine.WHEEL_PHASE_SHIFT), a: 0, b: step, t_ns: now }) }
+    }
+    u.glide = .Some(g)
+    if last { u.stop_glide() }
+}

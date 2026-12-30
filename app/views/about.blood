@@ -1,0 +1,59 @@
+/// Settings > About: the version of the app, and what to copy for a bug report.
+namespace app
+
+const SITE_URL: str = "https://archcorsair.com/rex-blood"
+const REPORT_URL: str = "https://github.com/archcorsair/rex-blood/issues/new/choose"
+const LICENSE_URL: str = "https://github.com/archcorsair/rex-blood/blob/master/LICENSE"
+
+/// The app's version, and the commit it was built from if the build said it.
+fn app_version() -> str { if COMMIT.len() < 7 { VERSION.clone() } else { "$VERSION (${COMMIT[..7]})" } }
+
+/// How a host is reached. Its name and address are nobody's business in a bug report.
+priv fn way_to(h: model.Host) -> str { match h.kind { .Local => "on this computer", .Ssh => "over SSH", .Tailscale => "over Tailscale", .Web => "over HTTPS" } }
+
+/// What Copy Version Info copies.
+fn Ui.version_info(u: Ui) -> str {
+    let out = "Rex Blood ${app_version()}"
+    for h in u.m.hosts { if h.conn is .Online && !h.version.is_empty() { out.push("\nRex server ${h.version} ${way_to(h)}") } }
+    out
+}
+
+/// What Copy Debug Info copies.
+fn Ui.debug_info(u: Ui) -> str {
+    let out = "Rex Blood ${app_version()}"
+    if !u.system.is_empty() { out.push("\n${u.system}") }
+    out.push("\nWindow ${u.w.to_u64()} x ${u.h.to_u64()} at ${std.f32.round(u.scale * 100.0).to_u64()} %")
+    for h in u.m.hosts {
+        let what: str = if h.version.is_empty() { "Rex server" } else { "Rex server ${h.version}, API revision ${h.api_revision}," }
+        out.push("\n$what ${way_to(h)}: ${conn_word(h, u.now_ns)}")
+    }
+    out
+}
+
+/// Copies one of the two and says so. Settings stay open.
+fn Ui.copy_info(mut u: Ui, text: str, said: str) {
+    if !(u.overlay is .Settings) { u.close_overlay() }
+    u.out.push(.Copy(text.clone()))
+    u.toast = said.clone()
+    u.dirty = true
+}
+
+fn page_about(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    let ver = app_version()
+    let vw = line_width(mut v, ver, TEXT_PT, ui.FACE_REGULAR)
+    setting_box(u, mut v, "app_version", setting_row("app_version").note, w, 68.0, p, vw, 20.0) { mut v => title_line(mut v, "l", ver, "", vw, TEXT_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) }
+    let next = u.update_button()
+    let doing: str = if !next.is_empty() { next } else if u.update.step is .Installing { "" } else { "Check Now" }
+    let nw = if doing.is_empty() { 0.0 } else { row_button_w(mut v, doing) }
+    setting_now(u, mut v, "updates", u.update_line(), w, p, nw) { mut v =>
+        if !doing.is_empty() { row_button(mut v, "b", doing, p, !next.is_empty(), if next.is_empty() { .Do(.CheckForUpdates) } else { .UpdateNext }) }
+    }
+    // Whoever made another package delivers its updates.
+    if u.update.own { choice(u, mut v, "check_updates", w, p) }
+    let (copy, report, open) = (row_button_w(mut v, "Copy"), row_button_w(mut v, "Open GitHub"), row_button_w(mut v, "Open"))
+    setting(u, mut v, "version_info", w, p, copy) { mut v => row_button(mut v, "b", "Copy", p, false, .Do(.CopyVersionInfo)) }
+    setting(u, mut v, "debug_info", w, p, copy) { mut v => row_button(mut v, "b", "Copy", p, false, .Do(.CopyDebugInfo)) }
+    setting(u, mut v, "report_problem", w, p, report) { mut v => row_button(mut v, "b", "Open GitHub", p, false, .OpenUrl(REPORT_URL)) }
+    setting(u, mut v, "website", w, p, open) { mut v => row_button(mut v, "b", "Open", p, false, .OpenUrl(SITE_URL)) }
+    setting(u, mut v, "license", w, p, open) { mut v => row_button(mut v, "b", "Open", p, false, .OpenUrl(LICENSE_URL)) }
+}

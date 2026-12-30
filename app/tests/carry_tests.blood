@@ -1,0 +1,146 @@
+/// Dragging panes, tabs and sessions, against the demo server.
+namespace app
+
+/// Presses here, and drags without letting go.
+fn Rig.pull(mut r: Rig, from: (f32, f32), to: (f32, f32)) {
+    r.press(from.0, from.1)
+    for part in [0.5f32, 1.0f32] {
+        let (x, y) = (from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part)
+        r.send(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 }, .Some(.Move { x, y }))
+    }
+}
+fn Rig.drag(mut r: Rig, from: (f32, f32), to: (f32, f32)) { r.pull(from, to); r.release(to.0, to.1) }
+
+/// A point of a sidebar row, this far down it.
+fn Rig.row(r: Rig, key: str, down: f32) -> (f32, f32) {
+    let .Some(b) = r.scene.rect_of(side_list().child(key)) else { assert false; return (0.0, 0.0) }
+    (b.x + 60.0, b.y + b.h * down)
+}
+fn Rig.header(r: Rig, block: str) -> (f32, f32) { let b = r.rect(block); (b.x + 60.0, b.y + 12.0) }
+
+/// The panes of every tab of a session on the first host.
+fn Rig.layout(r: Rig, session: str) -> str {
+    let .Some(s) = r.u.m.hosts[0].session_ix(session) else { return "" }
+    let tabs: Vec<str> = []
+    for t in r.u.m.hosts[0].sessions[s].tabs { tabs.push(std.text.join(t.blocks(), " ")) }
+    std.text.join(tabs, ", ")
+}
+
+test "a pane goes beside another one, into a tab, or between tabs into its own" {
+    let r = Rig.open(true)
+    defer r.close()
+    let low = r.rect("a3")
+    r.drag(r.header("a1"), (low.x + low.w / 2.0, low.y + low.h - 20.0))
+    assert r.d.calls.contains("session.move_block")
+    assert r.rect("a1").y > r.rect("a3").y && r.rect("a1").x == r.rect("a3").x
+    r.drag(r.header("a2"), r.row("t:1:t2", 0.5))
+    assert r.layout("harbor") == "a3 a1, a4 a2 a5, a6, a7"
+    r.u.apply(.ShowTab { host: "1", session: "harbor", tab: "t2" })
+    r.settle()
+    r.drag(r.header("a5"), r.row("t:1:t4", 0.1))
+    assert r.layout("harbor") == "a3 a1, a4 a2, a6, a5, a7"
+    // The only pane of a tab takes the tab along.
+    r.d.calls = []
+    r.drag(r.header("a5"), r.row("t:1:t1", 0.1))
+    assert r.d.calls.contains("session.move_window") && !r.d.calls.contains("session.new_window")
+    assert r.layout("harbor") == "a5, a3 a1, a4 a2, a6, a7"
+}
+
+test "a pane that was moved can still float and close" {
+    let r = Rig.open(true)
+    defer r.close()
+    r.u.cfg.confirm_close = .Never
+    let low = r.rect("a3")
+    r.drag(r.header("a1"), (low.x + low.w / 2.0, low.y + low.h - 20.0))
+    r.u.apply(.On { block: "a1", act: .FloatPane })
+    r.settle()
+    assert r.u.placement().panes.any({ p => p.block == "a1" && p.floating })
+    r.u.apply(.On { block: "a1", act: .ClosePane })
+    r.settle()
+    assert r.layout("harbor").starts_with("a2 a3, ")
+}
+
+test "a pane dropped on the middle of another one changes places with it" {
+    let r = Rig.open(true)
+    defer r.close()
+    let (a, b) = (r.rect("a1"), r.rect("a3"))
+    r.drag(r.header("a1"), (b.x + b.w * 0.6, b.y + b.h * 0.6))
+    assert r.d.calls.contains("session.swap_blocks") && !r.d.calls.contains("session.move_block")
+    assert r.rect("a1") == b && r.rect("a3") == a
+    // The title is for dragging, and a click on it still gives the pane the keyboard.
+    let at = r.header("a2")
+    r.click(at.0 - 30.0, at.1)
+    assert r.u.m.focused_block() == "a2"
+}
+
+test "a pane or a tab goes to another session, and stays on screen" {
+    let r = Rig.open(true)
+    defer r.close()
+    r.drag(r.row("t:1:t3", 0.5), r.row("t:1:t6", 0.1))
+    assert r.layout("tide") == "a8, a6, a9" && r.layout("harbor") == "a1 a2 a3, a4 a5, a7"
+    assert r.u.m.session == "tide" && r.u.m.focused_block() == "a6"
+    r.u.apply(.ShowTab { host: "1", session: "harbor", tab: "t1" })
+    r.settle()
+    r.drag(r.header("a2"), r.row("s:1:tide", 0.5))
+    assert r.layout("tide") == "a8, a6, a9, a2" && r.layout("harbor") == "a1 a3, a4 a5, a7"
+    assert r.u.m.session == "tide" && r.u.m.focused_block() == "a2"
+    // Another host can't take it.
+    r.d.calls = []
+    r.drag(r.row("t:1:t5", 0.5), r.row("t:2:t7", 0.1))
+    assert !r.d.calls.contains("session.move_window") && r.layout("tide") == "a8, a6, a9, a2"
+}
+
+test "a pane held over a tab shows it, and Escape puts everything back" {
+    let r = Rig.open(true)
+    defer r.close()
+    r.pull(r.header("a1"), r.row("t:1:t3", 0.5))
+    assert r.u.dragging()
+    carry_tick(mut r.u, mut r.scene, r.t + HOLD_NS + 1)
+    r.settle()
+    assert r.u.m.focused_block() == "a6"
+    let to = r.row("t:1:t3", 0.5)
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    r.release(to.0, to.1)
+    assert !r.u.dragging() && r.u.m.focused_block() == "a1" && r.layout("harbor") == "a1 a2 a3, a4 a5, a6, a7"
+    // A hand that shakes a little still clicks.
+    let at = r.row("t:1:t4", 0.5)
+    r.drag(at, (at.0 + 2.0, at.1 + 1.0))
+    assert r.u.m.focused_block() == "a7"
+}
+
+test "a session dragged by its heading changes places, and the tab bar takes tabs and panes too" {
+    let r = Rig.open(true)
+    defer r.close()
+    let up = r.row("s:1:harbor", 0.2)
+    r.drag(r.row("s:1:tide", 0.5), up)
+    assert r.u.m.hosts[0].sessions[0].id == "tide" && r.u.m.hosts[0].sessions[1].id == "harbor"
+    let q = Rig.open(false)
+    defer q.close()
+    let (.Some(a), .Some(c)) = (q.scene.rect_of(strip_tab(0)), q.scene.rect_of(strip_tab(2))) else { assert false; return }
+    q.drag((c.x + 40.0, c.y + 10.0), (a.x + 10.0, a.y + 10.0))
+    assert q.layout("harbor") == "a6, a1 a2 a3, a4 a5, a7" && q.u.m.focused_block() == "a6"
+    q.u.apply(.ShowTab { host: "1", session: "harbor", tab: "t1" })
+    q.settle()
+    let .Some(end) = q.scene.rect_of(strip_tab(3)) else { assert false; return }
+    q.drag(q.header("a3"), (end.x + end.w + 20.0, end.y + 10.0))
+    assert q.layout("harbor") == "a6, a1 a2, a4 a5, a7, a3"
+}
+
+test "a tab dragged in the sidebar takes the place it has passed the middle of, and its row lands there" {
+    let r = Rig.open(true)
+    defer r.close()
+    let at = r.row("t:1:t1", 0.5)
+    r.pull(at, (at.0, at.1 + SIDE_ROW * 0.9))
+    assert r.u.lift is .Some(l) && l.to == l.from
+    r.release(at.0, at.1 + SIDE_ROW * 0.9)
+    assert r.layout("harbor") == "a1 a2 a3, a4 a5, a6, a7"
+    r.u.lift = .None
+    r.settle()
+    r.pull(at, (at.0, at.1 + SIDE_ROW * 1.1))
+    let ticks: u64 = 0
+    r.release(at.0, at.1 + SIDE_ROW * 1.1)
+    assert r.layout("harbor") == "a4 a5, a1 a2 a3, a6, a7"
+    // It rests once the server has moved it and the others have made room.
+    while r.u.lift is .Some(_) && ticks < 200 { r.t += 8_000_000; r.u.tick_lift(r.scene, r.t); r.settle(); ticks += 1 }
+    assert ticks > 5 && ticks < 100
+}

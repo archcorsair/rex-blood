@@ -1,0 +1,50 @@
+/// API revisions: what we offer in HELLO, and what a negotiated revision allows.
+namespace wire
+
+/// The oldest and newest API revision offered to a server.
+@derive(Copy, std.Eq, std.Show)
+pub struct Revisions {
+    pub min: u32 = 0
+    pub max: u32 = 75
+}
+
+/// Protocol behavior that only exists from some API revision on.
+@derive(Copy, std.Eq, std.Show)
+pub enum Feature {
+    /// `session.new_split` names its anchor `anchor_id`, not `anchor_block_id`.
+    SplitAnchorId
+    /// `server.stop`.
+    StopServer
+    /// `session.bootstrap` issues data tickets.
+    BootstrapTickets
+    /// `focus_history.reverse`, and `session.attach` that leaves focus history alone.
+    FocusHistory
+    /// `client.undo_close`, with `undoable: true` on close requests.
+    UndoClose
+    /// `session.transfer_window`.
+    TransferWindow
+    /// `idempotency_key` on requests that create something.
+    IdempotentCreate
+    /// `undoable_for_secs` replaces `undoable`.
+    UndoCloseSecs
+    /// `com.superlogical.terminal.input`.
+    TerminalInput
+    /// Blocks report `ui`, `availability` and `host`.
+    BlockAvailability
+}
+
+/// The first API revision with `f`.
+pub fn Feature.since(f: Feature) -> u32 {
+    match f {
+        .SplitAnchorId => 1,
+        .StopServer => 4,
+        .BootstrapTickets => 8,
+        .FocusHistory => 19,
+        .UndoClose => 20,
+        .TransferWindow => 22,
+        .IdempotentCreate => 26,
+        .UndoCloseSecs => 33,
+        .TerminalInput => 35,
+        .BlockAvailability => 64,
+    }
+}

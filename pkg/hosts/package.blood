@@ -1,0 +1,14 @@
+/// `hosts`: finding and reaching Rex servers. Endpoint parsing, SSH forwards, host keys, Tailscale
+/// discovery, read-only probing and the saved host list. See `worker.blood` for what the UI drives.
+Package {
+    name: "hosts"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "rexapi" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

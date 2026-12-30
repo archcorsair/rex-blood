@@ -1,0 +1,295 @@
+/// The parts of a desktop window only Linux leaves to the app: its app id, who draws the title bar,
+/// and moving, resizing and maximizing it from a title bar of the app's own. Everything here is a
+/// no-op that answers `false` on other platforms and headless.
+namespace ui
+
+/// Native extension behind `Window.begin_move` and its neighbors.
+pub extern service LinuxHost {
+    priv fn defaults(app_id: [u8], flags: u64) = "blood_linux_window_defaults"
+    priv fn control(host: u64, op: u32, a: i32, b: i32) -> u64 = "blood_linux_window_control"
+    priv fn activate(host: u64, token: [u8]) -> u64 = "blood_linux_window_activate"
+    priv fn primary_read(host: u64, mut out: [u8]) -> u64 = "blood_linux_primary_read"
+    priv fn primary_write(host: u64, text: [u8]) -> u64 = "blood_linux_primary_write"
+    priv fn offered_image(host: u64, dropped: u32, mut fd: [i32]) -> u64 = "blood_linux_offered_image"
+    priv fn offered_text(host: u64, what: u32, mut out: [u8]) -> u64 = "blood_linux_offered_text"
+    priv fn drag_answer(host: u64, answer: u32) = "blood_linux_drag_answer"
+    priv fn draws_in_software() -> u64 = "blood_linux_draws_in_software"
+}
+
+/// Who draws a window's title bar and borders.
+@derive(Copy, Eq, Show)
+pub enum WindowDecorations { Server, Client }
+
+/// What windows opened from here on start with.
+@derive(Eq, Show)
+pub struct WindowDefaults {
+    /// The name of the app's `.desktop` file without its extension, by which the desktop finds its
+    /// icon and groups its windows. Empty makes one out of the window's title.
+    pub app_id: str = ""
+    pub decorations: ui.WindowDecorations = .Server
+    /// Whether Ctrl+Q closes the app instead of reaching it as a key.
+    pub quit_chord: bool = true
+    /// Whether F11 and Ctrl+Super+F switch fullscreen instead of reaching the app as keys.
+    pub fullscreen_keys: bool = true
+    /// How far to round the corners of a window whose title bar the app draws, up to 63 points. They are
+    /// square while they meet something (`WindowState.square_corners`).
+    pub corner_radius: f32 = 0.0
+    /// Whether such a window has a shadow, while its corners meet nothing. The shadow is outside the
+    /// window and none of its size; the window can be resized by the ten points of it nearest the edge.
+    pub shadow: bool = false
+}
+
+priv const DEFAULTS_CLIENT_DECORATIONS: u64 = 1
+priv const DEFAULTS_NO_QUIT_CHORD: u64 = 2
+priv const DEFAULTS_NO_FULLSCREEN_KEYS: u64 = 4
+priv const DEFAULTS_SHADOW: u64 = 8
+priv const DEFAULTS_RADIUS_SHIFT: u64 = 16
+
+/// Sets what every window opened after this starts with. Call it before the first `Window.open`.
+pub fn set_window_defaults(d: ui.WindowDefaults) needs { ui.LinuxHost } {
+    let flags: u64 = 0
+    if d.decorations is .Client { flags |= DEFAULTS_CLIENT_DECORATIONS }
+    if !d.quit_chord { flags |= DEFAULTS_NO_QUIT_CHORD }
+    if !d.fullscreen_keys { flags |= DEFAULTS_NO_FULLSCREEN_KEYS }
+    if d.shadow { flags |= DEFAULTS_SHADOW }
+    if d.corner_radius > 0.0 {
+        flags |= (std.num.min(d.corner_radius, 63.0) * 16.0).round().to_u64() << DEFAULTS_RADIUS_SHIFT
+    }
+    let id = ui.engine.shell_bytes(d.app_id)
+    ui.LinuxHost.defaults(id.view_of(), flags)
+}
+
+/// The side or corner of a window that a resize pulls.
+@derive(Copy, Eq, Show)
+pub enum WindowEdge { Top, Bottom, Left, TopLeft, BottomLeft, Right, TopRight, BottomRight }
+
+priv const CONTROL_MOVE: u32 = 1
+priv const CONTROL_RESIZE: u32 = 2
+priv const CONTROL_MINIMIZE: u32 = 3
+priv const CONTROL_MAXIMIZE: u32 = 4
+priv const CONTROL_MENU: u32 = 5
+priv const CONTROL_DECORATIONS: u32 = 6
+priv const CONTROL_EDGE_CURSOR: u32 = 7
+
+/// `edge` as `xdg_toplevel.resize_edge` numbers it.
+priv fn window_edge_code(edge: ui.WindowEdge) -> i32 {
+    match edge {
+        .Top => 1
+        .Bottom => 2
+        .Left => 4
+        .TopLeft => 5
+        .BottomLeft => 6
+        .Right => 8
+        .TopRight => 9
+        .BottomRight => 10
+    }
+}
+
+priv fn window_control(sh: ui.Window, op: u32, a: i32, b: i32) -> bool needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    handle != 0 && ui.LinuxHost.control(handle, op, a, b) != 0
+}
+
+/// Hands the pointer to the desktop to move the window with, until its button is released. Call it
+/// while a button is down, from the press that started the drag. The desktop keeps the release, so the
+/// app gets one here, outside the window: nothing under the pointer is clicked.
+pub fn Window.begin_move(sh: ui.Window) -> bool needs { ui.LinuxHost } {
+    window_control(sh, CONTROL_MOVE, 0, 0)
+}
+
+/// As `begin_move`, to resize the window by `edge`.
+pub fn Window.begin_resize(sh: ui.Window, edge: ui.WindowEdge) -> bool needs { ui.LinuxHost } {
+    window_control(sh, CONTROL_RESIZE, window_edge_code(edge), 0)
+}
+
+/// The desktop does not say when a window is minimized, or let the app restore it.
+pub fn Window.minimize(sh: ui.Window) -> bool needs { ui.LinuxHost } {
+    window_control(sh, CONTROL_MINIMIZE, 0, 0)
+}
+
+/// Asks for the window to be maximized, or put back. `Window.state` says when it has been.
+pub fn Window.set_maximized(sh: ui.Window, on: bool) -> bool needs { ui.LinuxHost } {
+    window_control(sh, CONTROL_MAXIMIZE, if on { 1 } else { 0 }, 0)
+}
+
+/// Opens the desktop's own window menu at a point of the window. Call it from a press or a key.
+pub fn Window.show_window_menu(sh: ui.Window, x: f32, y: f32) -> bool needs { ui.LinuxHost } {
+    window_control(sh, CONTROL_MENU, (x * 16.0).round().to_i32(), (y * 16.0).round().to_i32())
+}
+
+/// Asks for a title bar drawn by the desktop or by the app. The desktop may refuse: what the window
+/// has is in `Window.state`.
+pub fn Window.set_decorations(sh: ui.Window, d: ui.WindowDecorations) -> bool needs { ui.LinuxHost } {
+    window_control(sh, CONTROL_DECORATIONS, if d is .Client { 1 } else { 0 }, 0)
+}
+
+/// Shows the resize cursor of `edge` over whatever the view asks for, until called with `None`. The
+/// view's own cursors have none for corners.
+pub fn Window.set_edge_cursor(sh: ui.Window, edge: Option<ui.WindowEdge>) -> bool needs { ui.LinuxHost } {
+    window_control(sh, CONTROL_EDGE_CURSOR, match edge { .Some(e) => window_edge_code(e), .None => 0 }, 0)
+}
+
+/// Asks the desktop to bring the window to the front and give it the keyboard. `token` is the one the
+/// desktop handed out for the click that calls for it, such as a click on a notification. Without a
+/// valid one Wayland refuses; X11 needs none.
+pub fn Window.activate(sh: ui.Window, token: str) -> bool needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle == 0 { return false }
+    let bytes = ui.engine.shell_bytes(token)
+    ui.LinuxHost.activate(handle, bytes.view_of()) != 0
+}
+
+/// How the desktop shows a window.
+@derive(Copy, Eq, Show)
+pub struct WindowState {
+    pub maximized: bool = false
+    pub fullscreen: bool = false
+    /// Which sides are against the screen's edge or another tiled window.
+    pub tiled_top: bool = false
+    pub tiled_right: bool = false
+    pub tiled_bottom: bool = false
+    pub tiled_left: bool = false
+    /// Nobody else draws a title bar: the app has to, and the borders to resize by. Also where the
+    /// desktop never draws any.
+    pub client_decorations: bool = false
+    /// The window has neither round corners nor a shadow of its own, whatever it asked for. So it is on X11.
+    pub square: bool = false
+}
+
+pub fn WindowState.is_tiled(s: ui.WindowState) -> bool {
+    s.tiled_top || s.tiled_right || s.tiled_bottom || s.tiled_left
+}
+
+/// Whether the window's corners are square: they meet something, so that round ones would leave gaps, or
+/// can't be round.
+pub fn WindowState.square_corners(s: ui.WindowState) -> bool {
+    s.square || s.maximized || s.fullscreen || s.is_tiled()
+}
+
+/// The state in `DisplayMetrics.flags`, bits 8 to 15 (`UI_DISPLAY_WINDOW_*`).
+pub fn WindowState.from_flags(flags: u32) -> ui.WindowState {
+    ui.WindowState {
+        maximized: (flags & 0x100) != 0
+        fullscreen: (flags & 0x200) != 0
+        tiled_top: (flags & 0x400) != 0
+        tiled_right: (flags & 0x800) != 0
+        tiled_bottom: (flags & 0x1000) != 0
+        tiled_left: (flags & 0x2000) != 0
+        client_decorations: (flags & 0x4000) != 0
+        square: (flags & 0x8000) != 0
+    }
+}
+
+/// The window's state now. A change always sends the app `EV_RESIZE`, whether or not the size changed.
+pub fn Window.state(sh: ui.Window) -> ui.WindowState needs { ui.WindowHost } {
+    match sh.window_display() {
+        .Some(m) => ui.WindowState.from_flags(m.flags)
+        .None => ui.WindowState {}
+    }
+}
+
+/// The desktop's primary selection, which a middle click pastes: the text last selected in any window.
+/// `None` when nothing or something other than text is selected, or the desktop has it turned off.
+pub fn Window.primary_read(sh: ui.Window) -> Option<str> needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle == 0 { return .None }
+    provide { std.mem.Arena } {
+        let empty: [u8] = std.slice.new<u8>(0, 0)
+        let needed = ui.LinuxHost.primary_read(handle, mut empty)
+        if needed == 0 { return .None }
+        let out: [u8] = std.slice.new<u8>(needed, 0)
+        if ui.LinuxHost.primary_read(handle, mut out) != needed { return .None }
+        .Some(std.text.from_utf8_lossy(out))
+    }
+}
+
+/// Something another program hands over: what is on the clipboard, or what was dropped on the window.
+@derive(Copy, Eq, Show)
+pub enum OfferFrom { Clipboard, Drop }
+
+/// Asks the other program for its picture. Answers the usual ending of a file of its kind (`png`, `jpg`,
+/// `webp` or `gif`) and where to read it: the descriptor never waits, and ends where the picture does.
+/// `None` when there is no picture.
+pub fn Window.offered_image(sh: ui.Window, from: ui.OfferFrom) -> Option<(str, std.os.Fd)> needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle == 0 { return .None }
+    provide { std.mem.Arena } {
+        let out: [i32] = std.slice.new<i32>(1, -1)
+        let kind = ui.LinuxHost.offered_image(handle, if from is .Drop { 1 } else { 0 }, mut out)
+        if kind == 0 || out[0] < 0 { return .None }
+        let ending: str = match kind { 1 => "gif", 2 => "webp", 3 => "jpg", _ => "png" }
+        .Some((ending, std.os.from_raw(out[0])))
+    }
+}
+
+/// The addresses of the files another program hands over, one per line as in `text/uri-list`. `None` when it
+/// has no list. Waits for the other program half a second at most.
+pub fn Window.offered_files(sh: ui.Window, from: ui.OfferFrom) -> Option<str> needs { ui.LinuxHost } {
+    offered_text(sh, if from is .Drop { TAKE_DROPPED_FILES } else { TAKE_CLIPBOARD_FILES })
+}
+
+/// The text that was dropped on the window. Waits for the other program half a second at most.
+pub fn Window.dropped_text(sh: ui.Window) -> Option<str> needs { ui.LinuxHost } { offered_text(sh, TAKE_DROPPED_TEXT) }
+
+// As in linux/shell_linux.h.
+priv const TAKE_CLIPBOARD_FILES: u32 = 0
+priv const TAKE_DROPPED_FILES: u32 = 1
+priv const TAKE_DROPPED_TEXT: u32 = 2
+
+priv fn offered_text(sh: ui.Window, what: u32) -> Option<str> needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle == 0 { return .None }
+    provide { std.mem.Arena } {
+        let empty: [u8] = std.slice.new<u8>(0, 0)
+        let needed = ui.LinuxHost.offered_text(handle, what, mut empty)
+        if needed == 0 { return .None }
+        let out: [u8] = std.slice.new<u8>(needed, 0)
+        if ui.LinuxHost.offered_text(handle, what, mut out) != needed { return .None }
+        .Some(std.text.from_utf8_lossy(out))
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum DragStep { Over, Left, Dropped }
+
+/// Something another program drags over the window. Answer every `.Over` with `Window.take_drag`: only then
+/// can it be dropped there. Once a dropped thing has been read, call `Window.drag_done`.
+@derive(Copy, Eq, Show)
+pub struct DragOver { pub step: ui.DragStep, pub x: f32, pub y: f32, pub files: bool, pub image: bool, pub text: bool }
+
+priv const EV_DRAG: u32 = 32
+
+/// What an event says about a drag, or `None` when it is about something else.
+pub fn drag_of(ev: ui.engine.HostEvent) -> Option<ui.DragOver> {
+    if ev.kind != EV_DRAG { return .None }
+    .Some(ui.DragOver {
+        step: match ev.mods & 0xF { 0 => .Over, 2 => .Dropped, _ => .Left }
+        x: ev.a.to_f32() / 16.0, y: ev.b.to_f32() / 16.0
+        files: (ev.mods & 0x10) != 0, image: (ev.mods & 0x20) != 0, text: (ev.mods & 0x40) != 0
+    })
+}
+
+/// Whether there is no GPU, so the processor draws every frame. Known once the first window is open.
+pub fn draws_in_software() -> bool needs { ui.LinuxHost } { ui.LinuxHost.draws_in_software() != 0 }
+
+/// Says whether what is dragged can be dropped where it is now. The other program shows it at the pointer.
+pub fn Window.take_drag(sh: ui.Window, takes: bool) needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle != 0 { ui.LinuxHost.drag_answer(handle, if takes { 1 } else { 0 }) }
+}
+
+/// Lets the other program go: what was dropped has been read.
+pub fn Window.drag_done(sh: ui.Window) needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle != 0 { ui.LinuxHost.drag_answer(handle, 2) }
+}
+
+/// Makes `text` the primary selection. Call it when a selection is finished, from the release or the key
+/// that ended it. Unlike the clipboard it keeps the last text: an empty one changes nothing and answers
+/// `false`, as does one over 4 MiB.
+pub fn Window.primary_write(sh: ui.Window, text: str) -> bool needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle == 0 || text.is_empty() { return false }
+    let bytes = ui.engine.shell_bytes(text)
+    ui.LinuxHost.primary_write(handle, bytes.view_of()) != 0
+}

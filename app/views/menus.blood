@@ -1,0 +1,406 @@
+/// Menus: their lines, the submenus beside them, and the search in the main one.
+namespace app
+
+const MENU_ROW: f32 = 29.0
+const MENU_W: f32 = 232.0
+/// Room for the main menu's search field.
+const MENU_HEAD: f32 = 40.0
+/// How long the pointer rests on a line before its submenu opens, and before an open one gives way. The
+/// second is longer, because the way into a submenu can cross other lines.
+const SUB_OPEN_NS: u64 = 80_000_000
+const SUB_LEAVE_NS: u64 = 280_000_000
+
+/// One line of a menu. An empty title is a separator. With `kids` it opens a submenu instead of doing `msg`.
+struct Item {
+    title: str, hint: str = "", msg: Msg, danger: bool = false, icon: Option<Icon> = .None
+    /// The one in use, or a setting that is on.
+    on: bool = false
+    kids: Vec<Item> = []
+    /// The submenu it is in, for a line the search found.
+    from: str = ""
+}
+
+/// What an action is called right now. Two of them turn something on and off again.
+fn Ui.title_of(u: Ui, a: settings.Action) -> str {
+    if a is .MuteTab | .MarkUnread && u.here() is .Some((host, _, tab)) { return tab_word(u, a, host, tab) }
+    settings.action_title(a)
+}
+
+priv fn tab_word(u: Ui, a: settings.Action, host: str, tab: str) -> str {
+    if a is .MuteTab && u.muted.contains((host.clone(), tab.clone())) { "Unmute Tab" } else if a is .MarkUnread && u.tab_unread(host, tab) { "Mark Tab as Read" } else { settings.action_title(a) }
+}
+
+fn act_item(u: Ui, a: settings.Action, on: str) -> Item {
+    Item { title: u.title_of(a), hint: u.keys.hint(a), msg: if on.is_empty() { .Do(a) } else { .On { block: on.clone(), act: a } }, danger: a is .CloseTab | .CloseOtherTabs | .ClosePane | .CloseOtherPanes | .CloseSession }
+}
+
+fn gap() -> Item { Item { title: "", msg: .Nothing } }
+
+fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
+    match of {
+        .Main => main_menu(u)
+        .Sidebar => {
+            let out = [act_item(u, .NewTab, ""), gap()]
+            if !u.m.session.is_empty() { out.push(act_item(u, .RenameSession, "")); out.push(act_item(u, .CloseSession, "")); out.push(gap()) }
+            out.push(act_item(u, .NewSession, "")); out.push(act_item(u, .AddHost, "")); out.push(gap())
+            out.push(sub("Customize View", customize(u)))
+            out
+        }
+        .Tab(id) => {
+            let out: Vec<Item> = []
+            for h in u.m.hosts {
+                for s in h.sessions {
+                    if s.tab_ix(id) is .None { continue }
+                    let t: Target = .Tab { host: h.id.clone(), session: s.id.clone(), id: id.clone() }
+                    out.push(Item { title: "Rename Tab", hint: u.keys.hint(.RenameTab), msg: .Open(.Rename { what: t.clone(), text: u.label_of(t) }) })
+                    if h.id == u.m.host && s.id == u.m.session && s.active_tab == id { out.push(act_item(u, .MoveTabLeft, "")); out.push(act_item(u, .MoveTabRight, "")) }
+                    let others: Vec<Item> = []
+                    for o in h.sessions { if o.id != s.id { others.push(Item { title: session_name(o), msg: .SendTab { host: h.id.clone(), session: s.id.clone(), tab: id.clone(), to: o.id.clone() } }) } }
+                    if !others.is_empty() { out.push(sub("Move to Session", move others)) }
+                    out.push(gap())
+                    out.push(Item { title: tab_word(u, .MarkUnread, h.id, id), hint: u.keys.hint(.MarkUnread), msg: .MarkTab { host: h.id.clone(), tab: id.clone(), unread: !u.tab_unread(h.id, id) } })
+                    out.push(Item { title: tab_word(u, .MuteTab, h.id, id), hint: u.keys.hint(.MuteTab), msg: .MuteTab { host: h.id.clone(), tab: id.clone() } })
+                    out.push(gap())
+                    out.push(Item { title: "Close Tab", hint: u.keys.hint(.CloseTab), msg: .CloseAsk(t), danger: true })
+                    if s.tabs.len() > 1 { out.push(Item { title: settings.action_title(.CloseOtherTabs), hint: u.keys.hint(.CloseOtherTabs), msg: .CloseAsk(.OtherTabs { host: h.id.clone(), session: s.id.clone(), id: id.clone() }), danger: true }) }
+                }
+            }
+            out
+        }
+        .Session { host, id } => {
+            let t: Target = .Session { host: host.clone(), id: id.clone() }
+            let out = [Item { title: "Rename Session", msg: .Open(.Rename { what: t.clone(), text: u.label_of(t) }) }]
+            if u.m.host_ix(host) is .Some(h) && u.m.hosts[h].session_ix(id) is .Some(s) {
+                let n = u.m.hosts[h].sessions.len()
+                if s > 0 { out.push(Item { title: "Move Session Up", msg: .PlaceSession { host: host.clone(), session: id.clone(), before: u.m.hosts[h].sessions[s - 1].id.clone() } }) }
+                // Down is before the one after the next.
+                if s + 1 < n { out.push(Item { title: "Move Session Down", msg: .PlaceSession { host: host.clone(), session: id.clone(), before: if s + 2 < n { u.m.hosts[h].sessions[s + 2].id.clone() } else { "" } } }) }
+            }
+            out.push(gap())
+            out.push(Item { title: "Close Session", msg: .CloseAsk(t), danger: true })
+            out
+        }
+        .Choice(key) => { let (now, all) = u.setting_choices(key); choices(key, now, all.view_of()) }
+        .Host(id) => {
+            let off = u.m.host_ix(id) is .Some(h) && u.m.hosts[h].conn is .Off
+            let out: Vec<Item> = []
+            if !off { out.push(Item { title: "New Session", msg: .NewSessionOn(id.clone()) }) }
+            out.push(Item { title: if off { "Connect" } else { "Reconnect" }, msg: .Retry(id.clone()) })
+            if !off && can_leave(id) { out.push(Item { title: "Disconnect", msg: .Disconnect(id.clone()) }) }
+            if is_saved(id) {
+                out.push(gap())
+                out.push(Item { title: "Edit Host", msg: .EditHost(id.clone()) })
+                for up in [true, false] {
+                    let at = u.host_beside(id, up)
+                    if !at.is_empty() { out.push(Item { title: if up { "Move Host Up" } else { "Move Host Down" }, msg: .PlaceHost { host: id.clone(), at } }) }
+                }
+                out.push(gap())
+                out.push(Item { title: "Remove Host", msg: .CloseAsk(.Host(id.clone())), danger: true })
+            }
+            out
+        }
+        .Pane(b) => {
+            let out: Vec<Item> = []
+            if u.menu_link is .Some(l) {
+                out.push(match l { .Url(url) => Item { title: "Copy Link", msg: .CopyText(url.clone()) }, .File { path, .. } => Item { title: "Copy Path", msg: .CopyText(path.clone()) } })
+                out.push(gap())
+            }
+            let rest = [
+                act_item(u, .Copy, b), act_item(u, .Paste, b), act_item(u, .SelectAll, b), act_item(u, .Find, b), act_item(u, .ClearScrollback, b), gap()
+                act_item(u, .SplitRight, b), act_item(u, .SplitDown, b), act_item(u, .ZoomPane, b), act_item(u, .FloatPane, b), gap()
+                act_item(u, .RenamePane, b), act_item(u, .ClosePane, b)
+            ]
+            for it in move rest { out.push(move it) }
+            if !u.others(.OtherPanes { host: u.m.host.clone(), session: u.m.session.clone(), block: b.clone() }).is_empty() { out.push(act_item(u, .CloseOtherPanes, b)) }
+            out
+        }
+    }
+}
+
+fn sub(title: str, move kids: Vec<Item>) -> Item { Item { title: title.clone(), msg: .Nothing, kids } }
+
+fn action_icon(a: settings.Action) -> Option<Icon> {
+    .Some(match a {
+        .NewTab => .Plus, .NewSession => .AddSession, .SwitchSession => .Sessions, .GoToTab => .Filter, .AddHost => .AddHost, .Reconnect => .Retry
+        .RenameTab | .RenamePane | .RenameSession => .Pencil, .CloseTab | .ClosePane | .CloseSession | .CloseWindow => .Close
+        .SplitRight => .SplitRight, .SplitDown => .SplitDown, .ZoomPane => .Zoom, .FloatPane => .Float, .Find => .Search
+        .Settings => .Gear, .Commands => .Command, .Activity => .Activity, .ToggleSidebar => .Sidebar, _ => return .None
+    })
+}
+
+/// Lines for actions, each with its icon. Nothing in the list is a separator.
+fn act_lines(u: Ui, acts: [Option<settings.Action>]) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for a in acts { out.push(if a is .Some(x) { Item { icon: action_icon(x), ..act_item(u, x, "") } } else { gap() }) }
+    out
+}
+
+fn main_menu(u: Ui) -> Vec<Item> {
+    let out = act_lines(u, [.Some(.NewTab), .Some(.NewSession), .Some(.NewWindow), .None])
+    out.push(sub("Tab", tab_lines(u)))
+    let pane = act_lines(u, [
+        .Some(.SplitRight), .Some(.SplitDown), .Some(.SplitBest), .None, .Some(.ZoomPane), .Some(.FloatPane), .None
+        .Some(.NextPane), .Some(.PreviousPane)
+    ])
+    pane.push(sub("Focus Pane", act_lines(u, [.Some(.FocusLeft), .Some(.FocusRight), .Some(.FocusUp), .Some(.FocusDown)])))
+    pane.push(sub("Move Pane", act_lines(u, [.Some(.MovePaneLeft), .Some(.MovePaneRight), .Some(.MovePaneUp), .Some(.MovePaneDown)])))
+    pane.push(sub("Resize Pane", act_lines(u, [.Some(.ResizePaneLeft), .Some(.ResizePaneRight), .Some(.ResizePaneUp), .Some(.ResizePaneDown)])))
+    pane.append_move(act_lines(u, [.Some(.BalanceSplits), .None, .Some(.RenamePane), .Some(.ClosePane)]))
+    if !u.others(.OtherPanes { host: u.m.host.clone(), session: u.m.session.clone(), block: u.m.focused_block() }).is_empty() { pane.push(act_item(u, .CloseOtherPanes, "")) }
+    out.push(sub("Pane", move pane))
+    out.push(sub("Edit", act_lines(u, [
+        .Some(.UndoClose), .None, .Some(.Copy), .Some(.Paste), .Some(.PastePrimary), .Some(.InsertPath), .Some(.SelectAll), .Some(.CopyMode), .None
+        .Some(.Find), .Some(.FindNext), .Some(.FindPrevious), .None, .Some(.ClearScrollback), .Some(.ResetTerminal), .None, .Some(.SendNextKey), .Some(.RawInput)
+    ])))
+    let look = act_lines(u, [
+        .Some(.Commands), .Some(.Activity), .None, .Some(.ToggleSidebar), .Some(.FullScreen), .None
+        .Some(.BiggerText), .Some(.SmallerText), .Some(.ResetText), .None, .Some(.PreviousPrompt), .Some(.NextPrompt), .None
+    ])
+    look.push(sub("Customize View", customize(u)))
+    out.push(sub("View", move look))
+    let session = act_lines(u, [.Some(.NewSession)])
+    for h in u.m.hosts {
+        if h.id != u.m.host && h.conn is .Online { session.push(Item { title: "New Session on ${h.name}", msg: .NewSessionOn(h.id.clone()) }) }
+    }
+    session.append_move(act_lines(u, [.Some(.SwitchSession), .None, .Some(.NextSession), .Some(.PreviousSession), .None, .Some(.RenameSession), .Some(.CloseSession)]))
+    out.push(sub("Session", move session))
+    out.push(sub("Favorites", favorite_items(u)))
+    let host = act_lines(u, [.Some(.AddHost), .Some(.Reconnect)])
+    if can_leave(u.m.host) { host.push(act_item(u, .Disconnect, "")) }
+    out.push(sub("Host", move host))
+    out.append_move(act_lines(u, [.None, .Some(.Settings), .Some(.Commands), .Some(.CheckForUpdates), .Some(.About), .None, .Some(.CloseWindow)]))
+    out
+}
+
+fn tab_lines(u: Ui) -> Vec<Item> {
+    let out = act_lines(u, [.Some(.NewTab), .None, .Some(.NextTab), .Some(.PreviousTab), .Some(.LastTab), .Some(.GoToTab), .Some(.GoToFolder), .None])
+    if u.m.current() is .Some((h, s)) {
+        let go: [settings.Action; 8] = [.Tab1, .Tab2, .Tab3, .Tab4, .Tab5, .Tab6, .Tab7, .Tab8]
+        let ses = u.m.hosts[h].sessions[s].clone()
+        for i in 0..std.num.min<u64>(8, ses.tabs.len()) {
+            out.push(Item { title: u.m.hosts[h].tab_title(ses.tabs[i]).text(), hint: u.keys.hint(go[i]), on: ses.tabs[i].id == ses.active_tab, msg: .ShowTab { host: u.m.host.clone(), session: ses.id.clone(), tab: ses.tabs[i].id.clone() } })
+        }
+        out.push(gap())
+        out.append_move(act_lines(u, [.Some(.RenameTab), .Some(.MoveTabLeft), .Some(.MoveTabRight), .Some(.MoveTabToSession), .Some(.MarkUnread), .Some(.MuteTab), .None, .Some(.CloseTab)]))
+        if ses.tabs.len() > 1 { out.push(act_item(u, .CloseOtherTabs, "")) }
+    }
+    out
+}
+
+/// The settings that change how the window looks, for the menus.
+fn customize(u: Ui) -> Vec<Item> {
+    let c = u.cfg.clone()
+    let scheme: str = match c.scheme { .Auto => "auto", .Light => "light", .Dark => "dark" }
+    [
+        Item { title: "Change Theme", msg: .SettingsAt(.Look) }, gap()
+        sub("Color Scheme", choices("appearance", scheme, [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")]))
+        sub("Toolbar Layout", choices("tabs", if c.tabs is .Top { "top" } else { "sidebar" }, [("Tabs Across the Top", "top"), ("Tabs in a Sidebar", "sidebar")]))
+        sub("Toolbar Buttons", button_items(u, settings.BAR_BUTTONS.to_vec())), gap()
+        Item { title: "Pane Headers", on: c.pane_headers, msg: .Set { key: "pane_headers", val: if c.pane_headers { "false" } else { "true" }, text: false } }
+        sub("Pane Buttons", button_items(u, settings.PANE_BUTTONS.to_vec()))
+    ]
+}
+
+/// A line for each button, which hides it or shows it again.
+fn button_items(u: Ui, all: Vec<settings.Action>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for a in all {
+        let key = settings.action_key(a)
+        let hide = u.cfg.hide_buttons.clone()
+        let on = u.cfg.has_button(a)
+        if on { hide.push(key.clone()) } else { hide.retain({ x => x != key }) }
+        out.push(Item { title: settings.action_title(a), on, msg: .Set { key: "hide_buttons", val: std.text.join(hide, "\n"), text: true } })
+    }
+    out
+}
+
+fn favorite_items(u: Ui) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for f in u.cfg.favorites { out.push(Item { title: f.clone(), icon: .Some(.Folder), msg: .OpenFolder(f.clone()) }) }
+    if !out.is_empty() { out.push(gap()) }
+    out.append_move(act_lines(u, [.Some(.GoToFavorite), .Some(.ToggleFavorite)]))
+    out
+}
+
+/// What a menu's sheets are in. One over Settings is drawn apart from it.
+priv fn menu_root(u: Ui) -> ui.Id { if u.on_settings { root_id().child("over") } else { root_id() } }
+
+fn choices(key: str, now: str, all: [(str, str)]) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for c in all { out.push(Item { title: c.0.clone(), on: c.1 == now, msg: .Set { key: key.clone(), val: c.1.clone(), text: true } }) }
+    out
+}
+
+/// The lines of the submenu that `path` leads to, or what the search found.
+fn menu_level(u: Ui, of: MenuFor, path: [u64], query: str) -> Vec<Item> {
+    let items = menu_items(u, of)
+    if !query.trim().is_empty() {
+        let out: Vec<Item> = []
+        search_items(items, "", std.text.ascii_lower_str(query.trim()), mut out)
+        return out
+    }
+    for i in path {
+        if i >= items.len() { return [] }
+        let next = items[i].kids.clone()
+        items = move next
+    }
+    items
+}
+
+fn search_items(items: Vec<Item>, from: str, want: str, mut out: Vec<Item>) {
+    for it in items {
+        if it.title.is_empty() { continue }
+        if !it.kids.is_empty() { search_items(it.kids, if from.is_empty() { it.title.clone() } else { "$from › ${it.title}" }, want, mut out); continue }
+        if has_words(std.text.ascii_lower_str("$from ${it.title}"), want) { out.push(Item { from: from.clone(), ..it.clone() }) }
+    }
+}
+
+/// A line of an open menu was chosen: opens its submenu or does what it says.
+fn Ui.pick_line(mut u: Ui, level: u64, row: u64) {
+    let .Menu { of, x, y, path, query, .. } = u.overlay.clone() else { return }
+    let to: Vec<u64> = path[..std.num.min(level, path.len())].to_vec()
+    let items = menu_level(u, of, to.view_of(), query)
+    if row >= items.len() || items[row].title.is_empty() { return }
+    if !items[row].kids.is_empty() {
+        to.push(row)
+        u.overlay = .Menu { of, x, y, sel: -1, path: to, query }
+        u.menu_due = 0
+        u.dirty = true
+        return
+    }
+    let msg = items[row].msg.clone()
+    u.step_back()
+    u.apply(msg)
+}
+
+/// Right and Left in a menu: into the submenu of the chosen line, and out again. False when there is none.
+fn Ui.step_menu(mut u: Ui, inward: bool) -> bool {
+    let .Menu { of, x, y, sel, path, query } = u.overlay.clone() else { return false }
+    if !query.is_empty() { return false }
+    if inward {
+        if sel < 0 { return false }
+        let items = menu_level(u, of, path.view_of(), query)
+        if sel.to_u64() >= items.len() || items[sel.to_u64()].kids.is_empty() { return false }
+        path.push(sel.to_u64())
+        u.overlay = .Menu { of, x, y, sel: 0, path, query }
+    } else {
+        if path.is_empty() { return false }
+        let last = path[path.len() - 1]
+        path.truncate(path.len() - 1)
+        u.overlay = .Menu { of, x, y, sel: last.to_i64(), path, query }
+    }
+    u.dirty = true
+    true
+}
+
+fn sheet_key(level: u64) -> str { if level == 0 { "sheet" } else { "sub$level" } }
+
+/// The line under the pointer, with how deep its menu is.
+fn line_under(scene: ui.Scene<Msg>, u: Ui, of: MenuFor, path: [u64], query: str) -> Option<(u64, u64)> {
+    for d in 0..path.len() + 1 {
+        let level = path.len() - d
+        let box = menu_root(u).child(sheet_key(level)).child("box")
+        if !inside(scene, box, u.px, u.py) { continue }
+        let list = box.child("body").child("box").child("list")
+        let n = menu_level(u, of, path[..level], query).len()
+        for i in 0..n { if hit(scene, list.child("it$i"), u.px, u.py) is .Some(_) { return .Some((level, i)) } }
+        return .None
+    }
+    .None
+}
+
+/// Chooses the line the pointer moves to, and opens and closes submenus as it rests.
+fn menu_tick(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
+    let .Menu { of, x, y, path, query, .. } = u.overlay.clone() else { u.menu_due = 0; u.menu_over = .None; u.menu_xy = .Some((u.px, u.py)); return }
+    if u.menu_xy != .Some((u.px, u.py)) {
+        u.menu_xy = .Some((u.px, u.py))
+        let at = line_under(scene, u, of, path.view_of(), query)
+        if at != u.menu_over {
+            u.menu_over = at
+            u.menu_due = 0
+            if at is .Some((level, row)) {
+                if level == path.len() { u.overlay = .Menu { of: of.clone(), x, y, sel: row.to_i64(), path: path.clone(), query: query.clone() }; u.dirty = true }
+                let stays = level < path.len() && path[level] == row && path.len() == level + 1
+                if !stays { u.menu_due = now + (if level < path.len() { SUB_LEAVE_NS } else { SUB_OPEN_NS }) }
+            }
+        }
+    }
+    if u.menu_due == 0 || now < u.menu_due { return }
+    u.menu_due = 0
+    let .Some((level, row)) = u.menu_over else { return }
+    if level > path.len() { return }
+    let to: Vec<u64> = path[..level].to_vec()
+    let items = menu_level(u, of, to.view_of(), query)
+    if row >= items.len() { return }
+    let opens = !items[row].kids.is_empty()
+    if opens { to.push(row) }
+    if to == path { return }
+    u.overlay = .Menu { of, x, y, sel: if opens { -1 } else { row.to_i64() }, path: to, query }
+    u.dirty = true
+}
+
+fn draw_menu(u: Ui, mut v: ui.View<Msg>, of: MenuFor, px: f32, py: f32, sel: i64, path: Vec<u64>, query: str) {
+    let p = on_sheet(u.pal)
+    backdrop(u, mut v, false)
+    // The menu before this one: where it is, how wide, and the height of the line this one hangs from.
+    let (from_x, from_w, from_y): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for level in 0..path.len() + 1 {
+        let items = menu_level(u, of, path[..level], query)
+        let lit: i64 = if level < path.len() { path[level].to_i64() } else { sel }
+        let head: f32 = if level == 0 && of is .Main { MENU_HEAD } else { 0.0 }
+        let marks = items.any({ it => it.icon is .Some(_) || it.on })
+        let inset: f32 = if marks { 34.0 } else { 10.0 }
+        // A search can find more than fits. The arrow keys bring the rest into view.
+        let fit = std.num.max<u64>(1, ((u.h - 28.0 - head) / MENU_ROW).to_u64())
+        let (top, end): (u64, u64) = if query.trim().is_empty() || items.len() <= fit { (0, items.len()) } else { let t = list_top(if sel < 0 { 0 } else { sel.to_u64() }, fit, items.len()); (t, t + fit) }
+        let h: f32 = 12.0 + head + (if items.is_empty() { MENU_ROW } else { 0.0 })
+        let w: f32 = if of is .Choice(_) { 124.0 } else { MENU_W }
+        let line_at: f32 = 0.0
+        for i in top..end {
+            let it = items.get_view(i)
+            let .Some(it) = it else { break }
+            if i.to_i64() == lit { line_at = h }
+            h += if it.title.is_empty() { 9.0 } else { MENU_ROW }
+            let extra = (if it.from.is_empty() { 0.0 } else { line_width(mut v, "${it.from} ›", TEXT_PT, ui.FACE_REGULAR) + 5.0 }) + (if it.kids.is_empty() { 0.0 } else { 16.0 })
+            w = std.f32.max(w, line_width(mut v, it.title, TEXT_PT, ui.FACE_REGULAR) + line_width(mut v, it.hint, SMALL_PT, ui.FACE_REGULAR) + extra + inset + 52.0)
+        }
+        w = std.f32.min(w, std.f32.min(560.0, u.w - 12.0))
+        h = std.f32.min(h, u.h - 14.0)
+        // The choices of a setting end where its button does.
+        let x = if level == 0 && of is .Choice(_) { let s = settings_rect(u); s.x + s.w - GAP - page_pad(u) - CARD_PAD + 4.0 - w } else if level == 0 { px - 8.0 } else if from_x + from_w + w > u.w - 6.0 { from_x - w + 3.0 } else { from_x + from_w - 3.0 }
+        x = std.f32.round(std.f32.max(6.0, std.f32.min(x, u.w - w - 8.0)))
+        let y = std.f32.round(std.f32.max(6.0, std.f32.min(if level == 0 { py } else { from_y - 6.0 }, u.h - h - 8.0)))
+        raised(u, mut v, sheet_key(level), x, y, w, h, 10.0) { mut v =>
+            if head > 0.0 { field_box(u, mut v, 6.0, 6.0, w - 14.0, 30.0, "Search", query, TEXT_PT, true) }
+            at(mut v, "body", 0.0, head, w - 2.0, h - head - 2.0, ui.StyleId.none()) { mut v =>
+                v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 5.0, top: 5.0, right: 5.0, bottom: 0.0 } }) { mut v =>
+                    if items.is_empty() { v.stack("none", ui.Box.fixed(w - 12.0, MENU_ROW)) { mut v => at(mut v, "t", 10.0, 5.0, w - 32.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "l", "No command matches.", TEXT_PT, ui.FACE_REGULAR, p.text_2) } } }
+                    for i in top..end {
+                        let it = items.get_view(i)
+                        let .Some(it) = it else { break }
+                        if it.title.is_empty() { v.stack("sep$i", ui.Box.fixed(w - 12.0, 9.0)) { mut v => hline(mut v, "l", 5.0, 4.0, w - 22.0, p.line) }; continue }
+                        menu_line(mut v, p, level, i, it, i.to_i64() == lit, inset, w - 12.0)
+                    }
+                }
+            }
+        }
+        from_x = x
+        from_w = w
+        from_y = y + line_at
+    }
+}
+
+fn menu_line(mut v: ui.View<Msg>, p: Palette, level: u64, i: u64, it: Item, lit: bool, inset: f32, w: f32) {
+    v.stack("it$i", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: MENU_ROW }, style: row_style(mut v, p, lit) }) { mut v =>
+        v.on_click(.PickLine { level, row: i })
+        v.describe(if it.on { ui.SELECTED } else { 0 }, if it.from.is_empty() { it.title.clone() } else { "${it.from}, ${it.title}" })
+        let mark: Option<Icon> = if it.on { .Some(.Check) } else { it.icon }
+        if mark is .Some(ic) { at(mut v, "ic", 10.0, 7.0, 15.0, 15.0, ui.StyleId.none()) { mut v => icon(mut v, "g", ic, 15.0, if it.on { p.text } else { p.text_2 }) } }
+        v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets { left: inset, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
+            if !it.from.is_empty() { txt(mut v, "f", "${it.from} ›", TEXT_PT, ui.FACE_REGULAR, p.text_2) }
+            txt(mut v, "t", it.title, TEXT_PT, ui.FACE_REGULAR, if it.danger { p.danger } else { p.text })
+            v.spacer("s", .Fill, .Fixed { pt: 1.0 })
+            if it.kids.is_empty() { txt(mut v, "k", it.hint, SMALL_PT, ui.FACE_REGULAR, p.text_3) } else { icon(mut v, "more", .ChevronRight, 13.0, p.text_2) }
+        }
+    }
+}

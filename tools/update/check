@@ -1,0 +1,603 @@
+#!/usr/bin/env -S python3 -I
+"""Follows new Rex builds: downloads them, captures their API, regenerates pkg/rexapi and decides if it can ship.
+
+  tools/update/check [--force]        do every step in a temporary directory and change nothing here (a dry run)
+  tools/update/check find WORK        read the release feeds; download the builds if one is new
+  tools/update/check capture WORK     run each build without a network and record what it answers
+  tools/update/check judge WORK       in a copy of this repository: compare, regenerate, build, test; write the verdict
+  tools/update/check try WORK         capture and judge
+  tools/update/check apply WORK       take over the captures and regenerate, in this repository
+
+`judge` and `try` exit with 10 for "pass" and 20 for "held", and write WORK/report.json and WORK/report.md. The dry run exits
+with the same codes, and with 0 if there was no new build. 1 is an error of the updater itself.
+
+Everything that comes from outside is untrusted: the feeds, the archives, the programs in them and what those answer.
+Needs Docker or Podman and the dev image (`tools/dev/dev build`).
+"""
+import argparse
+import hashlib
+import io
+import json
+import os
+import platform
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+CHANNELS = ("stable", "preview", "snapshot")
+FEED = "https://blob.superlogical.com/api/releases/rex/"
+# The feed's host, and the host its download links redirect to.
+HOSTS = ("blob.superlogical.com", "dl.superlogical.com")
+MAX_FEED = 1 << 20
+MAX_ZIP = 200 << 20
+MAX_PROGRAM = 400 << 20
+MAX_CAPTURE = 8 << 20
+ARCH = {"x86_64": "amd64", "amd64": "amd64", "arm64": "arm64", "aarch64": "arm64"}[platform.machine().lower()]
+MACHINE = {"amd64": 62, "arm64": 183}[ARCH]  # e_machine in an ELF header
+IMAGE = "rexblood-dev:" + ARCH
+# The first that answers, as in tools/dev/engine.sh: Docker may be installed without running.
+ENGINE = os.environ.get("ENGINE") or next((e for e in ("docker", "podman") if shutil.which(e) and subprocess.run(
+    [e, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0), "podman")
+# What a capture holds. The first two are the API itself; the rest are samples for tests.
+CAPTURED = ("help.json", "version.json", "bootstrap.json", "events.jsonl", "format.json", "hosts.list.json",
+            "new_split.json", "new_window.json", "server.status.json", "session.create.json", "session.list.json",
+            "session.view.json")
+# What a verdict stands on, for the log, the issue and the commit.
+CHECKED = """Checked on all three channels: the server starts, describes its API, answers ten calls and streams events, and
+the regenerated types read all of that. The client compiles and its tests pass."""
+PROVEN = """The tests also opened a terminal on the real server of every channel, read its output and decoded its snapshot."""
+# The files that the live tests leave in $REX_PROOF for each channel, and what each one stands for.
+PROOFS = (("", "opened a terminal and read its output"), ("-snapshot", "decoded a terminal's snapshot"))
+CODE = {"none": 0, "pass": 10, "held": 20}
+
+
+class Refused(Exception):
+    """Something from outside isn't what it has to be."""
+
+
+class Held(Exception):
+    """The new build can't ship as it is."""
+
+
+# --- The feed and the downloads
+
+
+def allowed(url):
+    """The URL, if it is one this program may fetch."""
+    if any(c <= " " or c > "~" or c == "\\" for c in url):
+        raise Refused("a URL has odd characters")
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "https" or u.netloc not in HOSTS or u.query or u.fragment:
+        raise Refused("a URL isn't plain https on a known host")
+    return url
+
+
+class Redirects(urllib.request.HTTPRedirectHandler):
+    max_redirections = 3
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return super().redirect_request(req, fp, code, msg, headers, allowed(newurl))
+
+
+def fetch(url, limit, out):
+    """Writes what `url` holds to `out`. Fails if that is more than `limit` bytes, or takes too long."""
+    opener = urllib.request.build_opener(Redirects)
+    request = urllib.request.Request(allowed(url), headers={"User-Agent": "curl/8"})
+    deadline = time.monotonic() + 600
+    total = 0
+    with opener.open(request, timeout=30) as reply:
+        while chunk := reply.read(1 << 16):
+            total += len(chunk)
+            if total > limit:
+                raise Refused("a download is larger than it may be")
+            if time.monotonic() > deadline:
+                raise Refused("a download takes too long")
+            out.write(chunk)
+
+
+def matching(record, key, pattern):
+    value = record.get(key)
+    if not isinstance(value, str) or not re.fullmatch(pattern, value, re.ASCII):
+        raise Refused(f"the feed has a bad {key}")
+    return value
+
+
+def read_feed(text, channel, arch=ARCH):
+    """The build that a channel's feed offers for Linux: version, commit, size, sha256 and url."""
+    try:
+        feed = json.loads(text)
+    except ValueError:
+        raise Refused("the feed isn't JSON") from None
+    if not isinstance(feed, dict) or feed.get("schemaVersion") != 1:
+        raise Refused("the feed has another format")
+    if feed.get("product") != "rex" or feed.get("channel") != channel:
+        raise Refused("the feed is for something else")
+    commit = matching(feed, "commit", r"[0-9a-f]{40}")
+    version = matching(feed, "version", r"[0-9A-Za-z][0-9A-Za-z.+-]{0,63}")
+    name = f"rex-linux-{arch}.zip"
+    artifacts = feed.get("artifacts")
+    found = [a for a in artifacts if isinstance(a, dict) and a.get("filename") == name] \
+        if isinstance(artifacts, list) else []
+    if len(found) != 1:
+        raise Refused(f"the feed doesn't have one {name}")
+    size = found[0].get("size")
+    if type(size) is not int or not 0 < size <= MAX_ZIP:
+        raise Refused("the feed has a bad size")
+    url = allowed(matching(found[0], "downloadUrl", r"https://[!-~]{1,300}"))
+    if urllib.parse.urlsplit(url).path != f"/download/rex/{channel}/{commit}/{name}":
+        raise Refused("the download link is for something else")
+    return {"channel": channel, "version": version, "commit": commit, "size": size,
+            "sha256": matching(found[0], "sha256", r"[0-9a-f]{64}"), "url": url}
+
+
+def unpack(path, target):
+    """Takes the program `rex` out of a release archive, and nothing else."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            members = z.infolist()
+            if len(members) > 100:
+                raise Refused("the archive has too many files")
+            for m in members:
+                parts = m.filename.split("/")
+                if not re.fullmatch(r"[0-9A-Za-z._/ -]{1,200}", m.filename, re.ASCII) or m.filename[0] == "/" or ".." in parts:
+                    raise Refused("the archive has a file with a bad path")
+                if stat.S_ISLNK(m.external_attr >> 16):
+                    raise Refused("the archive has a symbolic link")
+            found = [m for m in members if m.filename == "rex"]
+            if len(found) != 1:
+                raise Refused("the archive doesn't have one rex")
+            if not 0 < found[0].file_size <= MAX_PROGRAM:
+                raise Refused("the program is too large")
+            total = 0
+            with z.open(found[0]) as source, open(target, "xb") as out:
+                while chunk := source.read(1 << 20):
+                    total += len(chunk)
+                    if total > MAX_PROGRAM:
+                        raise Refused("the program is too large")
+                    out.write(chunk)
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError):
+        raise Refused("the archive is damaged") from None
+    with open(target, "rb") as f:
+        head = f.read(20)
+    if head[:6] != b"\x7fELF\x02\x01" or int.from_bytes(head[18:20], "little") != MACHINE:
+        raise Refused("rex isn't a program for this kind of computer")
+    os.chmod(target, 0o755)
+
+
+def recorded(root, channel):
+    """The commit of the last build whose API this repository holds."""
+    with open(os.path.join(root, "fixtures/rex", channel, "version.json"), encoding="utf-8") as f:
+        return json.load(f)["commit"]
+
+
+def find(root, work, force=False):
+    """Reads the feeds. If a channel has a build that isn't recorded yet, or with `force`, downloads all three."""
+    builds = []
+    for channel in CHANNELS:
+        text = io.BytesIO()
+        fetch(FEED + channel, MAX_FEED, text)
+        build = read_feed(text.getvalue(), channel)
+        build["new"] = build["commit"] != recorded(root, channel)
+        builds.append(build)
+        print(f"{channel}: {build['version']} ({build['commit'][:12]}){' new' if build['new'] else ''}", flush=True)
+    wanted = force or any(b["new"] for b in builds)
+    if wanted:
+        for build in builds:
+            folder = os.path.join(work, "rex", build["channel"])
+            os.makedirs(folder)
+            archive = os.path.join(folder, "rex.zip")
+            with open(archive, "xb") as f:
+                fetch(build["url"], build["size"], f)
+            check_file(archive, build)
+            unpack(archive, os.path.join(folder, "rex"))
+            os.remove(archive)
+            print(f"{build['channel']}: downloaded, checksum matches", flush=True)
+    write_json(os.path.join(work, "builds.json"), builds)
+    return wanted
+
+
+def check_file(path, build):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    if os.path.getsize(path) != build["size"] or digest.hexdigest() != build["sha256"]:
+        raise Refused(f"the {build['channel']} download doesn't match its checksum")
+
+
+# --- Running the builds
+
+
+def sandbox(*args):
+    """The start of a `docker run` for a program that isn't trusted."""
+    return [ENGINE, "run", "--rm", "--init", "--platform", "linux/" + ARCH, "--network", "none", "--cap-drop", "ALL",
+            "--security-opt", "no-new-privileges", "--memory", "1g", "--cpus", "2", "--pids-limit", "512",
+            "--read-only", "--tmpfs", "/tmp:rw,exec,size=1g,mode=1777", "--user", "10001:10001", *args]
+
+
+def capture(work):
+    """Records the API and some replies of every build, in WORK/capture."""
+    for build in read_json(os.path.join(work, "builds.json")):
+        channel = known_channel(build)
+        # Programs from an artifact have lost their mode.
+        program = os.path.join(work, "rex", channel, "rex")
+        os.chmod(program, 0o755)
+        name = f"rex-capture-{channel}-{os.getpid()}"
+        # A person's account: the client shows its home as "~", and the server starts its shell.
+        command = sandbox("--name", name, "--tmpfs", "/home/me:rw,size=64m,mode=1777",
+                          "-v", os.path.join(HERE, "passwd") + ":/etc/passwd:ro",
+                          "-v", os.path.dirname(os.path.abspath(program)) + ":/in:ro",
+                          "-v", os.path.join(HERE, "capture") + ":/capture:ro", IMAGE, "/capture")
+        with tempfile.TemporaryFile() as out:
+            try:
+                done = subprocess.run(command, stdout=out, timeout=120, check=False)
+            except subprocess.TimeoutExpired:
+                quiet(ENGINE, "rm", "-f", name)
+                raise Held(f"The {channel} server took too long to answer.") from None
+            out.seek(0)
+            if done.returncode != 0:
+                raise Held(f"The {channel} server didn't answer as expected:\n\n" + fenced(out.read(4000).decode("utf-8", "replace")))
+            files = read_capture(out)
+        check_capture(files, build)
+        folder = os.path.join(work, "capture", channel)
+        os.makedirs(folder)
+        for file, data in files.items():
+            with open(os.path.join(folder, file), "xb") as f:
+                f.write(data)
+        print(f"{channel}: captured, API revision {json.loads(files['version.json'])['api_revision']}", flush=True)
+
+
+def read_capture(stream):
+    """The files in a capture's tar, only the ones it should have."""
+    files = {}
+    try:
+        with tarfile.open(fileobj=stream, mode="r:") as t:
+            for member in t:
+                if member.name not in CAPTURED or not member.isreg() or member.name in files:
+                    raise Refused("a capture has a file it shouldn't have")
+                if member.size > MAX_CAPTURE:
+                    raise Refused("a captured file is too large")
+                files[member.name] = t.extractfile(member).read()
+    except tarfile.TarError:
+        raise Refused("a capture is damaged") from None
+    return files
+
+
+def check_capture(files, build):
+    """Fails unless a capture is complete, all of it is JSON, and it comes from the build it should."""
+    if sorted(files) != sorted(CAPTURED):
+        raise Refused("a capture isn't complete")
+    try:
+        for name, data in files.items():
+            if len(data) > MAX_CAPTURE:
+                raise Refused("a captured file is too large")
+            for part in data.decode("utf-8").splitlines() if name.endswith(".jsonl") else [data.decode("utf-8")]:
+                if not isinstance(json.loads(part), dict):
+                    raise Refused(f"{name} isn't an object")
+        version = json.loads(files["version.json"])
+    except (ValueError, RecursionError):
+        raise Refused("a capture has a file that isn't JSON") from None
+    if version.get("commit") != build["commit"]:
+        raise Refused(f"the {build['channel']} server says it is another build")
+    revision = version.get("api_revision")
+    if type(revision) is not int or not 0 < revision < 1 << 32:
+        raise Refused("a server has a bad API revision")
+
+
+def load_capture(work, build):
+    """A capture from the work directory, checked again: another job may have written it."""
+    folder = os.path.join(work, "capture", known_channel(build))
+    files = {}
+    for name in sorted(os.listdir(folder)):
+        path = os.path.join(folder, name)
+        if name not in CAPTURED or os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > MAX_CAPTURE:
+            raise Refused("a capture has a file it shouldn't have")
+        with open(path, "rb") as f:
+            files[name] = f.read()
+    check_capture(files, build)
+    return files
+
+
+def known_channel(build):
+    if build.get("channel") not in CHANNELS:
+        raise Refused("builds.json has an unknown channel")
+    return build["channel"]
+
+
+# --- The verdict
+
+
+def dev(tree, command, output=None):
+    """Runs a command in the tree's own dev container, which can use the network. Returns its exit code."""
+    return subprocess.run([os.path.join(tree, "tools/dev/dev"), "sh", command], stdout=output, check=False,
+                          env=dict(os.environ, ARCH=ARCH, NAME=container(tree), CACHE=container(tree) + "-cache")).returncode
+
+
+def container(tree):
+    return "rexblood-update-" + hashlib.sha256(os.path.realpath(tree).encode()).hexdigest()[:12]
+
+
+def copy_tree(root, tree):
+    """Copies the repository's files as they are now, without what git ignores."""
+    listed = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                            stdout=subprocess.PIPE, check=True).stdout.decode().split("\0")
+    for name in filter(None, listed):
+        source, target = os.path.join(root, name), os.path.join(tree, name)
+        if os.path.lexists(source):
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy2(source, target, follow_symlinks=False)
+
+
+def place(tree, build, files, samples=True):
+    """Writes a capture into a tree's fixtures. Without `samples`, only the build's version and API."""
+    folder = os.path.join(tree, "fixtures/rex", build["channel"])
+    for name in CAPTURED if samples else CAPTURED[:2]:
+        with open(os.path.join(folder, name), "wb") as f:
+            f.write(files[name])
+
+
+def judge(root, work):
+    """Tries the captures in a copy of the repository and writes the verdict."""
+    builds = read_json(os.path.join(work, "builds.json"))
+    tree = os.path.join(work, "tree")
+    os.makedirs(tree)
+    copy_tree(root, tree)
+    report = {"verdict": "pass", "builds": [{k: b[k] for k in ("channel", "version", "commit", "new")} for b in builds]}
+    parts = []
+    try:
+        if dev(tree, "blood pkg fetch") != 0:
+            raise RuntimeError("the dev container doesn't work")
+        if compare(tree, work, builds, parts):
+            raise Held("This update removes or changes something the client uses.")
+        for build in builds:
+            place(tree, build, load_capture(work, build))
+        if dev(tree, "tools/apigen/apigen regen") != 0:
+            raise Held("The new API description can't be turned into types.")
+        unproven = test(tree, work)
+        parts.append(CHECKED)
+        if unproven:
+            raise Held("Every check below passed, but the API description doesn't cover the terminal stream, and no test "
+                       "says that it did this with the new servers:\n\n" + "\n".join("- " + u for u in unproven))
+        parts.append(PROVEN)
+    except (Held, Refused) as e:
+        report["verdict"] = "held"
+        parts.insert(0, str(e))
+    finally:
+        down(tree)
+    finish(work, report, parts)
+    return report["verdict"]
+
+
+def down(tree):
+    quiet(ENGINE, "rm", "-f", container(tree))
+    quiet(ENGINE, "volume", "rm", "-f", container(tree) + "-cache")
+
+
+def compare(tree, work, builds, parts):
+    """Compares every channel with what the tree has. Adds the differences to `parts`; true if one breaks the client."""
+    if dev(tree, "tools/update/used") != 0:
+        raise RuntimeError("can't list what the client uses")
+    os.makedirs(os.path.join(tree, "out/new"), exist_ok=True)
+    broken = False
+    for build in builds:
+        channel = build["channel"]
+        files = load_capture(work, build)
+        new = os.path.join(tree, "out/new", channel)
+        os.makedirs(new)
+        for name in ("help.json", "version.json"):
+            with open(os.path.join(new, name), "xb") as f:
+                f.write(files[name])
+        text = os.path.join(new, "diff.txt")
+        with open(text, "xb") as out:
+            code = dev(tree, f"tools/apigen/apigen diff --used tools/update/used.txt --json out/new/{channel}/diff.json "
+                             f"fixtures/rex/{channel}/help.json out/new/{channel}/help.json 2>&1", out)
+        with open(text, encoding="utf-8", errors="replace") as f:
+            said = f.read()
+        if code not in (0, 10, 20):
+            raise Held(f"The {channel} server's API description can't be read:\n\n" + fenced(said))
+        if code != 0:
+            parts.append(f"### {channel}\n\n" + fenced(said))
+        broken = broken or code == 20
+    return broken
+
+
+def test(tree, work):
+    """Checks, builds and tests the tree without a network. Returns what no test has proven about a channel's server.
+
+    A test that talks to a real server finds the builds at $REX_BINS/<channel>/rex. Once it has opened a terminal and
+    read its output, it writes $REX_PROOF/<channel>. Once it has decoded the snapshot that a terminal starts with, it
+    writes $REX_PROOF/<channel>-snapshot. The files must not be empty.
+    """
+    proof = os.path.join(work, "proof")
+    os.makedirs(proof)
+    name = container(tree) + "-test"
+    command = [ENGINE, "run", "--rm", "--init", "--name", name, "--platform", "linux/" + ARCH, "--network", "none",
+               "--security-opt", "no-new-privileges", "--memory", os.environ.get("MEM", "6g"), "--pids-limit", "4096",
+               "-v", os.path.realpath(tree) + ":/src", "-v", container(tree) + "-cache:/root/.cache",
+               "-v", os.path.realpath(os.path.join(work, "rex")) + ":/rex:ro", "-e", "REX_BINS=/rex",
+               "-v", os.path.realpath(proof) + ":/proof", "-e", "REX_PROOF=/proof", "-w", "/src", IMAGE, "bash", "-c"]
+    for what, line in (("check", "blood check"), ("build", "blood build app.main -o /tmp/app"),
+                       ("tests", "blood test app pkg tools/apigen --all-reaching")):
+        print(f"{what}: {line}", flush=True)
+        log = os.path.join(work, what + ".log")
+        with open(log, "wb") as out:
+            try:
+                code = subprocess.run(command + [line], stdout=out, stderr=subprocess.STDOUT, timeout=2400,
+                                      check=False).returncode
+            except subprocess.TimeoutExpired:
+                quiet(ENGINE, "rm", "-f", name)
+                code = -1
+        with open(log, encoding="utf-8", errors="replace") as f:
+            said = f.read()
+        print(said[-2000:], flush=True)
+        if code != 0:
+            raise Held(f"The client doesn't pass its {what} with the new builds (`{line}`):\n\n" + fenced(said[-6000:]))
+    return [f"{channel}: {what}" for channel in CHANNELS for suffix, what in PROOFS
+            if not proven(os.path.join(proof, channel + suffix))]
+
+
+def proven(path):
+    return os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) > 0
+
+
+def quiet(*command):
+    subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+def fenced(text):
+    """Text from outside as a Markdown code block that it can't break out of."""
+    text = "".join(c if c == "\n" or c.isprintable() else "?" for c in text).replace("```", "'''")
+    return "```\n" + text[:20000].strip("\n") + "\n```"
+
+
+def finish(work, report, parts):
+    lines = [f"- {b['channel']}: {b['version']} (`{b['commit'][:12]}`){', new' if b['new'] else ''}"
+             for b in report["builds"]]
+    write_json(os.path.join(work, "report.json"), report)
+    with open(os.path.join(work, "report.md"), "w", encoding="utf-8") as f:
+        f.write("Verdict: " + report["verdict"] + "\n\n" + "\n".join(lines) + "\n\n" + "\n\n".join(parts) + "\n")
+
+
+# --- Taking an update over
+
+
+def code_of(root):
+    """The generated package without its comments and tests: what ends up in the program."""
+    folder = os.path.join(root, "pkg/rexapi/generated")
+    code = {}
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith("_tests.blood"):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                code[name] = [line for line in f if not line.lstrip().startswith("//")]
+    return code
+
+
+def apply(root, work):
+    """Writes the captures of new builds into this repository and regenerates.
+
+    The generated code is not taken from the work directory. This makes it again, so a job that ran the downloaded
+    programs hands over nothing but data. The sample replies change only with the API, to keep the history readable.
+    """
+    before = code_of(root)
+    names = []
+    for build in read_json(os.path.join(work, "builds.json")):
+        channel = known_channel(build)
+        matching(build, "commit", r"[0-9a-f]{40}")
+        version = matching(build, "version", r"[0-9A-Za-z][0-9A-Za-z.+-]{0,63}")
+        if build["commit"] == recorded(root, channel):
+            continue
+        files = load_capture(work, build)
+        with open(os.path.join(root, "fixtures/rex", channel, "help.json"), "rb") as f:
+            same = f.read() == files["help.json"]
+        place(root, build, files, samples=not same)
+        names.append(f"{version} (API revision {json.loads(files['version.json'])['api_revision']})")
+    if names:
+        subprocess.run([os.path.join(root, "tools/dev/dev"), "sh", "tools/apigen/apigen regen && tools/update/used"],
+                       check=True, env=dict(os.environ, ARCH=ARCH))
+    message = "Follow Rex " + ", ".join(names) if names else "Nothing new"
+    with open(os.path.join(work, "message.txt"), "w", encoding="utf-8") as f:
+        f.write(f"{message}\n\n{CHECKED}\n{PROVEN}\n")
+    release = code_of(root) != before
+    print(message + (", with a release" if release else ", without a release"))
+    output(release=str(release).lower(), changed=str(bool(names)).lower())
+
+
+# --- The command line
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_json(path, value):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(value, f, indent=1)
+        f.write("\n")
+
+
+def output(**values):
+    """Sets outputs of a GitHub Actions step."""
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+            f.writelines(f"{key}={value}\n" for key, value in values.items())
+
+
+def attempt_key(root, work):
+    """Names this attempt: the three builds and the client's own commit. A held attempt isn't worth repeating."""
+    head = subprocess.run(["git", "-C", root, "rev-parse", "HEAD"], stdout=subprocess.PIPE, check=True)
+    commits = [b["commit"] for b in read_json(os.path.join(work, "builds.json"))]
+    return hashlib.sha256(" ".join([head.stdout.decode().strip(), *commits]).encode()).hexdigest()[:16]
+
+
+def try_builds(root, work):
+    """Captures and judges. A build that can't be captured is held like one that breaks the client."""
+    try:
+        capture(work)
+    except (Held, Refused) as error:
+        builds = [{k: b[k] for k in ("channel", "version", "commit", "new")}
+                  for b in read_json(os.path.join(work, "builds.json"))]
+        finish(work, {"verdict": "held", "builds": builds}, [str(error)])
+        return "held"
+    return judge(root, work)
+
+
+def dry_run(root, work, force):
+    if not find(root, work, force):
+        print("verdict: none")
+        return CODE["none"]
+    verdict = try_builds(root, work)
+    with open(os.path.join(work, "report.md"), encoding="utf-8") as f:
+        print("\n" + f.read())
+    return CODE[verdict]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("step", nargs="?", choices=["find", "capture", "judge", "try", "apply"])
+    parser.add_argument("work", nargs="?")
+    parser.add_argument("--force", action="store_true", help="go on even if every build is known")
+    parser.add_argument("--root", default=os.path.dirname(os.path.dirname(HERE)), help="the repository to work on")
+    args = parser.parse_args()
+    root = os.path.realpath(args.root)
+    if args.step is None:
+        with tempfile.TemporaryDirectory(prefix="rex-update-", ignore_cleanup_errors=True) as work:
+            return dry_run(root, os.path.realpath(work), args.force)
+    if args.work is None:
+        parser.error("this step needs a work directory")
+    work = os.path.realpath(args.work)
+    if os.path.commonpath([root, work]) == root:
+        parser.error("the work directory can't be inside the repository")
+    os.makedirs(work, exist_ok=True)
+    if args.step == "find":
+        wanted = find(root, work, args.force)
+        output(wanted=str(wanted).lower(), key=attempt_key(root, work))
+    elif args.step == "capture":
+        capture(work)
+    elif args.step == "apply":
+        apply(root, work)
+    else:
+        verdict = judge(root, work) if args.step == "judge" else try_builds(root, work)
+        print("verdict: " + verdict)
+        output(verdict=verdict)
+        return CODE[verdict]
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (Refused, Held) as error:
+        sys.exit(f"update: {error}")
+    except urllib.error.URLError as error:
+        sys.exit(f"update: can't download: {error.reason}")

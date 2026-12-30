@@ -1,0 +1,179 @@
+/// Files on their way to a terminal's machine, each over a connection of its own, so that typing
+/// never waits behind one.
+namespace link
+
+priv const MAX_UPLOADS: u64 = 64
+/// How many bytes of a file may wait for its socket.
+priv const UPLOAD_AHEAD: u64 = 1_048_576
+/// A file that gets no further for this long has failed. The control connection notices a server that
+/// is gone much sooner. Pings can't tell here: on a slow line they wait behind the file.
+priv const UPLOAD_PATIENCE: u64 = 300 * SECOND
+
+priv struct Upload {
+    call: u64
+    data: Vec<u8>
+    /// The first message for its connection, once the server gave a ticket.
+    greeting: Vec<u8> = []
+    stream: Option<wire.Terminal> = .None
+    conn: u64 = 0
+    /// The server takes bytes now.
+    open: bool = false
+    /// The bytes handed to the connection, those that left it, and those the UI knows of.
+    sent: u64 = 0
+    gone: u64 = 0
+    told: u64 = 0
+    ended: bool = false
+    /// When to give up.
+    due: u64 = NEVER
+    over: Option<Result<str, CallError>> = .None
+}
+
+priv fn host_upload(mut h: Host, mut hub: Hub, call: u64, session: str, block: str, name: str, move data: Vec<u8>, batch: Option<Batch>)
+    needs { std.sys.Random } fails { Fault } {
+    let refused: Option<CallError> = .None
+    if !(h.step is .Ready) {
+        refused = .Some(.Offline)
+    } else if h.pending.len() >= MAX_CALLS || h.uploads.len() >= MAX_UPLOADS {
+        refused = .Some(.Busy)
+    } else {
+        let id = std.Uuid.v4() ?? { fail .Protocol { why: "no random numbers" } }
+        let args = rexapi.TerminalUploadBeginRequest { ref: "upload:$id", name: name.clone(), size: data.len().to_i64() }
+        if batch is .Some(b) { args.batch = .Some(b.id.clone()); args.index = .Some(b.index); args.count = .Some(b.count) }
+        let payload = std.json.encode(rexapi.BlockCall { session_id: session.clone(), block_id: block.clone(), args })
+        let due = hub.now + ANSWER_LIMIT
+        if host_send(mut h, mut hub, rexapi.TerminalUploadBeginRequest.method(), payload, due, .Upload { call })? is .Some(e) {
+            if !(e is .TooLarge { .. }) { fail wire_fault(e) }
+            refused = .Some(.TooLarge)
+        } else {
+            h.uploads.push(Upload { call, data })
+        }
+    }
+    if move refused is .Some(why) {
+        host_emit(mut h, mut hub, 0, .Reply { host: h.id, call, seq: 0, result: .Err(why) })
+    }
+}
+
+/// The server expects the file. Its connection opens with the next tick.
+priv fn upload_ticket(mut h: Host, call: u64, move ticket: wire.Ticket) {
+    for u in mut h.uploads {
+        if u.call != call { continue }
+        let (stream, greeting) = wire.Terminal.open(move ticket)
+        u.stream = .Some(move stream)
+        u.greeting = greeting
+        return
+    }
+}
+
+priv fn upload_refused(mut h: Host, call: u64, move error: wire.ApiError) {
+    for u in mut h.uploads { if u.call == call { u.over = .Some(.Err(.Api(error))); return } }
+}
+
+priv fn upload_cancel(mut h: Host, mut hub: Hub, call: u64) {
+    for i in 0u64..h.uploads.len() {
+        if h.uploads[i].call != call { continue }
+        hub_close(mut hub, mut h.uploads[i].conn, SECOND)
+        let _ = h.uploads.try_remove(i)
+        return
+    }
+}
+
+/// Moves every upload along and answers those that are over. Says when to come back at the latest.
+priv fn uploads_tick(mut h: Host, mut hub: Hub) -> u64 needs { std.sys.Net, std.sys.Random, std.os.Libc } {
+    let next = NEVER
+    let i: u64 = 0
+    while i < h.uploads.len() {
+        if h.uploads[i].over is .None { upload_tick(mut h, i, mut hub) }
+        if std.mem.replace(mut h.uploads[i].over, .None) is .Some(result) {
+            hub_close(mut hub, mut h.uploads[i].conn, SECOND)
+            let call = h.uploads[i].call
+            let _ = h.uploads.try_remove(i)
+            host_emit(mut h, mut hub, 0, .Reply { host: h.id, call, seq: 0, result })
+            continue
+        }
+        next = std.num.min(next, h.uploads[i].due)
+        i += 1
+    }
+    next
+}
+
+priv fn upload_tick(mut h: Host, i: u64, mut hub: Hub) needs { std.sys.Net, std.sys.Random, std.os.Libc } {
+    let fault: Option<Fault> = try {
+        if h.uploads[i].conn == 0 {
+            // Without a ticket yet, the wait for the server's answer has its own limit.
+            if h.uploads[i].greeting.is_empty() { return }
+            h.uploads[i].due = hub.now + CONNECT_LIMIT
+            h.uploads[i].conn = hub_open(mut hub, h.target, h.addrs, wire.DATA_PATH, wire.BYTES_SUBPROTOCOL, wire.DATA_MESSAGE_LIMIT, h.id, true)?
+            return
+        }
+        if h.uploads[i].open { upload_feed(mut h, i, mut hub)? }
+        if hub.now >= h.uploads[i].due { fail Fault.Timeout }
+        Option<Fault>.None
+    } catch { f => Option<Fault>.Some(f) }
+    if move fault is .Some(f) { upload_lost(mut h.uploads[i], f) }
+}
+
+/// Hands the connection as much as it should hold, and tells the UI how far the file is.
+priv fn upload_feed(mut h: Host, i: u64, mut hub: Hub) fails { Fault } {
+    let key = h.uploads[i].conn
+    let size = h.uploads[i].data.len()
+    let waiting = hub_backlog(hub, key)
+    let gone = h.uploads[i].sent - std.num.min(h.uploads[i].sent, waiting)
+    if gone > h.uploads[i].gone {
+        h.uploads[i].gone = gone
+        h.uploads[i].due = hub.now + UPLOAD_PATIENCE
+    }
+    while !h.uploads[i].ended && hub_backlog(hub, key) < UPLOAD_AHEAD {
+        let from = h.uploads[i].sent
+        let to = std.num.min(from + wire.BYTES_MESSAGE_MAX, size)
+        if to > from { hub_send_binary(mut hub, key, h.uploads[i].data[from..to])? }
+        h.uploads[i].sent = to
+        if to == size {
+            hub_send_binary(mut hub, key, [])?
+            h.uploads[i].ended = true
+        }
+    }
+    hub_hungry(mut hub, key, !h.uploads[i].ended)
+    if h.uploads[i].gone - h.uploads[i].told >= std.num.max(size / 50, wire.BYTES_MESSAGE_MAX) {
+        h.uploads[i].told = h.uploads[i].gone
+        host_emit(mut h, mut hub, 0, .Uploading { host: h.id, call: h.uploads[i].call, done: h.uploads[i].gone })
+    }
+}
+
+/// Something arrived on the connection of upload `i`.
+priv fn upload_incoming(mut h: Host, i: u64, mut hub: Hub, move m: Incoming) fails { Fault } {
+    match move m {
+        .Closed(fault) => {
+            if !h.uploads[i].ended || !(fault is .Closed { code: 1000, .. }) { fail fault }
+            h.uploads[i].over = .Some(.Ok(""))
+        }
+        .Text(_) => fail .Protocol { why: "a text message on a data connection" },
+        .Opened => {
+            let greeting = h.uploads[i].greeting.clone()
+            hub_send_binary(mut hub, h.uploads[i].conn, greeting)?
+        }
+        .Binary(data) => {
+            let stream = std.mem.replace(mut h.uploads[i].stream, .None) ?? { fail .Protocol { why: "data before the handshake" } }
+            let events: Vec<wire.TerminalEvent> = []
+            let read = try stream.receive(move data, mut events)
+            h.uploads[i].stream = .Some(move stream)
+            if read is .Err(e) { fail wire_fault(e) }
+            for e in events {
+                if e is .Rejected(why) { fail .Closed { code: 0, reason: "$why" } }
+                if e is .Accepted { .. } {
+                    h.uploads[i].open = true
+                    h.uploads[i].due = hub.now + UPLOAD_PATIENCE
+                }
+            }
+        }
+    }
+}
+
+/// The connection of an upload failed. What the server said is worth telling.
+priv fn upload_lost(mut u: Upload, fault: Fault) {
+    if u.over is .Some(_) { return }
+    u.over = .Some(.Err(match fault {
+        .Closed { reason, .. } if !reason.is_empty() => .Api(wire.ApiError { code: "closed", message: reason.clone(), status: 0 }),
+        .Timeout => .Timeout,
+        _ => .Lost,
+    }))
+}

@@ -1,0 +1,125 @@
+/// A client WebSocket without I/O: received bytes in, messages out, bytes to send.
+namespace link
+
+/// WebSocket masking keys: SipHash of a counter under a random key.
+@derive(Copy)
+priv struct Masks {
+    key: std.crypto.SipKey
+    count: u64 = 0
+}
+
+priv fn next_mask(mut m: Masks) -> [u8; 4] {
+    m.count += 1
+    let bits = m.key.hash13_le(m.count, 8)
+    [bits.to_u8(), (bits >> 8).to_u8(), (bits >> 16).to_u8(), (bits >> 24).to_u8()]
+}
+
+/// One thing the WebSocket delivered.
+priv enum Incoming {
+    Opened
+    Text(str)
+    Binary(Vec<u8>)
+    /// The peer closed, with a status if it gave one.
+    Closed(Fault)
+}
+
+priv struct Socket {
+    ws: http.WsClient
+    masks: Masks
+    protocol: str
+}
+
+/// What to ask the HTTP server for.
+priv struct Upgrade {
+    host: str
+    path: str
+    protocol: str
+    max_message: u64
+}
+
+priv fn ws_fault(e: http.WsError) -> Fault {
+    match e {
+        http.WsError.BadUpgrade { status, .. } if status >= 200 => .Refused { status },
+        _ => .Protocol { why: "WebSocket: $e" },
+    }
+}
+
+/// Starts the upgrade. `seed` is 32 random bytes from the operating system, fresh every time.
+priv fn open_socket(up: Upgrade, seed: [u8; 32]) -> Socket fails { Fault } {
+    let nonce = [0u8; 16]
+    let key = [0u8; 16]
+    for i in 0u64..16 {
+        nonce[i] = seed[i]
+        key[i] = seed[i + 16]
+    }
+    let limits = http.WsClientConfig { max_frame_bytes: up.max_message, max_message_bytes: up.max_message }
+    let ws = try {
+        http.WsClient.connect(up.host, up.path, nonce, [], .Some(up.protocol.clone()), limits)?
+    } catch {
+        e => fail ws_fault(e),
+    }
+    Socket { ws, masks: Masks { key: std.crypto.SipKey.from_bytes(key) }, protocol: up.protocol.clone() }
+}
+
+/// Decodes received bytes. Messages decoded before a fault are still in `out`.
+priv fn socket_feed(mut s: Socket, bytes: [u8], mut out: Vec<Incoming>) fails { Fault } {
+    let events: Vec<http.WsEvent> = []
+    let fault: Option<Fault> = try {
+        s.ws.receive(bytes, mut events)?
+        Option<Fault>.None
+    } catch {
+        e => Option<Fault>.Some(ws_fault(e)),
+    }
+    while s.ws.has_pending_reply() {
+        let mask = next_mask(mut s.masks)
+        let _ = s.ws.encode_next_reply(mask)
+    }
+    for event in move events {
+        match move event {
+            http.WsEvent.Opened { protocol } => {
+                if !(protocol is .Some(p) && p == s.protocol) {
+                    fail .Protocol { why: "the server did not choose ${s.protocol}" }
+                }
+                out.push(.Opened)
+            }
+            http.WsEvent.Message(m) => match move m {
+                http.WsMessage.Text(text) => out.push(.Text(move text)),
+                http.WsMessage.Binary(data) => out.push(.Binary(move data)),
+            },
+            http.WsEvent.Closed(how) => out.push(.Closed(close_fault(how))),
+            http.WsEvent.Ping(_) | http.WsEvent.Pong(_) => (),
+        }
+    }
+    if move fault is .Some(e) { fail e }
+}
+
+priv fn close_fault(how: http.WsClosed) -> Fault {
+    match how {
+        http.WsClosed.Clean(http.WsClose.Status { code, reason }) => .Closed { code, reason: reason.clone() },
+        _ => .Dropped,
+    }
+}
+
+priv fn socket_send_text(mut s: Socket, text: str) fails { Fault } {
+    let mask = next_mask(mut s.masks)
+    try { s.ws.send_text(text, mask)? } catch { e => fail ws_fault(e) }
+}
+
+priv fn socket_send_binary(mut s: Socket, data: [u8]) fails { Fault } {
+    let mask = next_mask(mut s.masks)
+    try { s.ws.send_binary(data, mask)? } catch { e => fail ws_fault(e) }
+}
+
+/// Queues a ping, so that a silent peer shows itself.
+priv fn socket_ping(mut s: Socket) fails { Fault } {
+    let mask = next_mask(mut s.masks)
+    try { s.ws.send_ping([], mask)? } catch { e => fail ws_fault(e) }
+}
+
+/// Queues a normal close frame if the socket is open.
+priv fn socket_close(mut s: Socket) {
+    if !(s.ws.phase() is http.WsPhase.Open) { return }
+    let mask = next_mask(mut s.masks)
+    // A close that does not fit leaves a dropped connection, which ends it too.
+    let _ = (try s.ws.close(http.WsClose.normal(), mask)).is_ok()
+}

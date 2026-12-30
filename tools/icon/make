@@ -1,0 +1,27 @@
+#!/bin/bash
+# Renders the app icon in both colors and writes every size to FOLDER, by default packaging/icons.
+#
+#   tools/icon/make [FOLDER]
+#
+# Needs uv, ImageMagick and Blender 5.3 ($BLENDER, by default blender). The work files and the 1024 px pictures stay in
+# out/icon/make. SAMPLES is the quality of the render.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd); repo=$(cd "$here/../.." && pwd)
+to=$(realpath -m "${1:-$repo/packaging/icons}"); work=$repo/out/icon/make
+mkdir -p "$work"; cd "$work"
+uv run -q "$here/shape.py" full small tiny
+for color in sunset crimson; do
+  for shape in full small tiny; do
+    "${BLENDER:-blender}" -b --factory-startup --python-exit-code 1 -P "$here/render.py" -- $shape.npz $color "$work/raw.png" 1024 "${SAMPLES:-256}" >blender.log 2>&1 || { tail blender.log; exit 1; }
+    # Cut the tile out and give it a thin bright edge.
+    magick -size 2048x2048 xc:black -fill white -draw 'roundrectangle 128,128 1919,1919 416,416' -resize 1024x1024 mask.png
+    magick raw.png mask.png -alpha off -compose CopyOpacity -composite cut.png
+    magick cut.png \( -size 2048x2048 xc:none -fill none -stroke 'rgba(255,255,255,.17)' -strokewidth 8 \
+      -draw 'roundrectangle 134,134 1913,1913 410,410' -resize 1024x1024 \) -composite $color-$shape.png
+  done
+  name=io.github.archcorsair.RexBlood; [ $color = sunset ] || name=$name-$color
+  uv run -q "$here/export.py" $color-full.png $color-small.png $color-tiny.png "$to" $name
+done
+# Settings show both.
+sized=$to/hicolor/128x128/apps/io.github.archcorsair.RexBlood
+[ "$to" != "$repo/packaging/icons" ] || python3 "$here/embed.py" "$sized.png" "$sized-crimson.png" "$repo/app/views/icon_data.blood"

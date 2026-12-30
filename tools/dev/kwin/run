@@ -1,0 +1,60 @@
+#!/bin/bash
+# Runs a command inside a headless KWin with software Vulkan. Use inside the dev container:
+#   tools/dev/dev sh 'tools/dev/kwin/run [--scale 1.5] [--size 1280x800] [--im] [--log FILE] -- COMMAND...'
+# --size is in physical pixels. The command gets WAYLAND_DISPLAY and these tools on its PATH:
+#   kwinctl  screenshots, pointer, wheel, keys, live output scale (usage in kwinctl.c)
+#   backdrop a window of one color to look at another one over, e.g. backdrop ffffff &
+#   fakeim   with --im: drives a small input method, e.g. fakeim preedit nihao 5; fakeim commit 你好
+# KWin's own output goes to --log (default /tmp/kwin.log). `--scale keep` leaves the scale alone. KWIN_TOOLS names a
+# folder that has or gets the tools.
+set -eu
+here=$(cd "$(dirname "$0")" && pwd)
+scale=1 size=1280x800 im= log=/tmp/kwin.log
+while [ $# -gt 0 ]; do
+  case $1 in
+    --scale) scale=$2; shift 2 ;;
+    --size) size=$2; shift 2 ;;
+    --im) im=1; shift ;;
+    --log) log=$2; shift 2 ;;
+    --) shift; break ;;
+    *) sed -n '2,10p' "$0"; exit 2 ;;
+  esac
+done
+[ $# -gt 0 ] || { sed -n '2,10p' "$0"; exit 2; }
+
+xml=/usr/share/plasma-wayland-protocols
+bin=${KWIN_TOOLS:-/var/tmp/kwin-tools-$(cat "$here"/*.c | sha256sum | cut -c1-12)}
+[ -x "$bin/backdrop" ] || [ -d $xml ] || { apt-get update -qq && apt-get install -y -qq --no-install-recommends plasma-wayland-protocols breeze-cursor-theme kwin-style-breeze; } >/dev/null
+if [ ! -x "$bin/backdrop" ]; then
+  tmp=$(mktemp -d) wp=/usr/share/wayland-protocols
+  for p in $xml/fake-input.xml $xml/kde-output-device-v2.xml $xml/kde-output-management-v2.xml $wp/unstable/input-method/input-method-unstable-v1.xml $wp/stable/xdg-shell/xdg-shell.xml; do
+    n=$(basename "$p" .xml)
+    wayland-scanner client-header "$p" "$tmp/$n-client-protocol.h"
+    wayland-scanner private-code "$p" "$tmp/$n.c"
+  done
+  cc="clang -std=gnu23 -O1 -Wall -Wextra -Wno-unused-parameter -I$tmp"
+  $cc "$here/kwinctl.c" "$tmp/fake-input.c" "$tmp/kde-output-device-v2.c" "$tmp/kde-output-management-v2.c" -o "$tmp/kwinctl" $(pkg-config --cflags --libs wayland-client)
+  $cc "$here/fakeim.c" "$tmp/input-method-unstable-v1.c" -o "$tmp/fakeim" $(pkg-config --cflags --libs wayland-client)
+  $cc "$here/backdrop.c" "$tmp/xdg-shell.c" -o "$tmp/backdrop" $(pkg-config --cflags --libs wayland-client)
+  mkdir -p "$bin"; mv "$tmp/kwinctl" "$tmp/fakeim" "$tmp/backdrop" "$bin"; rm -rf "$tmp"
+fi
+
+XDG_RUNTIME_DIR=$(mktemp -d /tmp/kwin-run.XXXXXX); XDG_CONFIG_HOME=$XDG_RUNTIME_DIR/config
+trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+mkdir -p "$XDG_CONFIG_HOME"
+printf '[Wayland]\nVirtualKeyboardEnabled=true\n[org.kde.kdecoration2]\nlibrary=org.kde.breeze\ntheme=Breeze\n' > "$XDG_CONFIG_HOME/kwinrc"
+# Key repeat as Plasma ships it, and no hot corners or animations to disturb screenshots.
+printf '[Keyboard]\nRepeatDelay=600\nRepeatRate=25\n' > "$XDG_CONFIG_HOME/kcminputrc"
+printf '[KDE]\nAnimationDurationFactor=0\n' > "$XDG_CONFIG_HOME/kdeglobals"
+export XDG_RUNTIME_DIR XDG_CONFIG_HOME PATH="$bin:$PATH" XDG_SESSION_TYPE=wayland XCURSOR_THEME=breeze_cursors XCURSOR_SIZE=24 \
+  KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SIZE=$size QT_LOGGING_RULES='*.debug=false'
+unset DISPLAY WAYLAND_DISPLAY
+# The scale is set through the output protocol: --virtual ignores fractional --scale values.
+{ printf '#!/bin/bash\nexport PATH=%q KWIN_PID=$PPID\n' "$PATH"
+  if [ "$scale" = keep ]; then printf '('; else printf 'kwinctl scale %q sleep 200 && (' "$scale"; fi; printf ' %q' "$@"; printf ' ) >&3 2>&1\n'
+  printf 'echo $? > %q\n' "$XDG_RUNTIME_DIR/rc"
+} > "$XDG_RUNTIME_DIR/session"
+chmod +x "$XDG_RUNTIME_DIR/session"
+dbus-run-session -- kwin_wayland --virtual --width "${size%x*}" --height "${size#*x}" --no-lockscreen --no-global-shortcuts \
+  --socket wayland-test ${im:+--inputmethod "$bin/fakeim"} --exit-with-session "$XDG_RUNTIME_DIR/session" 3>&1 > "$log" 2>&1 || true
+exit "$(cat "$XDG_RUNTIME_DIR/rc" 2>/dev/null || { tail -20 "$log" >&2; echo 1; })"

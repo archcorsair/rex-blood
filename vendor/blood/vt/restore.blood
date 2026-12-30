@@ -1,0 +1,331 @@
+/// Entry points for building a `Terminal` from decoded state instead of VT bytes.
+///
+/// A decoder writes rows oldest to newest with `Screen.restore_row`, sets the public fields of
+/// `Terminal` and `Screen`, then calls `Terminal.restore_done`. Every function here accepts
+/// arbitrary input: values out of range are clamped or dropped, never trusted.
+namespace vt
+
+/// Slice of `RestoreTables.scalars` holding one grapheme cluster, base scalar first.
+@derive(Copy, Eq)
+pub struct RestoreSpan {
+    pub offset: u64,
+    pub len: u64,
+}
+
+/// Side tables of one decoded source page. Entry `0` of `styles` and `links` means "none".
+pub struct RestoreTables {
+    pub styles: Vec<Style>,
+    pub links: Vec<Hyperlink>,
+    pub scalars: Vec<u32>,
+    pub spans: Vec<RestoreSpan>,
+}
+
+pub fn RestoreTables.new() -> RestoreTables {
+    RestoreTables {
+        styles: Vec.filled<Style>(1u64, Style.default()),
+        links: Vec.filled<Hyperlink>(1u64, Hyperlink { id: "", uri: "" }),
+        scalars: Vec.new<u32>(),
+        spans: Vec.new<RestoreSpan>(),
+    }
+}
+
+priv const RESTORE_UNMAPPED: u32 = 0xFFFF_FFFFu32
+
+/// Write position and per-page id maps for `Screen.restore_row`.
+pub struct RowRestorer {
+    /// Rows written so far, including rows already evicted by the scrollback limit.
+    pub written: u64,
+    /// Rows evicted so far.
+    pub evicted: u64,
+    priv fresh: bool,
+    priv page_id: u32,
+    priv page_epoch: u64,
+    priv link_epoch: u64,
+    priv style_ids: Vec<u32>,
+    priv link_ids: Vec<u16>,
+}
+
+pub fn RowRestorer.new() -> RowRestorer {
+    RowRestorer {
+        written: 0u64,
+        evicted: 0u64,
+        fresh: true,
+        page_id: 0u32,
+        page_epoch: 0u64,
+        link_epoch: 0u64,
+        style_ids: Vec.new<u32>(),
+        link_ids: Vec.new<u16>(),
+    }
+}
+
+/// Call before the first row that uses a different `RestoreTables`.
+pub fn RowRestorer.next_tables(mut r: RowRestorer) {
+    r.fresh = true
+}
+
+priv fn restore_reset_styles(mut r: RowRestorer, n: u64) {
+    r.style_ids.clear()
+    r.style_ids.reserve(n)
+    let i: u64 = 0u64
+    while i < n {
+        r.style_ids.push(RESTORE_UNMAPPED)
+        i += 1u64
+    }
+}
+
+priv fn restore_reset_links(mut r: RowRestorer, n: u64) {
+    r.link_ids.clear()
+    r.link_ids.reserve(n)
+    let i: u64 = 0u64
+    while i < n {
+        r.link_ids.push(0u16)
+        i += 1u64
+    }
+}
+
+/// Bind source link `src` to the cell at `off`, returning whether the page had room for it.
+priv fn restore_bind_link(mut p: Page, mut r: RowRestorer, t: RestoreTables, src: u64, off: u32) -> bool {
+    if src == 0u64 || src >= t.links.len() { return false }
+    if r.link_epoch != p.links.epoch || r.link_ids.len() != t.links.len() {
+        restore_reset_links(mut r, t.links.len())
+        r.link_epoch = p.links.epoch
+    }
+    let known: u16 = r.link_ids[src]
+    if known != 0u16 {
+        p.links.bind(off, known)
+        return true
+    }
+    if t.links[src].uri.len() == 0u64 { return false }
+    if p.links.intern_and_bind(off, t.links[src].id, t.links[src].uri) is .Some(id) {
+        if r.link_epoch != p.links.epoch {
+            restore_reset_links(mut r, t.links.len())
+            r.link_epoch = p.links.epoch
+        }
+        r.link_ids[src] = id
+        return true
+    }
+    false
+}
+
+/// Append one row. The first `s.rows` rows fill the blank viewport `Screen.new` made; later rows
+/// push older ones into scrollback, and past the scrollback limit the oldest rows are evicted.
+///
+/// `cells` holds raw `Cell` words whose style id and grapheme index point into `t`, and `links`
+/// is empty or holds one index into `t.links` per cell. Cells past `s.cols` are ignored.
+pub fn Screen.restore_row(mut s: Screen, mut r: RowRestorer, cells: [u64], links: [u16], wrap: bool, t: RestoreTables) {
+    let loc: RowLoc = if r.written < s.rows {
+        s.pages.locate(r.written)
+    } else {
+        let (evicted, at): (u64, RowLoc) = page_list_append_blank_loc(mut s.pages, 0u64)
+        if evicted > 0u64 {
+            s.evicted_rows = wrap_add_u64(s.evicted_rows, evicted)
+            r.evicted += evicted
+        }
+        at
+    }
+    r.written += 1u64
+    let pid: u64 = loc.page_id.to_u64()
+    if r.fresh || r.page_id != loc.page_id || r.style_ids.len() != t.styles.len() {
+        restore_reset_styles(mut r, t.styles.len())
+        r.page_epoch = s.pages.pages[pid].epoch
+        r.link_epoch = 0u64
+        r.page_id = loc.page_id
+        r.fresh = false
+    }
+    let cols: u64 = s.cols
+    let n: u64 = if cells.len() > cols { cols } else { cells.len() }
+    let has_links: bool = links.len() >= n
+    let flags: u16 = if wrap { ROW_WRAP } else { 0u16 }
+    let used: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let raw: u64 = cells[i] & ~CELL_HYPERLINK_BIT
+        let lid: u64 = if has_links { links[i].to_u64() } else { 0u64 }
+        if raw == 0u64 && lid == 0u64 {
+            i += 1u64
+            continue
+        }
+        let tag: u64 = (raw >> CELL_TAG_SHIFT) & CELL_TAG_MASK
+        let sid: u64 = (raw >> CELL_STYLE_SHIFT) & CELL_STYLE_MASK
+        raw = raw & ((1u64 << CELL_STYLE_SHIFT) - 1u64)
+        if tag == TAG_BG_PALETTE || tag == TAG_BG_RGB {
+            flags = flags | ROW_STYLED
+        } else if sid != 0u64 && sid < t.styles.len() {
+            if r.page_epoch != s.pages.pages[pid].epoch {
+                restore_reset_styles(mut r, t.styles.len())
+                r.page_epoch = s.pages.pages[pid].epoch
+            }
+            let mapped: u32 = r.style_ids[sid]
+            if mapped == RESTORE_UNMAPPED {
+                mapped = s.pages.pages[pid].intern_style(t.styles[sid], cols).to_u32()
+                if r.page_epoch != s.pages.pages[pid].epoch {
+                    restore_reset_styles(mut r, t.styles.len())
+                    r.page_epoch = s.pages.pages[pid].epoch
+                }
+                r.style_ids[sid] = mapped
+            }
+            if mapped != 0u32 {
+                raw = raw | (mapped.to_u64() << CELL_STYLE_SHIFT)
+                flags = flags | ROW_STYLED
+            }
+        }
+        if tag == TAG_GRAPHEME {
+            let gi: u64 = raw & CELL_SCALAR_MASK
+            let base: u64 = 0xFFFDu64
+            let placed: Option<u32> = .None
+            if gi < t.spans.len() {
+                let sp: RestoreSpan = t.spans[gi]
+                if sp.len > 0u64 && sp.offset < t.scalars.len() && sp.len <= t.scalars.len() - sp.offset {
+                    let view_all: [u32] = t.scalars.view_of()
+                    base = view_all[sp.offset].to_u64() & CELL_SCALAR_MASK
+                    if sp.len > 1u64 {
+                        placed = s.pages.pages[pid].push_grapheme_slice(view_all[sp.offset..sp.offset + sp.len], cols)
+                    }
+                }
+            }
+            raw = raw & ~(CELL_SCALAR_MASK | (CELL_TAG_MASK << CELL_TAG_SHIFT))
+            if placed is .Some(idx) {
+                raw = raw | idx.to_u64() | (TAG_GRAPHEME << CELL_TAG_SHIFT)
+                flags = flags | ROW_HAS_GRAPHEME
+            } else {
+                raw = raw | base
+            }
+        }
+        if ((raw >> CELL_WIDTH_SHIFT) & CELL_WIDTH_MASK) != WIDE_NARROW { flags = flags | ROW_HAS_WIDE }
+        let off: u64 = loc.cell_off + i
+        if lid != 0u64 && restore_bind_link(mut s.pages.pages[pid], mut r, t, lid, off.to_u32()) {
+            raw = raw | CELL_HYPERLINK_BIT
+            flags = flags | ROW_HAS_HYPERLINK
+        }
+        if raw != 0u64 {
+            std.buf.set<u64>(mut s.pages.pages[pid].cells, off, raw)
+            used = i + 1u64
+        }
+        i += 1u64
+    }
+    let rip: u64 = loc.row_in_page.to_u64()
+    let m: RowMeta = std.buf.get<RowMeta>(s.pages.pages[pid].meta, rip)
+    std.buf.set<RowMeta>(mut s.pages.pages[pid].meta, rip, RowMeta {
+        id: m.id,
+        gen: m.gen,
+        flags,
+        used_cols: used.to_u16(),
+    })
+}
+
+/// Retained position of the `n`th restored row, or `.None` when it was evicted or never written.
+pub fn Screen.restored_row(s: Screen, r: RowRestorer, n: u64) -> Option<(u64, RowId)> {
+    if n >= r.written || n < r.evicted { return .None }
+    let abs_row: u64 = n - r.evicted
+    if abs_row >= s.pages.total_rows { return .None }
+    .Some((abs_row, s.row_meta(abs_row).row_id()))
+}
+
+/// Fresh image command with every key at its default, for describing restored placements and loads.
+pub fn KittyCommand.restore_default() -> KittyCommand {
+    kg_default_command()
+}
+
+/// Add a decoded image, replacing nothing: a duplicate id, an invalid size or an image that does
+/// not fit the byte limit is refused with `false`.
+pub fn KittyGraphicsStore.restore_image(mut st: KittyGraphicsStore, move img: KittyImage, completed_loops: u32) -> bool {
+    let pixels: u64 = img.width.to_u64() * img.height.to_u64()
+    if img.id == 0u32 || pixels == 0u64 || pixels > KITTY_MAX_PIXELS { return false }
+    if img.frames.len() >= KITTY_MAX_FRAMES || st.get_image(img.id) is .Some(_) { return false }
+    let root_ok: bool = match img.root {
+        .Rgb(b) => b.len() == pixels * 3u64,
+        .Rgba(b) => b.len() == pixels * 4u64,
+        .Png { .. } => false,
+    }
+    if !root_ok { return false }
+    let total: u64 = kg_data_len(img.root)
+    let i: u64 = 0u64
+    while i < img.frames.len() {
+        let frame_ok: bool = match img.frames[i].data {
+            .Rgba(b) => b.len() == pixels * 4u64,
+            _ => false,
+        }
+        if !frame_ok { return false }
+        total += pixels * 4u64
+        i += 1u64
+    }
+    if total > st.max_bytes || st.used > st.max_bytes - total { return false }
+    img.byte_size = total
+    img.root_gen = kg_next_gen(mut st)
+    img.anim_gen = kg_next_gen(mut st)
+    img.root_gap_ms = kg_normalize_gap(img.root_gap_ms)
+    i = 0u64
+    while i < img.frames.len() {
+        img.frames[i].number = (i + 2u64).to_u32()
+        img.frames[i].width = img.width
+        img.frames[i].height = img.height
+        img.frames[i].gap_ms = kg_normalize_gap(img.frames[i].gap_ms)
+        img.frames[i].data_gen = kg_next_gen(mut st)
+        i += 1u64
+    }
+    if img.current_frame == 0u32 || img.current_frame.to_u64() > img.frames.len() + 1u64 {
+        img.current_frame = 1u32
+    }
+    st.images.push(move img)
+    st.completed_loops.push(completed_loops)
+    st.used += total
+    st.rev += 1u64
+    true
+}
+
+/// Add a placement described by `cmd`, as `a=p` would. `anchor` is the cell of its top left corner
+/// for a placement that is neither virtual nor relative.
+pub fn KittyGraphicsStore.restore_placement(
+    mut st: KittyGraphicsStore,
+    cmd: KittyCommand,
+    abs_row: u64,
+    row_id: RowId,
+    col: u32,
+    alt_screen: bool,
+    grid: GridSize,
+    pixel_size: Option<PixelSize>,
+) -> bool {
+    let .Some(idx) = st.get_image(cmd.image_id) else { return false }
+    let w: u32 = st.images[idx].width
+    let h: u32 = st.images[idx].height
+    let placed: Result<(u32, u32), KgError> = try kg_place_image(
+        mut st, cmd.image_id, w, h, cmd, col, abs_row, row_id, alt_screen, grid, pixel_size,
+    )
+    if placed is .Ok(_) {
+        st.rev += 1u64
+        return true
+    }
+    false
+}
+
+/// Resume a chunked transmission. `data` is the payload received so far with base64 removed; it
+/// must be a whole number of base64 quads, which holds unless the sender's next chunk is the last.
+pub fn KittyGraphicsStore.restore_pending(mut st: KittyGraphicsStore, move cmd: KittyCommand, data: [u8]) -> bool {
+    if data.len() % 3u64 != 0u64 { return false }
+    if data.len() / 3u64 * 4u64 > kg_chunk_limit(st.max_bytes) { return false }
+    let text: str = std.enc.base64_str(data, .Standard)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len())
+    buf.push_str(text)
+    cmd.more = true
+    st.pending_cmd = move cmd
+    st.pending_buf = move buf
+    st.has_pending = true
+    true
+}
+
+/// Set the id the next image without an explicit id gets.
+pub fn KittyGraphicsStore.restore_next_id(mut st: KittyGraphicsStore, next_id: u32) {
+    if next_id != 0u32 { st.next_id = next_id }
+}
+
+/// Drop every cache derived from the fields a decoder wrote and mark both screens dirty.
+pub fn Terminal.restore_done(mut t: Terminal) {
+    t.sink.kitty_last_pruned = t.primary.evicted_rows
+    t.primary.invalidate_row_cache()
+    t.primary.invalidate_style_cache()
+    t.primary.mark_all_dirty()
+    t.alt.invalidate_row_cache()
+    t.alt.invalidate_style_cache()
+    t.alt.mark_all_dirty()
+    t.generation = wrap_add_u64(t.generation, 1u64)
+}

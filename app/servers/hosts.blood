@@ -1,0 +1,381 @@
+/// Hosts: finding, adding, renaming and removing them, SSH tunnels and SSH keys.
+namespace app
+
+const RETRY_FIRST_NS: u64 = 1_000_000_000
+const NO_LOGIN: str = "Signing in through a login server isn't supported yet."
+
+/// Changes the saved hosts. Another copy of the app may have written them since, so the list is read
+/// again under a lock and gets just this change. False when nothing changed or it could not be kept.
+fn Live.change(mut l: Live, mut u: Ui, edit: |mut hosts.HostList| -> bool) -> bool needs { std.sys.Fs } {
+    let dir = l.ctx.config_dir.clone()
+    let ctx = l.ctx.clone()
+    let kept: Result<(hosts.HostList, bool), std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.with_lock(std.path.join(dir, "hosts.lock"), .Exclusive) {
+            let list = hosts.HostList.load(ctx)
+            let changed = !list.read_only && edit(mut list)
+            if changed { list.save(ctx)? }
+            (move list, changed)
+        }?
+    }
+    match move kept {
+        .Ok(k) => {
+            l.saved = k.0.clone()
+            if l.saved.read_only { u.toast = l.saved.note.clone(); u.dirty = true }
+            k.1
+        }
+        .Err(e) => { u.toast = "Can't save the list of hosts: ${e.kind.message()}."; u.dirty = true; false }
+    }
+}
+
+fn Live.reconnect(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let .Some(i) = l.wire(id) else { return }
+    let .Some(h) = u.m.host_ix(id) else { return }
+    if u.m.hosts[h].conn is .Online { return }
+    let off = u.m.hosts[h].conn is .Off
+    if off { let _ = l.change(mut u, { mut s => s.set_off(id, false) }) }
+    l.wires[i].tries = 0
+    let ssh = l.wires[i].endpoint.starts_with("ssh://")
+    if ssh && l.wires[i].tunnel is .None { l.connect(mut u, mut w, id); return }
+    // The connection worker waits between tries, and can be told to try now. A host it gave up on
+    // has to be added again.
+    if off || u.m.hosts[h].conn is .Failed { .. } {
+        if l.wires[i].tunnel is .Some(job) { w.worker.cancel(job); l.wires[i].tunnel = .None }
+        l.renumber(mut u, mut w, i)
+        l.connect(mut u, mut w, id)
+        return
+    }
+    let _ = w.client.send(.Reconnect { host: l.wires[i].num })
+}
+
+/// Ends the connection to a host, which stays in the list. A saved one is still off the next time the app starts.
+fn Live.disconnect(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { std.sys.Fs } {
+    let .Some(i) = l.wire(id) else { return }
+    if u.m.host_ix(id) is .None { return }
+    if is_saved(id) { let _ = l.change(mut u, { mut s => s.set_off(id, true) }) }
+    l.unplug(mut u, mut w, i)
+    if u.m.host != id { return }
+    let next: str = ""
+    for x in u.m.hosts { if next.is_empty() && x.conn is .Online && !x.sessions.is_empty() { next = x.id.clone() } }
+    if u.m.host_ix(next) is .Some(k) { let first = u.m.hosts[k].sessions[0].id.clone(); u.show_session(next, first) }
+}
+
+/// Ends the connection to a host, and forgets everything that came over it.
+fn Live.unplug(mut l: Live, mut u: Ui, mut w: Wires, i: u64) {
+    let id = l.wires[i].id.clone()
+    if l.wires[i].tunnel is .Some(job) { w.worker.cancel(job); l.wires[i].tunnel = .None }
+    l.wires[i].retry_at_ns = .None
+    l.wires[i].tries = 0
+    l.renumber(mut u, mut w, i)
+    l.keys.retain({ k => k.host != id })
+    u.panes.retain({ p => p.host != id })
+    u.m.switch_off(id)
+    u.dirty = true
+}
+
+/// Drops the worker's host and takes a new number for the next one. Its terminals went with it, and
+/// late events under the old number are ignored.
+fn Live.renumber(mut l: Live, mut u: Ui, mut w: Wires, i: u64) {
+    let id = l.wires[i].id.clone()
+    let _ = w.client.send(.RemoveHost { host: l.wires[i].num })
+    l.wires[i].num = l.next_num
+    l.wires[i].seq = 0
+    l.next_num += 1
+    l.forget_calls(id)
+    let cut: Vec<u64> = []
+    for x in u.uploads { if x.host == id && x.state is .Going { cut.push(x.call) } }
+    for call in cut { u.upload_over(call, .Err(.Lost)) }
+    for p in mut u.panes { if p.host == id { p.forget() } }
+}
+
+fn Live.rescan(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    if l.scan is .Some(job) { w.worker.cancel(job) }
+    l.scan = .Some(w.worker.discover())
+    u.machines = []
+    u.scan_note = ""
+    u.scanning = true
+    u.dirty = true
+}
+
+/// Shows why an address can't be added, in the panel it was typed in.
+fn refuse(mut u: Ui, url: str, why: str) {
+    u.checking = false
+    if u.overlay is .AddHost { .. } { u.overlay = .AddHost { url: url.clone(), problem: why.clone() } } else { u.toast = why.clone() }
+    u.dirty = true
+}
+
+/// Adds what the person typed. An address with a scheme or a user name says how to reach it; a bare
+/// name is asked for Rex on its web ports first and reached over SSH otherwise.
+fn Live.add_typed(mut l: Live, mut u: Ui, mut w: Wires, name: str, url: str) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let typed: str = url.trim()
+    if l.saved.read_only { refuse(mut u, url, l.saved.note); return }
+    let direct = typed.contains("://") || typed.starts_with("/")
+    if !direct && typed.contains("@") { l.add_endpoint(mut u, mut w, name, "ssh://$typed", typed); return }
+    let ways = hosts.expand_address(typed) ?? {
+        let e: Result<Vec<hosts.Endpoint>, hosts.BadEndpoint> = try hosts.expand_address(typed)
+        if e is .Err(why) { refuse(mut u, url, sentence(why.message)) }
+        return
+    }
+    if direct { if ways.len() > 0 { l.add_endpoint(mut u, mut w, name, ways[0].text(), typed) }; return }
+    if l.check is .Some(old) { w.worker.cancel(old.0) }
+    l.check = .Some((w.worker.check(ways), name.clone(), typed))
+    u.checking = true
+    u.dirty = true
+}
+
+/// Messages from below start in lower case or end without a stop.
+fn sentence(s: str) -> str { if s.is_empty() || s.ends_with(".") { s.clone() } else { "$s." } }
+
+fn Live.add_endpoint(mut l: Live, mut u: Ui, mut w: Wires, name: str, endpoint: str, typed: str) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let e: Result<hosts.Endpoint, hosts.BadEndpoint> = try hosts.Endpoint.parse(endpoint)
+    match e {
+        .Err(why) => { refuse(mut u, typed, sentence(why.message)); return }
+        // Saving it would leave a host that can never connect.
+        .Ok(.Web(t)) => if t.user is .Some(_) { refuse(mut u, typed, NO_LOGIN); return }
+        .Ok(_) => {}
+    }
+    let added: Result<hosts.Added, hosts.Refused> = .Ok(.Already(""))
+    let _ = l.change(mut u, { mut s =>
+        added = try s.add(name, endpoint)
+        added is .Ok(.New(_))
+    })
+    let id = match added {
+        .Err(why) => { refuse(mut u, typed, sentence(why.message)); return }
+        .Ok(.Already(id)) | .Ok(.New(id)) => id
+    }
+    u.checking = false
+    // The list could not be changed, and a message says why.
+    if id.is_empty() { return }
+    if u.m.host_ix(id) is .None {
+        let .Some(k) = l.saved.index_of(id) else { return }
+        let h = l.saved.hosts[k].clone()
+        l.add(mut u, mut w, h.id, h.label, h.endpoint)
+    }
+    u.close_overlay()
+    u.m.show(id, "")
+    u.dirty = true
+}
+
+/// What the person typed as the address of a host that is saved already. A bare name is one to reach over SSH.
+fn typed_address(url: str) -> str {
+    let s: str = url.trim()
+    if s.contains("://") { s } else if s.starts_with("/") { "unix://$s" } else { "ssh://$s" }
+}
+
+/// Why a host can't be saved with this address, or nothing.
+fn bad_address(url: str) -> str {
+    if url.trim().is_empty() { return "Enter the host's address." }
+    match try hosts.Endpoint.parse(typed_address(url)) {
+        .Err(why) => sentence(why.message)
+        // It would leave a host that can never connect.
+        .Ok(.Web(t)) => if t.user is .Some(_) { NO_LOGIN } else { "" }
+        .Ok(_) => ""
+    }
+}
+
+/// Keeps what the person made of a host in its form. With another address it connects again.
+fn Live.save_host(mut l: Live, mut u: Ui, mut w: Wires, id: str, to: hosts.Details) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let bad = bad_address(to.endpoint)
+    if !bad.is_empty() { u.refuse_host(bad); return }
+    let edited: Result<(), hosts.Refused> = .Ok(())
+    let kept = l.change(mut u, { mut s =>
+        edited = try s.edit(id, hosts.Details { endpoint: typed_address(to.endpoint), ..to.clone() })
+        edited is .Ok(_)
+    })
+    if edited is .Err(why) { u.refuse_host(sentence(why.message)); return }
+    // The list could not be changed, and a message says why.
+    if !kept { let why = std.mem.replace(mut u.toast, ""); u.refuse_host(why); return }
+    let (.Some(k), .Some(i)) = (l.saved.index_of(id), l.wire(id)) else { return }
+    let h = l.saved.hosts[k].clone()
+    let moved = !hosts.same_endpoint(l.wires[i].endpoint, h.endpoint)
+    l.wires[i].endpoint = h.endpoint.clone()
+    u.set_host(id, hosts.Details { endpoint: h.endpoint.clone(), label: h.label.clone(), icon: h.icon.clone() })
+    u.step_back()
+    if !moved || (u.m.host_ix(id) is .Some(x) && u.m.hosts[x].conn is .Off) { return }
+    l.unplug(mut u, mut w, i)
+    l.connect(mut u, mut w, id)
+}
+
+fn Ui.set_host(mut u: Ui, id: str, to: hosts.Details) {
+    let .Some(h) = u.m.host_ix(id) else { return }
+    u.m.hosts[h].name = to.label.clone()
+    u.m.hosts[h].endpoint = to.endpoint.clone()
+    u.m.hosts[h].kind = kind_at(to.endpoint)
+    u.m.hosts[h].icon = to.icon.clone()
+    u.dirty = true
+}
+
+/// Tells the host worker which SSH agent the config names, if that is another one now.
+fn Live.follow_agent(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    if u.cfg.ssh_agent == l.agent_path { return }
+    l.agent_path = u.cfg.ssh_agent.clone()
+    w.worker.set_agent(if l.agent_path.starts_with("~/") { "${l.ctx.home}${l.agent_path[1..]}" } else { l.agent_path.clone() })
+    if u.shows_agent() { l.check_agent(mut u, mut w) }
+}
+
+fn Live.check_agent(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    if l.agent is .Some(old) { w.worker.cancel(old) }
+    l.agent = .Some(w.worker.look_at_agent())
+    u.agent.asking = true
+    u.dirty = true
+}
+
+/// A path as the config has it, which fits other computers too.
+fn Ui.with_tilde(u: Ui, path: str) -> str { if !u.home.is_empty() && path.starts_with("${u.home}/") { "~${path[u.home.len()..]}" } else { path.clone() } }
+
+/// Takes which agents are here and what the one in use said.
+fn Ui.took_agent(mut u: Ui, look: hosts.AgentLook) {
+    let list: Vec<(str, str)> = [("Desktop", "")]
+    for a in look.agents { list.push((a.name.clone(), u.with_tilde(a.path))) }
+    let chosen = u.with_tilde(u.cfg.ssh_agent)
+    let who: str = if chosen.is_empty() { "The desktop's agent" } else { "The agent at $chosen" }
+    for a in list { if a.1 == chosen && a.0 != "Desktop" && a.0 != "Other" { who = a.0.clone() } }
+    let (line, good): (str, bool) = match look.says {
+        .Keys(n) => (if n == 0 { "$who answered and has no keys." } else if n == 1 { "$who answered with 1 key." } else { "$who answered with $n keys." }, n > 0)
+        .Silent => (if chosen.is_empty() { "This desktop has no SSH agent." } else { "$who doesn't answer. Is it running?" }, false)
+        .Failed(why) => (model.clean_line(why), false)
+    }
+    u.agent = AgentView { list, line, good }
+    u.dirty = true
+}
+
+fn Live.drop_host(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { std.sys.Fs } {
+    let _ = l.change(mut u, { mut s => s.remove(id) })
+    // Another copy of the app may have removed it already, which is fine.
+    if l.saved.index_of(id) is .Some(_) || l.saved.read_only { return }
+    if l.wire(id) is .Some(i) {
+        let _ = w.client.send(.RemoveHost { host: l.wires[i].num })
+        if l.wires[i].tunnel is .Some(job) { w.worker.cancel(job) }
+        drop_at(mut l.wires, i)
+    }
+    l.forget_calls(id)
+    u.panes.retain({ p => p.host != id })
+    u.uploads.retain({ x => x.host != id })
+    u.m.drop_host(id)
+    // Its form may be open here while another window removes it.
+    if u.overlay is .EditHost { host, .. } && host == id { u.step_back() }
+    u.dirty = true
+}
+
+/// What the host worker found out.
+fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event, now: u64) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let hosts.Event { job, what } = move e
+    match move what {
+        .Discovery(d) => if l.scan == .Some(job) { l.on_discovery(mut u, d) }
+        .Checked(c) => {
+            let .Some(at) = l.check.clone() else { return }
+            if at.0 != job { return }
+            l.check = .None
+            u.checking = false
+            // Closing the panel cancels the check, but its answer may already have been on its way.
+            if !(u.overlay is .AddHost { .. }) { return }
+            match c {
+                .Rex(s) => if s.trouble.is_empty() { l.add_endpoint(mut u, mut w, at.1, s.endpoint, at.2) } else { refuse(mut u, at.2, sentence(s.trouble)) }
+                _ => l.add_endpoint(mut u, mut w, at.1, "ssh://${at.2}", at.2)
+            }
+        }
+        .TunnelReady { path, .. } => {
+            let .Some(i) = l.wires.find_index({ x => x.tunnel == .Some(job) }) else { return }
+            let _ = w.client.send(.AddHost { host: l.wires[i].num, url: "unix://$path" })
+        }
+        .TunnelRefused(_) => {}
+        .TunnelEnded(f) => l.on_tunnel_end(mut u, mut w, job, f, now)
+        .KeyOffered(offer) => {
+            let .Some(i) = l.keys.find_index({ k => k.job == job }) else { return }
+            let host = l.keys[i].host.clone()
+            let o = Overlay.TrustKey { host, name: model.clean_line(offer.name), key_type: model.clean_line(offer.key_type), print: model.clean_line(offer.fingerprint) }
+            l.keys[i].offer = .Some(offer)
+            if u.overlay is .None | .AddHost { .. } | .Settings { u.open(o) }
+        }
+        .KeyTrusted => {
+            let .Some(i) = l.keys.find_index({ k => k.job == job }) else { return }
+            let host = l.keys[i].host.clone()
+            drop_at(mut l.keys, i)
+            l.reconnect(mut u, mut w, host)
+        }
+        .KeyFailed(f) => {
+            let .Some(i) = l.keys.find_index({ k => k.job == job }) else { return }
+            set_conn(mut u, l.keys[i].host, .Failed { why: sentence(f.message) })
+            drop_at(mut l.keys, i)
+        }
+        .RexHosts(list) => {
+            l.import = .None
+            let n = 0u64
+            let _ = l.change(mut u, { mut s =>
+                n = s.import(list)
+                n > 0
+            })
+            for h in l.saved.hosts.clone() { if u.m.host_ix(h.id) is .None { l.add(mut u, mut w, h.id, h.label, h.endpoint) } }
+            u.toast = if n == 0 { "Rex has no hosts that are not here already." } else if n == 1 { "Added 1 host." } else { "Added $n hosts." }
+            u.dirty = true
+        }
+        .NoRexHosts(why) => { l.import = .None; u.toast = sentence(why); u.dirty = true }
+        .Agent(look) => if l.agent == .Some(job) { l.agent = .None; u.took_agent(look) }
+    }
+}
+
+fn Live.on_tunnel_end(mut l: Live, mut u: Ui, mut w: Wires, job: u64, f: hosts.Failure, now: u64) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let .Some(i) = l.wires.find_index({ x => x.tunnel == .Some(job) }) else { return }
+    let id = l.wires[i].id.clone()
+    l.renumber(mut u, mut w, i)
+    l.wires[i].tunnel = .None
+    if f.problem is .UnknownHostKey {
+        set_conn(mut u, id, .Failed { why: "Its SSH key has not been accepted yet." })
+        if (try hosts.Endpoint.parse(l.wires[i].endpoint)) is .Ok(.Ssh(t)) {
+            l.keys.retain({ k => k.host != id })
+            l.keys.push(KeyJob { job: w.worker.check_key(t), host: id })
+        }
+        return
+    }
+    let paused = if l.saved.index_of(id) is .Some(k) { l.saved.hosts[k].retries_paused() } else { false }
+    let again = !paused && f.problem is .Unreachable | .TimedOut | .NoServer(_) | .MissingSocket(_) | .ForwardRefused
+    if !again { set_conn(mut u, id, .Failed { why: sentence(f.message) }); return }
+    let wait = RETRY_FIRST_NS << std.num.min<u64>(l.wires[i].tries, 5).to_u32()
+    l.wires[i].tries += 1
+    l.wires[i].retry_at_ns = .Some(now + wait)
+    set_conn(mut u, id, .Waiting { retry_at_ns: now + wait, why: sentence(f.message) })
+}
+
+fn os_note(m: hosts.Machine) -> str { if m.os.is_empty() { "" } else { ", ${model.clean_line(m.os)}" } }
+
+fn Live.on_discovery(mut l: Live, mut u: Ui, d: hosts.Discovery) {
+    u.dirty = true
+    match d {
+        .NoTailnet(why) => { u.scan_note = sentence(model.clean_line(why)); u.scanning = false }
+        .Finished => {
+            l.scan = .None
+            u.scanning = false
+            for m in mut u.machines { if m.probe is .Checking { m.probe = .NoRex; m.detail = "It did not answer in time" } }
+            if u.machines.is_empty() && u.scan_note.is_empty() { u.scan_note = "No other machines on your tailnet." }
+        }
+        .Machines(list) => {
+            u.machines = []
+            for online in [true, false] {
+                for m in list {
+                    if m.online != online { continue }
+                    u.machines.push(Machine {
+                        name: model.clean_line(m.name), address: m.address.clone(), url: "ssh://${m.address}"
+                        detail: if online { "Looking for Rex${os_note(m)}" } else { model.clean_line(m.os) }, os: os_note(m)
+                        probe: if online { .Checking } else { .Failed }, added: !l.saved.reaching(m).is_empty()
+                    })
+                }
+            }
+        }
+        .Checked { address, check } => {
+            let .Some(i) = u.machines.find_index({ m => m.address == address }) else { return }
+            let os = u.machines[i].os.clone()
+            match check {
+                .Rex(s) => if s.trouble.is_empty() {
+                    u.machines[i].probe = .Found
+                    u.machines[i].url = s.endpoint.clone()
+                    u.machines[i].detail = "Rex at ${model.clean_line(s.endpoint)}$os"
+                } else {
+                    u.machines[i].probe = .NoRex
+                    u.machines[i].detail = sentence(model.clean_line(s.trouble))
+                }
+                .Nothing => { u.machines[i].probe = .NoRex; u.machines[i].detail = "No Rex on its web ports$os" }
+                .Unknown(why) => { u.machines[i].probe = .NoRex; u.machines[i].detail = sentence(model.clean_line(why)) }
+            }
+        }
+    }
+}

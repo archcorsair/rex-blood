@@ -1,0 +1,248 @@
+/// Compares two API descriptions.
+namespace apigen
+
+/// What changed at a place.
+@derive(Copy, Eq)
+pub enum ChangeKind {
+    MethodAdded
+    MethodRemoved
+    FieldAdded
+    FieldRemoved
+    /// A request must now have a field that it could leave out, or that is new.
+    InputRequired
+    /// A response may now leave out, or send as null, a field that was always there.
+    OutputOptional
+    TypeChanged
+    ValuesAdded
+    ValuesRemoved
+}
+
+pub fn ChangeKind.text(k: ChangeKind) -> str {
+    match k {
+        .MethodAdded => "method_added",
+        .MethodRemoved => "method_removed",
+        .FieldAdded => "field_added",
+        .FieldRemoved => "field_removed",
+        .InputRequired => "input_required",
+        .OutputOptional => "output_optional",
+        .TypeChanged => "type_changed",
+        .ValuesAdded => "values_added",
+        .ValuesRemoved => "values_removed",
+    }
+}
+
+/// Whether a client that uses the place can stop working.
+pub fn ChangeKind.is_breaking(k: ChangeKind) -> bool { !(k is .MethodAdded | .FieldAdded | .ValuesAdded) }
+
+/// One difference.
+@derive(std.Json)
+pub struct Change {
+    pub kind: str
+    /// The method, then `.in` or `.out`, then the field names.
+    pub path: str
+    @std.Json(omit_empty)
+    pub detail: str = ""
+    pub breaking: bool
+    /// Whether this client uses the method or field.
+    pub used: bool
+}
+
+/// What `apigen diff` found.
+@derive(std.Json)
+pub struct Report {
+    /// `none`, `safe` or `breaking`.
+    pub verdict: str
+    @std.Json(omit_empty)
+    pub old_revision: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub new_revision: Option<u64> = .None
+    pub changes: Vec<Change>
+}
+
+priv struct Differ {
+    used: Vec<str>
+    changes: Vec<Change>
+}
+
+/// Compares `old` with `new`. `used` is the list that [[find_used]] writes. The verdict is
+/// `breaking` only for a breaking change to something in `used`.
+pub fn compare(old: Api, new: Api, move used: Vec<str>) -> Report {
+    let d = Differ { used, changes: [] }
+    for m in old.methods {
+        let kept = false
+        for n in new.methods {
+            if n.wire != m.wire { continue }
+            kept = true
+            compare_node(mut d, "${m.wire}.in", true, m.input, n.input)
+            compare_node(mut d, "${m.wire}.out", false, m.output, n.output)
+        }
+        if !kept { add(mut d, .MethodRemoved, m.wire, "") }
+    }
+    for n in new.methods {
+        if !old.methods.any({ m => m.wire == n.wire }) { add(mut d, .MethodAdded, n.wire, "") }
+    }
+    d.changes.sort_by { a, b => if a.path == b.path { a.kind.cmp(b.kind) } else { a.path.cmp(b.path) } }
+    let verdict = if d.changes.is_empty() { "none" } else if d.changes.any({ c => c.used && c.breaking }) { "breaking" } else { "safe" }
+    Report { verdict, changes: d.changes }
+}
+
+priv fn add(mut d: Differ, kind: ChangeKind, path: str, detail: str) {
+    d.changes.push(Change {
+        kind: kind.text()
+        path: path.clone()
+        detail: detail.clone()
+        breaking: kind.is_breaking()
+        used: is_used(d.used, path, kind is .InputRequired)
+    })
+}
+
+/// Whether the client uses `path` or something inside it. A newly required field counts if the
+/// client sends the object that must now have it, and a list's elements if the client uses the list.
+priv fn is_used(used: Vec<str>, path: str, required: bool) -> bool {
+    let whole = parent(path)
+    let field = path.clone()
+    while field.ends_with("[]") || field.ends_with("{}") { field = field[0..field.len() - 2].clone() }
+    for u in used {
+        if is_inside(u, field) || required && (u == whole || "$u.in" == whole) { return true }
+        if u.ends_with(".*") && is_inside(path, u[0..u.len() - 2]) { return true }
+    }
+    false
+}
+
+/// Whether `path` is `outer` or a place inside it.
+priv fn is_inside(path: str, outer: str) -> bool {
+    if !path.starts_with(outer) { return false }
+    if path.len() == outer.len() { return true }
+    let next = path.byte(outer.len())
+    next == '.' || next == '[' || next == '{'
+}
+
+priv fn parent(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) != '.' { end -= 1 }
+    if end == 0 { "" } else { path[0..end - 1] }
+}
+
+priv fn compare_node(mut d: Differ, path: str, input: bool, old: Node, new: Node) {
+    if input && old.nullable && !new.nullable { add(mut d, .TypeChanged, path, "can't be null any more") }
+    if !input && !old.nullable && new.nullable { add(mut d, .OutputOptional, path, "can now be null") }
+    match (old.kind, new.kind) {
+        (.Object(before), .Object(after)) => compare_props(mut d, path, input, before, after),
+        (.List(a), .List(b)) => compare_node(mut d, "$path[]", input, a[0], b[0]),
+        (.Dict(a), .Dict(b)) => compare_node(mut d, "$path{}", input, a[0], b[0]),
+        (.Enum(a), .Enum(b)) => {
+            let gone = [v.clone() for v in a if !b.contains(v)]
+            let more = [v.clone() for v in b if !a.contains(v)]
+            if !gone.is_empty() { add(mut d, .ValuesRemoved, path, std.text.join(gone, ", ")) }
+            if !more.is_empty() { add(mut d, .ValuesAdded, path, std.text.join(more, ", ")) }
+        }
+        _ => if old.shape() != new.shape() { add(mut d, .TypeChanged, path, "${old.label()} -> ${new.label()}") },
+    }
+}
+
+priv fn compare_props(mut d: Differ, path: str, input: bool, before: Vec<Prop>, after: Vec<Prop>) {
+    for a in before {
+        let at = "$path.${a.name}"
+        let kept = false
+        for b in after {
+            if b.name != a.name { continue }
+            kept = true
+            if input && b.required && !a.required { add(mut d, .InputRequired, at, "was optional") }
+            if !input && a.required && !b.required { add(mut d, .OutputOptional, at, "can now be left out") }
+            compare_node(mut d, at, input, a.node, b.node)
+        }
+        if !kept { add(mut d, .FieldRemoved, at, "") }
+    }
+    for b in after {
+        if before.any({ a => a.name == b.name }) { continue }
+        add(mut d, if input && b.required { .InputRequired } else { .FieldAdded }, "$path.${b.name}", if input && b.required { "is new" } else { "" })
+    }
+}
+
+/// A short name for a node's type.
+priv fn Node.label(n: Node) -> str {
+    match n.kind {
+        .Object(_) => "object",
+        .List(_) => "list",
+        .Dict(_) => "map",
+        .Enum(_) => "one of a list of strings",
+        .Raw => "any JSON",
+        _ => n.shape(),
+    }
+}
+
+const TITLES: [str; 3] = ["Breaks what this client uses", "Breaking, but not used by this client", "Safe"]
+
+/// The report for a person to read.
+pub fn Report.text(r: Report) -> str {
+    let out = "API"
+    if r.old_revision is .Some(old) { if r.new_revision is .Some(new) { out.push(" revision $old -> $new") } }
+    out.push(": ${r.verdict}\n")
+    for want in 0..TITLES.len() {
+        let title = TITLES[want]
+        let group = [c.clone() for c in r.changes if c.group() == want]
+        if group.is_empty() { continue }
+        out.push("\n$title (${group.len()}):\n")
+        for c in group {
+            out.push("  ${c.kind} ${c.path}")
+            if !c.detail.is_empty() { out.push(" (${c.detail})") }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+/// The index in [[TITLES]].
+priv fn Change.group(c: Change) -> u64 { if !c.breaking { 2 } else if c.used { 0 } else { 1 } }
+
+/// The methods and fields that client code uses, sorted: what `tools/update/used.txt` holds.
+///
+/// A method is used if the code names its request or response type, or its name on the wire. A field
+/// of a used method is used if its name is a word of the code. That can list too much, never too
+/// little, unless the code reads a reply as JSON by itself: then its method is listed as `name.*`,
+/// which stands for everything in it.
+pub fn find_used(api: Api, sources: Vec<str>) -> Vec<str> {
+    let words: Set<str> = Set.new()
+    for text in sources { for line in text.lines() { add_words(line, mut words) } }
+    let out: Vec<str> = []
+    for m in api.methods {
+        let typed = words.contains("${m.type_name}Request") || words.contains("${m.type_name}Response")
+        if !typed {
+            if sources.any({ s => s.contains("\"${m.wire}\"") }) { out.push("${m.wire}.*") }
+            continue
+        }
+        out.push(m.wire.clone())
+        used_fields(m.input, "${m.wire}.in", words, mut out)
+        used_fields(m.output, "${m.wire}.out", words, mut out)
+    }
+    out.sort()
+    out
+}
+
+priv fn used_fields(n: Node, path: str, words: Set<str>, mut out: Vec<str>) {
+    match n.kind {
+        .Object(props) => for p in props {
+            if !words.contains(p.name) { continue }
+            let at = "$path.${p.name}"
+            out.push(at.clone())
+            used_fields(p.node, at, words, mut out)
+        },
+        .List(of) => used_fields(of[0], "$path[]", words, mut out),
+        .Dict(of) => used_fields(of[0], "$path{}", words, mut out),
+        _ => {}
+    }
+}
+
+/// Adds the names in a line of code, leaving out a comment that takes the whole line.
+priv fn add_words(line: str, mut words: Set<str>) {
+    if line.trim().starts_with("//") { return }
+    let from: u64 = 0
+    for i in 0..=line.len() {
+        let inside = if i < line.len() { is_name_byte(line.byte(i)) } else { false }
+        if inside { continue }
+        if i > from { let _ = words.insert(line[from..i].clone()) }
+        from = i + 1
+    }
+}
+
+priv fn is_name_byte(c: u8) -> bool { c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' }

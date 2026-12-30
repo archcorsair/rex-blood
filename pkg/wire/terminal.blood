@@ -1,0 +1,286 @@
+/// The terminal data protocol, `rex.data.terminal.v1` at `/api/data`: a handshake, then a snapshot,
+/// then live output with Rex's own messages in it. A stream outlives its connection: after a drop,
+/// `Terminal.resume` continues from the first byte we have not received.
+namespace wire
+
+pub const DATA_PATH: str = "/api/data"
+pub const TERMINAL_SUBPROTOCOL: str = "rex.data.terminal.v1"
+/// Plain bytes, such as a file on its way to the server. The handshake is the terminal's. An empty
+/// message ends the file, and the server answers with a normal close once it has all of it.
+pub const BYTES_SUBPROTOCOL: str = "rex.data.bytes.v1"
+/// The most a server takes in one message of plain bytes.
+pub const BYTES_MESSAGE_MAX: u64 = 65_536
+/// Servers send at most 64 KiB in one message.
+pub const DATA_MESSAGE_LIMIT: u64 = 1_048_576
+
+/// A one-time ticket from `data.connect`. It has no `Show`, so it can't be logged.
+pub struct Ticket { priv bytes: Vec<u8> }
+
+/// Reads a ticket as `data.connect` writes it.
+pub fn Ticket.parse(text: str) -> Ticket fails { Error } {
+    let bytes = try { std.enc.base64_decode_vec(std.bytes.of_str(text), .UrlNoPad)? } catch {
+        std.Malformed { .. } => fail bad("malformed data ticket"),
+    }
+    if bytes.len() != 16 { fail bad("malformed data ticket") }
+    Ticket { bytes }
+}
+
+/// Why the server refused a stream.
+@derive(Copy, std.Eq, std.Show)
+pub enum Reject {
+    /// The ticket or token is unknown, used, or expired, or the session is gone.
+    Unknown
+    /// This client already has a connection to the block.
+    Busy
+    /// The block closed, or the server no longer has the output we missed.
+    Unavailable
+    Limit
+    Malformed
+    ServerFailed
+    Subprotocol
+    Other(u8)
+}
+
+priv fn reject_reason(code: u8) -> Reject {
+    match code {
+        1 => .Unknown,
+        2 => .Busy,
+        3 => .Unavailable,
+        4 => .Limit,
+        5 => .Malformed,
+        6 => .ServerFailed,
+        7 => .Subprotocol,
+        _ => .Other(code),
+    }
+}
+
+/// The terminal's size, as the server set it.
+@derive(Copy, std.Eq, std.Show)
+pub struct Size {
+    pub cols: u32
+    pub rows: u32
+    /// A cell's size in pixels, or 0 when it is unknown.
+    pub cell_width: u32 = 0
+    pub cell_height: u32 = 0
+}
+
+/// Default colors, as `0xRRGGBB`. `.None` is the built-in color.
+@derive(std.Eq, std.Show)
+pub struct Theme {
+    pub foreground: Option<u32> = .None
+    pub background: Option<u32> = .None
+    pub cursor: Option<u32> = .None
+    /// Changes to the built-in 256-color palette.
+    pub palette: Vec<PaletteEntry> = []
+    /// `light`, `dark`, or empty when the background decides.
+    pub scheme: str = ""
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct PaletteEntry { pub index: u8, pub color: u32 }
+
+/// What one message from the server means, in stream order.
+pub enum TerminalEvent {
+    /// The handshake succeeded.
+    Accepted { resumed: bool }
+    Rejected(Reject)
+    /// Part of the snapshot. `SnapshotEnd` follows the last part.
+    Snapshot(Vec<u8>)
+    SnapshotEnd
+    /// Bytes the program wrote.
+    Output(Vec<u8>)
+    /// `owner` is the block's owner when the size was set.
+    Resized { size: Size, owner: Option<str> }
+    Themed(Theme)
+    /// The program ended. The stream stays open.
+    Exited { code: i64 }
+}
+
+/// A stream's state across connections. It has no `Show`: it holds the reconnect token.
+pub struct Stream {
+    priv token: [u8; 16]
+    priv nonce: u64
+    priv received: u64 = 0
+    priv retention_ms: u32
+    priv scan: SnapshotScan = SnapshotScan {}
+    priv frames: FrameParser
+}
+
+/// Stream bytes received, over all connections.
+pub fn Stream.received(s: Stream) -> u64 { s.received }
+/// How long the server keeps the stream after a connection drops.
+pub fn Stream.retention_ms(s: Stream) -> u32 { s.retention_ms }
+
+@derive(Copy)
+priv enum Phase { Greeting, Live, Refused }
+
+/// One data connection to a terminal.
+pub struct Terminal {
+    priv stream: Option<Stream> = .None
+    priv phase: Phase = .Greeting
+}
+
+/// Starts a new stream. The second value is the first message to send.
+pub fn Terminal.open(move ticket: Ticket) -> (Terminal, Vec<u8>) {
+    let out = std.bytes.Bytes.with_capacity(17)
+    out.push_byte(1)
+    out.push_bytes(ticket.bytes)
+    (Terminal {}, out.into_vec())
+}
+
+/// Continues a stream on a new connection. The second value is the first message to send.
+pub fn Terminal.resume(move stream: Stream) -> (Terminal, Vec<u8>) {
+    let out = std.bytes.Bytes.with_capacity(25)
+    out.push_byte(2)
+    out.push_bytes(stream.token)
+    out.push_u64_le(stream.received)
+    (Terminal { stream: .Some(move stream) }, out.into_vec())
+}
+
+/// The stream, to resume it after the connection dropped. `.None` when there is nothing to resume.
+pub fn Terminal.into_stream(move t: Terminal) -> Option<Stream> {
+    if t.phase is .Refused { return .None }
+    move t.stream
+}
+
+pub fn Terminal.is_live(t: Terminal) -> bool { t.phase is .Live }
+
+/// Stream bytes received, over all connections.
+pub fn Terminal.received(t: Terminal) -> u64 {
+    if t.stream is .Some(s) { s.received } else { 0 }
+}
+
+/// Reads one binary message and appends what it means to `out`.
+pub fn Terminal.receive(mut t: Terminal, move data: Vec<u8>, mut out: Vec<TerminalEvent>) fails { Error } {
+    match t.phase {
+        .Greeting => t.greet(data, mut out)?,
+        .Refused => fail bad("data after a refused handshake"),
+        .Live => {
+            let .Some(s) = std.mem.replace(mut t.stream, .None) else { fail .NotReady }
+            stream_receive(mut s, move data, mut out)?
+            t.stream = .Some(move s)
+        }
+    }
+}
+
+priv fn Terminal.greet(mut t: Terminal, data: [u8], mut out: Vec<TerminalEvent>) fails { Error } {
+    if data.len == 2 && data[0] == 0x82 {
+        t.phase = .Refused
+        out.push(.Rejected(reject_reason(data[1])))
+        return
+    }
+    if data.len != 32 || data[0] != 0x81 { fail bad("malformed data welcome") }
+    let token = [0u8; 16]
+    for i in 0u64..16 { token[i] = data[i + 1] }
+    let retention_ms = std.bytes.load_u32_le(data, 20)
+    let nonce = std.bytes.load_u64_le(data, 24)
+    if nonce == 0 { fail bad("the channel nonce is zero") }
+    let resumed = t.stream is .Some(_)
+    let stream = if std.mem.replace(mut t.stream, .None) is .Some(old) {
+        if old.nonce != nonce { fail bad("the channel nonce changed") }
+        Stream { token, retention_ms, ..old }
+    } else {
+        Stream { token, nonce, retention_ms, frames: frame_parser(nonce) }
+    }
+    t.stream = .Some(move stream)
+    t.phase = .Live
+    out.push(.Accepted { resumed })
+}
+
+priv fn stream_receive(mut s: Stream, move data: Vec<u8>, mut out: Vec<TerminalEvent>) fails { Error } {
+    s.received += data.len()
+    if !s.scan.done {
+        let n = scan_snapshot(mut s.scan, data)?
+        if n == data.len() {
+            if n > 0 { out.push(.Snapshot(move data)) }
+            if s.scan.done { out.push(.SnapshotEnd) }
+            return
+        }
+        out.push(.Snapshot(data.slice(0, n)))
+        out.push(.SnapshotEnd)
+        data = data.slice(n, data.len())
+    }
+    let pieces: Vec<Piece> = []
+    split_frames(mut s.frames, move data, mut pieces)?
+    for piece in move pieces {
+        match move piece {
+            .Output(bytes) => out.push(.Output(move bytes)),
+            .Frame(json) => if read_frame(json)? is .Some(event) { out.push(move event) },
+        }
+    }
+}
+
+/// Reads one Rex message. `.None` is a type we don't know.
+priv fn read_frame(json: [u8]) -> Option<TerminalEvent> fails { Error } {
+    try {
+        let c = std.json.Cursor.new(json)
+        let kind = c.field("type")?.as_str()?
+        if kind == "resize" {
+            let size = Size {
+                cols: read_dimension(c, "cols")?,
+                rows: read_dimension(c, "rows")?,
+                cell_width: std.num.min(c.u64_or("cell_width_px", 0)?, 65_535).to_u32(),
+                cell_height: std.num.min(c.u64_or("cell_height_px", 0)?, 65_535).to_u32(),
+            }
+            .Some(.Resized { size, owner: c.opt_str("owner")? })
+        } else if kind == "theme" {
+            .Some(.Themed(read_theme(c)?))
+        } else if kind == "child_exited" {
+            .Some(.Exited { code: c.i64_or("exit_code", 0)? })
+        } else {
+            .None
+        }
+    } catch {
+        std.json.Bad { .. } => fail bad("malformed terminal message"),
+    }
+}
+
+priv fn read_dimension(c: std.json.Cursor, key: str) -> u32 fails { std.json.Bad } {
+    let n = c.field(key)?.as_u64()?
+    if n == 0 || n > 65_535 { fail wrong("a terminal size") }
+    n.to_u32()
+}
+
+priv fn read_theme(c: std.json.Cursor) -> Theme fails { std.json.Bad } {
+    let theme = Theme {
+        foreground: parse_color(c.str_or("foreground", "")?),
+        background: parse_color(c.str_or("background", "")?),
+        cursor: parse_color(c.str_or("cursor", "")?),
+        scheme: c.str_or("scheme", "")?,
+    }
+    if c.opt_field("palette")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(item) {
+            if theme.palette.len() == 256 { break }
+            if parse_palette(item.as_str()?) is .Some(entry) { theme.palette.push(entry) }
+        }
+    }
+    theme
+}
+
+/// `index=RRGGBB`.
+priv fn parse_palette(text: str) -> Option<PaletteEntry> {
+    let eq = try { text.find("=")? } catch { NotFound {} => return .None }
+    let index = try { std.num.parse_u64(text[..eq])? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return .None,
+    }
+    if index > 255 { return .None }
+    let color = parse_color(text[eq + 1..])?
+    .Some(PaletteEntry { index: index.to_u8(), color })
+}
+
+/// `RRGGBB` or `#RRGGBB`. Anything else is no color.
+priv fn parse_color(text: str) -> Option<u32> {
+    let digits: view str = if text.starts_with("#") { text[1..] } else { text[0..] }
+    if digits.len() != 6 { return .None }
+    let color: u32 = 0
+    for i in 0u64..6 {
+        let c = digits.byte(i)
+        let v = if c >= '0' && c <= '9' { c - '0' }
+            else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+            else if c >= 'A' && c <= 'F' { c - 'A' + 10 }
+            else { return .None }
+        color = (color << 4) | v.to_u32()
+    }
+    .Some(color)
+}

@@ -1,0 +1,46 @@
+#!/bin/bash
+# Real Rex servers to test against. Each run gets its own socket and state, in a container without a
+# network, and leaves nothing behind.
+#
+#   tools/dev/rex-server CHANNEL [CMD...]   Start CHANNEL's server (stable, preview or snapshot) and run
+#                                           CMD with its address in $REX_URL. Without CMD, print the
+#                                           address and serve until interrupted.
+#   tools/dev/rex-server sh CMD...          Run CMD in the container with every server in $REX_BINS, which
+#                                           is what the live tests read.
+#
+# The programs are $REX_BINS/<channel>/rex, by default ~/.cache/rexblood/rex/<arch>/<channel>/rex.
+# REX_PROOF, a folder, is passed on to the tests. CPUS and MEM limit the container. REX_ARGS adds arguments to `rex server run`.
+set -euo pipefail
+usage() { sed -n '2,/^set/{/^set/d;s/^# \{0,1\}//;p;}' "$0"; exit 2; }
+[ $# -gt 0 ] || usage
+channel=$1; shift
+case $channel in stable | preview | snapshot | sh) ;; *) usage ;; esac
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+
+if [ ! -f /.dockerenv ] && [ ! -f /run/.containerenv ]; then
+  . "$repo/tools/dev/engine.sh"
+  bins=${REX_BINS:-$HOME/.cache/rexblood/rex/$ARCH}
+  [ -d "$bins" ] || { echo "no servers in $bins" >&2; exit 1; }
+  name=${NAME:-rexblood-$ARCH-$(basename "$repo")}
+  proof=(); [ -z "${REX_PROOF:-}" ] || proof=(-v "$REX_PROOF:/proof" -e REX_PROOF=/proof)
+  # shellcheck disable=SC2046  # limits prints a list
+  exec "$ENGINE" run --rm --init --network none --platform "linux/$ARCH" $(limits) \
+    -v "$repo:/src" -v "$bins:/rex:ro" -v "${CACHE:-$name-cache}:/root/.cache" -e REX_BINS=/rex -e REX_ARGS="${REX_ARGS:-}" \
+    ${proof[@]+"${proof[@]}"} -w /src "$IMG" /src/tools/dev/rex-server "$channel" "$@"
+fi
+
+[ "$channel" != sh ] || exec bash -c "$*"
+home=$(mktemp -d); pid=
+cleanup() {
+  if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  rm -rf "$home"
+}
+trap cleanup EXIT; trap 'exit 130' INT TERM
+cp "${REX_BINS:?}/$channel/rex" "$home/rex"
+export REX_URL="unix://$home/s"
+# shellcheck disable=SC2086  # REX_ARGS is a list
+env -i HOME="$home" TMPDIR="$home" SHELL=/bin/sh TERM=xterm-256color PATH="$PATH" \
+  "$home/rex" server run --listen "$REX_URL" --state-dir "$home/state" ${REX_ARGS:-} >"$home/log" 2>&1 & pid=$!
+for _ in $(seq 200); do [ -S "$home/s" ] && break; kill -0 "$pid" 2>/dev/null || { cat "$home/log" >&2; exit 1; }; sleep 0.05; done
+[ -S "$home/s" ] || { echo "the server did not start" >&2; exit 1; }
+if [ $# -gt 0 ]; then bash -c "$*"; else echo "$REX_URL"; wait "$pid"; fi

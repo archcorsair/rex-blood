@@ -1,0 +1,291 @@
+/// One terminal a host shows: its size, its ticket, and its stream across connections.
+namespace link
+
+priv const PANE_RETRY_CAP: u64 = 5 * SECOND
+/// This many failures in a row while the host is connected end a pane.
+priv const MAX_FAILS: u32 = 8
+
+@derive(Copy, std.Eq)
+priv enum PaneStep {
+    /// Waiting for the host, for an attachment, or for `due`.
+    Waiting
+    /// A ticket is on its way.
+    Asking
+    /// Dialing, or waiting for the answer to the handshake.
+    Opening
+    Live
+}
+
+priv struct Pane {
+    session: str
+    block: str
+    /// The size the UI wants, and the last one the server was told on this connection.
+    size: Option<wire.Size> = .None
+    sent: Option<wire.Size> = .None
+    resizing: bool = false
+    /// A plugin's terminal, which takes `resize` only through `block.method`.
+    indirect: bool = false
+    step: PaneStep = .Waiting
+    due: u64 = 0
+    fails: u32 = 0
+    conn: u64 = 0
+    ticket: Option<wire.Ticket> = .None
+    /// The first message for the connection being opened.
+    greeting: Vec<u8> = []
+    terminal: Option<wire.Terminal> = .None
+    /// A dropped stream, and how long the server keeps it.
+    stream: Option<wire.Stream> = .None
+    until: u64 = 0
+    /// The snapshot that is arriving.
+    snapshot: Option<Arriving> = .None
+    /// The UI has this stream's snapshot.
+    restored: bool = false
+    /// The UI was told the stream is live.
+    shown: bool = false
+    unread: u64 = 0
+    paused: bool = false
+    over: Option<TerminalEnd> = .None
+}
+
+/// A snapshot being decoded as it arrives.
+priv struct Arriving {
+    decoder: snap.Decoder
+    /// Its bytes so far.
+    size: u64 = 0
+}
+
+priv fn pane_offline(mut p: Pane) {
+    if p.step is .Asking { p.step = .Waiting }
+    p.ticket = .None
+    p.resizing = false
+    p.sent = .None
+}
+
+priv fn pane_online(mut p: Pane, now: u64) {
+    p.fails = 0
+    p.due = std.num.min(p.due, now)
+}
+
+priv fn pane_ticket(mut p: Pane, move ticket: wire.Ticket) {
+    p.ticket = .Some(move ticket)
+    p.step = .Waiting
+    p.due = 0
+}
+
+/// Waits before the next try. The first try after a drop is at once.
+priv fn pane_penalty(mut p: Pane, mut hub: Hub, online: bool) {
+    p.step = .Waiting
+    p.due = if p.fails == 0 { hub.now } else { hub.now + backoff(p.fails - 1, PANE_RETRY_CAP, hub_chance(mut hub)) }
+    p.fails += 1
+    if online && p.fails > MAX_FAILS { p.over = .Some(.Failed) }
+    p.fails = std.num.min(p.fails, MAX_FAILS)
+}
+
+/// Moves pane `i` along. Answers when to come back at the latest.
+priv fn pane_tick(mut h: Host, i: u64, mut hub: Hub) -> u64 needs { std.sys.Net, std.sys.Random, std.os.Libc } {
+    let fault: Option<Fault> = try {
+        pane_resize(mut h, i, mut hub)?
+        Option<Fault>.None
+    } catch { f => Option<Fault>.Some(f) }
+    if move fault is .Some(f) { host_lost(mut h, mut hub, f) }
+    let due = NEVER
+    if conn_index(hub, h.panes[i].conn) is .Some(c) {
+        let quiet = try conn_keepalive(mut hub.conns[c], hub.now)
+        due = conn_due(hub.conns[c])
+        if quiet is .Err(f) { pane_lost(mut h, i, mut hub, f.clone()) }
+    }
+    match h.panes[i].step {
+        .Asking => (),
+        .Live => {
+            let full = h.panes[i].unread > PANE_UNREAD
+            if full != h.panes[i].paused {
+                h.panes[i].paused = full
+                hub_pause(mut hub, h.panes[i].conn, full)
+            }
+        }
+        .Opening => {
+            if hub.now >= h.panes[i].due { pane_lost(mut h, i, mut hub, .Timeout) }
+            due = std.num.min(due, h.panes[i].due)
+        }
+        .Waiting => {
+            if hub.now >= h.panes[i].due { pane_start(mut h, i, mut hub) }
+            // A pane that needs the host is woken by the host's answers.
+            if h.panes[i].due > hub.now { due = std.num.min(due, h.panes[i].due) }
+        }
+    }
+    due
+}
+
+/// Tells the server the newest wanted size. One request at a time: the server does not run these in
+/// order.
+priv fn pane_resize(mut h: Host, i: u64, mut hub: Hub) fails { Fault } {
+    if !(h.step is .Ready) || h.panes[i].resizing || h.panes[i].size == h.panes[i].sent { return }
+    let .Some(size) = h.panes[i].size else { return }
+    if !h.sessions.contains(h.panes[i].session) { return }
+    let block = h.panes[i].block.clone()
+    let indirect = h.panes[i].indirect
+    let (method, payload) = resize_request(h.panes[i].session, block, size, indirect)
+    h.panes[i].resizing = true
+    h.panes[i].sent = .Some(size)
+    host_ask(mut h, mut hub, method, payload, .Resize { block, indirect })?
+}
+
+/// Takes the next step toward a live stream: resume the old one, or get a ticket and start anew.
+priv fn pane_start(mut h: Host, i: u64, mut hub: Hub) needs { std.sys.Net, std.sys.Random, std.os.Libc } {
+    if std.mem.replace(mut h.panes[i].stream, .None) is .Some(stream) {
+        if hub.now < h.panes[i].until {
+            let (terminal, greeting) = wire.Terminal.resume(move stream)
+            pane_open(mut h, i, mut hub, move terminal, move greeting)
+            return
+        }
+    }
+    if !(h.step is .Ready) || (h.panes[i].over is .Some(_)) { return }
+    let session = h.panes[i].session.clone()
+    let block = h.panes[i].block.clone()
+    let asked: Option<Fault> = try {
+        if !h.sessions.contains(session) {
+            if !(h.pending.any({ p => p.what is .Attach { session: s } && s == session })) {
+                host_ask(mut h, mut hub, "session.attach", attach_payload(session), .Attach { session })?
+            }
+            return
+        }
+        if h.panes[i].ticket is .None { h.panes[i].ticket = take_pass(mut h.passes, block, hub.now) }
+        if h.panes[i].ticket is .None {
+            h.panes[i].step = .Asking
+            host_ask(mut h, mut hub, "data.connect", ticket_payload(session, block), .Ticket { block })?
+            return
+        }
+        Option<Fault>.None
+    } catch { f => Option<Fault>.Some(f) }
+    if move asked is .Some(f) {
+        host_lost(mut h, mut hub, f)
+        return
+    }
+    if std.mem.replace(mut h.panes[i].ticket, .None) is .Some(ticket) {
+        let (terminal, greeting) = wire.Terminal.open(move ticket)
+        h.panes[i].restored = false
+        h.panes[i].snapshot = .None
+        pane_open(mut h, i, mut hub, move terminal, move greeting)
+    }
+}
+
+priv fn take_pass(mut passes: Vec<Pass>, block: str, now: u64) -> Option<wire.Ticket> {
+    for i in 0u64..passes.len() {
+        if passes[i].block != block { continue }
+        let pass = passes.swap_remove(i) ?? { return .None }
+        return if now + SECOND < pass.until { .Some(pass.ticket) } else { .None }
+    }
+    .None
+}
+
+priv fn pane_open(mut h: Host, i: u64, mut hub: Hub, move terminal: wire.Terminal, move greeting: Vec<u8>)
+    needs { std.sys.Net, std.sys.Random, std.os.Libc } {
+    h.panes[i].terminal = .Some(move terminal)
+    h.panes[i].greeting = greeting
+    h.panes[i].step = .Opening
+    h.panes[i].due = hub.now + CONNECT_LIMIT
+    let opened = try hub_open(mut hub, h.target, h.addrs, wire.DATA_PATH, wire.TERMINAL_SUBPROTOCOL, wire.DATA_MESSAGE_LIMIT, h.id, true)
+    match opened {
+        .Ok(key) => { h.panes[i].conn = key }
+        .Err(f) => pane_lost(mut h, i, mut hub, f.clone()),
+    }
+}
+
+/// Something arrived on the data connection of pane `i`.
+priv fn pane_incoming(mut h: Host, i: u64, mut hub: Hub, move m: Incoming) fails { Fault } {
+    match move m {
+        .Closed(fault) => fail fault,
+        .Text(_) => fail .Protocol { why: "a text message on a data connection" },
+        .Opened => {
+            let greeting = std.mem.replace(mut h.panes[i].greeting, [])
+            hub_send_binary(mut hub, h.panes[i].conn, greeting)?
+        }
+        .Binary(data) => {
+            let terminal = std.mem.replace(mut h.panes[i].terminal, .None) ?? { fail .Protocol { why: "data before the handshake" } }
+            let events: Vec<wire.TerminalEvent> = []
+            let read = try terminal.receive(move data, mut events)
+            h.panes[i].terminal = .Some(move terminal)
+            for e in move events { pane_event(mut h, i, mut hub, move e)? }
+            if read is .Err(e) { fail wire_fault(e) }
+        }
+    }
+}
+
+priv fn pane_event(mut h: Host, i: u64, mut hub: Hub, move event: wire.TerminalEvent) fails { Fault } {
+    let host = h.id
+    let block = h.panes[i].block.clone()
+    match move event {
+        .Accepted { .. } => {
+            h.panes[i].step = .Live
+            h.panes[i].paused = false
+            if h.panes[i].restored { pane_live(mut h, i, mut hub) }
+        }
+        .Rejected(why) => fail .Closed { code: 0, reason: "$why" },
+        .Snapshot(bytes) => {
+            let a = std.mem.replace(mut h.panes[i].snapshot, .None) ?? Arriving { decoder: snap.Decoder.new(snap.Limits {}) }
+            a.size += bytes.len()
+            try { let _ = a.decoder.push(bytes)? } catch { e => fail .Protocol { why: "unreadable snapshot: $e" } }
+            h.panes[i].snapshot = .Some(move a)
+        }
+        .SnapshotEnd => {
+            let a = std.mem.replace(mut h.panes[i].snapshot, .None) ?? { fail .Protocol { why: "an empty snapshot" } }
+            if !a.decoder.is_done() { fail .Protocol { why: "an unfinished snapshot" } }
+            let info = a.decoder.info()
+            let size = a.size
+            h.panes[i].restored = true
+            pane_emit(mut h, i, mut hub, size, .Restored { host, block, terminal: a.decoder.finish(), info })
+            pane_live(mut h, i, mut hub)
+        }
+        .Output(bytes) => pane_emit(mut h, i, mut hub, bytes.len(), .Output { host, block, bytes }),
+        .Resized { size, owner } => pane_emit(mut h, i, mut hub, 0, .Resized { host, block, size, owner }),
+        .Themed(theme) => pane_emit(mut h, i, mut hub, 4096, .Themed { host, block, theme }),
+        .Exited { code } => pane_emit(mut h, i, mut hub, 0, .Exited { host, block, code }),
+    }
+}
+
+priv fn pane_live(mut h: Host, i: u64, mut hub: Hub) {
+    h.panes[i].fails = 0
+    h.panes[i].shown = true
+    pane_emit(mut h, i, mut hub, 0, .Live { host: h.id, block: h.panes[i].block.clone(), live: true })
+}
+
+priv fn pane_emit(mut h: Host, i: u64, mut hub: Hub, weight: u64, move event: Event) {
+    h.panes[i].unread += weight + 64
+    hub_emit(mut hub, h.serial, weight + 64, move event)
+}
+
+/// What a dropped or refused data connection leaves behind.
+@derive(Copy, std.Eq)
+priv enum Sequel { Resume, Fresh, End(TerminalEnd) }
+
+/// Resuming only works while the server waits for it: after any goodbye of its own it doesn't.
+priv fn sequel(fault: Fault) -> Sequel {
+    match fault {
+        .Closed { code: 4000, .. } => .End(.BlockClosed),
+        .Closed { code: 1008, reason } if reason == "data provider unavailable" => .End(.Unsupported),
+        .Closed { code: 1001, reason } if reason == "keepalive timeout" => .Resume,
+        .Closed { .. } => .Fresh,
+        .Protocol { .. } => .Fresh,
+        _ => .Resume,
+    }
+}
+
+/// The data connection of pane `i` is gone.
+priv fn pane_lost(mut h: Host, i: u64, mut hub: Hub, move fault: Fault) needs { std.sys.Net } {
+    hub_drop(mut hub, mut h.panes[i].conn)
+    if h.panes[i].shown {
+        h.panes[i].shown = false
+        h.panes[i].until = 0
+        pane_emit(mut h, i, mut hub, 0, .Live { host: h.id, block: h.panes[i].block.clone(), live: false })
+    }
+    let next = sequel(fault)
+    if std.mem.replace(mut h.panes[i].terminal, .None) is .Some(terminal) {
+        let was_live = terminal.is_live()
+        if next is .Resume && terminal.into_stream() is .Some(stream) {
+            if was_live { h.panes[i].until = hub.now + stream.retention_ms().to_u64() * MS }
+            h.panes[i].stream = .Some(move stream)
+        }
+    }
+    if next is .End(reason) { h.panes[i].over = .Some(reason) }
+    pane_penalty(mut h.panes[i], mut hub, h.step is .Ready)
+}

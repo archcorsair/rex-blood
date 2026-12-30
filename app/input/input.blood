@@ -1,0 +1,660 @@
+/// Keys, pointer and wheel from the window. What belongs to a pane or a shortcut is handled here;
+/// the rest goes on to the drawn controls.
+namespace app
+
+/// Where a press landed. Its moves and release go to the same place.
+@derive(Eq, Show)
+pub enum Grab { None, Controls, Pane(str), Divider, SideEdge, FloatEdge, Elsewhere }
+
+/// A floating window being resized: which edge the press took, where, and the window's place then.
+pub struct Sizing { layer: str, edge: ui.WindowEdge, from: model.Rect, x: f32, y: f32 }
+
+/// How far outside and inside its edge a floating window can be grabbed, and how far a corner reaches along it.
+const FLOAT_OUT: f32 = 5.0
+const FLOAT_IN: f32 = 3.0
+const FLOAT_CORNER: f32 = 14.0
+/// The mouse doesn't make a floating window smaller than this.
+const FLOAT_W: f32 = 200.0
+const FLOAT_H: f32 = 100.0
+
+/// How far from a pane gap the pointer still grabs it.
+const DIVIDER_SLOP: f32 = 3.0
+
+/// How long an unasked question ignores Enter.
+const ANSWER_NS: u64 = 600_000_000
+
+/// Handles one window event. True when the drawn controls should get it too.
+pub fn Ui.on_event(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
+    let k = ev.kind
+    u.now_ns = std.num.max(u.now_ns, ev.t_ns)
+    if k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT || k == ui.engine.EV_DOWN { u.stop_glide() }
+    if k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT { return u.on_key(ev) }
+    if k == ui.engine.EV_PREEDIT || k == ui.engine.EV_COMMIT { return u.on_ime(ev, ime) }
+    if k == ui.engine.EV_MOVE { return u.on_move(ev) }
+    if k == ui.engine.EV_DOWN { return u.on_down(ev) }
+    if k == ui.engine.EV_UP { return u.on_up(ev) }
+    if k == ui.engine.EV_SCROLL { return u.on_wheel(ev) }
+    if k == ui.engine.EV_FOCUS || k == ui.engine.EV_BLUR {
+        u.active = k == ui.engine.EV_FOCUS
+        u.dirty = true
+        if u.active { u.claim = true } else { u.release_grab(); u.recording = .None }
+        u.led = ""
+        u.see()
+        u.sync_focus()
+        return true
+    }
+    if k == ui.engine.EV_RESIZE {
+        u.w = ev.a.to_f32() / 16.0
+        u.h = ev.b.to_f32() / 16.0
+        u.dirty = true
+    }
+    true
+}
+
+/// The shortcut an event spells, if it could be one.
+fn chord_of(ev: ui.engine.HostEvent) -> Option<settings.Chord> {
+    let m = ui.terminal.mods_from_host_for(ev.mods, .Other)
+    let code = if ev.kind == ui.engine.EV_KEY { ev.a } else { ev.b }
+    if code <= 0 { return .None }
+    let key = code.to_u32()
+    if settings.named_key(code) is .Some(named) { key = named }
+    if key >= 'A' && key <= 'Z' { key += 32 }
+    .Some(settings.Chord { ctrl: m.ctrl, shift: m.shift, alt: m.alt, super_key: m.super_key, key })
+}
+
+fn Ui.shortcut(u: Ui, ev: ui.engine.HostEvent) -> Option<settings.Action> {
+    let .Some(c) = chord_of(ev) else { return .None }
+    if u.keys.find(c) is .Some(a) { return .Some(a) }
+    // On many layouts plus, and other signs, need Shift themselves.
+    let letter = c.key >= 'a' && c.key <= 'z'
+    if c.shift && c.key < settings.NAMED_BASE && !letter && (c.ctrl || c.alt || c.super_key) { return u.keys.find(settings.Chord { shift: false, ..c }) }
+    .None
+}
+
+/// The focused pane has its find bar open.
+fn Ui.finding(u: Ui) -> bool {
+    let .Some(i) = u.pane_ix(u.m.host, u.m.focused_block()) else { return false }
+    u.panes[i].term.overlay is .Find(_)
+}
+
+fn is_repeat(ev: ui.engine.HostEvent) -> bool { (ev.mods & ui.engine.MOD_REPEAT) != 0 }
+
+fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
+    u.claim = true
+    u.touches += 1
+    if !(u.overlay is .None) { return u.overlay_key(ev) }
+    let past = u.past is .Next || (u.past is .All && !(u.shortcut(ev) is .Some(.RawInput)))
+    if u.past is .Next { u.past = .None; u.toast = "" }
+    if u.pane_ix(u.m.host, u.m.focused_block()) is .Some(i) && u.panes[i].copying is .Some(_) && !u.finding() {
+        if key_event(ev) is .Some(ke) && u.copy_mode_key(i, ke) { return false }
+        let act = u.shortcut(ev)
+        if act is .Some(.PreviousPrompt) | .Some(.NextPrompt) { u.copy_mode_prompt(i, act == .Some(.NextPrompt)) } else if act is .Some(a) && (!is_repeat(ev) || repeats(a)) { u.run(a, "") }
+        return false
+    }
+    // F3 is the program's while there is nothing to find, and so are the keys that close a toast while there is none.
+    if !past && u.shortcut(ev) is .Some(act) && (u.finding() || !(act is .FindNext | .FindPrevious)) && (u.has_toast() || !(act is .DismissNotice)) {
+        // Holding a key repeats moving and scrolling, never opening or closing.
+        if !is_repeat(ev) || repeats(act) { u.run(act, "") }
+        return false
+    }
+    let block = u.m.focused_block()
+    let host = u.m.host.clone()
+    let .Some(i) = u.pane_ix(host, block) else { return false }
+    let .Some(ke) = key_event(ev) else { return false }
+    let finding = u.panes[i].term.overlay is .Find(_)
+    if finding && ke.key is .Escape { u.in_pane(block, .CloseOverlay); return false }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    u.panes[i].term.handle_input(.Key(ke.clone()), ev.t_ns, mut acts)
+    u.take_actions(i, move acts, .None)
+    if !finding { u.typed = true; u.type_into(block, typed_key(ev, ke)) }
+    false
+}
+
+fn repeats(a: settings.Action) -> bool {
+    a is .NextTab | .PreviousTab | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .FindNext | .FindPrevious | .PageUp | .PageDown | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .Paste | .PastePrimary
+}
+
+/// Keys while a menu, palette or dialog is open.
+fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
+    if u.recording is .Some(r) { u.record_key(r.act, ev); return false }
+    if ev.kind == ui.engine.EV_KEY {
+        let list = u.overlay is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Menu { .. }
+        if ev.a == ui.engine.HOST_KEY_ESCAPE {
+            if u.overlay is .Settings && !u.settings_query.is_empty() { u.seek("") } else if !u.step_menu(false) { u.step_back() }
+            return false
+        }
+        if (ev.a == ui.engine.HOST_KEY_RIGHT || ev.a == ui.engine.HOST_KEY_LEFT) && u.step_menu(ev.a == ui.engine.HOST_KEY_RIGHT) { return false }
+        if ev.a == ui.engine.HOST_KEY_TAB && u.complete_path() { u.dirty = true; return false }
+        if list && (ev.a == ui.engine.HOST_KEY_DOWN || ev.a == ui.engine.HOST_KEY_UP) {
+            u.move_sel(if ev.a == ui.engine.HOST_KEY_DOWN { 1 } else { -1 })
+            u.dirty = true
+            return false
+        }
+        if ev.a == ui.engine.HOST_KEY_ENTER {
+            // A button reached with Tab does its own thing.
+            if u.on_button { return true }
+            // An Enter meant to follow the paste in the terminal must not agree to it.
+            if u.overlay is .Paste { .. } && u.now_ns < u.opened_ns + ANSWER_NS { return false }
+            if !is_repeat(ev) { u.accept(); u.dirty = true }
+            return false
+        }
+    }
+    // Nothing in Settings needs plain Ctrl+F, as a program in a terminal does.
+    if u.overlay is .Settings && (u.shortcut(ev) is .Some(.Find) || (chord_of(ev) is .Some(c) && c == settings.Chord { ctrl: true, shift: false, alt: false, super_key: false, key: 'f' })) {
+        u.out.push(.FocusField)
+        return false
+    }
+    let picker = u.overlay is .Switcher { list, .. } && !(list is .Tabs)
+    if picker && ev.kind == ui.engine.EV_KEY && ui.terminal.mods_from_host_for(ev.mods, .Other).ctrl {
+        let page: Option<PickList> = if ev.a == '1' | 0i32 { .Some(.Sessions) } else if ev.a == '2' | 0i32 { .Some(.Blocks) } else if ev.a == '3' | 0i32 { .Some(.Activity) } else { .None }
+        if page is .Some(l) { u.apply(.List(l)); return false }
+    }
+    if picker && u.shortcut(ev) is .Some(.NewSession) { if !is_repeat(ev) { u.run(.NewSession, "") }; return false }
+    // The shortcut that opened it closes it, or opens another one. Alt with a letter comes as text.
+    if u.shortcut(ev) is .Some(act) && act is .Commands | .SwitchSession | .GoToTab | .Activity | .ViewActivity | .AddHost | .Settings | .InsertPath | .GoToFolder | .GoToFavorite | .CheckForUpdates | .DismissNotice {
+        if !is_repeat(ev) { u.run(act, "") }
+        return false
+    }
+    true
+}
+
+/// A key as `vt` and the find bar know it.
+fn key_event(ev: ui.engine.HostEvent) -> Option<vt.KeyEvent> {
+    let mods = ui.terminal.mods_from_host_for(ev.mods, .Other)
+    let action: vt.KeyAction = if is_repeat(ev) { .Repeat } else { .Press }
+    if ev.kind == ui.engine.EV_TEXT {
+        if ev.b < 32 || ev.b == 127 { return .None }
+        let .Some(c) = std.text.Char.check(ev.b.to_u32()) else { return .None }
+        let text: str = ""
+        text.push_char(c)
+        return .Some(vt.KeyEvent { key: .Char(ev.b.to_u32()), mods, action, text })
+    }
+    let .Some(key) = ui.terminal.key_from_host(ev.a, mods) else { return .None }
+    let space = ev.a == ui.engine.HOST_KEY_SPACE && !mods.ctrl && !mods.alt && !mods.super_key
+    .Some(vt.KeyEvent { key, mods, action, text: if space { " " } else { "" } })
+}
+
+// The physical key behind each character on a US keyboard: plain, shifted, and its W3C name.
+priv const SIGNS: [(u32, u32, str); 22] = [
+    ('1', '!', "digit_1"), ('2', '@', "digit_2"), ('3', '#', "digit_3"), ('4', '$', "digit_4"), ('5', '%', "digit_5")
+    ('6', '^', "digit_6"), ('7', '&', "digit_7"), ('8', '*', "digit_8"), ('9', '(', "digit_9"), ('0', ')', "digit_0")
+    ('-', '_', "minus"), ('=', '+', "equal"), ('[', '{', "bracket_left"), (']', '}', "bracket_right"), ('\\', '|', "backslash")
+    (';', ':', "semicolon"), ('\'', '"', "quote"), ('`', '~', "backquote"), (',', '<', "comma"), ('.', '>', "period"), ('/', '?', "slash")
+    (' ', ' ', "space")
+]
+
+/// The W3C name of the key that types `c`, and what it types without Shift.
+fn key_of_char(c: u32) -> (str, u32) {
+    let low = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+    if low >= 'a' && low <= 'z' {
+        let name: str = "key_"
+        if std.text.Char.check(low) is .Some(ch) { name.push_char(ch) }
+        return (move name, low)
+    }
+    for s in SIGNS { if s.0 == c || s.1 == c { return (s.2.clone(), s.0) } }
+    ("unidentified", c)
+}
+
+fn name_of_key(k: vt.Key) -> str {
+    match k {
+        .Enter => "enter", .Tab => "tab", .Backspace => "backspace", .Escape => "escape", .Insert => "insert", .Delete => "delete"
+        .Left => "arrow_left", .Right => "arrow_right", .Up => "arrow_up", .Down => "arrow_down"
+        .Home => "home", .End => "end", .PageUp => "page_up", .PageDown => "page_down", .F(n) => "f$n"
+        _ => "unidentified"
+    }
+}
+
+/// Modifiers as the server reads them: `shift+ctrl+alt+super`.
+fn mod_names(m: vt.KeyMods) -> str {
+    let out: str = ""
+    for x in [(m.shift, "shift"), (m.ctrl, "ctrl"), (m.alt, "alt"), (m.super_key, "super")] {
+        if !x.0 { continue }
+        if !out.is_empty() { out.push("+") }
+        out.push(x.1)
+    }
+    out
+}
+
+/// The key as the server gets it. It encodes for the program, which only it knows for sure.
+fn typed_key(ev: ui.engine.HostEvent, ke: vt.KeyEvent) -> Typed {
+    let mods = mod_names(ke.mods)
+    match ke.key {
+        .Char(c) => {
+            let (key, plain) = key_of_char(c)
+            // Shift made the character, so it is not also a modifier of it.
+            let used: str = if ke.mods.shift && !ke.text.is_empty() && c != 32 { "shift" } else { "" }
+            .Key { key, mods, used, text: ke.text.clone(), unshifted: plain, repeat: is_repeat(ev) }
+        }
+        k => .Key { key: name_of_key(k), mods, used: "", text: if k is .Enter && mods.is_empty() { "\r" } else { "" }, unshifted: 0, repeat: is_repeat(ev) }
+    }
+}
+
+fn Ui.on_ime(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
+    if !(u.overlay is .None) { return u.recording is .None }
+    let block = u.m.focused_block()
+    let host = u.m.host.clone()
+    let .Some(i) = u.pane_ix(host, block) else { return false }
+    let commit = ev.kind == ui.engine.EV_COMMIT
+    let finding = u.panes[i].term.overlay is .Find(_)
+    if u.panes[i].copying is .Some(_) && !finding { if commit { u.copy_mode_text(i, ime) }; return false }
+    // The terminal would draw it at the shell's cursor. The find bar shows it where it will go.
+    if finding { u.compose = if commit || ev.mods == 0 { "" } else { ime.clone() }; u.dirty = true }
+    if finding && !commit { return false }
+    let input: ui.terminal.PaneInput = if commit {
+        .Commit { text: ime.clone(), composed: true, repeat: false }
+    } else if ev.mods == 0 || ime.is_empty() { .Preedit { text: "", cursor: 0 } } else {
+        .Preedit { text: ime.clone(), cursor: std.num.max(0, std.num.max(ev.a, ev.b)).to_u64() }
+    }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    u.panes[i].term.handle_input(input, ev.t_ns, mut acts)
+    u.take_actions(i, move acts, .None)
+    if commit && !finding && !ime.is_empty() { u.typed = true; u.type_into(block, .Text(ime.clone())) }
+    false
+}
+
+/// The pane at a point, the one in front first.
+pub fn Ui.pane_at(u: Ui, x: f32, y: f32) -> Option<model.PaneRect> { u.pane_behind(x, y, "") }
+
+/// The same as if `but` were not there.
+fn Ui.pane_behind(u: Ui, x: f32, y: f32, but: str) -> Option<model.PaneRect> {
+    if u.on_corner(x, y) || u.on_card(x, y) || u.on_cover() { return .None }
+    let place = u.placement()
+    let n = place.panes.len()
+    for i in 0..n {
+        let p = place.panes[n - 1 - i].clone()
+        if p.rect.contains(x, y) && p.block != but { return .Some(p) }
+    }
+    .None
+}
+
+pub fn Ui.divider_at(u: Ui, x: f32, y: f32) -> Option<model.Divider> {
+    if u.on_card(x, y) || u.on_cover() || (u.pane_at(x, y) is .Some(p) && p.floating) { return .None }
+    let s = DIVIDER_SLOP
+    for d in u.placement().dividers {
+        let r = if d.axis is .Horizontal { model.Rect { x: d.rect.x - s, w: d.rect.w + s * 2.0, ..d.rect } } else { model.Rect { y: d.rect.y - s, h: d.rect.h + s * 2.0, ..d.rect } }
+        if r.contains(x, y) { return .Some(d.clone()) }
+    }
+    .None
+}
+
+/// Whether a point in a pane belongs to its terminal, not to its header or find bar.
+fn Ui.in_body(u: Ui, pr: model.PaneRect, x: f32, y: f32) -> bool {
+    let b = u.body_of(pr.rect)
+    if !b.contains(x, y) { return false }
+    let host = u.m.host.clone()
+    if u.pane_ix(host, pr.block) is .Some(i) && u.panes[i].term.overlay is .Find(_) {
+        let f = find_rect(b.w)
+        if model.Rect.new(b.x + f.x, b.y + f.y, f.w, f.h).contains(x, y) { return false }
+    }
+    if u.pane_ix(host, pr.block) is .Some(i) && u.other_size(i) is .Some(size) {
+        let s = sized_rect(b.w, size, u.panes[i].term.overlay is .Find(_))
+        if model.Rect.new(b.x + s.x, b.y + s.y, s.w, s.h).contains(x, y) { return false }
+    }
+    true
+}
+
+/// How far the pointer goes before it was moved on purpose, not by a bump against the desk.
+const BUMP: f32 = 4.0
+
+fn Ui.on_move(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
+    let (came_from, from_y) = (u.px, u.py)
+    let to = point_of(ev)
+    u.px = to.0
+    u.py = to.1
+    // Desktops also send one when only what is under the pointer changed.
+    if u.px != came_from || u.py != from_y { u.typed = false }
+    // Coming in, or moving after another client took the size, says that the person is here now. A pointer
+    // outside the window is left of it.
+    let moved = if u.lost_at is .Some(at) { std.f32.abs(u.px - at.0) + std.f32.abs(u.py - at.1) > BUMP } else { false }
+    if u.px >= 0.0 && (came_from < 0.0 || moved) { u.claim = true; u.by_pointer = true; u.lost_at = .None }
+    match u.grab.clone() {
+        .Divider => { u.drag_to(); return false }
+        .SideEdge => { u.size_side(); return false }
+        .FloatEdge => { u.size_float(); return false }
+        .Pane(b) => { u.to_pane(b, ev); return false }
+        .Controls => return true
+        .Elsewhere => return false
+        .None => {}
+    }
+    if !(u.overlay is .None) { u.set_over(""); return true }
+    let hit = u.pane_at(u.px, u.py)
+    let over: str = if hit is .Some(p) { p.block.clone() } else { "" }
+    let was = u.over_controls
+    u.set_over(over)
+    u.follow_mouse(over)
+    let on_terminal = if hit is .Some(p) { u.in_body(p, u.px, u.py) && u.divider_at(u.px, u.py) is .None } else { false }
+    u.over_controls = !on_terminal
+    let inside: str = if on_terminal { over.clone() } else { "" }
+    for p in mut u.panes { if p.term.hover_cell is .Some(_) && p.block != inside { p.term.pointer_left() } }
+    if on_terminal && hit is .Some(p) { u.to_pane(p.block, ev) }
+    // One more move after leaving a control takes its highlight away.
+    !on_terminal || was
+}
+
+/// Whether a point is on the sidebar's right edge, which can be dragged.
+fn Ui.on_side_edge(u: Ui, x: f32, y: f32) -> bool { u.side_shown() && std.f32.abs(x - u.geo().side.w) <= DIVIDER_SLOP + 1.0 && !u.on_card(x, y) && !u.on_cover() }
+
+/// Makes the sidebar as wide as the pointer says.
+fn Ui.size_side(mut u: Ui) {
+    let w = std.f32.round(std.f32.max(settings.SIDE_MIN, std.f32.min(u.px, std.f32.min(settings.SIDE_MAX, u.w * 0.5))))
+    if w != u.cfg.sidebar_width { u.cfg.sidebar_width = w; u.dirty = true }
+}
+
+fn Ui.keep_side(mut u: Ui) { u.out.push(.SaveKey { key: "sidebar_width", val: "${u.cfg.sidebar_width.to_i64()}", text: false }) }
+
+/// The floating windows on screen, the one in front last. None while one covers the tab.
+fn Ui.floats(u: Ui) -> Vec<model.Layer> {
+    let .Some((h, s, t)) = u.m.current_tab() else { return [] }
+    let tab = u.m.hosts[h].sessions[s].tabs[t].clone()
+    if !tab.zoomed.is_empty() && tab.zoomed != tab.tiled_zoomed { return [] }
+    tab.layers.retain({ l => l.floating && !l.minimized })
+    tab.layers
+}
+
+/// The floating window whose edge is at a point, and which edge.
+fn Ui.float_edge(u: Ui, x: f32, y: f32) -> Option<(model.Layer, ui.WindowEdge)> {
+    if u.on_card(x, y) || u.on_cover() || !u.geo().panes.contains(x, y) || u.on_corner(x, y) { return .None }
+    let all = u.floats()
+    for i in 0..all.len() {
+        let l = all[all.len() - 1 - i].clone()
+        let r = l.rect_in(u.geo().panes)
+        // How far the point is inside each edge.
+        let (left, top, right, bottom) = (x - r.x, y - r.y, r.x + r.w - x, r.y + r.h - y)
+        let near = std.f32.min(std.f32.min(left, right), std.f32.min(top, bottom))
+        if near < -FLOAT_OUT { continue }
+        // The window covers what is behind it.
+        if near > FLOAT_IN { return .None }
+        let c = FLOAT_CORNER
+        let edge: ui.WindowEdge = if top < c && left < c { .TopLeft } else if top < c && right < c { .TopRight } else if bottom < c && left < c { .BottomLeft } else if bottom < c && right < c { .BottomRight }
+            else if near == top { .Top } else if near == bottom { .Bottom } else if near == left { .Left } else { .Right }
+        return .Some((l, edge))
+    }
+    .None
+}
+
+/// The edge of a floating window the pointer is on or holds.
+fn Ui.held_edge(u: Ui) -> Option<ui.WindowEdge> {
+    if u.grab is .FloatEdge && u.sizing is .Some(s) { return .Some(s.edge) }
+    if !(u.grab is .None) || !(u.overlay is .None) || u.dragging() { return .None }
+    let (_, edge) = u.float_edge(u.px, u.py)?
+    .Some(edge)
+}
+
+/// Moves the held edge of a floating window to the pointer.
+fn Ui.size_float(mut u: Ui) {
+    let .Some(s) = u.sizing.clone() else { return }
+    let area = u.geo().panes
+    let b = s.from
+    let (dx, dy) = ((u.px - s.x) / std.f32.max(1.0, area.w), (u.py - s.y) / std.f32.max(1.0, area.h))
+    let (min_w, min_h) = (std.f32.min(b.w, FLOAT_W / std.f32.max(1.0, area.w)), std.f32.min(b.h, FLOAT_H / std.f32.max(1.0, area.h)))
+    let to = b
+    if s.edge is .Left | .TopLeft | .BottomLeft { to.x = std.f32.max(0.0, std.f32.min(b.x + dx, b.x + b.w - min_w)); to.w = b.x + b.w - to.x }
+    if s.edge is .Right | .TopRight | .BottomRight { to.w = std.f32.max(min_w, std.f32.min(b.w + dx, 1.0 - b.x)) }
+    if s.edge is .Top | .TopLeft | .TopRight { to.y = std.f32.max(0.0, std.f32.min(b.y + dy, b.y + b.h - min_h)); to.h = b.y + b.h - to.y }
+    if s.edge is .Bottom | .BottomLeft | .BottomRight { to.h = std.f32.max(min_h, std.f32.min(b.h + dy, 1.0 - b.y)) }
+    u.m.set_bounds(s.layer, to)
+    u.dirty = true
+}
+
+fn Ui.end_sizing(mut u: Ui) {
+    let .Some(s) = std.mem.replace(mut u.sizing, .None) else { return }
+    if u.floats().find_index({ l => l.id == s.layer }) is .Some(i) && u.floats()[i].bounds != s.from { let to = u.floats()[i].bounds; u.place_layer(s.layer, to) }
+}
+
+/// Focuses the pane the pointer moves onto, if that is set. Moving inside a pane leaves the focus where a shortcut put
+/// it. A window that was in the background starts over: its first movement counts.
+fn Ui.follow_mouse(mut u: Ui, block: str) {
+    if u.px < 0.0 { u.led = "" }
+    if !u.active || block.is_empty() || block == u.led { return }
+    u.led = block.clone()
+    if u.cfg.focus_follows_mouse && !u.finding() { u.focus_pane(block) }
+}
+
+fn Ui.set_over(mut u: Ui, block: str) {
+    if u.over != block { u.over = block.clone(); u.dirty = true }
+}
+
+fn Ui.drag_to(mut u: Ui) {
+    let .Some(d) = u.drag.clone() else { return }
+    let pos = if d.axis is .Horizontal { u.px } else { u.py }
+    let r = model.clamp_ratio(std.f32.min(d.high, std.f32.max(d.low, (pos - d.start - GAP / 2.0) / std.f32.max(1.0, d.span - GAP))))
+    if r == d.ratio { return }
+    u.drag = .Some(Drag { ratio: r, ..d.clone() })
+    let _ = u.m.set_ratio(d.split, r)
+    u.dirty = true
+}
+
+fn Ui.on_down(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
+    let to = point_of(ev)
+    u.px = to.0
+    u.py = to.1
+    u.typed = false
+    u.claim = true
+    u.touches += 1
+    if u.recording is .Some(_) { u.recording = .None; u.dirty = true }
+    // A second button while one is held changes nothing.
+    if !(u.grab is .None) { return u.grab is .Controls }
+    let button = ui.engine.button_from_mods(ev.mods)
+    if !(u.overlay is .None) { u.grab = .Controls; return button is .Left }
+    if button is .Left && u.float_edge(u.px, u.py) is .Some((l, edge)) {
+        u.focus_pane(if l.blocks().contains(u.m.focused_block()) { u.m.focused_block() } else { l.blocks()[0].clone() })
+        u.sizing = .Some(Sizing { layer: l.id.clone(), edge, from: l.bounds, x: u.px, y: u.py })
+        u.grab = .FloatEdge
+        return false
+    }
+    if button is .Left && u.divider_at(u.px, u.py) is .Some(d) {
+        let twice = u.divider_click is .Some(c) && c.0 == d.split && u.now_ns < c.1 + DOUBLE_NS
+        u.divider_click = if twice { .None } else { .Some((d.split.clone(), u.now_ns)) }
+        if twice {
+            if u.layer_of(d.before) is .Some(l) { for b in l.even_row(d.split) { u.set_border(b, b.ratio) } }
+            u.grab = .Elsewhere
+            return false
+        }
+        u.drag = .Some(Drag { split: d.split, axis: d.axis, start: d.start, span: d.span, before: d.before, after: d.after, ratio: d.ratio, from: d.ratio, low: d.low, high: d.high })
+        u.grab = .Divider
+        return false
+    }
+    if button is .Left && u.on_side_edge(u.px, u.py) { u.grab = .SideEdge; return false }
+    let hit = u.pane_at(u.px, u.py)
+    let .Some(p) = hit else {
+        u.grab = .Controls
+        if button is .Right && u.right_on is .Some(of) { u.open(.Menu { of: of.clone(), x: u.px, y: u.py }) }
+        return button is .Left
+    }
+    let had = u.m.focused_block() == p.block
+    u.focus_pane(p.block)
+    if !u.in_body(p, u.px, u.py) {
+        u.grab = .Controls
+        if button is .Right { u.open(.Menu { of: .Pane(p.block), x: u.px, y: u.py }) }
+        return button is .Left
+    }
+    let host = u.m.host.clone()
+    let .Some(i) = u.pane_ix(host, p.block) else { u.grab = .Elsewhere; return false }
+    if button is .Left { u.end_copy_mode(i) }
+    let shift = ui.terminal.mods_from_host_for(ev.mods, .Other).shift
+    let taken = !(u.panes[i].term.term.modes().mouse_tracking is .None) && !shift
+    // Copy Link is in our menu, so a right press on a link is not the program's. The pointer may not have moved
+    // since the pane came up.
+    if button is .Right { u.to_pane(p.block, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: ev.mods & 0xFFFF, ..ev }) }
+    let on_link = button is .Right && u.panes[i].term.hover is .Some(_)
+    if (!taken || on_link) && !(button is .Left) {
+        u.grab = .Elsewhere
+        if button is .Right {
+            u.open(.Menu { of: .Pane(p.block), x: u.px, y: u.py })
+            if u.panes[i].term.hover is .Some(l) { u.menu_link = .Some(l.target.clone()) }
+        } else { u.out.push(.AskPaste { host, session: u.m.session.clone(), block: p.block, primary: true }) }
+        return false
+    }
+    if taken && !had {
+        // The program doesn't get the click that only chose its pane. A link opens all the same.
+        u.grab = .Elsewhere
+        u.give(p.block, ev, true)
+        return false
+    }
+    u.grab = .Pane(p.block.clone())
+    u.to_pane(p.block, ev)
+    false
+}
+
+fn Ui.on_up(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
+    let to = point_of(ev)
+    u.px = to.0
+    u.py = to.1
+    let g = std.mem.replace(mut u.grab, .None)
+    match g {
+        .Divider => { u.end_drag(true); false }
+        .SideEdge => { u.keep_side(); false }
+        .FloatEdge => { u.end_sizing(); false }
+        .Pane(b) => {
+            u.to_pane(b, ev)
+            let host = u.m.host.clone()
+            if u.pane_ix(host, b) is .Some(i) && u.panes[i].term.selection is .Some(_) {
+                let text = u.panes[i].term.term.selected_text()
+                if !text.is_empty() { u.out.push(.Select(text)) }
+            }
+            false
+        }
+        .Elsewhere => false
+        _ => ui.engine.button_from_mods(ev.mods) is .Left
+    }
+}
+
+/// Lets go of whatever was held, as when the window loses the keyboard.
+fn Ui.release_grab(mut u: Ui) {
+    if u.grab is .Divider { u.end_drag(true) }
+    if u.grab is .SideEdge { u.keep_side() }
+    if u.grab is .FloatEdge { u.end_sizing() }
+    u.grab = .None
+}
+
+fn Ui.end_drag(mut u: Ui, send: bool) {
+    let .Some(d) = std.mem.replace(mut u.drag, .None) else { return }
+    if !send || d.ratio == d.from { return }
+    u.divider_click = .None
+    let (host, session) = (u.m.host.clone(), u.m.session.clone())
+    call<rexapi.SessionResizePaneRequest>(mut u, host, rexapi.SessionResizePaneRequest {
+        session_id: session, direction: if d.axis is .Horizontal { .Horizontal } else { .Vertical }
+        before_block_id: .Some(d.before), after_block_id: .Some(d.after), ratio: d.ratio.to_f64()
+    })
+}
+
+fn Ui.on_wheel(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
+    let phase = ui.engine.wheel_phase(ev.mods)
+    let lifted = phase is .Ended | .Cancelled
+    if lifted { u.on_fingers("", ev) }
+    if !(u.overlay is .None) { return true }
+    let .Some(p) = u.pane_at(u.px, u.py) else { return true }
+    if lifted { return false }
+    let m = ui.terminal.mods_from_host_for(ev.mods, .Other)
+    if !m.ctrl && phase is .Began | .Changed { u.on_fingers(p.block, ev); return false }
+    u.stop_glide()
+    if m.ctrl && !m.shift && !m.alt && !m.super_key { u.wheel_zoom(ev) } else { u.to_pane(p.block, ev) }
+    false
+}
+
+/// How far one notch of a wheel scrolls, in points.
+const NOTCH_PT: f32 = 40.0
+
+/// Changes the font size by a point for every notch, or as much movement on a touchpad.
+fn Ui.wheel_zoom(mut u: Ui, ev: ui.engine.HostEvent) {
+    let by = std.f32.max(-4.0, std.f32.min(4.0, ev.b.to_f32() / 16.0 / NOTCH_PT))
+    // A wheel that doesn't count its notches only comes close to a whole one.
+    if !ui.engine.wheel_precise(ev.mods) && std.f32.abs(by) > 0.5 { by = std.f32.round(by) }
+    if ui.engine.wheel_phase(ev.mods) is .Began || by * u.zoom_left < 0.0 { u.zoom_left = 0.0 }
+    u.zoom_left += by
+    while u.zoom_left > 0.99 { u.zoom_left -= 1.0; u.run(.BiggerText, "") }
+    while u.zoom_left < -0.99 { u.zoom_left += 1.0; u.run(.SmallerText, "") }
+}
+
+/// How long a file that isn't there stays unasked for.
+const DEAD_LINK_NS: u64 = 1_000_000_000
+
+fn Ui.to_pane(mut u: Ui, block: str, ev: ui.engine.HostEvent) { u.give(block, ev, false) }
+
+/// Gives a pointer event to a pane, in the pane's own coordinates, or only the press that opens a link.
+fn Ui.give(mut u: Ui, block: str, ev: ui.engine.HostEvent, links_only: bool) {
+    let host = u.m.host.clone()
+    let .Some(i) = u.pane_ix(host, block) else { return }
+    let .Some(k) = u.placement().panes.find_index({ p => p.block == block }) else { return }
+    let body = u.body_of(u.placement().panes[k].rect)
+    let (x, y) = (u.px - body.x, u.py - body.y)
+    let local = if ev.kind == ui.engine.EV_SCROLL { ev } else { ui.engine.HostEvent { a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), ..ev } }
+    let ctx = ui.terminal.InputContext { platform: .Other }
+    // The scrollbar is at the pane's edge, not at the last column.
+    u.panes[i].term.set_view_size(body.w, body.h)
+    let (metrics, size) = (u.panes[i].term.metrics, u.panes[i].term.term.size())
+    let .Some(input) = ui.terminal.translate_host_event(local, metrics, size, x, y, ctx, "", mut u.panes[i].tracker) else { return }
+    let typed = typed_pointer(u.panes[i].term, input)
+    let acts: Vec<ui.terminal.PaneAction> = []
+    u.panes[i].term.link_cwd = if u.block(block) is .Some(b) { b.cwd.clone() } else { "" }
+    // The file may have come since.
+    if u.now_ns > u.dead_ns + DEAD_LINK_NS { u.panes[i].term.dead_link = "" }
+    let open = u.opens_link(i, input)
+    if links_only && open is .None { return }
+    u.panes[i].term.handle_input(if open is .Some(o) { o } else { input }, ev.t_ns, mut acts)
+    u.take_actions(i, move acts, typed)
+    u.check_link(i)
+}
+
+/// Ctrl and a press on a link, spelt so that it opens. The terminal leaves Ctrl to a program that
+/// wants the mouse, and only Super opens links there.
+fn Ui.opens_link(mut u: Ui, i: u64, input: ui.terminal.PaneInput) -> Option<ui.terminal.PaneInput> {
+    let .PointerDown { button, col, row, x_pt, y_pt, clicks, mods } = input else { return .None }
+    if !(button is .Left) || !mods.ctrl { return .None }
+    // The text may have changed under a pointer at rest.
+    let unsent: Vec<ui.terminal.PaneAction> = []
+    u.panes[i].term.handle_input(.PointerMove { col, row, x_pt, y_pt, mods }, u.now_ns, mut unsent)
+    let .Some(h) = u.panes[i].term.hover.clone() else { return .None }
+    let web = if h.target is .Url(url) { safe_url(url) } else { false }
+    if !web && !u.may_be_file(u.panes[i].host, h.target) { return .None }
+    .Some(.PointerDown { button, col, row, x_pt, y_pt, clicks, mods: vt.KeyMods { super_key: true, ..mods } })
+}
+
+fn button_name(b: vt.MouseButton) -> str {
+    match b { .Left => "left", .Middle => "middle", .Right => "right", _ => "" }
+}
+
+/// The pointer event as the server gets it, for a program that wants the mouse.
+fn typed_pointer(t: ui.terminal.PaneState, input: ui.terminal.PaneInput) -> Option<Typed> {
+    match input {
+        .PointerDown { button, col, row, mods, .. } => .Some(.Mouse { act: .Press, button: button_name(button), x: col, y: row, mods: mod_names(mods) })
+        .PointerUp { button, col, row, mods, .. } => .Some(.Mouse { act: .Release, button: button_name(button), x: col, y: row, mods: mod_names(mods) })
+        .PointerMove { col, row, mods, .. } => .Some(.Mouse { act: .Motion, button: if t.drag is .ForwardedMouse { button } { button_name(button) } else { "" }, x: col, y: row, mods: mod_names(mods) })
+        .Scroll { delta_lines, delta_cols, col, row, .. } => .Some(.Wheel { x: col, y: row, dx: -delta_cols, dy: -delta_lines })
+        _ => .None
+    }
+}
+
+/// Tells programs that ask which pane has the keyboard. Called after anything that can move it.
+pub fn Ui.sync_focus(mut u: Ui) {
+    let block = u.m.focused_block()
+    let want = if u.active && !block.is_empty() { FocusAt { host: u.m.host.clone(), session: u.m.session.clone(), block } } else { FocusAt {} }
+    if u.typing_in.host == want.host && u.typing_in.block == want.block { return }
+    let old = std.mem.replace(mut u.typing_in, want.clone())
+    u.tell_focus(old, false)
+    u.tell_focus(want, true)
+}
+
+fn Ui.tell_focus(mut u: Ui, at: FocusAt, on: bool) {
+    let .Some(i) = u.pane_ix(at.host, at.block) else { return }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    u.panes[i].term.handle_input(.Focus(on), u.now_ns, mut acts)
+    u.out.push(.Type { host: at.host.clone(), session: at.session.clone(), block: at.block.clone(), input: .Focus(on) })
+}
+
+/// The pointer shape for where it is.
+pub fn Ui.cursor(u: Ui) -> ui.PointerCursor {
+    if u.carry is .Some(c) && c.on { return if c.load is .Pane(_) { .Grabbing } else { .Default } }
+    if u.drag is .Some(d) { return if d.axis is .Horizontal { .ResizeEW } else { .ResizeNS } }
+    if !(u.overlay is .None) { return .Default }
+    if u.grab is .SideEdge || (u.grab is .None && u.on_side_edge(u.px, u.py)) { return .ResizeEW }
+    if u.grab is .None && u.divider_at(u.px, u.py) is .Some(d) { return if d.axis is .Horizontal { .ResizeEW } else { .ResizeNS } }
+    let .Some(p) = u.pane_at(u.px, u.py) else { return .Default }
+    if !u.in_body(p, u.px, u.py) { return .Default }
+    if u.typed { return .Hidden }
+    let host = u.m.host.clone()
+    let .Some(i) = u.pane_ix(host, p.block) else { return .Default }
+    if u.panes[i].term.hover is .Some(_) { return .Pointer }
+    if u.panes[i].term.on_scrollbar() { return .Default }
+    match u.panes[i].shape { "pointer" => .Pointer, "ew-resize" | "col-resize" => .ResizeEW, "ns-resize" | "row-resize" => .ResizeNS, "default" => .Default, _ => if u.panes[i].term.term.modes().mouse_tracking is .None { .Text } else { .Default } }
+}

@@ -1,0 +1,57 @@
+/// Snapshots captured from real Rex servers, compared with what the same server printed for the
+/// block through `com.superlogical.terminal.format`. See tools/dev/capture-snapshot.py.
+namespace snap
+
+/// Decode one capture and compare its text, then every cell's look, with the server's own output.
+priv fn check_capture(dir: str, name: str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Error } {
+    let bytes: Vec<u8> = std.sys.Fs.read("$dir/$name.bin")?
+    let d: Decoded = decode(bytes.view_of())?
+    let text: str = std.sys.Fs.read_text("$dir/$name.txt")?
+    check_same(name, first_diff(text_rows(d.term), trimmed(text.split("\n"))))
+
+    let printed: Vec<u8> = std.sys.Fs.read("$dir/$name.vt")?
+    let size: vt.GridSize = d.term.size()
+    let replay: vt.Terminal = vt.Terminal.new(size.rows, size.cols)
+    replay.feed(printed.view_of())
+    let diff: str = first_diff(describe(mut d.term, false, false), describe(mut replay, false, false))
+    check_same(name, diff)
+
+    // What follows FINISH is the live stream: Rex sends one private APC there.
+    assert d.consumed < bytes.len()
+    let live: [u8] = "\x1b_rex1;"[..]
+    assert std.bytes.starts_with(bytes.view_of()[d.consumed..bytes.len()], live)
+}
+
+priv const SNAPSHOT_CAPTURES: [str; 12] = [
+    "plain", "styled", "prompts", "alt", "narrowed", "widened", "altresized", "partial", "partialutf8", "partialosc", "image", "history",
+]
+
+test "captures from the snapshot channel match the server's own output" {
+    provide { std.sys.Host } {
+        for s in SNAPSHOT_CAPTURES { check_capture("fixtures/snap/rex", "snapshot-$s")? }
+    }
+}
+
+test "captures from the stable and preview channels match the server's own output" {
+    provide { std.sys.Host } {
+        for channel in ["stable", "preview"] {
+            for s in ["styled", "alt", "history"] { check_capture("fixtures/snap/rex", "$channel-$s")? }
+        }
+    }
+}
+
+/// Set `SNAP_CAPTURES` to a directory of fresh captures to check a new server build.
+test "every capture in a directory matches the server's own output" {
+    provide { std.sys.Host } {
+        let dir: str = std.sys.Env.var("SNAP_CAPTURES") ?? "fixtures/snap/rex"
+        let count: u64 = 0
+        for f in std.sys.Fs.list(dir)? {
+            if f.name.ends_with(".bin") {
+                check_capture(dir, f.name[0..f.name.len() - 4])?
+                count += 1
+            }
+        }
+        std.sys.Stdio.eprintln("$count captures")
+        assert count >= 18
+    }
+}

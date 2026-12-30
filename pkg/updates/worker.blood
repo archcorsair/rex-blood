@@ -1,0 +1,169 @@
+/// Looking for a release and starting its installation, off the UI's thread. One thing at a time: each ends with one piece
+/// of news, and a file descriptor turns readable when it is there.
+namespace updates
+
+@derive(Eq, Show)
+pub enum News {
+    /// The newest release, which may be the one that runs.
+    Newest { version: str, way: Way }
+    /// Why it can't be told, as a sentence.
+    NoAnswer(str)
+    /// The version of the program's file, which may be newer than the one that runs.
+    OnDisk(str)
+    /// The person closed the question for the password.
+    Dismissed
+    /// Nobody asked for the password, or it was wrong.
+    NotAllowed
+    /// Why the package manager installed nothing, as a sentence.
+    NotInstalled(str)
+}
+
+@derive(Copy)
+priv enum Task { Look, Install, ReadDisk }
+
+priv linear struct Order { task: Task, program: str, stop: std.tasks.CancelSource, ring: std.sync.Shared<std.sync.Mutex<std.os.Fd>> }
+
+priv linear struct Job { stop: std.tasks.CancelSource, thread: std.sys.Thread<News> }
+
+/// The UI's end. End it with `close`.
+pub linear struct Worker {
+    priv program: str
+    priv bell: std.os.Fd
+    priv ring: std.sync.Shared<std.sync.Mutex<std.os.Fd>>
+    priv job: Option<Job>
+}
+
+/// `program` is the file this program was started from.
+pub fn Worker.open(program: str) -> Worker needs { std.sys.Unix } fails { std.sys.IoError } {
+    let (bell, ring) = std.sys.Unix.pair_nonblocking()?
+    Worker { program: program.clone(), bell, ring: std.sync.Shared.new_mutex(ring), job: .None }
+}
+
+/// Readable when `next` has something.
+pub fn Worker.fd(w: Worker) -> i32 { w.bell.borrow().raw_fd() }
+
+pub fn Worker.is_busy(w: Worker) -> bool { w.job is .Some(_) }
+
+/// Asks GitHub for the newest release.
+pub fn Worker.look(mut w: Worker) needs { Io } { w.begin(.Look) }
+
+/// Asks the person for the password and installs the newest release.
+pub fn Worker.install(mut w: Worker) needs { Io } { w.begin(.Install) }
+
+/// Asks the program's file for its version.
+pub fn Worker.read_disk(mut w: Worker) needs { Io } { w.begin(.ReadDisk) }
+
+pub bundle Io = { std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.TlsRoots, std.sys.Threads }
+
+priv fn Worker.begin(mut w: Worker, move task: Task) needs { Io } {
+    if w.is_busy() { return }
+    let stop = std.tasks.CancelSource.new()
+    let order = Order { task, program: w.program.clone(), stop: stop.share(), ring: w.ring.share() }
+    match std.sys.Thread.spawn(order, std.sys.Thread.Options { name: .Some("rex-updates") }, { move o => run_order(move o) }) {
+        .Ok(thread) => { if move std.mem.replace(mut w.job, .Some(Job { stop, thread })) is .Some(old) { let _ = old.end() } }
+        // Without a thread to spare there are worse troubles than this one.
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Order { stop: shared, ring, .. } = move arg
+            shared.close()
+            ring.release_mutex_with { move fd => std.sys.Net.close_quiet(move fd) }
+            stop.close()
+        }
+    }
+}
+
+priv fn Job.end(move j: Job) -> News {
+    let Job { stop, thread } = move j
+    let news = thread.join()
+    stop.close()
+    news
+}
+
+priv fn run_order(move o: Order) -> News needs { Io } {
+    let Order { task, program, stop, ring } = move o
+    let news: News = match task {
+        .Look => look(program)
+        .Install => ask_and_install(program, stop)
+        .ReadDisk => read_disk(program)
+    }
+    // The last thing it does, so whoever hears it has nothing to wait for.
+    let one: [u8; 1] = [1]
+    ring.with_mutex { mut fd => std.sys.Net.send(fd, one) ?? () }
+    ring.release_mutex_with { move fd => std.sys.Net.close_quiet(move fd) }
+    stop.close()
+    news
+}
+
+priv fn look(program: str) -> News needs { Io } {
+    let got: Result<str, Trouble> = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { try newest() }
+    match got { .Ok(version) => .Newest { version, way: way(origin(program)) }, .Err(e) => .NoAnswer(e.why) }
+}
+
+priv fn read_disk(program: str) -> News needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = ["--version"]
+    cmd.timeout_ns = 10_000_000_000
+    let said: str = match try std.sys.Process.run_status(cmd) { .Ok(out) => out.stdout.trim().clone(), .Err(_) => "" }
+    .OnDisk(if said.starts_with("rex-blood ") { said[10..].clone() } else { "" })
+}
+
+/// polkit's `pkexec` shows the desktop's question for the password. packaging/io.github.archcorsair.RexBlood.policy has its words.
+priv fn ask_and_install(program: str, stop: std.tasks.CancelSource) -> News needs { std.sys.Process } {
+    let cmd = std.sys.command("pkexec")
+    cmd.args = [program.clone(), "--update"]
+    let how = std.sys.SpawnOptions.piped()
+    how.stdin = .Null
+    how.stdout = .Null
+    let child = std.sys.spawn_io(cmd, how) ?? { return .NotAllowed }
+    let said = std.bytes.Bytes.new()
+    let exit: std.sys.Exit = loop {
+        if stop.is_cancelled() {
+            // It is root's by now, and must not stop halfway.
+            match child.detach() { .Ok(_) => {}, .Err(e) => { let std.sys.IoDetachError { child: left, .. } = move e; left.abort() } }
+            return .Dismissed
+        }
+        let step: Result<Option<std.sys.Exit>, std.sys.IoError> = try child.wait_within(100_000_000)
+        let _ = child.read_stderr_within(mut said, 1_000_000) ?? 0
+        match step { .Ok(.Some(e)) => break e, .Ok(.None) => {}, .Err(_) => { child.abort(); return .NotInstalled("The installation can't be watched.") } }
+    }
+    while said.len() < 65_536 && (child.read_stderr_within(mut said, 100_000_000) ?? 0) > 0 {}
+    child.abort()
+    match exit {
+        .Code(0) => read_disk(program)
+        .Code(126) => .Dismissed
+        .Code(127) => .NotAllowed
+        _ => .NotInstalled(reason(std.text.from_utf8_lossy(said.view_of())))
+    }
+}
+
+/// The line of a package manager's output that says what went wrong.
+fn reason(said: str) -> str {
+    let last: str = ""
+    for l in said.lines() {
+        let line = l.trim()
+        for mark in ["error: ", "Error: ", "E: "] { if line.starts_with(mark) { return line[mark.len()..].clone() } }
+        if !line.is_empty() { last = line.replace("rex-blood: ", "") }
+    }
+    if last.is_empty() { "The installation failed." } else { last }
+}
+
+/// What came of the last thing asked for. Never waits.
+pub fn Worker.next(mut w: Worker) -> Option<News> needs { std.sys.Net } {
+    let got = std.bytes.Bytes.new()
+    if (std.sys.Net.recv_upto(w.bell, mut got, 16) ?? 0) == 0 { return .None }
+    if move std.mem.replace(mut w.job, .None) is .Some(j) { return .Some(j.end()) }
+    .None
+}
+
+/// Lets go of what is going on. An installation that has begun goes on without this program.
+pub fn Worker.close(move w: Worker) needs { std.sys.Net } {
+    let Worker { bell, ring, job, .. } = move w
+    if move job is .Some(j) { j.stop.cancel(); let _ = j.end() }
+    ring.release_mutex_with { move fd => std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.close_quiet(move bell)
+}
+
+/// `install` with a client for the web, for the program that runs as root.
+pub fn update(program: str, now: str) -> Result<Option<str>, Trouble> needs { Io } {
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { try install(program, now) }
+}

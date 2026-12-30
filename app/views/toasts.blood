@@ -1,0 +1,170 @@
+/// Short messages in the corner: a pill that grows out of the bottom right corner of the panes, and goes back into it.
+namespace app
+
+/// What a toast is about, which gives it its color.
+@derive(Copy, Eq, Show)
+pub enum ToastTone { Plain, News, Fault }
+
+/// What a toast says, with `note` as a second line. One with a button stays until somebody uses or closes it.
+@derive(Eq)
+pub struct ToastFace { pub tone: ToastTone = .Plain, pub icon: Option<Icon> = .None, pub busy: bool = false, pub text: str = "", pub note: str = "", pub button: str = "" }
+
+/// A toast on its way in or out, and what it says. `at.x` is how much of it is there, in percent.
+pub struct Pop { face: ToastFace = ToastFace {}, spring: Spring = Spring.still(model.Rect {}), last_ns: u64 = 0 }
+
+/// It takes a quarter of a second to come, and less to go.
+const POP_IN: f32 = 25.0
+const POP_OUT: f32 = 40.0
+
+fn Pop.part(p: Pop) -> f32 { std.f32.max(0.0, std.f32.min(1.0, p.spring.at.x / 100.0)) }
+fn Pop.stays(p: Pop) -> bool { p.spring.to.x > 0.0 }
+
+priv fn Pop.next(p: Pop, want: Option<ToastFace>, now: u64, still: bool) -> Pop {
+    let to = model.Rect { x: if want is .Some(_) { 100.0 } else { 0.0 } }
+    // On its way out it still says what it said.
+    let face = if want is .Some(f) { f.clone() } else { p.face.clone() }
+    if still { return Pop { face, spring: Spring.still(to), last_ns: now } }
+    let secs = if p.spring.rests() { 0.0 } else { std.num.min(now - std.num.min(now, p.last_ns), STEP_MAX_NS).to_f32() / 1_000_000_000.0 }
+    Pop { face, spring: (Spring { to, ..p.spring }).step(secs, if to.x > 0.0 { POP_IN } else { POP_OUT }), last_ns: now }
+}
+
+fn Ui.tick_toasts(mut u: Ui, now: u64) {
+    let still = u.calm || !u.cfg.animation
+    let said: Option<ToastFace> = if u.toast.is_empty() { .None } else { .Some(ToastFace { text: u.toast.clone() }) }
+    let news: Option<ToastFace> = if u.update.shown { .Some(u.update_toast()) } else { .None }
+    let (a, b) = (u.pop_said.next(said, now, still), u.pop_news.next(news, now, still))
+    if a.spring != u.pop_said.spring || b.spring != u.pop_news.spring || a.face != u.pop_said.face || b.face != u.pop_news.face { u.dirty = true }
+    u.pop_said = a
+    u.pop_news = b
+}
+
+/// Time between two frames while only the canvas moves something. The spinner needs more of them than the working dots.
+fn Ui.drift(u: Ui) -> u64 { if u.pop_news.stays() && u.pop_news.face.busy { std.num.min<u64>(u.drift_ns, 16_000_000) } else { u.drift_ns } }
+
+/// Whether a toast moves, or has to start.
+fn Ui.popping(u: Ui) -> bool {
+    !u.pop_said.spring.rests() || !u.pop_news.spring.rests() || u.pop_said.stays() == u.toast.is_empty() || u.pop_news.stays() != u.update.shown
+}
+
+/// The pill itself. Its parent is as large as the window.
+priv fn toast_id(key: str) -> ui.Id { root_id().child(key).child("box") }
+
+/// The button with a word on it.
+fn toast_button() -> ui.Id { toast_id("update").child("b").child("box").child("go") }
+
+fn Ui.has_toast(u: Ui) -> bool { u.update.shown || !u.toast.is_empty() }
+
+/// Notes what the pointer is on that lies over the panes: a press there is not for the terminal behind it.
+fn see_covers(mut u: Ui, scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
+    if ev.kind != ui.engine.EV_MOVE && ev.kind != ui.engine.EV_DOWN { return }
+    let (x, y) = point_of(ev)
+    u.cover = if hit(scene, toast_id("update"), x, y) is .Some(_) { "update" } else if hit(scene, toast_id("toast"), x, y) is .Some(_) { "toast" } else if hit(scene, toast_id("offline"), x, y) is .Some(_) { "offline" } else { "" }
+}
+
+fn Ui.on_cover(u: Ui) -> bool { (u.cover == "update" && u.pop_news.stays()) || (u.cover == "toast" && u.pop_said.stays()) || (u.cover == "offline" && u.away_host() is .Some(_)) }
+
+/// One with a second line is higher. It gets no wider than this, however much it has to say.
+const TOAST_H: f32 = 40.0
+const TOAST_H2: f32 = 56.0
+const TOAST_W: f32 = 516.0
+/// From the edges of the panes, and between two toasts.
+const TOAST_GAP: f32 = 10.0
+/// Its buttons are this high.
+const TOAST_BTN: f32 = 24.0
+
+fn ToastFace.height(f: ToastFace) -> f32 { if f.note.is_empty() { TOAST_H } else { TOAST_H2 } }
+
+/// The terminal theme's own text color, green once a version is installed, and red when something went wrong.
+fn ToastTone.tint(t: ToastTone, p: Palette) -> ui.Color {
+    match t {
+        .Plain => p.text
+        .News => solid(if p.dark { 0x44DA79 } else { 0x1A7A4A })
+        .Fault => solid(if p.dark { 0xE77D8F } else { 0xB3364C })
+    }
+}
+
+/// The toasts, the one about a new version in the corner and a message above it. They keep clear of the strip that says
+/// the host is away, which ends at `strip`.
+fn draw_toasts(u: Ui, mut v: ui.View<Msg>, strip: f32) {
+    draw_pop(u, mut v, "update", u.pop_news, 0.0, strip, .CloseUpdate)
+    draw_pop(u, mut v, "toast", u.pop_said, u.pop_news.part() * (u.pop_news.face.height() + TOAST_GAP), strip, .CloseToast)
+}
+
+priv fn draw_pop(u: Ui, mut v: ui.View<Msg>, key: str, pop: Pop, up: f32, strip: f32, move close: Msg) {
+    let part = pop.part()
+    if part <= 0.0 { return }
+    let f = pop.face.clone()
+    let dark = u.pal.dark
+    let tint = f.tone.tint(u.pal)
+    let bad = f.tone is .Fault
+    let ground = if bad { ui.Color.over_srgb(u.pal.sheet, tint, if dark { 0.13 } else { 0.08 }) } else { u.pal.sheet }
+    let edge = ui.Color.over_srgb(ground, if bad { tint } else { u.pal.text }, if dark { 0.20 } else { 0.16 })
+    let g = u.geo().panes
+    let h = f.height()
+    // As much room around the round button on three sides.
+    let rim = (h - TOAST_BTN) / 2.0
+    let marked = f.busy || f.tone is .Fault || f.icon is .Some(_)
+    let left: f32 = if !marked { 18.0 } else if f.note.is_empty() { 42.0 } else { 47.0 }
+    let bw = if f.button.is_empty() { 0.0 } else { line_width(mut v, f.button, TEXT_PT, ui.FACE_MEDIUM) + 22.0 }
+    let tail = rim + TOAST_BTN + (if f.button.is_empty() { 13.0 } else { bw + 19.0 })
+    let tw = std.f32.max(line_width(mut v, f.text, TEXT_PT, ui.FACE_MEDIUM), if f.note.is_empty() { 0.0 } else { line_width(mut v, f.note, SMALL_PT, ui.FACE_REGULAR) })
+    let room = std.f32.min(TOAST_W, g.w - TOAST_GAP * 2.0)
+    let w = std.f32.min(room, std.f32.ceil(left + tw + tail))
+    if w < left + tail { return }
+    let x = std.f32.round(g.x + g.w - TOAST_GAP - w)
+    let y = std.f32.round(g.y + g.h - TOAST_GAP - h - up - (if x < strip + TOAST_GAP { 56.0 } else { 0.0 }))
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: pop.stays(), bg: .Some(ground), corners: .Capsule, border: .Some(edge), border_w: 1.0
+        shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: if dark { 0.28 } else { 0.10 }
+        opacity: part, group_opacity: true, scale: 0.9 + 0.1 * part, anchor_x: 1.0, anchor_y: 1.0
+    })
+    at(mut v, key, x, y, w, h, st) { mut v =>
+        v.describe_live_polite()
+        v.on_click(.Nothing)
+        let ix: f32 = if f.note.is_empty() { 14.0 } else { 17.0 }
+        let iy = h / 2.0 - 9.0
+        if f.busy {
+            at(mut v, "s", ix, iy, 18.0, 18.0, ui.StyleId.none()) { mut v => spinner(mut v, "sp", 18.0, u.calm || !u.cfg.animation, tint) }
+        } else if f.tone is .Fault {
+            at(mut v, "s", ix, iy, 18.0, 18.0, ui.StyleId.none()) { mut v => alarm(mut v, "al", 18.0, tint, ground) }
+        } else if f.icon is .Some(ic) {
+            at(mut v, "i", ix, iy, 18.0, 18.0, v.style(ui.Style { bg: .Some(tint), corners: .Circle })) { mut v =>
+                v.decorative()
+                center(mut v, "c") { mut v => icon(mut v, "ic", ic, 13.0, ground, 1.7) }
+            }
+        }
+        let text_w = w - left - tail
+        at(mut v, "t", left, 10.0, text_w, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", f.text, "", text_w, TEXT_PT, ui.FACE_MEDIUM, tint, tint, ground) }
+        if !f.note.is_empty() { at(mut v, "n", left, 27.0, text_w, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", f.note, "", text_w, SMALL_PT, ui.FACE_REGULAR, u.pal.text_2, u.pal.text_2, ground) } }
+        if !f.button.is_empty() { at(mut v, "b", w - rim - TOAST_BTN - 7.0 - bw, rim, bw, TOAST_BTN, ui.StyleId.none()) { mut v => pill_button(mut v, "go", f.button, bw, tint, ui.Color.over_srgb(ground, tint, 0.14), ui.Color.over_srgb(ground, tint, 0.24), ui.Color.over_srgb(ground, tint, 0.32), .UpdateNext) } }
+        // Only the button is green, not the X beside it.
+        let ink = if bad { tint } else { u.pal.text }
+        let plain = f.button.is_empty() || f.tone is .News
+        let (rest, hover, press): (f32, f32, f32) = if plain { (0.05, 0.12, 0.18) } else { (0.14, 0.24, 0.32) }
+        let look = IconLook { size: 14.0, box: TOAST_BTN, stroke: 1.3, ink, ink_hover: ink, hover: ui.Color.over_srgb(ground, ink, hover), press: ui.Color.over_srgb(ground, ink, press) }
+        at(mut v, "x", w - rim - TOAST_BTN, rim, TOAST_BTN, TOAST_BTN, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(ground, ink, rest)), corners: .Circle })) { mut v => icon_button(mut v, "b", .Close, "Dismiss Notice", look, close.clone()) }
+    }
+}
+
+priv fn pill_button(mut v: ui.View<Msg>, key: str, label: str, w: f32, ink: ui.Color, rest: ui.Color, hover: ui.Color, press: ui.Color, move msg: Msg) {
+    v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: TOAST_BTN }, v.style(ui.Style {
+        font: ui.Font.aligned(TEXT_PT, ui.FACE_MEDIUM, .Center), color: .Some(ink), text_trim: .Cap, corners: .Capsule
+        bg: .Some(rest), hover_bg: .Some(hover), pressed_bg: .Some(press), focus_for: v.scope_id().child(key)
+    }), move msg)
+}
+
+/// A filled triangle with an exclamation mark cut out of it.
+priv fn alarm(mut v: ui.View<Msg>, key: str, size: f32, ink: ui.Color, ground: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { c =>
+        let k = size / 18.0
+        let (top, l, r) = (spot(9.0 * k, 3.2 * k), spot(2.2 * k, 14.8 * k), spot(15.8 * k, 14.8 * k))
+        // The lines round the corners off.
+        let st = ui.canvas.StrokeStyle { width: 3.6 * k, ink, caps: ui.CAP_ROUND }
+        c.tri(top, r, l, ink, ink, ink, 0)
+        c.line(top, r, st); c.line(r, l, st); c.line(l, top, st)
+        let cut = ui.canvas.StrokeStyle { width: 1.8 * k, ink: ground, caps: ui.CAP_ROUND }
+        c.line(spot(9.0 * k, 6.4 * k), spot(9.0 * k, 10.0 * k), cut)
+        c.line(spot(8.99 * k, 13.2 * k), spot(9.01 * k, 13.2 * k), cut)
+    }
+    v.decorative()
+}

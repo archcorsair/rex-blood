@@ -1,0 +1,351 @@
+/// Server events. Written by hand from https://www.superlogical.com/rex/docs/reference/events:
+/// a server's API description doesn't include them.
+namespace rexapi
+
+/// Something that changed on the server.
+pub enum Event {
+    SessionCreated(SessionInfo)
+    SessionDestroyed(str)
+    SessionMoved(SessionMoved)
+    ClientJoined(ClientInfo)
+    ClientLeft(str)
+    ClientChanged(ClientInfo)
+    KeymapChanged(ConfigChanged)
+    HostsChanged(ConfigChanged)
+    TailscaleStatusChanged
+    /// Something changed in one session.
+    Session { session_id: str, event: SessionEvent }
+    /// An event this client has no type for, or whose payload isn't as documented.
+    Unknown(UnknownEvent)
+}
+
+/// Something that changed in a session.
+pub enum SessionEvent {
+    WindowCreated(WindowEvent)
+    WindowClosed(WindowEvent)
+    WindowLabelChanged(WindowEvent)
+    ActiveWindowChanged(WindowEvent)
+    BlockCreated(BlockEvent)
+    BlockClosed(BlockEvent)
+    BlockOwnerChanged(BlockOwnerChanged)
+    LabelChanged(str)
+    /// The layout changed in some way. Holds the view's new revision.
+    ViewChanged(u64)
+    ClientConnected(SessionClientEvent)
+    ClientDisconnected(SessionClientEvent)
+    ClientConnectionChanged(SessionClientEvent)
+    /// The kinds of block the session can create changed.
+    CreatorChanged
+    /// A terminal reported something.
+    Terminal { block_id: str, event: TerminalEvent }
+    /// Another kind of block reported something.
+    Block { block_id: str, creator_name: str, event: UnknownEvent }
+    Unknown(UnknownEvent)
+}
+
+/// Something a terminal reported.
+pub enum TerminalEvent {
+    ChildExited(ChildExited)
+    PwdChanged(PwdChanged)
+    TitleChanged(TitleChanged)
+    Bell
+    ProcessChanged(ProcessChanged)
+    /// The whole new list, the same as the `ports` method returns.
+    PortsChanged(TerminalPortsResponse)
+    SizeChanged(SizeChanged)
+    SelectionCopied(SelectionCopied)
+    UrlClicked(str)
+    DesktopNotification(DesktopNotification)
+    ProgressReport(ProgressReport)
+    ClipboardWritten(str)
+    ProgramStatusChanged(ProgramStatusChanged)
+    ProgramStatusRemoved(ProgramStatusRemoved)
+    ProgramResumeChanged(ProgramResumeChanged)
+    Unknown(UnknownEvent)
+}
+
+/// An event kept as it came.
+@derive(std.Json)
+pub struct UnknownEvent {
+    /// The event's type, or its name for a block's event.
+    pub name: str
+    /// The payload as JSON text. Empty if there was none.
+    @std.Json(omit_empty, raw)
+    pub payload: str = ""
+}
+
+/// The new state of the configuration file's key bindings or hosts.
+@derive(std.Json)
+pub struct ConfigChanged {
+    pub generation: Option<u64>
+    pub hash: Option<str>
+}
+
+@derive(std.Json)
+pub struct WindowEvent {
+    pub window_id: str
+    /// Only in `window_created` and `window_label_changed`.
+    pub label: Option<str>
+}
+
+/// The payload of `block_created` and `block_closed`. An older server sends only `block_id`.
+@derive(std.Json)
+pub struct BlockEvent {
+    pub block_id: str
+    pub creator_name: Option<str>
+    pub flavor: Option<str>
+    pub label: Option<str>
+    pub ui: Option<Vec<str>>
+    pub drop: Option<Vec<str>>
+    /// Why the block closed: `request`, `exit` or `session`. Treat any other as `request`.
+    pub reason: Option<str>
+}
+
+@derive(std.Json)
+pub struct BlockOwnerChanged {
+    pub block_id: str
+    /// The client that owns the block now, if any.
+    pub owner: Option<str>
+    pub previous: Option<str>
+    /// `create`, `take`, `request`, `disown`, `lost`, `disconnect`, `restore`, or a newer one.
+    pub reason: Option<str>
+}
+
+/// The payload of the `client_*` events of a session.
+@derive(std.Json)
+pub struct SessionClientEvent {
+    pub client_id: str
+    pub principal: Option<Principal>
+    pub connected_at: Option<str>
+    pub connection_state: Option<str>
+}
+
+/// The terminal's own program exited, not a command inside its shell.
+@derive(std.Json)
+pub struct ChildExited {
+    pub exit_code: Option<i64>
+    /// Set when the exit code isn't zero.
+    pub error: Option<str>
+}
+
+@derive(std.Json)
+pub struct PwdChanged {
+    /// A URL such as `file://hostname/home/you`, not a path.
+    pub pwd: Option<str>
+    pub owner: Option<ProcessOwner>
+}
+
+@derive(std.Json)
+pub struct TitleChanged {
+    pub title: Option<str>
+    pub owner: Option<ProcessOwner>
+}
+
+@derive(std.Json)
+pub struct ProcessChanged {
+    pub generation: Option<u64>
+    pub foreground: Option<Process>
+    pub ancestors: Option<Vec<ProcessParent>>
+}
+
+@derive(std.Json)
+pub struct SizeChanged {
+    pub columns: u64
+    pub rows: u64
+    pub cell_width_px: Option<u64>
+    pub cell_height_px: Option<u64>
+    /// The client whose size was applied.
+    pub owner: Option<str>
+    pub principal: Option<Principal>
+}
+
+@derive(std.Json)
+pub struct SelectionCopied {
+    /// Left out when the selection is too large. Then read it with `blob_read` and `id`.
+    pub text: Option<str>
+    pub id: Option<u64>
+    pub bytes: Option<u64>
+}
+
+@derive(std.Json)
+pub struct DesktopNotification {
+    pub title: Option<str>
+    pub body: Option<str>
+}
+
+@derive(std.Json)
+pub struct ProgressReport {
+    pub state: Option<str>
+    pub progress: Option<u64>
+}
+
+@derive(std.Json)
+pub struct ProgramStatusChanged {
+    pub id: Option<str>
+    pub record: Option<ProgramStatus>
+    pub reason: Option<str>
+}
+
+@derive(std.Json)
+pub struct ProgramStatusRemoved {
+    pub ids: Option<Vec<str>>
+    pub reason: Option<str>
+}
+
+@derive(std.Json)
+pub struct ProgramResumeChanged {
+    pub records: Option<Vec<ProgramResume>>
+    /// `report`, `clear`, `rejected`, `owner_exited`, `rules_changed`, or a newer one.
+    pub reason: Option<str>
+}
+
+/// A Program Resume record without its command, which only `program_resume_records` returns.
+@derive(std.Json)
+pub struct ProgramResume {
+    pub owner: Option<ProcessOwner>
+    pub program: Option<str>
+    pub cwd: Option<str>
+    pub reported_at: Option<str>
+    pub chosen: Option<bool>
+    pub trusted: Option<bool>
+    pub rule: Option<str>
+    pub untrusted_reason: Option<str>
+}
+
+@derive(std.Json)
+priv struct Envelope {
+    type: str
+    @std.Json(omit_empty, raw)
+    payload: str = ""
+}
+
+@derive(std.Json)
+priv struct SessionEnvelope {
+    session_id: str
+    event: Envelope
+}
+
+@derive(std.Json)
+priv struct BlockEnvelope {
+    block_id: str
+    creator_name: str
+    name: str
+    @std.Json(omit_empty, raw)
+    payload: str = ""
+}
+
+@derive(std.Json)
+priv struct SessionPayload { session: SessionInfo }
+
+/// A session's new place in the host's order: just before another one, or last.
+@derive(std.Json)
+pub struct SessionMoved { pub session_id: str, pub before_session_id: Option<str> = .None }
+
+@derive(std.Json)
+priv struct SessionIdPayload { session_id: str }
+
+@derive(std.Json)
+priv struct ClientPayload { client: ClientInfo }
+
+@derive(std.Json)
+priv struct ClientIdPayload { client_id: str }
+
+@derive(std.Json)
+priv struct LabelPayload { label: str }
+
+@derive(Copy, std.Json)
+priv struct RevisionPayload { revision: u64 }
+
+@derive(std.Json)
+priv struct UrlPayload { url: str }
+
+@derive(std.Json)
+priv struct TextPayload { text: str }
+
+/// Reads one event, `{"type":..,"payload":..}`. It fails only for text that isn't such an object:
+/// a type it doesn't know, or a payload it can't read, comes back as `Unknown`.
+pub fn Event.parse(text: str) -> Event fails { std.json.Bad } {
+    let e = std.json.decode<Envelope>(text)?
+    try { known_event(e.type, e.payload)? } catch { std.json.Bad { .. } => Event.Unknown(unknown(e.type, e.payload)) }
+}
+
+priv fn unknown(name: str, payload: str) -> UnknownEvent {
+    UnknownEvent { name: name.clone(), payload: payload.clone() }
+}
+
+priv fn known_event(name: str, payload: str) -> Event fails { std.json.Bad } {
+    match name {
+        "session_created" => .SessionCreated(std.json.decode<SessionPayload>(payload)?.session),
+        "session_destroyed" => .SessionDestroyed(std.json.decode<SessionIdPayload>(payload)?.session_id),
+        "session_moved" => .SessionMoved(std.json.decode<SessionMoved>(payload)?),
+        "client_joined" => .ClientJoined(std.json.decode<ClientPayload>(payload)?.client),
+        "client_left" => .ClientLeft(std.json.decode<ClientIdPayload>(payload)?.client_id),
+        "client_changed" => .ClientChanged(std.json.decode<ClientPayload>(payload)?.client),
+        "keymap_changed" => .KeymapChanged(std.json.decode<ConfigChanged>(payload)?),
+        "hosts_changed" => .HostsChanged(std.json.decode<ConfigChanged>(payload)?),
+        "tailscale_status_changed" => .TailscaleStatusChanged,
+        "session_event" => {
+            let e = std.json.decode<SessionEnvelope>(payload)?
+            Event.Session { session_id: e.session_id.clone(), event: SessionEvent.read(e.event.type, e.event.payload) }
+        }
+        _ => .Unknown(unknown(name, payload)),
+    }
+}
+
+/// Reads a session's event from its type and payload.
+pub fn SessionEvent.read(name: str, payload: str) -> SessionEvent {
+    try { known_session_event(name, payload)? } catch { std.json.Bad { .. } => SessionEvent.Unknown(unknown(name, payload)) }
+}
+
+priv fn known_session_event(name: str, payload: str) -> SessionEvent fails { std.json.Bad } {
+    match name {
+        "window_created" => .WindowCreated(std.json.decode<WindowEvent>(payload)?),
+        "window_closed" => .WindowClosed(std.json.decode<WindowEvent>(payload)?),
+        "window_label_changed" => .WindowLabelChanged(std.json.decode<WindowEvent>(payload)?),
+        "active_window_changed" => .ActiveWindowChanged(std.json.decode<WindowEvent>(payload)?),
+        "block_created" => .BlockCreated(std.json.decode<BlockEvent>(payload)?),
+        "block_closed" => .BlockClosed(std.json.decode<BlockEvent>(payload)?),
+        "block_owner_changed" => .BlockOwnerChanged(std.json.decode<BlockOwnerChanged>(payload)?),
+        "session_label_changed" => .LabelChanged(std.json.decode<LabelPayload>(payload)?.label),
+        "session_view_changed" => .ViewChanged(std.json.decode<RevisionPayload>(payload)?.revision),
+        "client_connected" => .ClientConnected(std.json.decode<SessionClientEvent>(payload)?),
+        "client_disconnected" => .ClientDisconnected(std.json.decode<SessionClientEvent>(payload)?),
+        "client_connection_changed" => .ClientConnectionChanged(std.json.decode<SessionClientEvent>(payload)?),
+        "creator_changed" => .CreatorChanged,
+        "block_event" => {
+            let e = std.json.decode<BlockEnvelope>(payload)?
+            if e.creator_name == "com.superlogical.terminal" {
+                SessionEvent.Terminal { block_id: e.block_id.clone(), event: TerminalEvent.read(e.name, e.payload) }
+            } else {
+                SessionEvent.Block { block_id: e.block_id.clone(), creator_name: e.creator_name.clone(), event: unknown(e.name, e.payload) }
+            }
+        }
+        _ => .Unknown(unknown(name, payload)),
+    }
+}
+
+/// Reads a terminal's event from its name and payload.
+pub fn TerminalEvent.read(name: str, payload: str) -> TerminalEvent {
+    try { known_terminal_event(name, payload)? } catch { std.json.Bad { .. } => TerminalEvent.Unknown(unknown(name, payload)) }
+}
+
+priv fn known_terminal_event(name: str, payload: str) -> TerminalEvent fails { std.json.Bad } {
+    match name {
+        "child_exited" => .ChildExited(std.json.decode<ChildExited>(payload)?),
+        "pwd_changed" => .PwdChanged(std.json.decode<PwdChanged>(payload)?),
+        "title_changed" => .TitleChanged(std.json.decode<TitleChanged>(payload)?),
+        "bell" => .Bell,
+        "process_changed" => .ProcessChanged(std.json.decode<ProcessChanged>(payload)?),
+        "ports_changed" => .PortsChanged(std.json.decode<TerminalPortsResponse>(payload)?),
+        "size_changed" => .SizeChanged(std.json.decode<SizeChanged>(payload)?),
+        "selection_copied" => .SelectionCopied(std.json.decode<SelectionCopied>(payload)?),
+        "url_clicked" => .UrlClicked(std.json.decode<UrlPayload>(payload)?.url),
+        "desktop_notification" => .DesktopNotification(std.json.decode<DesktopNotification>(payload)?),
+        "progress_report" => .ProgressReport(std.json.decode<ProgressReport>(payload)?),
+        "clipboard_written" => .ClipboardWritten(std.json.decode<TextPayload>(payload)?.text),
+        "program_status_changed" => .ProgramStatusChanged(std.json.decode<ProgramStatusChanged>(payload)?),
+        "program_status_removed" => .ProgramStatusRemoved(std.json.decode<ProgramStatusRemoved>(payload)?),
+        "program_resume_changed" => .ProgramResumeChanged(std.json.decode<ProgramResumeChanged>(payload)?),
+        _ => .Unknown(unknown(name, payload)),
+    }
+}

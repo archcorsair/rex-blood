@@ -1,0 +1,216 @@
+/// The client's picture of every host. Replies and events change it through `apply_*` in
+/// `apply.blood`; views only read it.
+namespace model
+
+pub const TERMINAL: str = "com.superlogical.terminal"
+pub const SHELL_FLAVOR: str = "com.superlogical.terminal.shell"
+
+@derive(Copy, Eq, Show)
+pub enum HostKind { Local, Ssh, Tailscale, Web }
+
+/// The state of a host's control connection. Panes keep their last screen in every state.
+@derive(Eq, Show)
+pub enum Conn {
+    /// Known but not asked to connect.
+    Off
+    Connecting
+    Online
+    /// Dropped; trying again at `retry_at_ns` on the monotonic clock.
+    Waiting { pub retry_at_ns: u64, pub why: str }
+    /// Needs the person: wrong address, no permission, or a server this client can't talk to.
+    Failed { pub why: str }
+}
+
+/// What a program says it is doing (OSC 7501).
+@derive(Copy, Eq, Show)
+pub enum Activity { Idle, Working, Done, Blocked, Error }
+
+/// Higher wins when a pane or tab has several.
+pub fn Activity.rank(a: Activity) -> u64 {
+    match a { .Idle => 0, .Working => 1, .Done => 2, .Error => 3, .Blocked => 4 }
+}
+
+@derive(Eq, Show)
+pub struct StatusRecord {
+    pub id: str = ""
+    pub state: Activity = .Idle
+    pub kind: str = ""
+    pub progress: Option<u64> = .None
+    pub app: str = ""
+    pub title: str = ""
+    pub msg: str = ""
+    /// When the program said it, in seconds since 1970 by the server's clock. 0 if unknown.
+    pub since: u64 = 0
+}
+
+/// One pane's program. It outlives layout changes, so moving a pane keeps its title and status.
+@derive(Eq, Show)
+pub struct Block {
+    pub id: str
+    pub label: str = ""
+    pub creator: str = ""
+    pub flavor: str = ""
+    /// Drawn as a terminal. Besides terminals, that is the file browser, the viewer and most plugins.
+    pub terminal: bool = false
+    pub title: str = ""
+    /// The name of the process that set the title. Nothing if the server couldn't tell.
+    pub title_by: str = ""
+    pub cwd: str = ""
+    pub process: str = ""
+    pub user: str = ""
+    pub records: Vec<StatusRecord> = []
+    /// The person has looked at this pane since its last `Done` or `Error`.
+    pub seen: bool = true
+    /// The person wants to come back to it, whatever its programs do.
+    pub marked: bool = false
+    pub exit_code: Option<i64> = .None
+    /// Not empty when the server can't run the block, such as after a plugin crash.
+    pub unavailable: str = ""
+    /// The server closed it. It goes away once no tab shows it.
+    pub closed: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Tab {
+    pub id: str
+    pub label: str = ""
+    pub focused: str = ""
+    pub zoomed: str = ""
+    pub tiled_zoomed: str = ""
+    pub layers: Vec<Layer> = []
+}
+
+@derive(Eq, Show)
+pub struct Session {
+    pub id: str
+    pub label: str = ""
+    pub revision: u64 = 0
+    /// False until the first `session.view` arrives.
+    pub loaded: bool = false
+    pub active_tab: str = ""
+    pub tabs: Vec<Tab> = []
+    /// Moves of ours the server has not answered. What it says about focus meanwhile is older.
+    pub steering: u64 = 0
+    /// It said something about focus meanwhile, so the last answer calls for a fresh view.
+    pub strayed: bool = false
+}
+
+pub struct Host {
+    pub id: str
+    pub name: str
+    pub endpoint: str = ""
+    pub kind: HostKind = .Local
+    /// The word for the icon the person chose, or nothing.
+    pub icon: str = ""
+    pub conn: Conn = .Off
+    pub api_revision: u64 = 0
+    pub version: str = ""
+    pub sessions: Vec<Session> = []
+    /// Unseeded, so `apply.blood` bounds how many a server can add.
+    pub blocks: Map<str, Block>
+    /// Blocks no tab shows right now. They may be on their way to another tab or session, so they
+    /// keep their title and status until the next view that doesn't show them either.
+    pub waiting: Vec<str> = []
+    /// Who we are to this server.
+    pub client_id: str = ""
+}
+
+pub fn Host.new(id: str, name: str, kind: HostKind, endpoint: str) -> Host {
+    Host { id: id.clone(), name: name.clone(), kind, endpoint: endpoint.clone(), blocks: Map.new() }
+}
+
+/// Every host, and the session on screen.
+pub struct State {
+    pub hosts: Vec<Host> = []
+    pub host: str = ""
+    pub session: str = ""
+}
+
+pub fn State.host_ix(s: State, id: str) -> Option<u64> { s.hosts.find_index({ h => h.id == id }) }
+pub fn Host.session_ix(h: Host, id: str) -> Option<u64> { h.sessions.find_index({ x => x.id == id }) }
+pub fn Session.tab_ix(s: Session, id: str) -> Option<u64> { s.tabs.find_index({ t => t.id == id }) }
+
+/// Indices of the host and session on screen.
+pub fn State.current(s: State) -> Option<(u64, u64)> {
+    let .Some(h) = s.host_ix(s.host) else { return .None }
+    let .Some(x) = s.hosts[h].session_ix(s.session) else { return .None }
+    .Some((h, x))
+}
+
+/// Indices of the host, session and tab on screen.
+pub fn State.current_tab(s: State) -> Option<(u64, u64, u64)> {
+    let .Some((h, x)) = s.current() else { return .None }
+    let ses = s.hosts[h].sessions.get_view(x)
+    let .Some(ses) = ses else { return .None }
+    if ses.tab_ix(ses.active_tab) is .Some(t) { return .Some((h, x, t)) }
+    if ses.tabs.is_empty() { .None } else { .Some((h, x, 0)) }
+}
+
+/// The pane that gets typing in the tab on screen, or empty.
+pub fn State.focused_block(s: State) -> str {
+    let .Some((h, x, t)) = s.current_tab() else { return "" }
+    s.hosts[h].sessions[x].tabs[t].focused.clone()
+}
+
+/// Every pane of the tab: tiled first, then floating.
+pub fn Tab.blocks(t: Tab) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in t.layers {
+        for b in l.blocks() { out.push(b.clone()) }
+    }
+    out
+}
+
+/// Lays the tab out in `area`. A zoomed pane covers it, as the server describes: the tiled zoom
+/// sits behind floating panes and a floating zoom in front of everything.
+pub fn Tab.place(t: Tab, area: Rect, gap: f32) -> Placement {
+    let out = Placement {}
+    let float_zoom = !t.zoomed.is_empty() && t.zoomed != t.tiled_zoomed
+    if float_zoom {
+        out.panes.push(PaneRect { block: t.zoomed.clone(), rect: area, floating: true })
+        return out
+    }
+    for l in t.layers {
+        if l.minimized { continue }
+        if l.floating {
+            l.place(l.rect_in(area), gap, mut out)
+        } else if !t.tiled_zoomed.is_empty() {
+            out.panes.push(PaneRect { block: t.tiled_zoomed.clone(), rect: area })
+        } else {
+            l.place(area, gap, mut out)
+        }
+    }
+    out
+}
+
+/// What to show for a pane. One marked as unread looks like one that finished.
+pub fn Block.activity(b: Block) -> Activity {
+    let a = b.doing()
+    if b.marked && a.rank() < Activity.Done.rank() { .Done } else { a }
+}
+
+/// What its programs do.
+priv fn Block.doing(b: Block) -> Activity {
+    let best: Activity = .Idle
+    for r in b.records {
+        let quiet = b.seen && (r.state is .Done | .Error)
+        if !quiet && r.state.rank() > best.rank() { best = r.state }
+    }
+    best
+}
+
+/// The record behind what its programs do, for its message and progress.
+pub fn Block.lead_record(b: Block) -> Option<view StatusRecord> {
+    let want = b.doing()
+    if want is .Idle { return .None }
+    let .Some(i) = b.records.find_index({ r => r.state == want }) else { return .None }
+    b.records.get_view(i)
+}
+
+/// What closing this block would interrupt. Shells at a prompt don't count.
+pub fn Block.is_running(b: Block) -> bool {
+    if b.exit_code is .Some(_) { return false }
+    let a = b.doing()
+    if a is .Working | .Blocked { return true }
+    !b.process.is_empty() && !is_shell(b.process)
+}

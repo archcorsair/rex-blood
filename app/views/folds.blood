@@ -1,0 +1,63 @@
+/// Folding in the sidebar: the rows under a title fade while the ones below slide over them, and the title's arrow turns.
+namespace app
+
+/// Rows under a title on their way in or out. The springs' heights go from 0 for folded to 100.
+pub struct Folding { pub host: str, pub session: str, pub rows: Spring, pub arrow: Spring, pub last_ns: u64 = 0 }
+
+const FOLD_PACE: f32 = 24.0
+const ARROW_PACE: f32 = 44.0
+
+/// Marks in `folded` that the list of disconnected hosts is open. It is closed at first.
+const OFF_OPEN: str = "disconnected-hosts"
+
+/// Whether the rows under a title show, or will once they are there.
+priv fn Ui.shows_rows(u: Ui, host: str, session: str) -> bool { u.is_folded(host, session) == (session == OFF_OPEN) }
+
+/// Folds or unfolds the rows under a title.
+fn Ui.fold(mut u: Ui, host: str, session: str) {
+    let (from, to) = if u.shows_rows(host, session) { (high(100.0), high(0.0)) } else { (high(0.0), high(100.0)) }
+    let at = (host.clone(), session.clone())
+    if u.is_folded(host, session) { u.folded.retain({ x => x != at }) } else { u.folded.push(at) }
+    if u.calm || !u.cfg.animation { return }
+    if u.folds.find_index({ f => f.host == host && f.session == session }) is .Some(i) {
+        u.folds[i].rows.to = to
+        u.folds[i].arrow.to = to
+    } else {
+        let s = Spring { at: from, to }
+        u.folds.push(Folding { host: host.clone(), session: session.clone(), rows: s, arrow: s })
+    }
+}
+
+fn Ui.tick_folds(mut u: Ui, now: u64) {
+    if u.folds.is_empty() { return }
+    let next: Vec<Folding> = []
+    for f in u.folds {
+        let secs = if f.last_ns == 0 { 0.0 } else { std.num.min(now - std.num.min(now, f.last_ns), STEP_MAX_NS).to_f32() / 1_000_000_000.0 }
+        let (rows, arrow) = (f.rows.step(secs, FOLD_PACE), f.arrow.step(secs, ARROW_PACE))
+        if !(rows.rests() && arrow.rests()) { next.push(Folding { host: f.host.clone(), session: f.session.clone(), rows, arrow, last_ns: now }) }
+    }
+    u.folds = next
+    u.dirty = true
+}
+
+/// How far the arrow of a title is from pointing down, up to 1 for pointing right.
+fn Ui.fold_turn(u: Ui, host: str, session: str) -> f32 {
+    for f in u.folds { if f.host == host && f.session == session { return 1.0 - f.arrow.at.h / 100.0 } }
+    if u.shows_rows(host, session) { 0.0 } else { 1.0 }
+}
+
+/// The rows under a title, `h` high together. `draw` is called only if some of them show.
+fn rows_under(u: Ui, mut v: ui.View<Msg>, host: str, session: str, w: f32, h: f32, draw: |mut ui.View<Msg>| -> ()) {
+    if u.folds.find_index({ f => f.host == host && f.session == session }) is .Some(i) {
+        let part = std.f32.clamp(u.folds[i].rows.at.h / 100.0, 0.0, 1.0)
+        v.stack("fold:$host:$session", ui.Box { w: .Fill, h: .Fixed { pt: h * part }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            // Rows too high for the space go past it at the top as far as at the bottom.
+            v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.col("rows", ui.Box.fixed(w, h)) { mut v => draw(mut v) }
+            }
+            let veil = 1.0 - part * part * (3.0 - 2.0 * part)
+            at(mut v, "veil", 0.0, 0.0, w, h * part, v.style(ui.Style { bg: .Some(u.pal.ground.with_alpha(veil)) })) { mut v => v.decorative() }
+            v.decorative()
+        }
+    } else if u.shows_rows(host, session) { draw(mut v) }
+}

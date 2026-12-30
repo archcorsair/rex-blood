@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Builds the Nix package from dist's tarball in a clean nixos/nix container and starts it.
+set -euo pipefail
+export NIX_CONFIG='experimental-features = nix-command flakes'
+arch=$(uname -m)
+tarball=$(ls -t /src/dist/rex-blood-*-"$arch".tar.gz | head -n 1)
+version=${tarball##*/rex-blood-}; version=${version%-"$arch".tar.gz}
+# Only the files it needs: Nix would copy all of /src, with the build folders, into its store.
+work=$(mktemp -d)
+mkdir -p "$work/packaging"
+cp /src/flake.nix /src/flake.lock "$work/"
+cp -r /src/packaging/nix "$work/packaging/"
+cp "$tarball" "$work/rex-blood.tar.gz"
+cd "$work"
+flake="(builtins.getFlake \"path:$work\")"
+packages="$flake.inputs.nixpkgs.legacyPackages.$arch-linux"
+build() { nix build --impure --no-link --print-out-paths --expr "$1"; }
+out=$(build "$flake.packages.$arch-linux.default.override { version = \"$version\"; tarball = $work/rex-blood.tar.gz; }")
+glibc=$(build "$packages.glibc.bin")
+if "$glibc/bin/ldd" "$out/libexec/rex-blood" "$out/lib/libwgpu_native.so" | grep 'not found'; then exit 1; fi
+"$out/bin/rex-blood" --version
+# This image has no fonts. These are the ones a NixOS desktop has by default, with its settings for them.
+etc=$(build "$packages.linkFarm \"etc\" { fonts = ($flake.inputs.nixpkgs.lib.nixosSystem { modules = [ {
+  nixpkgs.hostPlatform = \"$arch-linux\"; services.graphical-desktop.enable = true;
+} ]; }).config.environment.etc.fonts.source; }")
+ln -s "$etc/fonts" /etc/fonts
+[[ $("$(build "$packages.fontconfig.bin")/bin/fc-match" -f '%{spacing}' monospace) == 100 ]] || { echo "no fixed-width font"; exit 1; }
+# Draws the demo with a software Vulkan driver, which loads the bundled wgpu-native and the fonts.
+mesa=$(build "$packages.mesa")
+export VK_DRIVER_FILES; VK_DRIVER_FILES=$(ls "$mesa"/share/vulkan/icd.d/lvp_icd.*.json)
+"$out/bin/rex-blood" --screenshot /tmp/demo.png --scene tabs --size 1240x780
+[[ $(head -c 4 /tmp/demo.png | tail -c 3) == PNG && $(stat -c %s /tmp/demo.png) -gt 20000 ]]
+if [[ -d /out ]]; then cp /tmp/demo.png /out/; fi
+find "$out" ! -type d
+echo "package check passed"

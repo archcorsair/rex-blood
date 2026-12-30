@@ -1,0 +1,164 @@
+/// Little-endian field readers over a payload, plus the style and hyperlink encodings.
+namespace snap
+
+@inline(always)
+priv fn need(b: [u8], at: u64, n: u64) fails { Error } {
+    if at > b.len() || n > b.len() - at { fail .TruncatedPayload }
+}
+
+@inline
+priv fn rd_u8(b: [u8], mut at: u64) -> u8 fails { Error } {
+    need(b, at, 1)?
+    let v: u8 = b[at]
+    at += 1
+    v
+}
+
+@inline
+priv fn rd_u16(b: [u8], mut at: u64) -> u16 fails { Error } {
+    need(b, at, 2)?
+    let v: u16 = le16(b, at)
+    at += 2
+    v
+}
+
+@inline
+priv fn rd_u32(b: [u8], mut at: u64) -> u32 fails { Error } {
+    need(b, at, 4)?
+    let v: u32 = le32(b, at)
+    at += 4
+    v
+}
+
+@inline
+priv fn rd_u64(b: [u8], mut at: u64) -> u64 fails { Error } {
+    let lo: u64 = rd_u32(b, mut at)?.to_u64()
+    let hi: u64 = rd_u32(b, mut at)?.to_u64()
+    lo | (hi << 32)
+}
+
+@inline
+priv fn rd_i32(b: [u8], mut at: u64) -> i32 fails { Error } {
+    to_signed(rd_u32(b, mut at)?)
+}
+
+/// Two's complement reading of a 32-bit word.
+priv fn to_signed(v: u32) -> i32 {
+    let wide: i64 = v.to_i64()
+    if wide > 2_147_483_647 { (wide - 4_294_967_296).to_i32() } else { wide.to_i32() }
+}
+
+@inline(always)
+priv fn le16(b: [u8], at: u64) -> u16 {
+    b[at].to_u16() | (b[at + 1].to_u16() << 8)
+}
+
+@inline(always)
+priv fn le32(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+@inline(always)
+priv fn le64(b: [u8], at: u64) -> u64 {
+    le32(b, at).to_u64() | (le32(b, at + 4).to_u64() << 32)
+}
+
+priv fn skip(b: [u8], mut at: u64, n: u64) fails { Error } {
+    need(b, at, n)?
+    at += n
+}
+
+/// A `u32` length and that many bytes, as text. Invalid UTF-8 becomes an empty string, as in `vt`.
+priv fn rd_text(b: [u8], mut at: u64) -> str fails { Error } {
+    let n: u64 = rd_u32(b, mut at)?.to_u64()
+    need(b, at, n)?
+    let s: str = std.bytes.to_str(b[at..at + n]) ?? ""
+    at += n
+    s
+}
+
+@inline(always)
+priv fn is_scalar(cp: u32) -> bool {
+    cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF)
+}
+
+priv const STYLE_LEN: u64 = 16
+
+/// One color of a style entry, or `.None` when its bytes are not canonical.
+priv fn color_at(b: [u8], at: u64) -> Option<vt.PackedColor> {
+    let (x, y, z): (u8, u8, u8) = (b[at + 1], b[at + 2], b[at + 3])
+    match b[at] {
+        0 => if x == 0 && y == 0 && z == 0 { .Some(vt.PackedColor.default()) } else { .None },
+        1 => if y == 0 && z == 0 { .Some(vt.PackedColor.indexed(x)) } else { .None },
+        2 => .Some(vt.PackedColor.rgb(x, y, z)),
+        _ => .None,
+    }
+}
+
+/// The 16-byte style at `at`, or the default style when any part of it is invalid.
+priv fn style_at(b: [u8], at: u64) -> vt.Style {
+    let .Some(fg) = color_at(b, at) else { return vt.Style.default() }
+    let .Some(bg) = color_at(b, at + 4) else { return vt.Style.default() }
+    let .Some(underline_color) = color_at(b, at + 8) else { return vt.Style.default() }
+    let flags: u16 = le16(b, at + 12)
+    let kind: u16 = (flags >> 8) & 7
+    if flags >> 11 != 0 || kind > 5 || le16(b, at + 14) != 0 { return vt.Style.default() }
+    let attrs: u16 = 0
+    if flags & 1 != 0 { attrs = attrs | vt.ATTR_BOLD }
+    if flags & 2 != 0 { attrs = attrs | vt.ATTR_ITALIC }
+    if flags & 4 != 0 { attrs = attrs | vt.ATTR_DIM }
+    if flags & 8 != 0 { attrs = attrs | vt.ATTR_BLINK }
+    if flags & 16 != 0 { attrs = attrs | vt.ATTR_REVERSE }
+    if flags & 32 != 0 { attrs = attrs | vt.ATTR_HIDDEN }
+    if flags & 64 != 0 { attrs = attrs | vt.ATTR_STRIKE }
+    if flags & 128 != 0 { attrs = attrs | vt.ATTR_OVERLINE }
+    vt.Style { fg, bg, underline_color, attrs, underline: vt.Underline.from_sgr(kind.to_u64()) }
+}
+
+priv fn rd_style(b: [u8], mut at: u64) -> vt.Style fails { Error } {
+    need(b, at, STYLE_LEN)?
+    let s: vt.Style = style_at(b, at)
+    at += STYLE_LEN
+    s
+}
+
+/// Byte ranges of one hyperlink. `uri_len` is `0` for a link to ignore.
+@derive(Copy, Eq, Show)
+priv struct LinkSpan {
+    id_at: u64 = 0,
+    id_len: u64 = 0,
+    uri_at: u64 = 0,
+    uri_len: u64 = 0,
+}
+
+/// Read one page hyperlink. An empty id or URI is consumed and ignored; an unknown kind fails.
+priv fn rd_link(b: [u8], mut at: u64) -> LinkSpan fails { Error } {
+    match rd_u8(b, mut at)? {
+        1 => {
+            // The implicit id only keeps links from merging. `vt` has text ids only.
+            let _ = rd_u32(b, mut at)?
+            let uri_len: u64 = rd_u32(b, mut at)?.to_u64()
+            let uri_at: u64 = at
+            skip(b, mut at, uri_len)?
+            LinkSpan { uri_at, uri_len }
+        },
+        2 => {
+            let id_len: u64 = rd_u32(b, mut at)?.to_u64()
+            let id_at: u64 = at
+            skip(b, mut at, id_len)?
+            let uri_len: u64 = rd_u32(b, mut at)?.to_u64()
+            let uri_at: u64 = at
+            skip(b, mut at, uri_len)?
+            if id_len == 0 { LinkSpan {} } else { LinkSpan { id_at, id_len, uri_at, uri_len } }
+        },
+        _ => fail .InvalidKind,
+    }
+}
+
+/// The hyperlink a span describes, or `.None` when it is empty, oversized or not UTF-8.
+priv fn link_text(b: [u8], s: LinkSpan) -> Option<vt.Hyperlink> {
+    if s.uri_len == 0 || s.uri_len + s.id_len > vt.MAX_PAGE_LINK_BYTES { return .None }
+    let .Some(id) = (try std.bytes.to_str(b[s.id_at..s.id_at + s.id_len])).ok() else { return .None }
+    let .Some(uri) = (try std.bytes.to_str(b[s.uri_at..s.uri_at + s.uri_len])).ok() else { return .None }
+    .Some(vt.Hyperlink { id, uri })
+}

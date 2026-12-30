@@ -1,0 +1,58 @@
+/// The names of drawn things that code outside their view looks up: to find what is under the pointer, to move the pointer in
+/// the film, and in tests. A name is the path of keys the view was drawn with, so a key changed there has to change here too.
+/// The compiler can't tell, and a name that is wrong finds nothing.
+namespace app
+
+fn root_id() -> ui.Id { ui.key("root") }
+
+/// Keys of the tab bar's parts: `wl` and `wr` with the window's buttons, `menu`, `place`, `strip` and `acts`.
+fn bar_part(key: str) -> ui.Id { root_id().child("bar").child(key).child("box") }
+fn strip_tab(i: u64) -> ui.Id { bar_part("strip").child("t$i").child("box") }
+
+/// A button at the upper left of the sidebar layout, also while the sidebar is hidden: `menu` or `toggle`.
+fn lead_btn(key: str) -> ui.Id { root_id().child("lead").child("box").child("r").child(key) }
+
+fn side_in() -> ui.Id { root_id().child("side").child("box").child("in") }
+/// A button at the sidebar's top.
+fn side_btn(key: str) -> ui.Id { side_in().child("top").child("box").child("r").child(key) }
+/// The sidebar's rows are in here. Those scrolled out of sight are not there to press.
+fn side_list() -> ui.Id { side_in().child("list_pad").child("list") }
+fn host_row(host: str) -> ui.Id { side_list().child("h:$host") }
+fn session_row(host: str, id: str) -> ui.Id { side_list().child("s:$host:$id") }
+fn tab_row(host: str, tab: str) -> ui.Id { side_list().child("t:$host:$tab") }
+/// The same for what programs do, which takes the list's place.
+fn watch_list() -> ui.Id { side_in().child("list_pad").child("watch") }
+fn watch_item(host: str, block: str) -> ui.Id { watch_list().child("w:$host:$block") }
+
+fn pane_box(block: str) -> ui.Id { root_id().child("pane:$block").child("box") }
+/// What is at the left of a pane's header, by which it is dragged.
+fn title_id(block: str) -> ui.Id { pane_box(block).child("head").child("box").child("title").child("box") }
+/// The buttons in a pane's header, and one of them: sr, sd, fl, zm or cl.
+fn head_acts(block: str) -> ui.Id { pane_box(block).child("acts").child("box") }
+fn head_btn(block: str, key: str) -> ui.Id { head_acts(block).child("r").child(key) }
+
+/// The terminal's field for searching it.
+fn find_field(block: str) -> ui.Id { pane_box(block).child("body").child("box").child("find").child("box").child("q").child("box") }
+/// The button that takes a pane's size back.
+fn sized_btn(block: str) -> ui.Id { pane_box(block).child("sized").child("box").child("hit") }
+
+fn card_id() -> ui.Id { root_id().child("card").child("box") }
+/// The text field of an open sheet, and the list below it.
+pub fn field_id() -> ui.Id { ui.Id.root().child("root").child("sheet").child("box").child("input").child("box").child("field") }
+fn pick_list_id() -> ui.Id { root_id().child("sheet").child("box").child("body").child("box").child("list") }
+
+/// The page of the open Settings, whose rows are in here.
+fn settings_page() -> ui.Id { root_id().child("sheet").child("box").child("page").child("box").child("body").child("box").child("scroll") }
+/// The field to search them.
+fn seek_field() -> ui.Id { root_id().child("sheet").child("box").child("seek").child("box").child("text").child("box").child("field") }
+/// A host's row there, and what it is dragged by.
+fn host_line(host: str) -> ui.Id { settings_page().child("h:$host") }
+fn host_grip(host: str) -> ui.Id { host_line(host).child("in").child("box").child("grip").child("box") }
+/// Where the rows of the hosts begin that can change places.
+fn hosts_top() -> ui.Id { settings_page().child("hosts") }
+
+/// The form for a host, which is over Settings.
+fn host_form() -> ui.Id { root_id().child("over").child("sheet").child("box") }
+fn host_fields() -> ui.Id { host_form().child("body").child("box").child("scroll").child("in") }
+/// Its text fields: `url` and `name`.
+fn host_field(key: str) -> ui.Id { host_fields().child(key).child("box").child("field") }

@@ -1,0 +1,154 @@
+/// State that the text and styles of a capture do not show. The expected values come from the
+/// escape sequences in tools/dev/capture-snapshot.py that each scenario printed.
+namespace snap
+
+priv fn captured(name: str) -> vt.Terminal needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    decode(capture(name)?.view_of())?.term
+}
+
+priv fn tab_stops(x: vt.Screen) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in 0..x.cols { if x.has_tab(c) { out.push(c) } }
+    out
+}
+
+test "capture alt: modes, keys, cursor, margins, tabs, colors and the saved cursor" {
+    provide { std.sys.Host } {
+        let t: vt.Terminal = captured("snapshot-alt")?
+        assert t.is_alt_screen()
+        let m: vt.Modes = t.modes()
+        assert m.mouse_tracking == .Button && m.mouse_encoding == .Sgr
+        assert m.bracketed_paste && m.focus_events && m.app_cursor && m.app_keypad
+        assert m.autowrap && !m.origin && !m.insert_mode
+        assert t.kitty_flags().bits() == 5
+        let c: vt.Cursor = t.cursor()
+        assert (c.row, c.col) == (7, 2)
+        assert c.shape == .Bar && c.blink && c.visible
+        assert (t.alt.scroll_top, t.alt.scroll_bottom) == (2, 11)
+        assert tab_stops(t.alt) == [4, 20]
+        assert t.palette_color(.Palette(1)) == vt.Rgb { r: 0x12, g: 0x34, b: 0x56 }
+        assert t.palette_color(.Foreground) == vt.Rgb { r: 0xab, g: 0xcd, b: 0xef }
+        assert t.pixel_size() == .Some(vt.PixelSize { width: 640, height: 384 })
+        assert t.style_at(0, 79).bg() == .Indexed(4)
+
+        // The line drawing set is still selected, and output scrolls only inside the margins.
+        t.feed("q\r\n\tT"[..])
+        assert t.row_text(7) == "  ─"
+        assert t.row_text(8) == "    T"
+        t.feed("\x1b(B\x1b[12;1Hlast\r\nnext"[..])
+        assert t.row_text(0) == "status bar"
+        assert t.row_text(3).trim() == "middle text"
+        assert t.row_text(10) == "last"
+        assert t.row_text(11) == "next"
+
+        // Leaving the alternate screen brings back the primary one, its cursor and its pen.
+        t.feed("\x1b[?1049l"[..])
+        assert !t.is_alt_screen()
+        assert t.row_text(0) == "primary one"
+        assert t.row_text(2) == "saved here"
+        assert (t.cursor().row, t.cursor().col) == (2, 10)
+        assert t.kitty_flags().bits() == 0
+        t.feed("!"[..])
+        let pen: vt.Style = t.style_at(2, 10)
+        assert pen.fg() == .Indexed(2) && pen.has_attr(vt.ATTR_BOLD)
+    }
+}
+
+test "capture altresized: the new size, full margins and kept modes" {
+    provide { std.sys.Host } {
+        let t: vt.Terminal = captured("snapshot-altresized")?
+        assert t.size() == vt.GridSize { rows: 30, cols: 60 }
+        assert t.pixel_size() == .Some(vt.PixelSize { width: 480, height: 480 })
+        assert (t.alt.scroll_top, t.alt.scroll_bottom) == (0, 29)
+        assert t.modes().mouse_encoding == .Sgr && t.kitty_flags().bits() == 5
+        t.feed("\x1b[?1049l"[..])
+        assert t.size() == vt.GridSize { rows: 30, cols: 60 }
+        assert t.row_text(1) == "primary two"
+    }
+}
+
+test "capture styled: title, directory, pen and scrollback" {
+    provide { std.sys.Host } {
+        let t: vt.Terminal = captured("snapshot-styled")?
+        assert t.title() == "styled ✓"
+        assert t.cwd() == "file://localhost/tmp" || t.cwd() == "/tmp"
+        assert t.scrollback_len() > 100
+        let c: vt.Cursor = t.cursor()
+        t.feed("X"[..])
+        let pen: vt.Style = t.style_at(c.row, c.col)
+        assert t.cell(c.row, c.col).content() == .Scalar('X')
+        assert pen.fg() == .Indexed(5) && pen.has_attr(vt.ATTR_BOLD)
+        // A wrapped row still joins its continuation when the terminal gets wider.
+        t.resize(24, 200)
+        let joined: str = "wrapped 012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+        assert t.format_plain(500).contains(joined)
+    }
+}
+
+/// Marks without the ones that report a finished command: a snapshot does not carry exit codes.
+priv fn mark_list(t: vt.Terminal) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..t.prompt_marks_len() {
+        if t.prompt_mark_at(i) is .Some(m) {
+            if m.phase is .Output { exit_code: .Some(_) } { continue }
+            out.push("${m.abs_row},${m.col} ${m.phase}")
+        }
+    }
+    out
+}
+
+test "capture prompts: marks match the ones the same output makes" {
+    provide { std.sys.Host } {
+        let t: vt.Terminal = captured("snapshot-prompts")?
+        let r: vt.Terminal = vt.Terminal.new(24, 80)
+        for i in 0..30 {
+            r.feed("\x1b]133;A\x07$$ \x1b]133;B\x07cmd $i\r\n\x1b]133;C\x07out $i\r\nout $i\r\nout $i\r\n\x1b]133;D;${i % 2}\x07"[..])
+        }
+        r.feed("\x1b]133;A\x07$$ \x1b]133;B\x07typed"[..])
+        assert text_rows(t) == text_rows(r)
+        assert mark_list(t) == mark_list(r)
+        assert mark_list(t).len() == 92
+        assert t.prev_prompt_row(t.total_rows()) == r.prev_prompt_row(r.total_rows())
+        assert t.prev_prompt_row(4) == .Some(0)
+    }
+}
+
+test "capture image: images and placements match the ones the same commands make" {
+    provide { std.sys.Host } {
+        let t: vt.Terminal = captured("snapshot-image")?
+        let r: vt.Terminal = vt.Terminal.new(24, 80)
+        r.pixel_size = t.pixel_size()
+        let rgb: Vec<u8> = []
+        for y in 0u64..8 { for x in 0u64..8 { rgb.push((x * 30).to_u8()); rgb.push((y * 30).to_u8()); rgb.push(128) } }
+        let rgba: Vec<u8> = []
+        for y in 0u64..4 {
+            for x in 0u64..4 { rgba.push((x * 60).to_u8()); rgba.push((y * 60).to_u8()); rgba.push(9); rgba.push(255) }
+        }
+        kitty(mut r, "a=T,f=24,s=8,v=8,i=7,p=3,q=2", rgb.view_of())
+        r.feed("\r\nafter\r\n"[..])
+        kitty(mut r, "a=T,f=32,s=4,v=4,i=8,q=2,c=4,r=2,z=-1", rgba.view_of())
+        r.feed("\r\nend"[..])
+        assert t.kitty_image_count() == 2 && t.kitty_placement_count() == 2
+        assert store_lines(t) == store_lines(r)
+    }
+}
+
+test "captures cut inside a sequence continue with the live bytes" {
+    provide { std.sys.Host } {
+        let t: vt.Terminal = captured("snapshot-partial")?
+        assert t.row_text(0) == "before"
+        t.feed("5mX"[..])
+        assert t.row_text(0) == "before X"
+        assert t.style_at(0, 7).fg() == .Indexed(5) && t.style_at(0, 7).has_attr(vt.ATTR_BOLD)
+
+        t = captured("snapshot-partialutf8")?
+        t.feed([0xa0])
+        assert t.row_text(0) == "before 你"
+
+        t = captured("snapshot-partialosc")?
+        assert t.title() != "unfinished title"
+        t.feed("le\x07X"[..])
+        assert t.title() == "unfinished title"
+        assert t.row_text(0) == "before X"
+    }
+}

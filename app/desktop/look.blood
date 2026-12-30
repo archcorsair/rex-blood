@@ -1,0 +1,68 @@
+/// How the desktop looks: dark or light, its accent color, whether things move, the fixed-width font and the title bar's buttons.
+namespace app
+
+/// What the desktop says about looks. A value it did not give stays `.None`.
+@derive(Eq, Show)
+pub struct DeskLook {
+    pub dark: Option<bool> = .None
+    pub accent: Option<u32> = .None
+    pub calm: Option<bool> = .None
+    /// GNOME's switch for all animations, which is not its setting for less motion.
+    pub still: bool = false
+    /// The family of the fixed-width font.
+    pub mono: str = ""
+    /// The title bar buttons on the left and on the right.
+    pub buttons: Option<(Vec<WinButton>, Vec<WinButton>)> = .None
+}
+
+/// One setting from the portal, as `ReadAll` lists it and `SettingChanged` sends it.
+pub fn DeskLook.take(mut d: DeskLook, space: str, key: str, v: dbus.Value) {
+    if space == "org.freedesktop.appearance" {
+        match key {
+            "color-scheme" => if v is .Num(n) { d.dark = if n == 1 { .Some(true) } else if n == 2 { .Some(false) } else { .None } }
+            "accent-color" => if v is .Entry(c) && c.len() == 3 && c[0] is .Real(r) && c[1] is .Real(g) && c[2] is .Real(b) {
+                // Out of range means the person has not set one.
+                let ok = r >= 0.0 && r <= 1.0 && g >= 0.0 && g <= 1.0 && b >= 0.0 && b <= 1.0
+                d.accent = if ok { .Some(((r * 255.0).round().to_u32() << 16) | ((g * 255.0).round().to_u32() << 8) | (b * 255.0).round().to_u32()) } else { .None }
+            }
+            "reduced-motion" => if v is .Num(n) { d.calm = .Some(n == 1) }
+            _ => {}
+        }
+        return
+    }
+    if space == GNOME_LOOK && key == "enable-animations" && v is .Num(n) { d.still = n == 0 }
+    let .Text(t) = v else { return }
+    if space == GNOME_LOOK && key == "monospace-font-name" { d.mono = font_family(model.clean_line(t)) }
+    if space == GNOME_WINDOWS && key == "button-layout" { d.buttons = .Some(gnome_buttons(t)) }
+    // Plasma has no reduced-motion setting; animations at zero speed mean the same.
+    if space == "org.kde.kdeglobals.KDE" && key == "AnimationDurationFactor" { d.calm = .Some((std.num.parse_f64(t) ?? 1.0) <= 0.0) }
+    if space == "org.kde.kdeglobals.General" && key == "fixed" { d.mono = model.clean_line(t.split(",")[0]) }
+}
+
+/// The family in a font as GNOME writes it, such as `Fira Code Semi-Bold 11`. The size and the style
+/// come after it, and only a comma keeps a name that ends like a style whole.
+fn font_family(desc: str) -> str {
+    if (try desc.find(",")) is .Ok(i) { return desc[..i].trim() }
+    let words = desc.split(" ").filter { w => !w.is_empty() && !w.starts_with("@") && !w.starts_with("#") }
+    let n = words.len()
+    if n > 1 && words[n - 1].byte(0) >= '0' && words[n - 1].byte(0) <= '9' { n -= 1 }
+    while n > 1 && FONT_STYLES.contains(" ${words[n - 1].replace("-", "").lower()} ") { n -= 1 }
+    std.text.join(words.slice(0, n), " ")
+}
+
+const FONT_STYLES: str = " normal regular roman oblique italic thin ultralight extralight light semilight demilight book medium semibold demibold bold ultrabold extrabold heavy black ultrablack extrablack ultracondensed extracondensed condensed semicondensed semiexpanded expanded extraexpanded ultraexpanded "
+
+/// Reads the answer to `ReadAll`.
+pub fn DeskLook.take_all(mut d: DeskLook, body: Vec<dbus.Value>) {
+    if body.is_empty() { return }
+    let .List(spaces) = body[0] else { return }
+    for s in spaces {
+        let .Entry(e) = s else { continue }
+        if e.len() != 2 { continue }
+        let .Text(space) = e[0] else { continue }
+        let .List(keys) = e[1] else { continue }
+        for k in keys {
+            if k is .Entry(kv) && kv.len() == 2 && kv[0] is .Text(name) { d.take(space, name, kv[1]) }
+        }
+    }
+}

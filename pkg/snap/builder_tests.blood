@@ -1,0 +1,158 @@
+/// Writes small snapshots for tests, one record at a time.
+namespace snap
+
+priv struct Writer {
+    out: std.bytes.Bytes,
+}
+
+priv fn writer() -> Writer {
+    let w: Writer = Writer { out: std.bytes.Bytes.new() }
+    w.out.push_str("GHOSTSNP")
+    w.out.push_u16_le(1)
+    w
+}
+
+/// Append a sealed record.
+priv fn rec(mut w: Writer, tag: u16, payload: [u8]) {
+    let r: std.bytes.Bytes = std.bytes.Bytes.new()
+    r.push_u16_le(tag)
+    r.push_u64_le(0)
+    r.push_bytes(payload)
+    reseal(mut r)
+    w.out.push_bytes(r.view_of())
+}
+
+priv fn bytes() -> std.bytes.Bytes { std.bytes.Bytes.new() }
+
+priv fn push_zeros(mut b: std.bytes.Bytes, n: u64) {
+    for _ in 0..n { b.push_byte(0) }
+}
+
+/// Fields of a TERMINAL payload the tests vary.
+@derive(Copy)
+priv struct TermArgs {
+    cols: u16 = 4,
+    rows: u16 = 2,
+    active: u16 = 0,
+    screens: u16 = 1,
+    modes: u64 = 0x4064002204,
+    max_bytes: u64 = 0xFFFF_FFFF_FFFF_FFFF,
+}
+
+priv fn term_payload(a: TermArgs) -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = bytes()
+    b.push_u16_le(a.cols)
+    b.push_u16_le(a.rows)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u16_le(0)
+    b.push_u16_le(a.rows.wrapping_sub(1))
+    b.push_u16_le(0)
+    b.push_u16_le(a.cols.wrapping_sub(1))
+    b.push_byte(0)
+    b.push_u16_le(a.active)
+    b.push_u16_le(a.screens)
+    b.push_u32_le(0xFFFF_FFFF)
+    push_zeros(mut b, 10)
+    b.push_u64_le(a.modes)
+    push_zeros(mut b, 16 + 24)
+    b.push_u64_le(a.max_bytes)
+    b.push_u64_le(0xFFFF_FFFF_FFFF_FFFF)
+    push_zeros(mut b, (a.cols.to_u64() + 7) / 8 + 768 + 32 + 8)
+    b
+}
+
+@derive(Copy)
+priv struct ScreenArgs {
+    key: u16 = 0,
+    pages: u16 = 1,
+    x: u16 = 0,
+    y: u16 = 0,
+    flags: u8 = 0,
+    charset: u16 = 0,
+}
+
+priv fn screen_payload(a: ScreenArgs) -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = bytes()
+    b.push_u16_le(a.key)
+    b.push_u16_le(a.pages)
+    b.push_u64_le(0)
+    b.push_u16_le(a.x)
+    b.push_u16_le(a.y)
+    b.push_byte(1)
+    b.push_byte(a.flags)
+    push_zeros(mut b, 20)
+    b.push_u16_le(a.charset)
+    // Protection, keyboard flags, prompt click, no saved cursor, no link.
+    push_zeros(mut b, 1 + 9 + 2 + 1 + 1)
+    b
+}
+
+/// PAGE header with empty tables. Rows and a grapheme count have to follow.
+priv fn page_header(cols: u16, rows: u16) -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = bytes()
+    b.push_u16_le(cols)
+    b.push_u16_le(rows)
+    push_zeros(mut b, 16)
+    b
+}
+
+/// A page of plain text rows, one byte per cell. A row that ends in `\` wraps.
+priv fn text_page(cols: u16, rows: Vec<str>) -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = page_header(cols, rows.len().to_u16())
+    for r in rows {
+        let wrap: bool = r.ends_with("\\")
+        let n: u64 = if wrap { r.len() - 1 } else { r.len() }
+        b.push_byte(if wrap { 1 } else { 0 })
+        b.push_u16_le(n.to_u16())
+        b.push_str(r[0..n])
+    }
+    b.push_u32_le(0)
+    b
+}
+
+/// An 8-byte cell word.
+priv fn word(kind: u64, content: u64, style: u64, width: u64, link: u64) -> u64 {
+    kind | (content << 2) | (style << 26) | (width << 42) | (link << 48)
+}
+
+/// A one-row page of 8-byte cells.
+priv fn word_page(cols: u16, flags: u8, words: Vec<u64>) -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = page_header(cols, 1)
+    b.push_byte(0x30 | flags)
+    b.push_u16_le(words.len().to_u16())
+    for w in words { b.push_u64_le(w) }
+    b.push_u32_le(0)
+    b
+}
+
+priv fn history_payload(key: u16, pages: u32) -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = bytes()
+    b.push_u16_le(key)
+    b.push_u32_le(pages)
+    b
+}
+
+/// A complete one-screen snapshot. `pages` are oldest first, `history` newest first.
+priv fn snapshot(t: TermArgs, s: ScreenArgs, pages: Vec<std.bytes.Bytes>, history: Vec<std.bytes.Bytes>, input: str) -> std.bytes.Bytes {
+    let w: Writer = writer()
+    rec(mut w, TAG_TERMINAL, term_payload(t).view_of())
+    rec(mut w, TAG_SCREEN, screen_payload(ScreenArgs { pages: pages.len().to_u16(), ..s }).view_of())
+    for p in pages { rec(mut w, TAG_PAGE, p.view_of()) }
+    rec(mut w, TAG_CONTINUATION, input[..])
+    rec(mut w, TAG_READY, ""[..])
+    rec(mut w, TAG_HISTORY, history_payload(0, history.len().to_u32()).view_of())
+    for p in history { rec(mut w, TAG_PAGE, p.view_of()) }
+    rec(mut w, TAG_FINISH, ""[..])
+    w.out
+}
+
+/// Payload of the record in a fixture that holds exactly one, after `skip` other bytes.
+priv fn payload_of(b: std.bytes.Bytes, skipped: u64) -> std.bytes.Bytes {
+    let v: [u8] = b.view_of()[skipped..b.len()]
+    assert le32(v, 2).to_u64() == v.len() - 10
+    assert le32(v, 6) == std.hash.crc32c_from(std.hash.crc32c(v[0..6]), v[10..v.len()])
+    let out: std.bytes.Bytes = bytes()
+    out.push_bytes(v[10..v.len()])
+    out
+}

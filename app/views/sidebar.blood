@@ -1,0 +1,285 @@
+/// Hosts, sessions and tabs down the side, instead of the top bar.
+namespace app
+
+const SIDE_ROW: f32 = 34.0
+const SIDE_HEAD: f32 = 27.0
+/// Under a session's last tab.
+const SIDE_END: f32 = 4.0
+/// Beside the rows.
+const SIDE_PAD: f32 = 8.0
+
+fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
+    let w = u.side_w()
+    let look = quiet(u.pal)
+    at(mut v, "side", 0.0, 0.0, u.side_edge(), u.h, v.style(ui.Style { clip_children: true })) { mut v => v.stack("in", ui.Box.fixed(w, u.h)) { mut v =>
+        let x = u.lead_end()
+        // A narrow sidebar keeps the ones people need most. The menu has them all.
+        let room = std.f32.max(0.0, w - x - 8.0)
+        let fit = ((room + ICON_GAP) / (ICON_BTN + ICON_GAP)).to_u64()
+        at(mut v, "top", x, u.bar_mid() - ICON_BTN / 2.0, room, ICON_BTN, ui.StyleId.none()) { mut v =>
+            v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center, justify: .End }) { mut v =>
+                // In a narrow sidebar the ones named last here go first.
+                let show: Vec<settings.Action> = []
+                for a in [settings.Action.NewTab, .Activity, .Commands, .SwitchSession] { if u.cfg.has_button(a) && show.len() < std.num.max<u64>(1, fit) { show.push(a) } }
+                if show.contains(.Activity) { activity_button(u, mut v, look) }
+                if show.contains(.Commands) { icon_button(mut v, "commands", .Command, "Command Palette", look, .Do(.Commands)) }
+                if show.contains(.SwitchSession) { icon_button(mut v, "sessions", .Sessions, "Change Session", look, .Do(.SwitchSession)) }
+                if show.contains(.NewTab) { icon_button(mut v, "new", .Plus, "New Tab", look, .Do(.NewTab)) }
+            }
+        }
+        v.col("list_pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: BAR_H, right: 0.0, bottom: 44.0 } }) { mut v =>
+            let pad = ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 }
+            if u.watching { v.scroll("watch", ui.Box { w: .Fill, h: .Fill, pad }) { mut v => draw_watch(u, mut v, w - 16.0) } } else { v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
+                let first = true
+                let off = 0u64
+                for i in 0..u.m.hosts.len() {
+                    let .Some(h) = u.m.hosts.get_view(i) else { continue }
+                    if h.conn is .Off { off += 1; continue }
+                    if !first { v.spacer("gap$i", .Fill, .Fixed { pt: 12.0 }) }
+                    first = false
+                    side_host(u, mut v, h, w - 16.0)
+                }
+                if off > 0 {
+                    if !first { v.spacer("gap_off", .Fill, .Fixed { pt: 12.0 }) }
+                    side_off(u, mut v, off, w - 16.0)
+                }
+            } }
+        }
+        at(mut v, "foot", 10.0, u.h - 37.0, w - 18.0, ICON_BTN, ui.StyleId.none()) { mut v =>
+            v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center }) { mut v =>
+                icon_button(mut v, "filter", .Filter, "Go to Tab", look, .Do(.GoToTab))
+                v.spacer("s", .Fill, .Fixed { pt: 1.0 })
+                icon_button(mut v, "ns", .AddSession, "New Session", look, .Do(.NewSession))
+                icon_button(mut v, "nh", .AddHost, "Add Host", look, .Do(.AddHost))
+            }
+        }
+    } }
+}
+
+const LEAD_W: f32 = 65.0
+
+/// The buttons at the window's upper left, in the same place whether the sidebar shows or not.
+fn draw_lead(u: Ui, mut v: ui.View<Msg>) {
+    if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.chrome.left) }
+    let look = quiet(u.pal)
+    at(mut v, "lead", u.lead_x(), u.bar_mid() - ICON_BTN / 2.0, LEAD_W, ICON_BTN, ui.StyleId.none()) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center }) { mut v =>
+            menu_button(mut v, look)
+            // The activity button's dot is here while that one is out of sight.
+            let news = if u.side_shown() { model.Activity.Idle } else { u.latest() }
+            v.stack("toggle", ui.Box.fixed(look.box, look.box)) { mut v =>
+                icon_button(mut v, "b", .Sidebar, news_label(news, if u.side_shown() { "Hide Sidebar" } else { "Show Sidebar" }), look, .Do(.ToggleSidebar))
+                news_dot(u, mut v, news, look)
+            }
+        }
+    }
+}
+
+/// A host's icon, or a warning in its place while it can't be reached.
+fn host_mark(mut v: ui.View<Msg>, h: model.Host, p: Palette) {
+    if is_lost(h) { icon(mut v, "g", .Warning, 17.0, p.warn, 1.4) } else { icon(mut v, "g", host_icon(h), 17.0, p.text_2, 1.15) }
+}
+
+fn is_lost(h: model.Host) -> bool { h.conn is .Waiting { .. } | .Failed { .. } }
+
+/// What to say beside the name of a host that isn't connected.
+fn conn_note(h: model.Host) -> str {
+    match h.conn { .Online => "", .Connecting => "Connecting", .Off => "Not connected", .Waiting { .. } => "Reconnecting", .Failed { .. } => "Can't connect" }
+}
+
+/// The buttons of a host's or a session's row: one to add to it and one to fold it. The second stays on a folded row.
+priv fn row_tools(mut v: ui.View<Msg>, p: Palette, w: f32, y: f32, hot: bool, add: Option<(Icon, str, Msg)>, folded: bool, turn: f32, what: str, fold: Msg) {
+    let look = IconLook { size: 14.0, box: 22.0, ..quiet(p) }
+    if hot && add is .Some(a) {
+        at(mut v, "new", w - 58.0, y, 22.0, 22.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", a.0, a.1, look, a.2.clone()) }
+    }
+    if hot || folded {
+        at(mut v, "fold", w - 32.0, y, 22.0, 22.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Turning(turn), if folded { "Expand $what" } else { "Collapse $what" }, look, fold.clone()) }
+    }
+}
+
+priv fn tools_room(hot: bool, folded: bool) -> f32 { if hot { 50.0 } else if folded { 24.0 } else { 0.0 } }
+
+fn side_host(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32) {
+    let p = u.pal
+    let ok = h.conn is .Online
+    let key = "h:${h.id}"
+    let hot = v.hover_within(v.scope_id().child(key))
+    let folded = u.is_folded(h.id, "")
+    v.stack(key, ui.Box.fixed(w, 30.0)) { mut v =>
+        let fold = Msg.Fold { host: h.id.clone(), session: "" }
+        v.on_click(fold.clone())
+        row_tools(mut v, p, w, 4.0, hot, if ok { .Some((.AddSession, "New Session", .NewSessionOn(h.id.clone()))) } else { .None }, folded, u.fold_turn(h.id, ""), "Host", fold)
+        at(mut v, "ic", 10.0, 6.5, 17.0, 17.0, ui.StyleId.none()) { mut v => host_mark(mut v, h, p) }
+        let room = w - 48.0 - tools_room(hot, folded)
+        let note = conn_note(h)
+        at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, note, room, TEXT_PT, ui.FACE_MEDIUM, if ok { p.soft() } else { p.text_2 }, p.text_3, p.ground) }
+    }
+    let tall: f32 = 0.0
+    for s in h.sessions { tall += u.session_h(h.id, s) }
+    rows_under(u, mut v, h.id, "", w, tall) { mut v =>
+        for s in h.sessions {
+            if u.lifts_session(h.id, s.id) { continue }
+            session_room(u, mut v, h.id, s.id)
+            side_session(u, mut v, h, s, w)
+        }
+        session_room(u, mut v, h.id, "")
+    }
+}
+
+/// The hosts the person disconnected, at the end of the list.
+fn side_off(u: Ui, mut v: ui.View<Msg>, n: u64, w: f32) {
+    let p = u.pal
+    let open = u.is_folded("", OFF_OPEN)
+    let flip = Msg.Fold { host: "", session: OFF_OPEN }
+    let hot = v.hover_within(v.scope_id().child("off"))
+    v.stack("off", ui.Box.fixed(w, SIDE_HEAD)) { mut v =>
+        v.on_click(flip.clone())
+        v.describe(ui.SELECTABLE, "Disconnected")
+        at(mut v, "n", 10.0, 5.0, w - 50.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Disconnected", "$n", w - 50.0, SMALL_PT, ui.FACE_MEDIUM, p.text_2, p.text_3, p.ground) }
+        row_tools(mut v, p, w, 2.0, hot, .None, !open, u.fold_turn("", OFF_OPEN), "Disconnected Hosts", flip)
+    }
+    rows_under(u, mut v, "", OFF_OPEN, w, n.to_f32() * 30.0) { mut v => for h in u.m.hosts { if h.conn is .Off { off_row(u, mut v, h, w) } } }
+}
+
+priv fn off_row(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32) {
+    let p = u.pal
+    let bw = line_width(mut v, "Connect", SMALL_PT, ui.FACE_MEDIUM) + 18.0
+    v.stack("h:${h.id}", ui.Box.fixed(w, 30.0)) { mut v =>
+        v.on_click(.Nothing)
+        at(mut v, "ic", 10.0, 6.5, 17.0, 17.0, ui.StyleId.none()) { mut v => icon(mut v, "g", host_icon(h), 17.0, p.text_3, 1.15) }
+        let room = w - 48.0 - bw - 6.0
+        at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, "", room, TEXT_PT, ui.FACE_MEDIUM, p.text_2, p.text_3, p.ground) }
+        at(mut v, "go", w - bw - 8.0, 4.0, bw, 22.0, ui.StyleId.none()) { mut v =>
+            v.button_box("b", "Connect", .Fixed { pt: bw }, .Fixed { pt: 22.0 }, v.style(ui.Style {
+                font: ui.Font.aligned(SMALL_PT, ui.FACE_MEDIUM, .Center), color: .Some(p.text), text_trim: .Cap, bg: .Some(p.hover), hover_bg: .Some(p.press), pressed_bg: .Some(p.press), corners: .Capsule
+            }), .Retry(h.id.clone()))
+        }
+    }
+}
+
+/// A session's name and its tabs.
+fn side_session(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, w: f32) {
+    let p = u.rows_pal(h.id, s.id)
+    let key = "s:${h.id}:${s.id}"
+    let hot = v.hover_within(v.scope_id().child(key))
+    let folded = u.is_folded(h.id, s.id)
+    v.stack(key, ui.Box.fixed(w, SIDE_HEAD)) { mut v =>
+        let fold = Msg.Fold { host: h.id.clone(), session: s.id.clone() }
+        v.on_click(fold.clone())
+        v.describe(ui.SELECTABLE, session_name(s))
+        let room = w - 20.0 - tools_room(hot, folded)
+        // With its tabs hidden, the name is all that shows which session is on screen.
+        let ink = if folded && h.id == u.m.host && s.id == u.m.session { p.text } else { p.text_2 }
+        at(mut v, "n", 10.0, 5.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", session_name(s), "", room, SMALL_PT, ui.FACE_MEDIUM, ink, ink, p.ground) }
+        row_tools(mut v, p, w, 2.0, hot, if h.conn is .Online { .Some((.PlusRing, "New Tab", .NewTabIn { host: h.id.clone(), session: s.id.clone() })) } else { .None }, folded, u.fold_turn(h.id, s.id), "Session", fold)
+    }
+    rows_under(u, mut v, h.id, s.id, w, s.tabs.len().to_f32() * SIDE_ROW) { mut v =>
+        for t in s.tabs { if !u.lifted(h.id, t.id) { side_room(u, mut v, h.id, s.id, t.id); side_tab(u, mut v, h, s, t, w) } }
+    }
+    side_room(u, mut v, h.id, s.id, "")
+    v.spacer("e:${h.id}:${s.id}", .Fill, .Fixed { pt: SIDE_END })
+}
+
+/// The heading over programs that do the same.
+fn side_group(u: Ui, mut v: ui.View<Msg>, name: str, w: f32) {
+    let p = u.pal
+    let key = "g:$name"
+    let hot = v.hover_within(v.scope_id().child(key))
+    v.stack(key, ui.Box.fixed(w, WATCH_HEAD)) { mut v =>
+        let fold = Msg.Fold { host: "", session: name.clone() }
+        v.on_click(fold.clone())
+        at(mut v, "n", 10.0, 8.0, w - 60.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", w - 60.0, SMALL_PT, ui.FACE_MEDIUM, p.text_2, p.text_2, p.ground) }
+        row_tools(mut v, p, w, 5.0, hot, .None, u.is_folded("", name), u.fold_turn("", name), name, fold)
+    }
+}
+
+/// What to say about the button with this id, and where it is.
+fn tip_for(scene: ui.Scene<Msg>, u: Ui, id: ui.Id) -> Option<Tip> {
+    if !(u.overlay is .None) { return .None }
+    for i in u.shown() {
+        if u.other_size(i) is .Some(size) && id == sized_btn(u.panes[i].block) && scene.rect_of(id) is .Some(r) {
+            return .Some(Tip { text: "Another client resized this terminal to $size. Click to resize it to fit this window.", at: r })
+        }
+    }
+    if id == toast_button() { return .Some(Tip { text: u.pop_news.face.button.clone(), hint: u.keys.hint(.CheckForUpdates), at: scene.rect_of(id)?, above: true }) }
+    let (text, msg) = scene.unseen_button(id)?
+    let toast = msg is .CloseUpdate | .CloseToast
+    let act: Option<settings.Action> = match msg { .Do(a) => .Some(a), .On { act, .. } => .Some(act), _ => if toast { .Some(.DismissNotice) } else { .None } }
+    .Some(Tip { text, hint: if act is .Some(a) { u.keys.hint(a) } else { "" }, at: scene.rect_of(id)?, above: toast })
+}
+
+/// A shortcut on its key in a label.
+const KEY_PT: f32 = 10.5
+/// How wide a label's lines may get.
+const TIP_W: f32 = 330.0
+const TIP_LINES: u64 = 12
+
+/// A small label under the button it is about, or above it at the window's lower edge.
+fn draw_tip(u: Ui, mut v: ui.View<Msg>, t: Tip) {
+    let p = u.pal
+    let lines = wrapped(mut v, t.text, SMALL_PT, TIP_W, TIP_LINES)
+    let widest: f32 = 0.0
+    for l in lines { widest = std.f32.max(widest, line_width(mut v, l, SMALL_PT, ui.FACE_REGULAR)) }
+    let key_w = if t.hint.is_empty() { 0.0 } else { line_width(mut v, t.hint, KEY_PT, ui.FACE_MEDIUM) + 11.0 }
+    let w = widest + 18.0 + (if key_w > 0.0 { key_w + 5.0 } else { 0.0 })
+    let h = 9.0 + lines.len().to_f32() * 17.0
+    let x = std.f32.max(8.0, std.f32.min(u.w - w - 8.0, t.at.x + (t.at.w - w) / 2.0))
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.raised), radius: 7.0, border: .Some(p.raised_edge), border_w: 1.0, shadow_blur: 10.0, shadow_dy: 3.0, shadow_alpha: 0.2 })
+    let below = t.at.y + t.at.h + 5.0
+    at(mut v, "tip", x, if t.above || below + h + 4.0 > u.h { t.at.y - h - 5.0 } else { below }, w, h, st) { mut v =>
+        v.decorative()
+        for i in 0..lines.len() {
+            at(mut v, "l$i", 9.0, 4.5 + i.to_f32() * 17.0, w - 18.0, 17.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", lines[i], "", w - 18.0, SMALL_PT, ui.FACE_REGULAR, p.text, p.text_2, p.raised) }
+        }
+        if key_w > 0.0 {
+            let edge = ui.Color.mix_srgb(p.raised, p.text, 0.2)
+            at(mut v, "key", w - key_w - 5.0, 4.0, key_w, 18.0, v.style(ui.Style { bg: .Some(p.raised), radius: 5.0, border: .Some(edge), border_w: 1.0 })) { mut v => center(mut v, "c") { mut v => txt(mut v, "t", t.hint, KEY_PT, ui.FACE_MEDIUM, p.text_2) } }
+        }
+    }
+}
+
+@derive(Copy)
+enum RowState { Plain, Hot, On }
+
+/// What a tab's or a program's row sits on.
+fn side_ground(p: Palette, s: RowState) -> ui.Color {
+    match s {
+        .Plain => p.ground
+        .Hot => ui.Color.over_srgb(p.ground, p.text, if p.dark { 0.06 } else { 0.045 })
+        .On => if p.dark { ui.Color.mix_srgb(p.ground, p.raised, 0.72) } else { p.raised }
+    }
+}
+
+fn side_look(p: Palette, on: bool, ground: ui.Color) -> ui.Style {
+    ui.Style {
+        bg: .Some(ground), border: .Some(if on { if p.dark { p.pane_edge } else { p.raised_edge.with_alpha(0.6) } } else { ground.with_alpha(0.0) }), border_w: 1.0
+        shadow_blur: if on && !p.dark { 8.0 } else { 0.0 }, shadow_dy: 1.5, shadow_alpha: if on && !p.dark { 0.10 } else { 0.0 }
+    }
+}
+
+fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: model.Tab, w: f32) {
+    let p = u.rows_pal(h.id, s.id)
+    let on = (h.id == u.m.host && s.id == u.m.session && t.id == s.active_tab) || u.lifted(h.id, t.id)
+    let key = "t:${h.id}:${t.id}"
+    let hot = v.hover_within(v.scope_id().child(key))
+    let title = h.tab_title(t)
+    let act = h.tab_activity(t)
+    let ground = side_ground(p, if on { .On } else if hot { .Hot } else { .Plain })
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: SIDE_ROW }, style: v.style(ui.Style { corners: .Capsule, ..side_look(p, on, ground) }) }) { mut v =>
+        v.on_click(Msg.ShowTab { host: h.id.clone(), session: s.id.clone(), tab: t.id.clone() })
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title.text())
+        let programs = tab_programs(h, t)
+        at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0 + (if programs.len() > 1 { 1.0 } else { 0.0 }), tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, true) }
+        let done = h.tab_progress(t)
+        let working = act is .Working || done is .Some(_)
+        // Titles line up whatever the number of tiles.
+        let from: f32 = 9.0 + tiles_width(0) + 10.0
+        let ty: f32 = if programs.len() > 1 { 8.0 } else { 7.0 }
+        let room = std.f32.max(8.0, w - from - (if hot || working { 36.0 } else { 14.0 }) - u.mute_w(h.id, t.id))
+        at(mut v, "title", from, ty, room, 20.0, ui.StyleId.none()) { mut v =>
+            title_line(mut v, "l", title.main, title.sub, room, TEXT_PT, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, if on { p.text_2 } else { p.text_3 }, ground)
+        }
+        tab_end(u, mut v, w, SIDE_ROW, hot, act, done, .Tab { host: h.id.clone(), session: s.id.clone(), id: t.id.clone() })
+    }
+}

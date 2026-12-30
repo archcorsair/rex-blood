@@ -1,0 +1,344 @@
+/// The hosts a person saved: `hosts.json` in this program's config folder. What it holds and this
+/// version does not know is kept and written back, so an older version never loses a newer one's work.
+namespace hosts
+
+pub struct SavedHost {
+    /// Names the host for as long as it is saved, across renames and new endpoints.
+    pub id: str,
+    pub label: str,
+    /// As typed, always one `Endpoint.parse` accepts.
+    pub endpoint: str,
+    /// Connect only when the person asks. Only an SSH host uses it, since only there can a retry in
+    /// the background set off a login prompt. See `retries_paused`.
+    pub pause_retries: bool = false,
+    /// The person disconnected it. It stays that way until they connect it again.
+    pub off: bool = false,
+    /// The word for the icon the person chose, or `""`. One this version doesn't know stays as it is.
+    pub icon: str = "",
+    /// Members of the entry this version doesn't know, each a name and JSON text.
+    priv extra: Vec<(str, str)> = [],
+}
+
+/// Whether the host waits for the person before it connects.
+pub fn SavedHost.retries_paused(h: SavedHost) -> bool { h.pause_retries && h.endpoint.starts_with("ssh://") }
+
+/// The host list, in the person's order. Change it, then `save` it.
+pub struct HostList {
+    pub hosts: Vec<SavedHost> = [],
+    /// Something about the file the person should know, as a sentence, or `""`.
+    pub note: str = "",
+    /// The file is there and could not be read, so saving would lose what it holds. `save` refuses.
+    pub read_only: bool = false,
+    /// Entries this version can't read, as JSON text.
+    priv kept: Vec<str> = [],
+    priv extra: Vec<(str, str)> = [],
+}
+
+/// Why a change to the list was refused, as a sentence for the form.
+@derive(Eq, Show)
+pub struct Refused { pub message: str }
+
+/// What adding a host did.
+@derive(Eq, Show)
+pub enum Added {
+    /// The new host's id.
+    New(str),
+    /// The id of the host that has this endpoint already. Nothing changed.
+    Already(str),
+}
+
+priv const FILE_NAME: str = "hosts.json"
+priv const FILE_MAX: u64 = 4 * 1024 * 1024
+priv const LABEL_MAX: u64 = 80
+priv const ICON_MAX: u64 = 40
+priv const HOSTS_MAX: u64 = 1000
+
+priv fn new_id(l: HostList, endpoint: str) -> str {
+    let digest = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(endpoint)))
+    let base = "h${digest[0..12]}"
+    let id = base.clone()
+    let n: u64 = 2
+    while l.index_of(id) is .Some(_) {
+        id = "$base-$n"
+        n += 1
+    }
+    id
+}
+
+/// What a host is called when nobody named it: its host name, or "This machine".
+pub fn default_label(e: Endpoint) -> str {
+    let host = e.host()
+    if host.is_empty() { return "This machine" }
+    if (try std.sys.Ipv4Addr.parse(host)) is .Ok(_) || host.contains(":") { return host }
+    let cut = host.find(".") ?? host.len()
+    host[0..cut].clone()
+}
+
+priv fn label_of(label: str, e: Endpoint) -> str {
+    let said: str = clean_text(label, LABEL_MAX).trim()
+    if said.is_empty() { default_label(e) } else { said }
+}
+
+pub fn HostList.index_of(l: HostList, id: str) -> Option<u64> { l.hosts.find_index({ h => h.id == id }) }
+
+/// The host saved with this endpoint, however it is spelled.
+pub fn HostList.with_endpoint(l: HostList, endpoint: str) -> Option<u64> {
+    l.hosts.find_index({ h => same_endpoint(h.endpoint, endpoint) })
+}
+
+/// The saved hosts that reach `m`, by its address, its short name or its IP. For "Added as ..." in
+/// the discovery list.
+pub fn HostList.reaching(l: HostList, m: Machine) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..l.hosts.len() {
+        let e = Endpoint.parse(l.hosts[i].endpoint) ?? continue
+        let host = e.host()
+        if !host.is_empty() && (host == lower(m.address) || host == lower(m.name) || host == m.ip) { out.push(i) }
+    }
+    out
+}
+
+/// Adds a host at the end. An empty label takes the machine's name. The endpoint needs its scheme;
+/// `expand_address` turns a bare name into candidates.
+pub fn HostList.add(mut l: HostList, label: str, endpoint: str) -> Added fails { Refused } {
+    let e = try { Endpoint.parse(endpoint)? } catch { b => fail Refused { message: b.message.clone() } }
+    if l.with_endpoint(e.text()) is .Some(i) { return .Already(l.hosts[i].id.clone()) }
+    if l.hosts.len() >= HOSTS_MAX { fail Refused { message: "There are $HOSTS_MAX hosts already" } }
+    let id = new_id(l, e.canonical())
+    l.hosts.push(SavedHost { id: id.clone(), label: label_of(label, e), endpoint: e.text() })
+    .New(id)
+}
+
+pub fn HostList.remove(mut l: HostList, id: str) -> bool {
+    let i = l.index_of(id) ?? return false
+    let _ = l.hosts.remove(i) ?? return false
+    true
+}
+
+/// Moves a host to place `to`, counted after it was taken out. The others keep their order.
+pub fn HostList.move_to(mut l: HostList, id: str, to: u64) -> bool {
+    let i = l.index_of(id) ?? return false
+    let h = l.hosts.remove(i) ?? return false
+    l.hosts.insert(std.num.min(to, l.hosts.len()), h) ?? return false
+    true
+}
+
+/// Renames a host. An empty label goes back to the machine's name.
+pub fn HostList.rename(mut l: HostList, id: str, label: str) -> bool {
+    let i = l.index_of(id) ?? return false
+    let e = Endpoint.parse(l.hosts[i].endpoint) ?? return false
+    l.hosts[i].label = label_of(label, e)
+    true
+}
+
+/// Points a host at another endpoint. Refused when another host has it.
+fn HostList.set_endpoint(mut l: HostList, id: str, endpoint: str) fails { Refused } {
+    let i = l.index_of(id) ?? fail Refused { message: "That host was removed" }
+    let e = try { Endpoint.parse(endpoint)? } catch { b => fail Refused { message: b.message.clone() } }
+    if l.with_endpoint(e.text()) is .Some(j) && j != i { fail Refused { message: "${l.hosts[j].label} has that address already" } }
+    l.hosts[i].endpoint = e.text()
+}
+
+/// What a person can change of a host.
+@derive(Eq, Show)
+pub struct Details { pub endpoint: str, pub label: str, pub icon: str = "" }
+
+/// Changes a host to this: all of it, or nothing when the address is refused.
+pub fn HostList.edit(mut l: HostList, id: str, to: Details) fails { Refused } {
+    l.set_endpoint(id, to.endpoint)?
+    let _ = l.rename(id, to.label)
+    if l.index_of(id) is .Some(i) { l.hosts[i].icon = to.icon.clone() }
+}
+
+pub fn HostList.set_off(mut l: HostList, id: str, off: bool) -> bool {
+    let i = l.index_of(id) ?? return false
+    if l.hosts[i].off == off { return false }
+    l.hosts[i].off = off
+    true
+}
+
+priv fn json_string(s: str) -> str { std.json.Value.Str { value: s.clone() }.encode() }
+
+/// The members of `v` not in `known`.
+priv fn unknown_members(v: std.json.Value, known: Vec<str>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if v is .Object { keys, values } {
+        for i in 0..values.len() {
+            let key = keys.get(i).clone()
+            if !known.contains(key) { out.push((key, values.get(i).encode())) }
+        }
+    }
+    out
+}
+
+/// Reads the file's text. An entry that makes no sense is kept aside, unshown.
+priv fn parse_saved(text: str) -> HostList fails { std.json.Bad } {
+    let doc = std.json.Value.parse(text)?
+    let l = HostList {}
+    let .Some(entries) = doc.get_view("hosts") else {
+        fail std.json.Bad { at: 0, expected: "a list of hosts", found: .Missing }
+    }
+    if !entries.is_array() { fail std.json.Bad { at: 0, expected: "a list of hosts", found: .Missing } }
+    l.extra = unknown_members(doc, ["version", "hosts"])
+    for i in 0..entries.len() {
+        let .Some(v) = entries.at_view(i) else { break }
+        let parsed: Result<Endpoint, BadEndpoint> = try Endpoint.parse(json_text(v, "endpoint"))
+        let .Ok(e) = parsed else {
+            l.kept.push(v.encode())
+            continue
+        }
+        if l.with_endpoint(e.text()) is .Some(_) { continue }
+        let id = clean_text(json_text(v, "id"), 64)
+        if id.is_empty() || l.index_of(id) is .Some(_) { id = new_id(l, e.canonical()) }
+        l.hosts.push(SavedHost {
+            id,
+            label: label_of(json_text(v, "label"), e),
+            endpoint: e.text(),
+            pause_retries: json_bool(v, "pause_retries"),
+            off: json_bool(v, "disconnected"),
+            icon: clean_text(json_text(v, "icon"), ICON_MAX),
+            extra: unknown_members(v, ["id", "label", "endpoint", "pause_retries", "disconnected", "icon"]),
+        })
+    }
+    l
+}
+
+priv fn saved_text(l: HostList) -> str {
+    let rows: Vec<str> = []
+    for h in l.hosts {
+        let row = "{\"id\": ${json_string(h.id)}, \"label\": ${json_string(h.label)}, \"endpoint\": ${json_string(h.endpoint)}"
+        if h.pause_retries { row.push(", \"pause_retries\": true") }
+        if h.off { row.push(", \"disconnected\": true") }
+        if !h.icon.is_empty() { row.push(", \"icon\": ${json_string(h.icon)}") }
+        for x in h.extra { row.push(", ${json_string(x.0)}: ${x.1}") }
+        row.push("}")
+        rows.push(row)
+    }
+    for k in l.kept { rows.push(k.clone()) }
+    let out = "{\n  \"version\": 1,\n"
+    for x in l.extra { out.push("  ${json_string(x.0)}: ${x.1},\n") }
+    out.push("  \"hosts\": [")
+    for i in 0..rows.len() {
+        out.push(if i == 0 { "\n    " } else { ",\n    " })
+        out.push(rows[i])
+    }
+    out.push(if rows.is_empty() { "]\n}\n" } else { "\n  ]\n}\n" })
+    out
+}
+
+priv fn saved_path(ctx: Context) -> str { std.path.join(ctx.config_dir, FILE_NAME) }
+
+/// Reads the saved hosts. Never fails: a missing file is an empty list, and one that can't be read
+/// as JSON is set aside as `hosts.json.broken` with a `note` that says so.
+pub fn HostList.load(ctx: Context) -> HostList needs { std.sys.Fs } {
+    let path = saved_path(ctx)
+    let read: Result<std.bytes.Bytes, std.sys.IoError> = try std.sys.Fs.read_regular_bounded(path, FILE_MAX)
+    let bytes: std.bytes.Bytes = match move read {
+        .Ok(b) => b,
+        .Err(e) => {
+            if e.kind is .NotFound { return HostList {} }
+            return HostList { note: "Couldn't read the saved hosts at $path: ${e.kind.message()}. Changes won't be saved", read_only: true }
+        },
+    }
+    let parsed: Result<HostList, std.json.Bad> = try parse_saved(std.text.from_utf8_lossy(bytes.view_of()))
+    match move parsed {
+        .Ok(l) => l,
+        .Err(_) => {
+            let aside = "$path.broken"
+            let moved: Result<(), std.sys.IoError> = try std.sys.Fs.rename(path, aside)
+            HostList {
+                note: if moved is .Ok(_) {
+                    "The saved hosts couldn't be read, so the list starts empty. The old file is $aside"
+                } else {
+                    "The saved hosts at $path couldn't be read. Changes won't be saved"
+                },
+                read_only: moved is .Err(_),
+            }
+        },
+    }
+}
+
+/// Writes the list, whole or not at all. A link in place of the file is followed, so a config folder
+/// kept elsewhere stays that way. Refused for a list that is `read_only`.
+pub fn HostList.save(l: HostList, ctx: Context) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if l.read_only { fail std.sys.io(.Denied, saved_path(ctx)) }
+    std.sys.Fs.make_dir_all(ctx.config_dir)?
+    let path = saved_path(ctx)
+    let real = std.sys.Fs.resolve(path) ?? path
+    std.sys.Fs.write_atomic(real, std.bytes.of_str(saved_text(l)))?
+}
+
+/// A host from the Rex on this computer, offered for adding.
+@derive(Eq, Show)
+pub struct RexHost {
+    pub label: str,
+    /// Where it may answer, best first. A host saved in Rex by a bare name has several.
+    pub endpoints: Vec<str>,
+}
+
+/// The hosts in a `rex hosts list --json` answer, in Rex's order. Older builds list hosts directly
+/// and newer ones wrap each in `host`. One with no endpoint this client can use is left out.
+priv fn parse_rex_hosts(text: str) -> Vec<RexHost> fails { std.json.Bad } {
+    let out: Vec<RexHost> = []
+    let doc = std.json.Value.parse(text)?
+    let .Some(all) = doc.get_view("hosts") else { return out }
+    for i in 0..all.len() {
+        let .Some(entry) = all.at_view(i) else { break }
+        let host = match entry.get_view("host") {
+            .Some(inner) => inner,
+            .None => entry,
+        }
+        let endpoints: Vec<str> = []
+        if host.get_view("endpoints") is .Some(list) {
+            for j in 0..list.len() {
+                let .Some(item) = list.at_view(j) else { break }
+                let said = item.as_str() ?? continue
+                let more: Vec<Endpoint> = expand_address(said) ?? continue
+                for e in more {
+                    let candidate = e.text()
+                    if !endpoints.contains(candidate) { endpoints.push(candidate) }
+                }
+            }
+        }
+        if endpoints.is_empty() { continue }
+        let first = Endpoint.parse(endpoints[0]) ?? continue
+        out.push(RexHost { label: label_of(json_text(host, "label"), first), endpoints })
+    }
+    out
+}
+
+/// Asks the `rex` on this computer for its saved hosts. It answers only while its server runs, and
+/// this never starts one.
+fn read_rex_hosts(ctx: Context, stop: std.tasks.CancelSource) -> Vec<RexHost> needs { Tools } fails { Refused } {
+    let out = try { run_own(ctx, ctx.rex, ["hosts", "list", "--json", "--autostart=false"], 10, stop)? } catch {
+        e => fail Refused { message: match e.kind {
+            .NotFound => "Rex isn't installed on this computer, so it has no hosts to import.",
+            .TimedOut => "Rex on this computer didn't answer in time.",
+            _ => "Couldn't run rex: ${e.kind.message()}",
+        } },
+    }
+    if !is_success(out.status) {
+        if out.stderr.contains("no Rex server is running") {
+            fail Refused { message: "Rex isn't running on this computer. Its saved hosts can be read once it is." }
+        }
+        let said = last_line(out.stderr)
+        fail Refused { message: if said.is_empty() { "Rex couldn't list its hosts." } else { "Rex: $said" } }
+    }
+    parse_rex_hosts(out.stdout) ?? fail Refused { message: "Rex gave an answer this client can't read." }
+}
+
+/// Adds the hosts of `found` that are not in the list by any of their endpoints, each at its first
+/// one, and gives how many were added. Rex checks which address answers; `check_address` on the
+/// worker does the same here.
+pub fn HostList.import(mut l: HostList, found: Vec<RexHost>) -> u64 {
+    let added: u64 = 0
+    for h in found {
+        let known = false
+        for e in h.endpoints {
+            if l.with_endpoint(e) is .Some(_) { known = true }
+        }
+        if known { continue }
+        if (try l.add(h.label, h.endpoints[0])) is .Ok(.New(_)) { added += 1 }
+    }
+    added
+}

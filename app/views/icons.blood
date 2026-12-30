@@ -1,0 +1,465 @@
+/// Line icons and program glyphs, drawn as strokes on a 16-unit grid. None are copied from anyone.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Icon {
+    SplitRight, SplitDown, Float, Move, Zoom, Unzoom, Close, Plus, Search, Command, Activity, Server, Laptop, Globe, Lock,
+    ChevronDown, ChevronUp, ChevronRight, Case, Minus, Drop, Keys, Lines, PlusRing, Sidebar, Check, Warning, Gear, Pencil, Retry, AddHost, AddSession, Sessions, Filter
+    WinMin, WinMax, WinRestore, WinClose, Info
+    // Settings: a menu to choose from, themes, tabs across the top, and something that waits for the person.
+    UpDown, Colors, TopBar, Mark
+    // Program glyphs.
+    Prompt, Spark, Star, Pi, Cloud, Block, Hex, Letter, Branch, Bolt, Peak, Boxes, Wheel, Bars, Snake, Cube, Key, Drum
+    Page, Folder, Wave, Tunnel, Speed, Bun, Loop, Vee, En, Helix, Zed
+    Transfers, ArrowUp, Picture, Bell, Muted
+    // What a host can look like, beside the server, the laptop and the globe, and what its row is dragged by.
+    Sky, MiniPc, Tower, Desktop, Grip
+    /// The arrow of a title with rows under it: down, or to the right at 1.
+    Turning(f32)
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+/// Draws `icon` in a `size` point square. `w` is the stroke width on the 16-unit grid.
+pub fn icon<M>(mut v: ui.View<M>, key: str, what: Icon, size: f32, ink: ui.Color, w: f32 = 1.25) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { c => paint_icon(mut c, what, size / 16.0, ink, w) }
+    v.decorative()
+}
+
+/// The eye of `Icon.Activity` filled with `ink`, on `ground`.
+fn eye_open<M>(mut v: ui.View<M>, key: str, size: f32, ink: ui.Color, ground: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { c =>
+        let k = size / 16.0
+        let st = ui.canvas.StrokeStyle { width: 1.6 * k, ink, caps: ui.CAP_ROUND }
+        // Lids inside each other leave no gap.
+        for i in 0u64..6 {
+            let far = 9.0 - i.to_f32() * 1.8
+            c.quad_bezier(pt(1.4 * k, 8.0 * k), pt(8.0 * k, (8.0 - far) * k), pt(14.6 * k, 8.0 * k), st)
+            c.quad_bezier(pt(1.4 * k, 8.0 * k), pt(8.0 * k, (8.0 + far) * k), pt(14.6 * k, 8.0 * k), st)
+        }
+        ring(mut c, 8.0, 8.0, 2.4, ui.canvas.StrokeStyle { width: 1.4 * k, ink: ground }, k)
+    }
+    v.decorative()
+}
+
+priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f32) {
+    let st = ui.canvas.StrokeStyle { width: w * k, ink, caps: ui.CAP_ROUND }
+    match what {
+        .SplitRight => { frame(mut c, 2.0, 3.0, 12.0, 10.0, 2.0, st, k); seg(mut c, 8.0, 3.0, 8.0, 13.0, st, k) }
+        .SplitDown => { frame(mut c, 2.0, 3.0, 12.0, 10.0, 2.0, st, k); seg(mut c, 2.0, 8.0, 14.0, 8.0, st, k) }
+        .Float => {
+            frame(mut c, 5.0, 5.5, 9.5, 8.0, 2.0, st, k)
+            seg(mut c, 2.0, 9.0, 2.0, 4.5, st, k)
+            corner(mut c, 4.0, 4.5, 2.0, 2, st, k)
+            seg(mut c, 4.0, 2.5, 9.5, 2.5, st, k)
+            corner(mut c, 9.5, 4.5, 2.0, 3, st, k)
+        }
+        .Zoom => {
+            seg(mut c, 3.0, 3.0, 6.5, 6.5, st, k); seg(mut c, 3.0, 3.0, 3.0, 6.0, st, k); seg(mut c, 3.0, 3.0, 6.0, 3.0, st, k)
+            seg(mut c, 13.0, 13.0, 9.5, 9.5, st, k); seg(mut c, 13.0, 13.0, 13.0, 10.0, st, k); seg(mut c, 13.0, 13.0, 10.0, 13.0, st, k)
+        }
+        .Unzoom => {
+            seg(mut c, 3.0, 3.0, 6.8, 6.8, st, k); seg(mut c, 6.8, 6.8, 6.8, 3.8, st, k); seg(mut c, 6.8, 6.8, 3.8, 6.8, st, k)
+            seg(mut c, 13.0, 13.0, 9.2, 9.2, st, k); seg(mut c, 9.2, 9.2, 9.2, 12.2, st, k); seg(mut c, 9.2, 9.2, 12.2, 9.2, st, k)
+        }
+        .Close | .WinClose => { seg(mut c, 3.8, 3.8, 12.2, 12.2, st, k); seg(mut c, 12.2, 3.8, 3.8, 12.2, st, k) }
+        .Move => {
+            seg(mut c, 8.0, 1.8, 8.0, 14.2, st, k); seg(mut c, 1.8, 8.0, 14.2, 8.0, st, k)
+            for e in [1.8f32, 14.2] {
+                let back = if e < 8.0 { e + 2.2 } else { e - 2.2 }
+                for s in [5.8f32, 10.2] { seg(mut c, 8.0, e, s, back, st, k); seg(mut c, e, 8.0, back, s, st, k) }
+            }
+        }
+        .Plus => { seg(mut c, 8.0, 2.8, 8.0, 13.2, st, k); seg(mut c, 2.8, 8.0, 13.2, 8.0, st, k) }
+        .Search => { ring(mut c, 7.0, 7.0, 4.4, st, k); seg(mut c, 10.3, 10.3, 13.6, 13.6, st, k) }
+        .Command => {
+            // The looped square of a Mac's command key.
+            for x in [6.0f32, 10.0] { seg(mut c, x, 4.2, x, 11.8, st, k); seg(mut c, 4.2, x, 11.8, x, st, k) }
+            let (r, quarter) = (1.8 * k, std.f32.PI / 2.0)
+            c.arc(pt(4.2 * k, 4.2 * k), r, quarter, quarter * 4.0, st)
+            c.arc(pt(11.8 * k, 4.2 * k), r, quarter * 2.0, quarter * 5.0, st)
+            c.arc(pt(11.8 * k, 11.8 * k), r, quarter * 3.0, quarter * 6.0, st)
+            c.arc(pt(4.2 * k, 11.8 * k), r, 0.0, quarter * 3.0, st)
+        }
+        .Activity => {
+            // An eye.
+            c.quad_bezier(pt(1.4 * k, 8.0 * k), pt(8.0 * k, -1.0 * k), pt(14.6 * k, 8.0 * k), st)
+            c.quad_bezier(pt(1.4 * k, 8.0 * k), pt(8.0 * k, 17.0 * k), pt(14.6 * k, 8.0 * k), st)
+            ring(mut c, 8.0, 8.0, 2.0, st, k)
+        }
+        .Server => {
+            frame(mut c, 1.6, 4.4, 12.8, 7.2, 2.0, st, k)
+            dot(mut c, 4.8, 8.0, 0.8, ink, k); seg(mut c, 8.4, 8.0, 11.4, 8.0, st, k)
+        }
+        .Laptop => { frame(mut c, 3.0, 3.2, 10.0, 7.4, 1.4, st, k); seg(mut c, 1.4, 12.8, 14.6, 12.8, st, k) }
+        .Sky => {
+            // Three bumps on a flat base.
+            let turn = std.f32.TAU
+            c.arc(pt(4.6 * k, 9.8 * k), 2.6 * k, turn / 4.0, turn - 1.761, st)
+            c.arc(pt(7.8 * k, 7.0 * k), 3.7 * k, 3.075, turn + 0.111, st)
+            c.arc(pt(11.7 * k, 9.9 * k), 2.5 * k, -1.66, turn / 4.0, st)
+            seg(mut c, 4.6, 12.4, 11.7, 12.4, st, k)
+        }
+        .MiniPc => {
+            frame(mut c, 2.6, 5.2, 10.8, 5.4, 1.6, st, k)
+            dot(mut c, 10.8, 7.9, 0.75, ink, k); seg(mut c, 4.6, 12.9, 11.4, 12.9, st, k)
+        }
+        .Tower => {
+            frame(mut c, 4.4, 1.8, 7.2, 12.4, 1.5, st, k)
+            seg(mut c, 6.8, 4.7, 9.2, 4.7, st, k); seg(mut c, 6.8, 7.0, 9.2, 7.0, st, k); dot(mut c, 8.0, 11.2, 0.8, ink, k)
+        }
+        .Desktop => {
+            frame(mut c, 1.6, 2.4, 12.8, 8.4, 1.5, st, k)
+            seg(mut c, 8.0, 10.8, 8.0, 13.6, st, k); seg(mut c, 5.2, 13.6, 10.8, 13.6, st, k)
+        }
+        .Grip => for y in [3.6f32, 8.0, 12.4] { dot(mut c, 5.8, y, 0.95, ink, k); dot(mut c, 10.2, y, 0.95, ink, k) }
+        .Globe => {
+            ring(mut c, 8.0, 8.0, 5.8, st, k); seg(mut c, 2.2, 8.0, 13.8, 8.0, st, k)
+            c.quad_bezier(pt(8.0 * k, 2.2 * k), pt(3.8 * k, 8.0 * k), pt(8.0 * k, 13.8 * k), st)
+            c.quad_bezier(pt(8.0 * k, 2.2 * k), pt(12.2 * k, 8.0 * k), pt(8.0 * k, 13.8 * k), st)
+        }
+        .Lock => {
+            frame(mut c, 3.4, 7.2, 9.2, 6.4, 1.6, st, k)
+            c.arc(pt(8.0 * k, 6.0 * k), 2.7 * k, std.f32.PI, std.f32.TAU, st)
+            seg(mut c, 5.3, 6.0, 5.3, 7.2, st, k); seg(mut c, 10.7, 6.0, 10.7, 7.2, st, k)
+        }
+        .Turning(by) => {
+            let (s, c0) = (std.f32.sin(by * 1.5708), std.f32.cos(by * 1.5708))
+            // The two ends and the tip of `ChevronDown`, turned around the middle.
+            let (ax, ay, bx, by1) = (8.0 - 4.0 * c0 - 1.8 * s, 8.0 + 4.0 * s - 1.8 * c0, 8.0 + 4.0 * c0 - 1.8 * s, 8.0 - 4.0 * s - 1.8 * c0)
+            let (tx, ty) = (8.0 + 2.2 * s, 8.0 + 2.2 * c0)
+            seg(mut c, ax, ay, tx, ty, st, k)
+            seg(mut c, tx, ty, bx, by1, st, k)
+        }
+        .ChevronDown | .WinMin => { seg(mut c, 4.0, 6.2, 8.0, 10.2, st, k); seg(mut c, 8.0, 10.2, 12.0, 6.2, st, k) }
+        .Minus => seg(mut c, 2.8, 8.0, 13.2, 8.0, st, k)
+        .Drop => {
+            ring(mut c, 8.0, 8.0, 5.6, st, k); seg(mut c, 8.0, 2.4, 8.0, 13.6, st, k)
+            seg(mut c, 8.0, 5.0, 12.0, 5.0, st, k); seg(mut c, 8.0, 8.0, 13.4, 8.0, st, k); seg(mut c, 8.0, 11.0, 12.0, 11.0, st, k)
+        }
+        .Keys => {
+            frame(mut c, 1.6, 3.8, 12.8, 8.4, 1.8, st, k)
+            for i in 0..4 { dot(mut c, 4.2 + i.to_f32() * 2.55, 6.6, 0.65, ink, k) }
+            seg(mut c, 5.4, 9.6, 10.6, 9.6, st, k)
+        }
+        .Case => {
+            seg(mut c, 1.8, 12.0, 5.0, 4.0, st, k); seg(mut c, 5.0, 4.0, 8.2, 12.0, st, k); seg(mut c, 3.0, 9.2, 7.0, 9.2, st, k)
+            ring(mut c, 11.6, 9.8, 2.2, st, k); seg(mut c, 13.8, 7.6, 13.8, 12.0, st, k)
+        }
+        .WinMax | .ChevronUp => { seg(mut c, 4.0, 10.0, 8.0, 6.0, st, k); seg(mut c, 8.0, 6.0, 12.0, 10.0, st, k) }
+        .WinRestore => {
+            seg(mut c, 8.0, 3.6, 12.4, 8.0, st, k); seg(mut c, 12.4, 8.0, 8.0, 12.4, st, k)
+            seg(mut c, 8.0, 12.4, 3.6, 8.0, st, k); seg(mut c, 3.6, 8.0, 8.0, 3.6, st, k)
+        }
+        .ChevronRight => { seg(mut c, 6.2, 4.0, 10.2, 8.0, st, k); seg(mut c, 10.2, 8.0, 6.2, 12.0, st, k) }
+        .Lines => { seg(mut c, 2.6, 4.2, 13.4, 4.2, st, k); seg(mut c, 2.6, 8.0, 13.4, 8.0, st, k); seg(mut c, 2.6, 11.8, 13.4, 11.8, st, k) }
+        .PlusRing => { ring(mut c, 8.0, 8.0, 6.4, st, k); seg(mut c, 8.0, 5.0, 8.0, 11.0, st, k); seg(mut c, 5.0, 8.0, 11.0, 8.0, st, k) }
+        .Sidebar => { frame(mut c, 2.0, 3.0, 12.0, 10.0, 2.0, st, k); seg(mut c, 6.2, 3.0, 6.2, 13.0, st, k) }
+        .Check => { seg(mut c, 3.4, 8.4, 6.6, 11.6, st, k); seg(mut c, 6.6, 11.6, 12.8, 4.8, st, k) }
+        .Warning => {
+            ring(mut c, 8.0, 8.0, 6.6, st, k)
+            seg(mut c, 8.0, 4.8, 8.0, 8.6, st, k); dot(mut c, 8.0, 11.2, 0.95, ink, k)
+        }
+        .UpDown => {
+            seg(mut c, 5.2, 6.2, 8.0, 3.4, st, k); seg(mut c, 8.0, 3.4, 10.8, 6.2, st, k)
+            seg(mut c, 5.2, 9.8, 8.0, 12.6, st, k); seg(mut c, 8.0, 12.6, 10.8, 9.8, st, k)
+        }
+        .Colors => { ring(mut c, 8.0, 5.6, 3.3, st, k); ring(mut c, 5.4, 10.0, 3.3, st, k); ring(mut c, 10.6, 10.0, 3.3, st, k) }
+        .TopBar => { frame(mut c, 2.0, 3.0, 12.0, 10.0, 2.0, st, k); seg(mut c, 2.0, 6.4, 14.0, 6.4, st, k) }
+        .Mark => { seg(mut c, 8.0, 3.4, 8.0, 9.0, st, k); dot(mut c, 8.0, 12.2, 1.1, ink, k) }
+        .Info => {
+            ring(mut c, 8.0, 8.0, 5.8, st, k)
+            seg(mut c, 8.0, 7.6, 8.0, 10.8, st, k); dot(mut c, 8.0, 5.2, 0.9, ink, k)
+        }
+        .Gear => {
+            ring(mut c, 8.0, 8.0, 2.2, st, k); ring(mut c, 8.0, 8.0, 4.7, st, k)
+            for i in 0..8 {
+                let a = i.to_f32() * std.f32.PI / 4.0
+                let (s, o) = std.f32.sin_cos(a)
+                seg(mut c, 8.0 + o * 4.9, 8.0 + s * 4.9, 8.0 + o * 6.3, 8.0 + s * 6.3, st, k)
+            }
+        }
+        .Pencil => {
+            seg(mut c, 3.0, 13.0, 3.8, 10.0, st, k); seg(mut c, 3.8, 10.0, 10.8, 3.0, st, k); seg(mut c, 10.8, 3.0, 13.0, 5.2, st, k)
+            seg(mut c, 13.0, 5.2, 6.0, 12.2, st, k); seg(mut c, 6.0, 12.2, 3.0, 13.0, st, k)
+        }
+        .Retry => {
+            c.arc(pt(8.0 * k, 8.0 * k), 4.8 * k, -0.4, 4.85, st)
+            seg(mut c, 9.0, 3.3, 7.4, 1.4, st, k); seg(mut c, 9.0, 3.3, 7.1, 4.9, st, k)
+        }
+        .AddHost => {
+            seg(mut c, 7.6, 11.6, 3.6, 11.6, st, k); corner(mut c, 3.6, 9.6, 2.0, 1, st, k); seg(mut c, 1.6, 9.6, 1.6, 6.4, st, k)
+            corner(mut c, 3.6, 6.4, 2.0, 2, st, k); seg(mut c, 3.6, 4.4, 12.4, 4.4, st, k); corner(mut c, 12.4, 6.4, 2.0, 3, st, k)
+            seg(mut c, 14.4, 6.4, 14.4, 7.4, st, k); dot(mut c, 4.8, 8.0, 0.8, ink, k)
+            seg(mut c, 12.0, 9.4, 12.0, 14.2, st, k); seg(mut c, 9.6, 11.8, 14.4, 11.8, st, k)
+        }
+        .Sessions => {
+            frame(mut c, 2.6, 7.4, 10.8, 6.2, 1.8, st, k)
+            seg(mut c, 3.8, 5.0, 12.2, 5.0, st, k); seg(mut c, 5.2, 2.6, 10.8, 2.6, st, k)
+        }
+        .Bell => {
+            c.arc(pt(8.0 * k, 6.8 * k), 4.0 * k, std.f32.PI, std.f32.TAU, st)
+            seg(mut c, 4.0, 6.8, 4.0, 9.4, st, k); seg(mut c, 4.0, 9.4, 2.8, 11.4, st, k); seg(mut c, 2.8, 11.4, 13.2, 11.4, st, k)
+            seg(mut c, 13.2, 11.4, 12.0, 9.4, st, k); seg(mut c, 12.0, 9.4, 12.0, 6.8, st, k); seg(mut c, 6.8, 13.8, 9.2, 13.8, st, k)
+        }
+        .Muted => {
+            seg(mut c, 4.6, 6.0, 2.2, 6.0, st, k); seg(mut c, 2.2, 6.0, 2.2, 10.0, st, k); seg(mut c, 2.2, 10.0, 4.6, 10.0, st, k)
+            seg(mut c, 4.6, 10.0, 8.0, 13.0, st, k); seg(mut c, 8.0, 13.0, 8.0, 3.0, st, k); seg(mut c, 8.0, 3.0, 4.6, 6.0, st, k)
+            seg(mut c, 10.6, 6.2, 14.2, 9.8, st, k); seg(mut c, 14.2, 6.2, 10.6, 9.8, st, k)
+        }
+        .Filter => { seg(mut c, 2.4, 4.4, 13.6, 4.4, st, k); seg(mut c, 4.6, 8.0, 11.4, 8.0, st, k); seg(mut c, 6.8, 11.6, 9.2, 11.6, st, k) }
+        .AddSession => {
+            seg(mut c, 7.6, 12.6, 4.0, 12.6, st, k); corner(mut c, 4.0, 10.6, 2.0, 1, st, k); seg(mut c, 2.0, 10.6, 2.0, 5.0, st, k)
+            corner(mut c, 4.0, 5.0, 2.0, 2, st, k); seg(mut c, 4.0, 3.0, 12.0, 3.0, st, k); corner(mut c, 12.0, 5.0, 2.0, 3, st, k)
+            seg(mut c, 14.0, 5.0, 14.0, 7.4, st, k); seg(mut c, 2.0, 6.2, 14.0, 6.2, st, k)
+            seg(mut c, 12.0, 9.4, 12.0, 14.2, st, k); seg(mut c, 9.6, 11.8, 14.4, 11.8, st, k)
+        }
+        .Prompt => { seg(mut c, 3.4, 4.6, 7.0, 8.0, st, k); seg(mut c, 7.0, 8.0, 3.4, 11.4, st, k); seg(mut c, 8.6, 11.6, 12.8, 11.6, st, k) }
+        .Spark => {
+            // Rays of uneven length, close enough to melt together in the middle.
+            let ray = ui.canvas.StrokeStyle { width: 1.3 * k, ..st }
+            for i in 0..RAYS.len() {
+                let (s, o) = std.f32.sin_cos((i.to_f32() * 30.0 + RAYS[i].1) * std.f32.PI / 180.0)
+                seg(mut c, 8.0 + o * 0.8, 8.0 + s * 0.8, 8.0 + o * RAYS[i].0, 8.0 + s * RAYS[i].0, ray, k)
+            }
+        }
+        .Star => {
+            // Four points with hollow sides, filled by smaller ones inside.
+            for r in [6.4f32, 4.8, 3.2, 1.6] {
+                for q in [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                    c.quad_bezier(pt((8.0 + q.0 * r) * k, (8.0 + q.1 * r) * k), pt((8.0 + (q.0 - q.1) * r * 0.14) * k, (8.0 + (q.1 + q.0) * r * 0.14) * k), pt((8.0 - q.1 * r) * k, (8.0 + q.0 * r) * k), st)
+                }
+            }
+        }
+        .Pi => {
+            let fat = ui.canvas.StrokeStyle { width: 1.7 * k, ..st }
+            seg(mut c, 2.8, 4.4, 13.2, 4.4, fat, k); seg(mut c, 5.6, 4.4, 5.6, 12.6, fat, k); seg(mut c, 10.4, 4.4, 10.4, 12.6, fat, k)
+        }
+        .Cloud => {
+            // A cloud of six bumps with a prompt in it.
+            for i in 0..6 {
+                let mid = i.to_f32() * std.f32.PI / 3.0
+                let (s, o) = std.f32.sin_cos(mid)
+                c.arc(pt((8.0 + o * 3.5) * k, (8.0 + s * 3.5) * k), 2.9 * k, mid - 1.15, mid + 1.15, st)
+            }
+            seg(mut c, 5.6, 6.3, 7.3, 8.0, st, k); seg(mut c, 7.3, 8.0, 5.6, 9.7, st, k); seg(mut c, 8.8, 9.8, 10.6, 9.8, st, k)
+        }
+        .Block => {
+            let fat = ui.canvas.StrokeStyle { width: 2.4 * k, ink, ..ui.canvas.StrokeStyle {} }
+            seg(mut c, 3.4, 3.2, 12.6, 3.2, fat, k); seg(mut c, 3.4, 12.8, 12.6, 12.8, fat, k)
+            seg(mut c, 4.6, 2.0, 4.6, 14.0, fat, k); seg(mut c, 11.4, 2.0, 11.4, 14.0, fat, k)
+        }
+        .Hex => hexagon(mut c, 8.0, 8.0, 5.8, st, k)
+        .Letter => {}
+        .Branch => {
+            ring(mut c, 4.6, 3.8, 1.6, st, k); ring(mut c, 4.6, 12.2, 1.6, st, k); ring(mut c, 11.4, 5.4, 1.6, st, k)
+            seg(mut c, 4.6, 5.6, 4.6, 10.4, st, k)
+            c.quad_bezier(pt(11.4 * k, 7.2 * k), pt(11.2 * k, 9.4 * k), pt(4.8 * k, 9.6 * k), st)
+        }
+        .Bolt => {
+            seg(mut c, 9.4, 2.2, 4.2, 9.0, st, k); seg(mut c, 4.2, 9.0, 8.0, 9.0, st, k)
+            seg(mut c, 8.0, 9.0, 6.8, 13.8, st, k); seg(mut c, 6.8, 13.8, 12.0, 6.8, st, k)
+            seg(mut c, 12.0, 6.8, 8.3, 6.8, st, k); seg(mut c, 8.3, 6.8, 9.4, 2.2, st, k)
+        }
+        .Peak => {
+            seg(mut c, 8.0, 3.0, 13.8, 13.0, st, k); seg(mut c, 13.8, 13.0, 2.2, 13.0, st, k); seg(mut c, 2.2, 13.0, 8.0, 3.0, st, k)
+            let fat = ui.canvas.StrokeStyle { width: 3.4 * k, ..st }
+            seg(mut c, 8.0, 6.8, 10.6, 11.3, fat, k); seg(mut c, 10.6, 11.3, 5.4, 11.3, fat, k); seg(mut c, 5.4, 11.3, 8.0, 6.8, fat, k)
+        }
+        .Boxes => {
+            for i in 0..3 { let x = 2.4 + i.to_f32() * 3.6; frame(mut c, x, 7.2, 3.0, 3.0, 0.4, st, k) }
+            for i in 0..2 { let x = 6.0 + i.to_f32() * 3.6; frame(mut c, x, 3.4, 3.0, 3.0, 0.4, st, k) }
+            c.quad_bezier(pt(1.8 * k, 12.2 * k), pt(7.0 * k, 15.0 * k), pt(14.2 * k, 11.4 * k), st)
+        }
+        .Wheel => {
+            ring(mut c, 8.0, 8.0, 5.4, st, k); ring(mut c, 8.0, 8.0, 1.4, st, k)
+            for i in 0..6 {
+                let (s, o) = std.f32.sin_cos(i.to_f32() * std.f32.PI / 3.0)
+                seg(mut c, 8.0 + o * 1.8, 8.0 + s * 1.8, 8.0 + o * 6.6, 8.0 + s * 6.6, st, k)
+            }
+        }
+        .Bars => {
+            let fat = ui.canvas.StrokeStyle { width: 1.9 * k, ..st }
+            seg(mut c, 3.6, 12.6, 3.6, 9.4, fat, k); seg(mut c, 6.6, 12.6, 6.6, 5.4, fat, k)
+            seg(mut c, 9.6, 12.6, 9.6, 7.6, fat, k); seg(mut c, 12.6, 12.6, 12.6, 3.6, fat, k)
+        }
+        .Snake => {
+            c.arc(pt(6.6 * k, 5.4 * k), 2.6 * k, 0.6, 4.9, st); seg(mut c, 7.0, 2.8, 9.6, 2.8, st, k)
+            seg(mut c, 8.7, 6.9, 7.4, 9.2, st, k); c.arc(pt(9.4 * k, 10.6 * k), 2.6 * k, 3.7, 8.0, st); seg(mut c, 9.0, 13.2, 6.4, 13.2, st, k)
+        }
+        .Cube => {
+            hexagon(mut c, 8.0, 8.0, 5.8, st, k)
+            seg(mut c, 8.0, 8.0, 8.0, 13.8, st, k); seg(mut c, 8.0, 8.0, 13.0, 5.1, st, k); seg(mut c, 8.0, 8.0, 3.0, 5.1, st, k)
+        }
+        .Key => {
+            ring(mut c, 5.2, 8.0, 2.7, st, k); seg(mut c, 8.0, 8.0, 13.8, 8.0, st, k)
+            seg(mut c, 11.0, 8.0, 11.0, 10.2, st, k); seg(mut c, 13.6, 8.0, 13.6, 10.8, st, k)
+        }
+        .Drum => {
+            c.quad_bezier(pt(3.2 * k, 4.4 * k), pt(8.0 * k, 1.4 * k), pt(12.8 * k, 4.4 * k), st)
+            c.quad_bezier(pt(3.2 * k, 4.4 * k), pt(8.0 * k, 7.4 * k), pt(12.8 * k, 4.4 * k), st)
+            c.quad_bezier(pt(3.2 * k, 8.0 * k), pt(8.0 * k, 11.0 * k), pt(12.8 * k, 8.0 * k), st)
+            c.quad_bezier(pt(3.2 * k, 11.6 * k), pt(8.0 * k, 14.6 * k), pt(12.8 * k, 11.6 * k), st)
+            seg(mut c, 3.2, 4.4, 3.2, 11.6, st, k); seg(mut c, 12.8, 4.4, 12.8, 11.6, st, k)
+        }
+        .Transfers => {
+            seg(mut c, 5.2, 13.2, 5.2, 2.8, st, k); seg(mut c, 5.2, 2.8, 2.2, 5.8, st, k); seg(mut c, 5.2, 2.8, 8.2, 5.8, st, k)
+            seg(mut c, 10.8, 2.8, 10.8, 13.2, st, k); seg(mut c, 10.8, 13.2, 7.8, 10.2, st, k); seg(mut c, 10.8, 13.2, 13.8, 10.2, st, k)
+        }
+        .ArrowUp => { seg(mut c, 8.0, 13.0, 8.0, 3.0, st, k); seg(mut c, 8.0, 3.0, 4.0, 7.0, st, k); seg(mut c, 8.0, 3.0, 12.0, 7.0, st, k) }
+        .Picture => {
+            // A page with a picture on it.
+            seg(mut c, 3.0, 2.8, 3.0, 13.2, st, k); corner(mut c, 4.2, 2.8, 1.2, 2, st, k); seg(mut c, 4.2, 1.6, 9.6, 1.6, st, k)
+            seg(mut c, 9.6, 1.6, 13.0, 5.0, st, k); seg(mut c, 13.0, 5.0, 13.0, 13.2, st, k); corner(mut c, 11.8, 13.2, 1.2, 0, st, k)
+            seg(mut c, 11.8, 14.4, 4.2, 14.4, st, k); corner(mut c, 4.2, 13.2, 1.2, 1, st, k)
+            seg(mut c, 5.2, 11.8, 7.2, 9.0, st, k); seg(mut c, 7.2, 9.0, 8.8, 11.0, st, k); seg(mut c, 8.8, 11.0, 9.6, 10.2, st, k); seg(mut c, 9.6, 10.2, 10.8, 11.8, st, k)
+            dot(mut c, 9.8, 7.6, 0.7, ink, k)
+        }
+        .Page => {
+            frame(mut c, 3.6, 2.2, 8.8, 11.6, 1.4, st, k)
+            seg(mut c, 6.0, 5.8, 10.0, 5.8, st, k); seg(mut c, 6.0, 8.2, 10.0, 8.2, st, k); seg(mut c, 6.0, 10.6, 8.4, 10.6, st, k)
+        }
+        .Folder => {
+            seg(mut c, 2.0, 12.6, 2.0, 3.8, st, k); seg(mut c, 2.0, 3.8, 6.0, 3.8, st, k); seg(mut c, 6.0, 3.8, 7.4, 5.6, st, k)
+            seg(mut c, 7.4, 5.6, 14.0, 5.6, st, k); seg(mut c, 14.0, 5.6, 14.0, 12.6, st, k); seg(mut c, 14.0, 12.6, 2.0, 12.6, st, k)
+        }
+        .Wave => {
+            seg(mut c, 3.0, 6.8, 3.0, 9.2, st, k); seg(mut c, 5.5, 4.4, 5.5, 11.6, st, k); seg(mut c, 8.0, 2.8, 8.0, 13.2, st, k)
+            seg(mut c, 10.5, 5.4, 10.5, 10.6, st, k); seg(mut c, 13.0, 6.8, 13.0, 9.2, st, k)
+        }
+        .Tunnel => {
+            seg(mut c, 2.4, 5.4, 13.4, 5.4, st, k); seg(mut c, 10.8, 2.8, 13.4, 5.4, st, k); seg(mut c, 13.4, 5.4, 10.8, 8.0, st, k)
+            seg(mut c, 13.6, 10.8, 2.6, 10.8, st, k); seg(mut c, 5.2, 8.4, 2.6, 10.8, st, k); seg(mut c, 2.6, 10.8, 5.2, 13.2, st, k)
+        }
+        .Speed => {
+            // Two round letters coming in fast.
+            seg(mut c, 0.8, 6.2, 2.8, 6.2, st, k); seg(mut c, 1.6, 9.8, 2.8, 9.8, st, k)
+            c.arc(pt(6.6 * k, 8.0 * k), 2.7 * k, 0.1, 5.4, st); seg(mut c, 6.9, 8.2, 9.3, 8.2, st, k)
+            ring(mut c, 12.6, 8.0, 2.7, st, k)
+        }
+        .Bun => {
+            c.arc(pt(8.0 * k, 9.0 * k), 6.0 * k, std.f32.PI, std.f32.TAU, st)
+            c.quad_bezier(pt(2.0 * k, 9.0 * k), pt(2.2 * k, 13.4 * k), pt(8.0 * k, 13.4 * k), st)
+            c.quad_bezier(pt(14.0 * k, 9.0 * k), pt(13.8 * k, 13.4 * k), pt(8.0 * k, 13.4 * k), st)
+            dot(mut c, 5.4, 8.8, 0.9, ink, k); dot(mut c, 10.6, 8.8, 0.9, ink, k)
+            c.quad_bezier(pt(6.8 * k, 10.2 * k), pt(8.0 * k, 11.8 * k), pt(9.2 * k, 10.2 * k), st)
+        }
+        .Vee => {
+            let fat = ui.canvas.StrokeStyle { width: 1.9 * k, ..st }
+            seg(mut c, 4.0, 3.4, 8.0, 12.6, fat, k); seg(mut c, 8.0, 12.6, 12.0, 3.4, fat, k)
+            seg(mut c, 2.6, 3.4, 5.4, 3.4, st, k); seg(mut c, 10.6, 3.4, 13.4, 3.4, st, k)
+        }
+        .En => {
+            let fat = ui.canvas.StrokeStyle { width: 2.1 * k, ..st }
+            seg(mut c, 4.0, 13.0, 4.0, 3.0, fat, k); seg(mut c, 4.0, 3.0, 12.0, 13.0, fat, k); seg(mut c, 12.0, 13.0, 12.0, 3.0, fat, k)
+        }
+        .Helix => {
+            c.cubic_bezier(pt(4.4 * k, 1.8 * k), pt(4.4 * k, 6.4 * k), pt(11.6 * k, 9.6 * k), pt(11.6 * k, 14.2 * k), st)
+            c.cubic_bezier(pt(11.6 * k, 1.8 * k), pt(11.6 * k, 6.4 * k), pt(4.4 * k, 9.6 * k), pt(4.4 * k, 14.2 * k), st)
+            seg(mut c, 5.2, 4.2, 10.8, 4.2, st, k); seg(mut c, 5.2, 11.8, 10.8, 11.8, st, k)
+        }
+        .Zed => {
+            let fat = ui.canvas.StrokeStyle { width: 2.0 * k, ..st }
+            seg(mut c, 3.4, 3.8, 12.6, 3.8, fat, k); seg(mut c, 12.6, 3.8, 3.4, 12.2, fat, k); seg(mut c, 3.4, 12.2, 12.6, 12.2, fat, k)
+        }
+        .Loop => {
+            ring(mut c, 5.2, 8.0, 2.9, st, k); ring(mut c, 10.8, 8.0, 2.9, st, k)
+        }
+    }
+}
+
+priv fn seg(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle, k: f32) {
+    c.line(pt(x0 * k, y0 * k), pt(x1 * k, y1 * k), st)
+}
+
+/// A rounded rectangle's outline.
+priv fn frame(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, st: ui.canvas.StrokeStyle, k: f32) {
+    let (x1, y1) = (x + w, y + h)
+    c.line(pt((x + r) * k, y * k), pt((x1 - r) * k, y * k), st)
+    c.line(pt((x + r) * k, y1 * k), pt((x1 - r) * k, y1 * k), st)
+    c.line(pt(x * k, (y + r) * k), pt(x * k, (y1 - r) * k), st)
+    c.line(pt(x1 * k, (y + r) * k), pt(x1 * k, (y1 - r) * k), st)
+    corner(mut c, x1 - r, y1 - r, r, 0, st, k)
+    corner(mut c, x + r, y1 - r, r, 1, st, k)
+    corner(mut c, x + r, y + r, r, 2, st, k)
+    corner(mut c, x1 - r, y + r, r, 3, st, k)
+}
+
+/// A quarter circle: 0 bottom right, 1 bottom left, 2 top left, 3 top right.
+priv fn corner(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, quarter: u64, st: ui.canvas.StrokeStyle, k: f32) {
+    let a = quarter.to_f32() * std.f32.HALF_PI
+    c.arc(pt(x * k, y * k), r * k, a, a + std.f32.HALF_PI, st)
+}
+
+priv fn ring(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, st: ui.canvas.StrokeStyle, k: f32) {
+    c.arc(pt(x * k, y * k), r * k, 0.0, std.f32.TAU, st)
+}
+
+priv fn dot(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color, k: f32) {
+    // A round-capped stroke with almost no length is a filled, antialiased circle.
+    let st = ui.canvas.StrokeStyle { width: r * 2.0 * k, ink, caps: ui.CAP_ROUND }
+    c.line(pt((x - 0.01) * k, y * k), pt((x + 0.01) * k, y * k), st)
+}
+
+priv fn hexagon(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, st: ui.canvas.StrokeStyle, k: f32) {
+    for i in 0..6 {
+        let (s0, c0) = std.f32.sin_cos(i.to_f32() * std.f32.PI / 3.0 + std.f32.PI / 6.0)
+        let (s1, c1) = std.f32.sin_cos((i + 1).to_f32() * std.f32.PI / 3.0 + std.f32.PI / 6.0)
+        c.line(pt((x + c0 * r) * k, (y + s0 * r) * k), pt((x + c1 * r) * k, (y + s1 * r) * k), st)
+    }
+}
+
+/// The reach of each of the spark's rays, and how far it leans out of its place in degrees.
+priv const RAYS: [(f32, f32); 12] = [
+    (6.7, 2.0), (5.9, -3.0), (6.4, 3.0), (6.0, -2.0), (6.6, 4.0), (5.8, 0.0)
+    (6.7, -3.0), (6.0, 3.0), (6.3, -4.0), (6.6, 2.0), (5.9, 3.0), (6.4, -2.0)
+]
+
+/// How a program's tile looks: its color, whether its glyph is dark, and the glyph.
+@derive(Copy)
+pub struct Badge { pub bg: u32, pub ink: u32 = 0xFFFFFF, pub icon: Icon }
+
+pub fn badge(program: str) -> Badge {
+    if model.is_shell(program) || program == "shell" { return Badge { bg: 0x4A505E, icon: .Prompt } }
+    match program {
+        "claude" => Badge { bg: 0xD0694A, icon: .Spark }
+        "codex" => Badge { bg: 0xF1F1F3, ink: 0x22242B, icon: .Cloud }
+        "opencode" => Badge { bg: 0x2B2D34, icon: .Block }
+        "gemini" => Badge { bg: 0x4C6FDB, icon: .Star }
+        "pi" => Badge { bg: 0x2B2D34, icon: .Pi }
+        "nvim" => Badge { bg: 0x3C8F4E, icon: .En }
+        "vim" | "vi" => Badge { bg: 0x2C7A43, icon: .Vee }
+        "hx" => Badge { bg: 0x5B4590, icon: .Helix }
+        "emacs" | "nano" => Badge { bg: 0x7A5BC0, icon: .Pencil }
+        "git" | "lazygit" | "tig" | "gh" => Badge { bg: 0x2F9E55, icon: .Branch }
+        "vite" => Badge { bg: 0x7C5CE6, icon: .Bolt }
+        "vercel" | "next" => Badge { bg: 0x24262D, icon: .Peak }
+        "docker" | "podman" => Badge { bg: 0x2E7FD6, icon: .Boxes }
+        "k9s" | "kubectl" | "helm" => Badge { bg: 0x3F66D9, icon: .Wheel }
+        "btop" | "htop" | "top" => Badge { bg: 0xA83A3A, icon: .Bars }
+        "python" | "ipython" => Badge { bg: 0x3A73A8, icon: .Snake }
+        "cargo" | "rustc" => Badge { bg: 0xB5562C, icon: .Gear }
+        "node" | "npm" | "pnpm" | "yarn" | "deno" => Badge { bg: 0x46873F, icon: .Hex }
+        "bun" => Badge { bg: 0xEADFC8, ink: 0x3A332A, icon: .Bun }
+        "turbo" => Badge { bg: 0xC4479B, icon: .Loop }
+        "go" => Badge { bg: 0x2A9DBE, icon: .Speed }
+        "zig" => Badge { bg: 0xC9781E, icon: .Zed }
+        "blood" | "make" | "cmake" | "ninja" => Badge { bg: 0xB23A48, icon: .Cube }
+        "terraform" => Badge { bg: 0x6E54C8, icon: .Cube }
+        "ssh" | "mosh" => Badge { bg: 0x3F7E8C, icon: .Key }
+        "psql" | "sqlite3" | "mysql" | "redis-cli" => Badge { bg: 0x34699A, icon: .Drum }
+        "less" | "man" | "viewer" => Badge { bg: 0x6B7280, icon: .Page }
+        "files" => Badge { bg: 0x3B82C4, icon: .Folder }
+        "audio" => Badge { bg: 0xB8477A, icon: .Wave }
+        "tunnel" => Badge { bg: 0x3F7E8C, icon: .Tunnel }
+        _ => Badge { bg: letter_color(program), icon: .Letter }
+    }
+}
+
+priv const LETTER_COLORS: [u32; 6] = [0x5B7CC4, 0x3F8F86, 0x9A6BB8, 0xB0703C, 0x5E8B45, 0xA8506A]
+
+priv fn letter_color(program: str) -> u32 {
+    let h: u64 = 7
+    for i in 0..program.len() { h = (h * 31 + program.byte(i).to_u64()) % 100_003 }
+    LETTER_COLORS[h % 6]
+}

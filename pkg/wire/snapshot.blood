@@ -1,0 +1,57 @@
+/// Finds where the snapshot at the start of a terminal stream ends. It reads record headers only;
+/// `snap` checks and decodes the contents.
+namespace wire
+
+priv const SNAPSHOT_MAGIC: [u8; 10] = [0x47, 0x48, 0x4f, 0x53, 0x54, 0x53, 0x4e, 0x50, 1, 0]
+/// Tag (u16), payload length (u32) and CRC (u32), little-endian.
+priv const RECORD_HEADER: u64 = 10
+priv const TAG_FINISH: u16 = 6
+/// The largest snapshot we take.
+pub const SNAPSHOT_LIMIT: u64 = 536_870_912
+
+@derive(Copy)
+priv struct SnapshotScan {
+    /// Bytes of the envelope or record header read so far.
+    header: [u8; 10] = [0u8; 10]
+    filled: u64 = 0
+    /// Payload bytes left in the current record.
+    skip: u64 = 0
+    started: bool = false
+    finishing: bool = false
+    done: bool = false
+    total: u64 = 0
+}
+
+/// Reads `data` and says how many of its bytes belong to the snapshot. `s.done` says it is over.
+priv fn scan_snapshot(mut s: SnapshotScan, data: [u8]) -> u64 fails { Error } {
+    let at: u64 = 0
+    while !s.done && at < data.len {
+        if s.skip > 0 {
+            let n = std.num.min(s.skip, data.len - at)
+            s.skip -= n
+            at += n
+        } else {
+            s.header[s.filled] = data[at]
+            s.filled += 1
+            at += 1
+            if s.filled == RECORD_HEADER { read_header(mut s)? }
+        }
+        s.done = s.finishing && s.skip == 0
+    }
+    s.total += at
+    if s.total > SNAPSHOT_LIMIT { fail .TooLarge { size: s.total, limit: SNAPSHOT_LIMIT } }
+    at
+}
+
+priv fn read_header(mut s: SnapshotScan) fails { Error } {
+    s.filled = 0
+    if !s.started {
+        if !std.bytes.eq(s.header, SNAPSHOT_MAGIC) { fail bad("unknown snapshot format") }
+        s.started = true
+        return
+    }
+    let size = std.bytes.load_u32_le(s.header, 2).to_u64()
+    if size > SNAPSHOT_LIMIT { fail .TooLarge { size, limit: SNAPSHOT_LIMIT } }
+    s.skip = size
+    s.finishing = std.bytes.load_u16_le(s.header, 0) == TAG_FINISH
+}

@@ -1,0 +1,47 @@
+/// The hand-written part that the generated types build on.
+namespace rexapi
+
+/// A request type, and the method it is for.
+pub trait Method {
+    /// The method's name on the wire, such as `session.view`.
+    fn method() -> str
+}
+
+/// Any JSON value, kept as text.
+@derive(std.Json)
+@std.Json(transparent)
+pub struct RawJson {
+    @std.Json(raw)
+    pub json: str
+}
+
+/// A value on the heap, for a type that contains itself. `r.get()` reads it.
+pub struct Ref<T> {
+    priv cell: Box<T>
+}
+
+pub fn Ref.new<T>(move value: T) -> Ref<T> { Ref { cell: Box.new(value) } }
+
+pub fn Ref.get<T>(r: Ref<T>) -> view T from { r } { r.cell.view() }
+
+impl<T: std.Json> std.Json for Ref<T> {
+    fn to_json(x: Ref<T>, mut out: [u8], mut at: u64) { x.cell.view_of()[0].to_json(mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Ref<T> fails { std.json.Bad } { Ref.new(T.from_json(bytes, mut at)?) }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Ref<T> fails { std.json.Bad } {
+        Ref.new(T.from_json_at(bytes, mut at, depth)?)
+    }
+    fn absent() -> Ref<T> fails { std.json.Bad } { Ref.new(T.absent()?) }
+}
+
+/// The input of a block method's call. `args` is the block method's own request.
+@derive(std.Json)
+pub struct BlockCall<A> {
+    pub session_id: str
+    pub block_id: str
+    pub args: A
+}
+
+/// What reading a required text that isn't there does.
+priv fn missing_text() -> str fails { std.json.Bad } {
+    fail std.json.Bad { at: 0, expected: "a string", found: .Missing }
+}

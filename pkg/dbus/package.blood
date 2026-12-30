@@ -1,0 +1,6 @@
+/// Enough D-Bus to talk to a desktop: writes method calls and reads messages. No I/O: the app owns the socket.
+Package {
+    name: "dbus"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

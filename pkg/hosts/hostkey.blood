@@ -1,0 +1,223 @@
+/// Accepting an SSH host key. Never silent: `check_host_key` gives a fingerprint to show, and only
+/// `trust_host_key`, called once the person said yes, writes it down. OpenSSH stays the judge of
+/// whether a key is known; scanning only supplies the bytes. A changed key is never offered.
+///
+/// The steps follow rex-rune's `src/ssh/hostkey.rs` (MIT).
+namespace hosts
+
+/// A key a machine showed, for the person to compare and accept.
+pub struct KeyOffer {
+    /// The name it is filed under: the machine, with its port when that is not 22, or the alias the
+    /// SSH configuration gives it.
+    pub name: str,
+    /// `ED25519`, `ECDSA` or `RSA`.
+    pub key_type: str,
+    /// `SHA256:...`, as `ssh` prints it.
+    pub fingerprint: str,
+    /// The file the key would be added to.
+    pub file: str,
+    priv target: SshTarget,
+    /// The key as `known_hosts` has it, without the name.
+    priv key: str,
+}
+
+priv const BY_HAND: str = "Connect once with ssh in a terminal to check and trust this host's key."
+priv const TRUSTED_WORDS: str = "This host's key is trusted already. Connect again."
+
+priv fn other<T>(message: str) -> T fails { Failure } { fail failure(.Other, message) }
+
+/// What the person's SSH configuration says about how a machine's key is filed.
+@derive(Eq, Show)
+priv struct KeyConfig {
+    host: str,
+    port: u16,
+    name: str,
+    file: str,
+    hash: bool,
+}
+
+/// Reads `ssh -G`. Anything that makes it unclear where the key belongs is refused, with advice.
+priv fn parse_key_config(ctx: Context, text: str) -> KeyConfig fails { Failure } {
+    let host = ""
+    let port = ""
+    let alias = ""
+    let files = ""
+    let hash = false
+    for line in text.lines() {
+        let cut = line.find(" ") ?? continue
+        let key: str = line[0..cut].clone()
+        let value: str = line[cut + 1..].trim()
+        if value.is_empty() || value == "none" { continue }
+        match key {
+            "hostname" => host = lower(value),
+            "port" => port = value,
+            "hostkeyalias" => alias = value,
+            "userknownhostsfile" => files = value,
+            "hashknownhosts" => hash = value == "yes" || value == "true",
+            "proxyjump" | "proxycommand" => other<()>(BY_HAND)?,
+            "stricthostkeychecking" => if value == "no" || value == "off" || value == "false" {
+                other<()>("The SSH configuration turns host key checking off for this host. Turn it on before connecting from here.")?
+            },
+            _ => {},
+        }
+    }
+    let number = std.num.parse_u64(port) ?? 0
+    if number == 0 || number > 65535 || !(is_host_name(host) || is_ipv6(host, true)) { other<()>("Couldn't read the SSH configuration for this host.")? }
+    let name = if !alias.is_empty() {
+        alias
+    } else if number == 22 {
+        host.clone()
+    } else {
+        "[$host]:$number"
+    }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !is_word(c) && !"_.-[]:%".contains(name[i..i + 1]) { other<()>(BY_HAND)? }
+    }
+    // Several files, each absolute, are fine: `ssh` reads all and the first is the person's own. A
+    // path with a space can't be told from two paths.
+    let file = ""
+    for raw in files.split(" ") {
+        let one: str = raw.trim()
+        if one.is_empty() { continue }
+        let full = if one.starts_with("~/") && !ctx.home.is_empty() { std.path.join(ctx.home, one[2..].clone()) } else { one }
+        if !full.starts_with("/") { other<()>(BY_HAND)? }
+        if file.is_empty() { file = full }
+    }
+    if file.is_empty() { other<()>(BY_HAND)? }
+    KeyConfig { host, port: number.to_u16(), name, file, hash }
+}
+
+priv fn read_key_config(ctx: Context, t: SshTarget, stop: std.tasks.CancelSource) -> KeyConfig needs { Tools } fails { Failure } {
+    let args = config_options(t)
+    args.push("-G")
+    args.push("--")
+    args.push(t.destination())
+    let out = try { Tools.run(ssh_command(ctx, move args, 15), stop)? } catch { e => fail run_failure(t, e) }
+    if !is_success(out.status) { other<()>("Couldn't read the SSH configuration: ${last_line(out.stderr)}")? }
+    parse_key_config(ctx, out.stdout)?
+}
+
+/// Whether OpenSSH knows the machine's key now. Being refused afterwards, at the login, still means
+/// it does. Fails for a changed key and for a machine that can't be reached.
+priv fn is_key_known(ctx: Context, t: SshTarget, stop: std.tasks.CancelSource) -> bool needs { Tools } fails { Failure } {
+    let out = try { Tools.run(remote_command(ctx, t, STATUS_COMMAND), stop)? } catch { e => fail run_failure(t, e) }
+    if !(out.status is .Code(code) && code == 255) { return true }
+    let why = ssh_failure(t, out.stderr, exit_words(out.status))
+    match why.problem {
+        .UnknownHostKey => false,
+        .AuthRefused => true,
+        .ChangedHostKey | .Unreachable => fail why.clone(),
+        _ => if is_command_refused(out.stderr) { true } else { fail why.clone() },
+    }
+}
+
+/// The key types to offer, best first: the ones `ssh` prefers itself.
+priv const KEY_TYPES: [(str, str); 5] = [
+    ("ssh-ed25519", "ED25519"), ("ecdsa-sha2-nistp256", "ECDSA"), ("ecdsa-sha2-nistp384", "ECDSA"),
+    ("ecdsa-sha2-nistp521", "ECDSA"), ("ssh-rsa", "RSA"),
+]
+
+/// Whether a key's bytes begin with the name of the type they claim, as every SSH key does.
+priv fn is_key_of(blob: Vec<u8>, algorithm: str) -> bool {
+    let n = algorithm.len()
+    if blob.len() <= n + 4 || blob[0] != 0 || blob[1] != 0 || blob[2] != 0 || blob[3].to_u64() != n { return false }
+    for i in 0..n { if blob[4 + i] != algorithm.byte(i) { return false } }
+    true
+}
+
+/// The best key in `ssh-keyscan`'s output: its place in `KEY_TYPES`, its base64 and its bytes.
+priv fn pick_key(scanned: str) -> Option<(u64, str, Vec<u8>)> {
+    for k in 0..KEY_TYPES.len() {
+        for line in scanned.lines() {
+            if line.starts_with("#") { continue }
+            let words = line.trim().split(" ")
+            if words.len() < 3 || words[1] != KEY_TYPES[k].0 { continue }
+            let blob: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(words[2]), .Standard) ?? continue
+            if is_key_of(blob, KEY_TYPES[k].0) { return .Some((k, words[2].clone(), blob)) }
+        }
+    }
+    .None
+}
+
+priv fn fingerprint(blob: Vec<u8>) -> str {
+    "SHA256:${std.enc.base64_str(std.crypto.sha256(blob.view_of()), .StandardNoPad)}"
+}
+
+/// Asks a machine whose key is unknown for the key, to show to the person. Changes nothing. Fails
+/// when the key is known already or has changed, and when the SSH configuration makes it unclear
+/// how the key would be filed: a proxy, for one.
+fn check_host_key(ctx: Context, t: SshTarget, stop: std.tasks.CancelSource) -> KeyOffer needs { Tools } fails { Failure } {
+    let config = read_key_config(ctx, t, stop)?
+    if is_key_known(ctx, t, stop)? { other<()>(TRUSTED_WORDS)? }
+    let cmd = std.sys.command(ctx.ssh_keyscan)
+    cmd.args = ["-T", "10", "-t", "ed25519,ecdsa,rsa", "-p", "${config.port}", "--", config.host.clone()]
+    cmd.timeout_ns = 25 * SECOND_NS
+    let out = try { Tools.run(cmd, stop)? } catch {
+        e => {
+            if e.kind is .NotFound { other<()>("ssh-keyscan isn't installed on this computer. $BY_HAND")? }
+            fail run_failure(t, e)
+        },
+    }
+    let .Some(picked) = pick_key(out.stdout) else { fail failure(.Other, "${t.host} did not show a key this client can check. $BY_HAND") }
+    KeyOffer {
+        name: config.name,
+        key_type: KEY_TYPES[picked.0].1.clone(),
+        fingerprint: fingerprint(picked.2),
+        file: config.file,
+        target: t.clone(),
+        key: "${KEY_TYPES[picked.0].0} ${picked.1}",
+    }
+}
+
+/// The name as `HashKnownHosts` files it.
+priv fn hashed_name(name: str, salt: Vec<u8>) -> str {
+    let tag = std.crypto.hmac_sha1(salt.view_of(), std.bytes.of_str(name))
+    "|1|${std.enc.base64_str(salt.view_of(), .Standard)}|${std.enc.base64_str(tag, .Standard)}"
+}
+
+/// Adds one line to the end of `path` in a single write, making the file, for this person only, when
+/// it is missing. A link is not followed, and anything but a plain file is refused.
+priv fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let first = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 384)?
+    let looked: Result<(std.sys.Stat, bool), std.sys.IoError> = try {
+        let st = std.sys.Fs.stat_fd(first)?
+        if !(st.kind is .File) { fail std.sys.io(.Invalid, path) }
+        let open_line = st.len > 0 && std.sys.Fs.read_exact_at(first, st.len - 1, 1)?[0] != 10
+        (st, open_line)
+    }
+    std.sys.Fs.close_quiet(move first)
+    let .Ok((before, open_line)) = looked else { fail std.sys.io(.Invalid, path) }
+    let file = std.sys.Fs.open(path, .Append)?
+    let written: Result<(), std.sys.IoError> = try {
+        let now = std.sys.Fs.stat_fd(file)?
+        if now.inode != before.inode || now.dev != before.dev { fail std.sys.io(.Invalid, path) }
+        std.sys.Fs.write_all(file, std.bytes.of_str("${if open_line { "\n" } else { "" }}$line\n"))?
+    }
+    std.sys.Fs.close_quiet(move file)
+    written?
+}
+
+/// Files the key the person accepted, then has OpenSSH confirm that the machine is trusted. Refuses
+/// when the SSH configuration changed or the key became known since the offer was made.
+fn trust_host_key(ctx: Context, offer: KeyOffer, stop: std.tasks.CancelSource)
+    needs { Tools, std.sys.Fs, std.sys.Random } fails { Failure } {
+    let config = read_key_config(ctx, offer.target, stop)?
+    if config.file != offer.file || config.name != offer.name { other<()>("The SSH configuration changed. Check the key again.")? }
+    if is_key_known(ctx, offer.target, stop)? { other<()>(TRUSTED_WORDS)? }
+    let folder = std.path.parent(config.file) ?? "/"
+    if folder == std.path.join(ctx.home, ".ssh") { std.sys.Fs.create_dir_mode(folder, 448) ?? () }
+    let name = if config.hash {
+        let salt = std.sys.Random.bytes(20) ?? other<Vec<u8>>("This computer has no random numbers to give.")?
+        hashed_name(config.name, salt)
+    } else {
+        config.name.clone()
+    }
+    try { append_line(config.file, "$name ${offer.key}")? } catch {
+        e => fail failure(.Other, "Couldn't add the key to ${config.file}: ${e.kind.message()}. $BY_HAND"),
+    }
+    let known = try { is_key_known(ctx, offer.target, stop)? } catch {
+        e => fail Failure { problem: e.problem.clone(), message: "The key was added to ${config.file}, but checking it failed. ${e.message}" },
+    }
+    if !known { other<()>("The key was added to ${config.file}, but ssh still doesn't trust this host. $BY_HAND")? }
+}

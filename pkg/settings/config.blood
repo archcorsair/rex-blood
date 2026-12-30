@@ -1,0 +1,315 @@
+/// The config file: TOML with flat keys, and a `[keys]` table. Edits from the
+/// app change one line and keep everything else in the file as the person wrote it.
+namespace settings
+
+@derive(Copy, Eq, Show)
+pub enum TabsAt { Top, Side }
+@derive(Copy, Eq, Show)
+pub enum Scheme { Auto, Light, Dark }
+@derive(Copy, Eq, Show)
+pub enum Confirm { Auto, Always, Never }
+@derive(Copy, Eq, Show)
+pub enum LastTab { CloseSession, KeepSession }
+@derive(Copy, Eq, Show)
+pub enum AppIcon { Sunset, Crimson }
+@derive(Copy, Eq, Show)
+pub enum Checks { Daily, Weekly, Never }
+
+@derive(Eq)
+pub struct Config {
+    pub tabs: TabsAt = .Top
+    pub scheme: Scheme = .Auto
+    pub dark_theme: str = "Default"
+    pub light_theme: str = "Default"
+    pub app_icon: AppIcon = .Sunset
+    pub font: str = ""
+    pub font_size: f32 = 13.0
+    pub line_height: f32 = 1.0
+    pub padding: f32 = 10.0
+    pub pane_headers: bool = true
+    /// The desktop's own title bar above the toolbar, which otherwise is the title bar.
+    pub desktop_title_bar: bool = false
+    pub notifications: bool = true
+    pub confirm_close: Confirm = .Auto
+    /// What becomes of a session when its last tab closes, or the program in it ends.
+    pub closing_last_tab: LastTab = .CloseSession
+    pub copy_on_select: bool = false
+    /// Moving the pointer onto a pane gives it the keyboard, without a click.
+    pub focus_follows_mouse: bool = false
+    pub programs_may_copy: bool = true
+    pub cursor_blink: bool = true
+    /// The cursor's shape, unless a program asks for one of its own and `force_cursor_shape` is off.
+    pub cursor_shape: vt.CursorShape = .Block
+    pub force_cursor_shape: bool = false
+    pub improve_contrast: bool = false
+    /// Where new sessions start. Empty is the home folder.
+    pub session_folder: str = ""
+    /// The socket of the SSH agent that has the keys, or empty for the one the desktop started.
+    pub ssh_agent: str = ""
+    /// For how many seconds Undo Close can bring something back. With 0 it ends at once.
+    pub undo_close: i64 = 30
+    /// How often to look for a new version of the app.
+    pub check_updates: Checks = .Daily
+    /// The kinds of notification that come while `notifications` is on.
+    pub notify_waiting: bool = true
+    pub notify_failed: bool = true
+    pub notify_finished: bool = true
+    pub notify_messages: bool = true
+    /// Programs that say they are idle stay in Activity.
+    pub idle_in_activity: bool = true
+    pub sidebar_width: f32 = SIDE_W
+    /// Panes move to their place, and pop in and out.
+    pub animation: bool = true
+    /// Folders that Go to Favorite lists.
+    pub favorites: Vec<str> = []
+    /// Buttons left out of the toolbar and the pane headers, by the keys of their actions.
+    pub hide_buttons: Vec<str> = []
+    pub keys: Vec<(str, str)> = []
+}
+
+pub const SIDE_W: f32 = 250.0
+pub const SIDE_MIN: f32 = 180.0
+pub const SIDE_MAX: f32 = 420.0
+pub const FONT_MIN: f32 = 6.0
+pub const FONT_MAX: f32 = 48.0
+
+pub struct Parsed { pub config: Config, pub problems: Vec<str> = [] }
+
+/// Reads a config. Bad lines are reported and skipped, so one typo never loses the rest.
+pub fn Config.parse(src: str) -> Parsed {
+    let out = Parsed { config: Config {} }
+    let table: str = ""
+    let n: u64 = 0
+    for raw in src.lines() {
+        n += 1
+        let line = strip_comment(raw).trim()
+        if line.is_empty() { continue }
+        if line.starts_with("[") {
+            if line.ends_with("]") && !line.starts_with("[[") { table = line[1..line.len() - 1].trim() } else { out.problems.push("Line $n: can't read \"$line\".") }
+            continue
+        }
+        let eq = line.find("=") ?? 0
+        if eq == 0 { out.problems.push("Line $n: expected a name, = and a value."); continue }
+        let key = line[..eq].trim()
+        let .Some(val) = read_value(line[eq + 1..].trim()) else {
+            out.problems.push("Line $n: can't read the value of $key.")
+            continue
+        }
+        let ok = true
+        if table == "keys" { out.config.keys.push((key.clone(), val.clone())) } else if table.is_empty() { ok = set_key(mut out.config, key, val) } else { ok = false }
+        if !ok { out.problems.push("Line $n: $key can't be \"$val\".") }
+    }
+    out
+}
+
+priv fn strip_comment(s: str) -> str {
+    let quoted = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' && !(i > 0 && s.byte(i - 1) == '\\') { quoted = !quoted }
+        if c == '#' && !quoted { return s[..i].clone() }
+    }
+    s.clone()
+}
+
+/// A quoted string without its quotes, or a bare number or boolean.
+priv fn read_value(s: str) -> Option<str> {
+    if s.is_empty() { return .None }
+    if s.starts_with("[") { return read_list(s) }
+    if !s.starts_with("\"") { return if s.contains("\"") { .None } else { .Some(s.clone()) } }
+    if s.len() < 2 || !s.ends_with("\"") { return .None }
+    let out: str = ""
+    let esc = false
+    for c in s[1..s.len() - 1].chars() {
+        if esc { if c == 'n' { out.push("\n") } else if c == 't' { out.push("\t") } else { out.push_char(c) }; esc = false } else if c == '\\' { esc = true } else if c == '"' { return .None } else { out.push_char(c) }
+    }
+    if esc { .None } else { .Some(move out) }
+}
+
+/// A list of strings on one line, as lines.
+priv fn read_list(s: str) -> Option<str> {
+    if s.len() < 2 || !s.ends_with("]") { return .None }
+    let all: Vec<str> = []
+    let rest = s[1..s.len() - 1].trim()
+    while !rest.is_empty() {
+        let end: u64 = 1
+        while end < rest.len() && (rest.byte(end) != '"' || rest.byte(end - 1) == '\\') { end += 1 }
+        if end >= rest.len() || !rest.starts_with("\"") { return .None }
+        all.push(read_value(rest[..end + 1].clone())?)
+        let after = rest[end + 1..].trim()
+        if !after.is_empty() && !after.starts_with(",") { return .None }
+        rest = if after.is_empty() { "" } else { after[1..].trim() }
+    }
+    .Some(std.text.join(all, "\n"))
+}
+
+priv fn list_text(lines: str) -> str {
+    let all: Vec<str> = []
+    for l in lines.lines() { if !l.is_empty() { all.push(quote(l)) } }
+    "[${std.text.join(all, ", ")}]"
+}
+
+/// Reads a number into `slot`. False, and nothing changes, when it is none or out of range.
+pub fn set_num(mut slot: f32, val: str, lo: f32, hi: f32) -> bool {
+    let n = (std.num.parse_f64(val) ?? -1.0).to_f32()
+    if !(n >= lo && n <= hi) { return false }
+    slot = n
+    true
+}
+
+priv fn set_bool(mut slot: bool, val: str) -> bool {
+    if val != "true" && val != "false" { return false }
+    slot = val == "true"
+    true
+}
+
+/// One line of text, with the space at the end of a name still being typed.
+priv fn typed_line(val: str) -> str {
+    let s = model.clean_line(val)
+    if val.ends_with(" ") && !s.is_empty() { "$s " } else { s }
+}
+
+/// A time such as `30s` or `5m`, or `off`, in seconds. A server keeps nothing longer than ten minutes.
+priv fn read_secs(val: str) -> Option<i64> {
+    if val == "off" { return .Some(0) }
+    let unit: i64 = if val.ends_with("s") { 1 } else if val.ends_with("m") { 60 } else { return .None }
+    let n = std.num.parse_i64(val[..val.len() - 1]) ?? return .None
+    if n < 0 || n > 600 / unit { .None } else { .Some(n * unit) }
+}
+
+pub fn secs_text(s: i64) -> str { if s == 0 { "off" } else if s % 60 == 0 { "${s / 60}m" } else { "${s}s" } }
+
+/// Sets one top-level key. False when the name or value is wrong.
+pub fn set_key(mut c: Config, key: str, val: str) -> bool {
+    match key {
+        "tabs" => { if val == "top" { c.tabs = .Top } else if val == "sidebar" { c.tabs = .Side } else { return false }; true }
+        "appearance" => { if val == "auto" { c.scheme = .Auto } else if val == "light" { c.scheme = .Light } else if val == "dark" { c.scheme = .Dark } else { return false }; true }
+        "dark_theme" => { if !theme_names(true).contains(val) { return false }; c.dark_theme = val.clone(); true }
+        "light_theme" => { if !theme_names(false).contains(val) { return false }; c.light_theme = val.clone(); true }
+        "app_icon" => { if val == "sunset" { c.app_icon = .Sunset } else if val == "crimson" { c.app_icon = .Crimson } else { return false }; true }
+        "animation" => set_bool(mut c.animation, val)
+        "font" => { c.font = typed_line(val); true }
+        "font_size" => set_num(mut c.font_size, val, FONT_MIN, FONT_MAX)
+        "line_height" => set_num(mut c.line_height, val, 0.8, 2.0)
+        "padding" => set_num(mut c.padding, val, 0.0, 64.0)
+        "sidebar_width" => set_num(mut c.sidebar_width, val, SIDE_MIN, SIDE_MAX)
+        "pane_headers" => set_bool(mut c.pane_headers, val)
+        "desktop_title_bar" => set_bool(mut c.desktop_title_bar, val)
+        "notifications" => set_bool(mut c.notifications, val)
+        "programs_may_copy" => set_bool(mut c.programs_may_copy, val)
+        "copy_on_select" => set_bool(mut c.copy_on_select, val)
+        "focus_follows_mouse" => set_bool(mut c.focus_follows_mouse, val)
+        "cursor_blink" => set_bool(mut c.cursor_blink, val)
+        "cursor_shape" => { if val == "block" { c.cursor_shape = .Block } else if val == "bar" { c.cursor_shape = .Bar } else if val == "underline" { c.cursor_shape = .Underline } else { return false }; true }
+        "force_cursor_shape" => set_bool(mut c.force_cursor_shape, val)
+        "improve_contrast" => set_bool(mut c.improve_contrast, val)
+        "session_folder" => { c.session_folder = typed_line(val); true }
+        "ssh_agent" => { let path: str = typed_line(val).trim(); if !path.is_empty() && !path.starts_with("/") && !path.starts_with("~/") { return false }; c.ssh_agent = path; true }
+        "undo_close" => { let .Some(s) = read_secs(val) else { return false }; c.undo_close = s; true }
+        "notify_waiting" => set_bool(mut c.notify_waiting, val)
+        "notify_failed" => set_bool(mut c.notify_failed, val)
+        "notify_finished" => set_bool(mut c.notify_finished, val)
+        "notify_messages" => set_bool(mut c.notify_messages, val)
+        "idle_in_activity" => set_bool(mut c.idle_in_activity, val)
+        "favorites" => {
+            c.favorites = []
+            for l in val.lines() { let f = model.clean_line(l); if !f.is_empty() { c.favorites.push(f) } }
+            true
+        }
+        "hide_buttons" => {
+            let all: Vec<str> = []
+            for l in val.lines() { if l.is_empty() { continue }; if !is_button(l) { return false }; all.push(l.clone()) }
+            c.hide_buttons = all
+            true
+        }
+        "confirm_close" => { if val == "auto" { c.confirm_close = .Auto } else if val == "always" { c.confirm_close = .Always } else if val == "never" { c.confirm_close = .Never } else { return false }; true }
+        "check_updates" => { if val == "daily" { c.check_updates = .Daily } else if val == "weekly" { c.check_updates = .Weekly } else if val == "never" { c.check_updates = .Never } else { return false }; true }
+        "closing_last_tab" => { if val == "close_session" { c.closing_last_tab = .CloseSession } else if val == "keep_session" { c.closing_last_tab = .KeepSession } else { return false }; true }
+        _ => false
+    }
+}
+
+priv fn quote(s: str) -> str {
+    let out: str = "\""
+    for c in s.chars() {
+        if c == '"' || c == '\\' { out.push("\\") }
+        if c >= 32 { out.push_char(c) }
+    }
+    out.push("\"")
+    out
+}
+
+/// `src` with one top-level key set. `text` values are quoted; numbers and booleans are not.
+pub fn edit_key(src: str, key: str, val: str, text: bool) -> str {
+    let shown = if key == "favorites" || key == "hide_buttons" { list_text(val) } else if text { quote(val) } else { val.clone() }
+    let out: Vec<str> = []
+    let done = false
+    let top = true
+    for raw in src.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            if top && !done {
+                // Keep a blank line between the new key and the first table.
+                let at = out.len()
+                while at > 0 && out[at - 1].trim().is_empty() { at -= 1 }
+                out.insert(at, "$key = $shown") ?? ()
+                done = true
+                if at + 1 == out.len() { out.push("") }
+            }
+            top = false
+        }
+        if top && !done {
+            let eq = line.find("=") ?? 0
+            if eq > 0 && line[..eq].trim() == key {
+                let note = strip_comment(raw).len()
+                let tail: str = if note < raw.len() { " ${raw[note..]}" } else { "" }
+                out.push("$key = $shown$tail")
+                done = true
+                continue
+            }
+        }
+        out.push(raw.clone())
+    }
+    if !done { out.push("$key = $shown") }
+    let s = std.text.join(out, "\n")
+    s.push("\n")
+    s
+}
+
+/// `src` with the shortcuts of an action set under `[keys]`, or with its line there gone.
+pub fn edit_shortcut(src: str, key: str, val: Option<str>) -> str {
+    let out: Vec<str> = []
+    // After the table's last line, where a new one goes.
+    let end: Option<u64> = .None
+    let here = false
+    let done = val is .None
+    for raw in src.lines() {
+        let line = strip_comment(raw).trim()
+        if line.starts_with("[") { here = line.len() > 2 && line.ends_with("]") && line[1..line.len() - 1].trim() == "keys" }
+        let eq = line.find("=") ?? 0
+        if here && eq > 0 && line[..eq].trim() == key {
+            if !done && val is .Some(v) {
+                let note = strip_comment(raw).len()
+                out.push("$key = ${quote(v)}${if note < raw.len() { " ${raw[note..]}" } else { "" }}")
+                done = true
+                end = .Some(out.len())
+            }
+            continue
+        }
+        out.push(raw.clone())
+        if here && !raw.trim().is_empty() { end = .Some(out.len()) }
+    }
+    if !done && val is .Some(v) {
+        if end is .None {
+            if !out.is_empty() && !out[out.len() - 1].trim().is_empty() { out.push("") }
+            out.push("[keys]")
+        }
+        out.insert(end ?? out.len(), "$key = ${quote(v)}") ?? ()
+    }
+    let s = std.text.join(out, "\n")
+    s.push("\n")
+    s
+}
+
+/// What a new config file starts with.
+pub const FIRST_CONFIG: str = "# Settings for Rex Blood. Changes apply as soon as you save.\n# Shortcuts go under [keys], such as: new_tab = \"ctrl+shift+t\"\n\n"

@@ -1,0 +1,148 @@
+namespace hosts
+
+priv fn text_of(s: str) -> str {
+    match try Endpoint.parse(s) {
+        .Ok(e) => e.text(),
+        .Err(e) => "refused: ${e.message}",
+    }
+}
+
+priv fn is_refused(s: str) -> bool { (try Endpoint.parse(s)) is .Err(_) }
+
+test "endpoints of every scheme parse and print" {
+    for s in [
+        "unix:///run/rex/server.sock", "unix:///tmp/a b.sock",
+        "ssh://box", "ssh://me@box.tail1234.ts.net", "ssh://box:2222",
+        "ssh://ops@box:2222/run/rex/server.sock", "ssh://me@[fd7a::1]:22/run/rex/server.sock",
+        "ssh://[fe80::1%eth0]", "ssh://me@corp@box", "ssh://CORP\\me@box", "ssh://my_alias",
+        "ssh://me@mac/Users/me/Library/Application Support/rex/server.sock",
+        "https://box.example", "https://box.example:7297", "http://10.0.0.5:7297",
+        "https://root@build.example", "http://[fd7a::2]:7297",
+    ] {
+        assert text_of(s) == s
+    }
+    assert text_of("  https://box/ ") == "https://box"
+    assert text_of("wss://box:7297") == "https://box:7297"
+    assert text_of("ws://box") == "http://box"
+    assert text_of("SSH://box") == "ssh://box"
+    assert text_of("https://box.example.") == "https://box.example"
+}
+
+test "an SSH endpoint splits into what ssh needs" {
+    let .Ssh(t) = Endpoint.parse("ssh://me@[fd7a::1]:2222/run/rex/server.sock")? else {
+        assert false
+        return
+    }
+    assert t.destination() == "me@fd7a::1"
+    assert t.port == .Some(2222)
+    assert t.socket == .Some("/run/rex/server.sock")
+    let .Ssh(bare) = Endpoint.parse("ssh://box")? else {
+        assert false
+        return
+    }
+    assert bare.destination() == "box"
+    assert bare.user == .None && bare.port == .None && bare.socket == .None
+}
+
+test "a malformed endpoint is refused" {
+    for s in [
+        "", "box", "://box", "ftp://box", "file:///etc/passwd",
+        "ssh://", "ssh://@box", "ssh://me@", "ssh://box:", "ssh://box:0", "ssh://box:65536", "ssh://box:-1",
+        "ssh://box:22x", "ssh://box:22:33", "ssh://fd7a::1", "ssh://[fd7a::1", "ssh://[fd7a::1]x", "ssh://[box]",
+        "ssh://bo x", "ssh://me you@box", "ssh://b\u{f6}x", "ssh://box/", "ssh://box/run/a:b.sock",
+        "ssh://box/run/$(id).sock", "ssh://box/run/`id`", "ssh://box/run/\"x\"", "ssh://box/run/a'b", "ssh://box/run/a\\b",
+        "ssh://box/run/a\nb", "ssh://me:pw@box", "ssh://a;b@box", "ssh://box;id", "ssh://box,other", "ssh://a..b",
+        "https://", "https://box/path", "https://box?x", "https://box#x", "https://bo x", "https://[fe80::1%eth0]", "http://:80",
+        "unix://", "unix:///", "unix://relative.sock", "unix:///tmp/a\nb",
+    ] {
+        assert is_refused(s)
+    }
+}
+
+test "nothing that starts with a dash reaches a command line" {
+    for s in [
+        "ssh://-oProxyCommand=id", "ssh://me@-oProxyCommand=id", "ssh://-oProxyCommand=id@box", "ssh://-v",
+        "ssh://-l@box", "https://-x", "http://-x:7297", "https://-x@box",
+    ] {
+        assert is_refused(s)
+    }
+}
+
+test "a socket path too long for a socket address is refused" {
+    let path = "/"
+    while path.len() < SOCKET_PATH_MAX { path.push("a") }
+    assert !is_refused("unix://$path") && !is_refused("ssh://box$path")
+    path.push("a")
+    assert is_refused("unix://$path") && is_refused("ssh://box$path")
+}
+
+test "two spellings of one server are the same endpoint" {
+    assert same_endpoint("https://Box.Example:443", "wss://box.example/")
+    assert same_endpoint("http://box:80", "ws://BOX")
+    assert same_endpoint("ssh://me@Box:22", "ssh://me@box")
+    assert same_endpoint("unix:///a/b.sock", " unix:///a/b.sock/")
+    assert !same_endpoint("ssh://Me@box", "ssh://me@box")
+    assert !same_endpoint("https://box", "http://box")
+    assert !same_endpoint("https://box", "https://box:7297")
+    assert !same_endpoint("ssh://box", "ssh://box/run/rex/server.sock")
+    assert !same_endpoint("nonsense", "https://box")
+}
+
+test "a bare address tries HTTPS on 443, HTTPS on 7297, then HTTP on 7297" {
+    let all = expand_address("box.example")?
+    assert all.len() == 3
+    assert all[0].text() == "https://box.example"
+    assert all[1].text() == "https://box.example:7297"
+    assert all[2].text() == "http://box.example:7297"
+    let port = expand_address("[fd7a::1]:8000")?
+    assert port.len() == 2 && port[0].text() == "https://[fd7a::1]:8000" && port[1].text() == "http://[fd7a::1]:8000"
+    let path = expand_address("/run/rex/server.sock")?
+    assert path.len() == 1 && path[0].text() == "unix:///run/rex/server.sock"
+    let whole = expand_address("ssh://box")?
+    assert whole.len() == 1 && whole[0].text() == "ssh://box"
+    assert (try expand_address("-box")) is .Err(_)
+    assert (try expand_address("box/path")) is .Err(_)
+}
+
+test "text from another machine loses its control characters and its excess" {
+    assert clean_text("a\u{1b}[31mb\nc", 80) == "a[31mbc"
+    assert clean_text("a\u{202e}b", 80) == "ab"
+    assert clean_text("\u{20ac}\u{20ac}\u{20ac}\u{20ac}\u{20ac}", 12) == "\u{20ac}\u{20ac}\u{20ac}…"
+}
+
+test "whatever is typed, a parsed endpoint is safe and prints back to itself" {
+    let pieces = [
+        "ssh://", "https://", "http://", "unix://", "ws://", "@", ":", "/", "-", "[", "]", "fd7a::1", "box", "me", "22", "%",
+        "$(id)", "`", "'", "\"", " ", "\n", "\\", ".", "..", ";", "-oProxyCommand=x", "run", "rex.sock", "\u{e9}", "\u{0}",
+    ]
+    verify.property(seed: 11, trials: 4000) { mut t =>
+        let s = if t.pick(3) == 0 { "" } else { pieces[t.pick(5)].clone() }
+        for _ in 0..t.pick(8) { s.push(pieces[t.pick(pieces.len())]) }
+        match try Endpoint.parse(s) {
+            .Err(_) => true,
+            .Ok(e) => {
+                let printed = e.text()
+                let again = match try Endpoint.parse(printed) {
+                    .Ok(b) => b == e && b.canonical() == e.canonical(),
+                    .Err(_) => false,
+                }
+                let safe = match e {
+                    .Ssh(target) => is_argument(target.destination()) && (target.socket is .None || is_socket_path(target.socket ?? "")),
+                    .Web(target) => is_argument(target.host),
+                    .Unix(path) => path.starts_with("/") && path.len() <= SOCKET_PATH_MAX,
+                }
+                again && safe
+            },
+        }
+    }
+}
+
+/// Whether `s` stays one harmless word in any argument list.
+priv fn is_argument(s: str) -> bool {
+    if s.is_empty() || s.byte(0) == '-' { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c <= ' ' || c > '~' || "'`\"$;&|<>()".contains(s[i..i + 1]) { return false }
+    }
+    !s.contains("@-")
+}

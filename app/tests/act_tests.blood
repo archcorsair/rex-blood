@@ -1,0 +1,897 @@
+/// The main actions, from key or click to the call they send, against the demo server. No window.
+namespace app
+
+linear struct Rig { u: Ui, d: Demo, scene: ui.Scene<Msg>, sh: ui.FakeShell, left: Vec<Out> = [], t: u64 = 1_000_000_000 }
+
+fn Rig.open(side: bool) -> Rig {
+    let u = Ui.new(1240.0, 780.0)
+    if side { u.cfg.tabs = .Side }
+    u.keys = settings.Keymap.build([])
+    // As on a desktop: our own title bar, and the line around the window.
+    u.chrome.client = true
+    load_demo(mut u, 1_000_000_000)
+    let scene: ui.Scene<Msg> = ui.Scene.open<Msg>(4096, 1240.0, 780.0)
+    scene.prefer(.Instant)
+    let r = Rig { u, d: Demo {}, scene, sh: ui.FakeShell {} }
+    r.settle()
+    r.d.calls = []
+    r
+}
+
+fn Rig.close(move r: Rig) {
+    let Rig { u: _, d: _, scene, sh: _, left: _, t: _ } = move r
+    scene.close()
+}
+
+/// Lets the server answer and draws, as one turn of the event loop does.
+fn Rig.settle(mut r: Rig) {
+    for o in r.d.answer(mut r.u) { r.left.push(o.clone()) }
+    fit_panes(mut r.u, r.t)
+    r.u.land_toasts()
+    r.scene.invalidate()
+    let _ = r.scene.step_with(r.u, mut r.sh, ui.OutlineText {}, draw)
+}
+
+fn Rig.send(mut r: Rig, ev: ui.engine.HostEvent, input: Option<ui.Input>) {
+    r.t += 1_000_000_000
+    let now = ui.engine.HostEvent { t_ns: r.t, ..ev }
+    if carry_event(mut r.u, mut r.scene, now) && r.u.on_event(now, "") && input is .Some(i) { r.scene.input_with(mut r.u, i, draw, on_msg) }
+    r.settle()
+}
+
+// The window host's modifier bits on Linux, where Ctrl takes the command bit.
+const CTRL: u32 = 1
+const SHIFT: u32 = 2
+const ALT: u32 = 4
+const CS: u32 = CTRL | SHIFT
+/// The right button's bit in a press or release.
+const RIGHT: u32 = 65536
+
+fn Rig.key(mut r: Rig, code: i32, mods: u32) { r.send(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods, a: code, b: 0, t_ns: 0 }, .None) }
+fn Rig.char(mut r: Rig, c: u32, mods: u32) { r.send(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods, a: 0, b: c.to_i32(), t_ns: 0 }, .None) }
+
+fn Rig.press(mut r: Rig, x: f32, y: f32) {
+    let (a, b) = ((x * 16.0).to_i32(), (y * 16.0).to_i32())
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a, b, t_ns: 0 }, .Some(.Move { x, y }))
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a, b, t_ns: 0 }, .Some(.Down { x, y }))
+}
+fn Rig.release(mut r: Rig, x: f32, y: f32) {
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 }, .Some(.Up { x, y }))
+}
+fn Rig.click(mut r: Rig, x: f32, y: f32) { r.press(x, y); r.release(x, y) }
+
+fn Rig.click_id(mut r: Rig, id: ui.Id) -> bool {
+    let .Some(b) = r.scene.rect_of(id) else { return false }
+    r.click(b.x + b.w / 2.0, b.y + b.h / 2.0)
+    true
+}
+
+fn Rig.tabs(r: Rig) -> u64 {
+    let .Some((h, s)) = r.u.m.current() else { return 0 }
+    r.u.m.hosts[h].sessions[s].tabs.len()
+}
+fn Rig.rect(r: Rig, block: str) -> model.Rect {
+    for p in r.u.placement().panes { if p.block == block { return p.rect } }
+    model.Rect {}
+}
+
+test "Ctrl+Shift+T opens a tab in the same folder and shows it" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.char('T', CS)
+    assert r.d.calls == ["session.new_window"]
+    assert r.tabs() == 5
+    assert r.u.m.focused_block() == "x1"
+}
+
+test "splits go right and down, and the new pane has the keyboard" {
+    let r = Rig.open(false)
+    defer r.close()
+    let before = r.u.placement().panes.len()
+    r.char('d', ALT)
+    r.char('D', ALT | SHIFT)
+    assert r.d.calls == ["session.new_split", "session.new_split"]
+    let place = r.u.placement()
+    assert place.panes.len() == before + 2
+    assert r.u.m.focused_block() == "x2"
+    let (a, b) = (r.rect("x1"), r.rect("x2"))
+    assert a.x == b.x && a.w == b.w && b.y > a.y
+}
+
+test "every shortcut a person may hit leaves a state that draws" {
+    for side in [false, true] {
+        let r = Rig.open(side)
+        defer r.close()
+        for a in settings.ACTIONS {
+            if a.key.is_empty() { continue }
+            r.u.run(a.act, "")
+            r.settle()
+            r.u.close_overlay()
+            r.settle()
+        }
+        assert r.u.queue.is_empty()
+    }
+}
+
+test "clicking a tab shows it" {
+    let r = Rig.open(false)
+    defer r.close()
+    assert r.click_id(strip_tab(1))
+    assert r.d.calls.contains("session.focus_window")
+    assert r.u.m.focused_block() == "a4"
+}
+
+test "tab keys step, wrap and go to a number" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.key(ui.engine.HOST_KEY_TAB, CS)
+    assert r.u.m.focused_block() == "a7"
+    r.key(ui.engine.HOST_KEY_TAB, CTRL)
+    assert r.u.m.focused_block() == "a1"
+    r.char('2', ALT)
+    assert r.u.m.focused_block() == "a4"
+}
+
+test "closing a tab with a program running asks first, and Undo Close brings it back" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.char('w', CTRL | ALT)
+    assert r.u.overlay is .Confirm { running, .. } && running > 0
+    assert r.tabs() == 4
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.overlay is .None
+    assert r.tabs() == 4
+    r.char('w', CTRL | ALT)
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.tabs() == 3
+    r.char('R', CS)
+    assert r.tabs() == 4
+}
+
+test "Close Other Tabs and Close Other Panes leave the one they are for, and nothing else" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.cfg.confirm_close = .Always
+    // From the menu of a tab that is not on screen.
+    r.u.apply(.CloseAsk(.OtherTabs { host: "1", session: "harbor", id: "t2" }))
+    assert r.u.overlay is .Confirm { running, .. } && running > 0
+    let there = r.tabs()
+    r.u.apply(.Dismiss)
+    r.settle()
+    assert r.tabs() == there
+    r.u.run(.CloseOtherPanes, "a1")
+    r.u.apply(.Go)
+    r.settle()
+    let place = r.u.placement()
+    assert place.panes.len() == 1 && place.panes[0].block == "a1"
+    assert r.tabs() == there
+    // Nothing is left to close, so nothing asks.
+    r.u.run(.CloseOtherPanes, "a1")
+    assert r.u.overlay is .None
+    r.u.apply(.CloseAsk(.OtherTabs { host: "1", session: "harbor", id: "t2" }))
+    r.u.apply(.Go)
+    r.settle()
+    assert r.tabs() == 1 && r.u.m.focused_block() == "a4"
+    let .Some(h) = r.u.m.host_ix("1") else { assert false; return }
+    for s in r.u.m.hosts[h].sessions { assert s.id == "harbor" || !s.tabs.is_empty() }
+}
+
+test "a pane at a plain prompt closes without asking" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.focus_pane("a3")
+    r.char('W', CS)
+    assert r.u.overlay is .None
+    assert r.d.calls.contains("block.close")
+    assert r.rect("a3").w == 0.0
+}
+
+test "typing reaches the focused pane as keys, with what they mean" {
+    let r = Rig.open(false)
+    defer r.close()
+    let keys: Vec<Typed> = []
+    for ev in [
+        ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 'a', t_ns: 0 }
+        ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: SHIFT, a: 0, b: '?', t_ns: 0 }
+        ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: CTRL, a: 0, b: 'c', t_ns: 0 }
+        ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: 0 }
+        ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ALT, a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: 0 }
+    ] {
+        r.u.on_event(ev, "")
+        for o in move std.mem.replace(mut r.u.out, []) { if o is .Type { block, input, .. } && block == "a1" { keys.push(input.clone()) } }
+    }
+    assert keys == [
+        Typed.Key { key: "key_a", mods: "", used: "", text: "a", unshifted: 'a', repeat: false }
+        Typed.Key { key: "slash", mods: "shift", used: "shift", text: "?", unshifted: '/', repeat: false }
+        Typed.Key { key: "key_c", mods: "ctrl", used: "", text: "c", unshifted: 'c', repeat: false }
+        Typed.Key { key: "enter", mods: "", used: "", text: "\r", unshifted: 0, repeat: false }
+        Typed.Key { key: "enter", mods: "alt", used: "", text: "", unshifted: 0, repeat: false }
+    ]
+}
+
+test "nothing is typed into a host that is away" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.m.hosts[0].conn = .Waiting { retry_at_ns: 0, why: "" }
+    r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 'a', t_ns: 0 }, "")
+    assert !r.u.out.any({ o => o is .Type { .. } })
+    // The last screen stays up.
+    assert r.u.placement().panes.len() == 3
+}
+
+test "dragging a divider resizes, and tells the server once" {
+    let r = Rig.open(false)
+    defer r.close()
+    let was = r.rect("a1")
+    let (x, y) = (was.x + was.w + GAP / 2.0, was.y + 100.0)
+    r.press(x, y)
+    for i in 1..11 {
+        let to = ((x + i.to_f32() * 10.0) * 16.0).to_i32()
+        r.send(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: to, b: (y * 16.0).to_i32(), t_ns: 0 }, .None)
+    }
+    assert !r.d.calls.contains("session.resize_pane")
+    r.release(x + 100.0, y)
+    assert std.f32.abs(r.rect("a1").w - was.w - 100.0) < 2.0
+    assert r.d.calls == ["session.resize_pane"]
+}
+
+test "clicking a pane focuses it, and its header buttons act on it" {
+    let r = Rig.open(false)
+    defer r.close()
+    let b = r.rect("a3")
+    r.click(b.x + 40.0, b.y + b.h - 20.0)
+    assert r.u.m.focused_block() == "a3"
+    assert r.d.calls == ["session.focus_block"]
+    r.key(ui.engine.HOST_KEY_ENTER, CS)
+    assert r.u.placement().panes.len() == 1
+    r.key(ui.engine.HOST_KEY_ENTER, CS)
+    assert r.u.placement().panes.len() == 3
+}
+
+test "arrow shortcuts move between panes by where they are" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.key(ui.engine.HOST_KEY_RIGHT, ALT)
+    let right = r.u.m.focused_block()
+    assert right == "a2" || right == "a3"
+    r.key(ui.engine.HOST_KEY_DOWN, ALT)
+    assert r.u.m.focused_block() == "a3"
+    r.key(ui.engine.HOST_KEY_UP, ALT)
+    assert r.u.m.focused_block() == "a2"
+    r.key(ui.engine.HOST_KEY_LEFT, ALT)
+    assert r.u.m.focused_block() == "a1"
+}
+
+test "the command palette finds an action by its words and runs it" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.char('P', CS)
+    assert r.left.contains(.FocusField)
+    r.scene.input_with(mut r.u, .Focus { id: field_id() }, draw, on_msg)
+    r.scene.input_with(mut r.u, .Commit { text: "split down" }, draw, on_msg)
+    assert r.u.overlay is .Commands { query, .. } && query == "split down"
+    r.settle()
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.overlay is .None
+    assert r.d.calls == ["session.new_split"]
+}
+
+test "the switcher shows another host's session" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.char('k', ALT)
+    r.u.apply(.Query("infra"))
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.m.host == "3"
+    assert r.u.m.session == "infra"
+}
+
+test "the shortcut that opened a list closes it, with Alt too" {
+    let r = Rig.open(false)
+    // Alt with a letter comes as text, Ctrl+Shift with one as a key.
+    r.char('k', ALT)
+    assert r.u.overlay is .Switcher { .. }
+    r.char('k', ALT)
+    assert r.u.overlay is .None
+    r.key('P' | 0i32, CS)
+    assert r.u.overlay is .Commands { .. }
+    r.key('P' | 0i32, CS)
+    assert r.u.overlay is .None
+    r.close()
+}
+
+test "renaming a tab sends the name without control characters" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.run(.RenameTab, "")
+    r.settle()
+    r.u.apply(.Query("api\x1b[2J docs"))
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.d.calls == ["session.set_window_label"]
+    let label = r.u.m.hosts[0].sessions[0].tabs[0].label
+    assert !label.contains("\x1b")
+    assert label.starts_with("api")
+}
+
+test "a paste that would run commands waits for a yes" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.focus_pane("a3")
+    r.settle()
+    r.u.paste(IN_A3, "ls -l")
+    assert r.u.overlay is .None
+    assert r.u.out.any({ o => o is .Type { input: .Paste(s), .. } && s == "ls -l" })
+    r.settle()
+    r.u.paste(IN_A3, "cd /tmp\nrm -rf ./cache\n")
+    assert r.u.overlay is .Paste { lines, .. } && lines == 2
+    assert !r.u.out.any({ o => o is .Type { input: .Paste(_), .. } })
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.overlay is .None
+    assert !r.u.out.any({ o => o is .Type { input: .Paste(_), .. } })
+}
+
+test "find takes the keyboard until Escape" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.char('F', CS)
+    r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 'x', t_ns: 0 }, "")
+    assert !r.u.out.any({ o => o is .Type { input: .Key { .. }, .. } })
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: 'x', t_ns: 0 }, "")
+    assert r.u.out.any({ o => o is .Type { input: .Key { .. }, .. } })
+}
+
+test "what an input method composes for Find shows in the find bar and never reaches the shell" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.char('F', CS)
+    r.left = []
+    let ime = ui.engine.HostEvent { kind: ui.engine.EV_PREEDIT, mods: 1, a: 5, b: 5, t_ns: 0 }
+    assert !r.u.on_event(ime, "nihao")
+    r.settle()
+    assert r.u.compose == "nihao" && r.u.panes.all({ p => p.term.ime is .Inactive })
+    let block = r.u.m.focused_block()
+    let pane = r.rect(block)
+    let .Some(at) = find_caret(r.scene, block) else { assert false; return }
+    let bar = find_rect(pane.w - 2.0)
+    assert at.x > pane.x + bar.x + 34.0 + 20.0 && at.x < pane.x + bar.x + bar.w && at.y < pane.y + HEAD_H + bar.y + bar.h
+    assert !r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_COMMIT, mods: ui.engine.COMMIT_COMPOSED, a: 6, b: 0, ..ime }, "你好")
+    r.settle()
+    assert r.u.compose.is_empty()
+    assert r.u.panes.any({ p => p.block == block && p.term.overlay is .Find(fb) && fb.query == "你好" })
+    assert !r.left.any({ o => o is .Type { .. } })
+}
+
+test "selecting with the pointer and copying" {
+    let r = Rig.open(false)
+    defer r.close()
+    let b = r.u.body_of(r.rect("a3"))
+    r.press(b.x + 12.0, b.y + 14.0)
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: ((b.x + 200.0) * 16.0).to_i32(), b: ((b.y + 14.0) * 16.0).to_i32(), t_ns: 0 }, .None)
+    r.release(b.x + 200.0, b.y + 14.0)
+    r.char('C', CS)
+    let got: str = ""
+    for o in r.left { if o is .Copy(s) { got = s.clone() } }
+    assert got.contains("harbor")
+}
+
+test "Ctrl and a click open a link, also in a program that takes the mouse" {
+    for mouse in [false, true] {
+        let r = Rig.open(false)
+        defer r.close()
+        let .Some(i) = r.u.pane_ix("1", "a1") else { assert false; return }
+        r.u.panes[i].term.term.feed_str("\x1b[2J\x1b[H\x1b]8;;https://example.com/a\x1b\\shown text\x1b]8;;\x1b\\\r\nhttps://example.com/b\r\nno link")
+        if mouse { r.u.panes[i].term.term.feed_str("\x1b[?1000h\x1b[?1006h") }
+        r.u.panes[i].term.snap_dirty = true
+        r.u.panes[i].term.flush_snapshot()
+        let b = r.u.body_of(r.rect("a1"))
+        let m = r.u.panes[i].term.metrics
+        let opened: Vec<str> = []
+        for row in 0..3 {
+            r.left = []
+            let (x, y) = (b.x + m.pad_x + 12.0, b.y + m.pad_y + (row.to_f32() + 0.5) * m.cell_h)
+            // No move first: the text can change under a pointer at rest.
+            r.send(ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: CTRL, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 }, .None)
+            r.release(x, y)
+            for o in r.left { if o is .OpenUrl(url) { opened.push(url.clone()) } }
+        }
+        assert opened == ["https://example.com/a", "https://example.com/b"]
+    }
+}
+
+test "the scrollbar can be dragged, at the edge of a pane of any width" {
+    let r = Rig.open(false)
+    defer r.close()
+    let .Some(i) = r.u.pane_ix("1", "a1") else { assert false; return }
+    for n in 0..300 { r.u.panes[i].term.term.feed_str("line $n\r\n") }
+    r.u.panes[i].term.snap_dirty = true
+    r.u.panes[i].term.flush_snapshot()
+    let b = r.u.body_of(r.rect("a1"))
+    let (x, y) = (b.x + b.w - 5.0, b.y + b.h - 20.0)
+    r.press(x, y)
+    assert r.u.cursor() is .Default
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: (x * 16.0).to_i32(), b: (b.y * 16.0).to_i32(), t_ns: 0 }, .None)
+    r.release(x, b.y)
+    let t = r.u.panes[i].term.snap.scroll
+    assert t.scrollback_len > 0 && t.viewport_offset == t.scrollback_len
+    assert r.u.panes[i].term.selection is .None
+}
+
+test "only a row that is colored from end to end reaches the edge of a pane" {
+    let r = Rig.open(false)
+    defer r.close()
+    let .Some(i) = r.u.pane_ix("1", "a1") else { assert false; return }
+    // A highlight on some words, a status bar with two colors, and one in reverse.
+    for x in [("\x1b[2Con \x1b[46m2 shells", 0u64), ("\x1b[42m\x1b[2K\x1b[44mNORMAL", 2), ("\x1b[7m${" ".repeat(500)}", 1)] {
+        r.u.panes[i].term.term.feed_str("\x1b[?1049h\x1b[0m\x1b[2J\x1b[?7l\x1b[H${x.0}")
+        r.u.panes[i].term.snap_dirty = true
+        r.u.panes[i].term.flush_snapshot()
+        let cols = r.u.panes[i].term.snap.size.cols
+        let grounds = row_grounds(r.u.panes[i].term, r.u.panes[i].term.snap.rows[0], cols)
+        assert grounds.len() == x.1
+        assert grounds.is_empty() || grounds[grounds.len() - 1].1 == cols
+    }
+}
+
+test "a right press on a link opens our menu even if the program takes the mouse, any other is the program's" {
+    let r = Rig.open(false)
+    defer r.close()
+    let .Some(i) = r.u.pane_ix("1", "a1") else { assert false; return }
+    r.u.panes[i].term.term.feed_str("\x1b[2J\x1b[Hhttps://example.com/b\r\nmailto:a@example.com\r\nno link\x1b[?1000h\x1b[?1006h")
+    r.u.panes[i].term.snap_dirty = true
+    r.u.panes[i].term.flush_snapshot()
+    let b = r.u.body_of(r.rect("a1"))
+    let m = r.u.panes[i].term.metrics
+    let links: [str; 3] = ["https://example.com/b", "mailto:a@example.com", ""]
+    for row in 0..3 {
+        let (x, y) = (b.x + m.pad_x + 12.0, b.y + m.pad_y + (row.to_f32() + 0.5) * m.cell_h)
+        let at = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 }
+        r.send(at, .None)
+        // The program draws something else while the pointer rests.
+        r.u.panes[i].term.term.feed_str("\x1b[9;1Hbusy $row")
+        r.u.panes[i].term.snap_dirty = true
+        r.u.panes[i].term.flush_snapshot()
+        assert (r.u.cursor() is .Pointer) == !links[row].is_empty()
+        r.send(ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: RIGHT, ..at }, .None)
+        assert (r.u.overlay is .Menu { .. }) == !links[row].is_empty()
+        if !links[row].is_empty() { assert r.u.menu_link == .Some(ui.terminal.LinkTarget.Url(links[row].clone())) }
+        r.u.close_overlay()
+        r.send(ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: RIGHT, ..at }, .None)
+    }
+}
+
+test "a click on another pane only gives it the keyboard, and the next one reaches its program" {
+    let r = Rig.open(false)
+    defer r.close()
+    let .Some(i) = r.u.pane_ix("1", "a2") else { assert false; return }
+    r.u.panes[i].term.term.feed_str("\x1b[2J\x1b[H\x1b[?1000h\x1b[?1006h")
+    let b = r.u.body_of(r.rect("a2"))
+    let (x, y) = (b.x + 60.0, b.y + 60.0)
+    for go in [false, true] {
+        let _ = r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 }, "")
+        assert r.u.m.focused_block() == "a2"
+        assert r.u.out.any({ o => o is .Type { input: .Mouse { .. }, .. } }) == go
+        r.release(x, y)
+    }
+}
+
+/// Moves the pointer, and says whether that takes the size.
+fn Rig.claims(mut r: Rig, x: i32, y: i32) -> bool {
+    r.u.claim = false
+    let _ = r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: x * 16, b: y * 16, t_ns: 0 }, "")
+    r.u.claim
+}
+
+test "moving the pointer takes the size back once another client took it" {
+    let r = Rig.open(false)
+    defer r.close()
+    let _ = r.claims(300, 300)
+    assert !r.claims(340, 300)
+    let .Some(i) = r.u.pane_ix("1", "a1") else { assert false; return }
+    r.u.set_owner(i, "c2")
+    // A bump against the desk, and leaving the window, don't count.
+    assert !r.claims(342, 301)
+    assert !r.claims(-1, -1)
+    assert r.claims(300, 300)
+    r.u.set_owner(i, "")
+    r.u.set_owner(i, "c2")
+    assert r.claims(340, 300)
+    assert !r.claims(380, 300)
+}
+
+test "a path is a link once its file is found, and text like any other when it isn't" {
+    for there in [true, false] {
+        let r = Rig.open(false)
+        defer r.close()
+        let .Some(i) = r.u.pane_ix("1", "a1") else { assert false; return }
+        r.u.panes[i].term.term.feed_str("\x1b[2J\x1b[Hnotes/plan.md.\x1b[?1000h\x1b[?1006h")
+        r.u.panes[i].term.snap_dirty = true
+        r.u.panes[i].term.flush_snapshot()
+        let b = r.u.body_of(r.rect("a1"))
+        let m = r.u.panes[i].term.metrics
+        let (x, y) = (b.x + m.pad_x + 12.0, b.y + m.pad_y + 0.5 * m.cell_h)
+        let at = ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 }
+        r.left = []
+        r.send(at, .None)
+        assert r.u.panes[i].term.hover is .None
+        let asked: u64 = 0
+        for o in std.mem.replace(mut r.left, []) {
+            let .FindFile { host, block, link } = o else { continue }
+            asked += 1
+            assert link.target.key() == "/home/mira/code/harbor/notes/plan.md"
+            if there { r.u.found_file(host, block, link) }
+        }
+        assert asked == 1 && r.u.panes[i].term.hover is .Some(_) == there
+        let _ = r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: CTRL, ..at }, "")
+        assert r.u.out.any({ o => o is .OpenFile(_) }) == there
+        // The program gets the click only when it opened nothing.
+        assert r.u.out.any({ o => o is .Type { input: .Mouse { .. }, .. } }) != there
+    }
+}
+
+test "only web and mail links go to the desktop" {
+    assert safe_url("https://example.com/a?b=c")
+    assert safe_url("mailto:mira@example.com")
+    for bad in ["file:///etc/passwd", "javascript:alert(1)", "ssh://host", "https://a b", "https://a\n.com", "", "-h"] { assert !safe_url(bad) }
+}
+
+test "a right press opens the menu of what is under it" {
+    let r = Rig.open(false)
+    defer r.close()
+    let .Some(b) = r.scene.rect_of(strip_tab(2)) else { assert false; return }
+    assert menu_under(r.scene, r.u, b.x + 30.0, b.y + 10.0) == .Some(.Tab("t3"))
+    assert menu_under(r.scene, r.u, 600.0, 400.0) is .None
+    let q = Rig.open(true)
+    defer q.close()
+    let .Some(row) = q.scene.rect_of(tab_row("1", "t2")) else { assert false; return }
+    assert menu_under(q.scene, q.u, row.x + 30.0, row.y + 10.0) == .Some(.Tab("t2"))
+    let .Some(ses) = q.scene.rect_of(session_row("1", "tide")) else { assert false; return }
+    assert menu_under(q.scene, q.u, ses.x + 30.0, ses.y + 10.0) == .Some(.Session { host: "1", id: "tide" })
+    let .Some(all) = q.scene.rect_of(side_list()) else { assert false; return }
+    assert menu_under(q.scene, q.u, all.x + 30.0, all.y + all.h - 4.0) == .Some(.Sidebar)
+}
+
+test "a click on a title in the sidebar folds what is under it" {
+    let r = Rig.open(true)
+    defer r.close()
+    let .Some(ses) = r.scene.rect_of(session_row("1", "tide")) else { assert false; return }
+    r.click(ses.x + 30.0, ses.y + 10.0)
+    assert r.u.is_folded("1", "tide") && r.u.m.session == "harbor"
+    r.click(ses.x + 30.0, ses.y + 10.0)
+    assert !r.u.is_folded("1", "tide")
+    let .Some(host) = r.scene.rect_of(host_row("1")) else { assert false; return }
+    r.click(host.x + 60.0, host.y + 10.0)
+    assert r.u.is_folded("1", "") && r.scene.rect_of(session_row("1", "tide")) is .None
+}
+
+test "arrow keys walk a menu past its lines, and Enter picks" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.Open(.Menu { of: .Main, x: 8.0, y: 40.0 }))
+    for _ in 0..5 { r.key(ui.engine.HOST_KEY_UP, 0) }
+    // Close Window, then About Rex Blood, Check for Updates, Command Palette and Settings before the separator.
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.overlay is .Settings
+}
+
+test "Enter never accepts an SSH key" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.open(.TrustKey { host: "2", name: "build-1", key_type: "ED25519", print: "SHA256:abc" })
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.overlay is .TrustKey { .. }
+    assert !r.left.any({ o => o is .TrustKey(_) })
+    r.u.apply(.Go)
+    r.settle()
+    assert r.left.contains(.TrustKey("2"))
+}
+
+test "an activity row goes to the pane itself" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.ShowPane { host: "1", block: "a5" })
+    r.settle()
+    assert r.u.m.focused_block() == "a5"
+    r.u.apply(.ShowPane { host: "3", block: "c2" })
+    r.settle()
+    assert r.u.m.host == "3" && r.u.m.focused_block() == "c2"
+}
+
+test "sidebar rows show their tab" {
+    let r = Rig.open(true)
+    defer r.close()
+    assert r.u.side_shown()
+    r.u.apply(.ShowTab { host: "2", session: "api", tab: "t8" })
+    r.settle()
+    assert r.u.m.focused_block() == "b2"
+}
+
+test "a new theme keeps the server's colors and the ones a program set" {
+    let u = Ui.new(800.0, 600.0)
+    load_demo(mut u, 1_000_000_000)
+    let i = u.pane_ix("1", "a1") ?? 0
+    let acts: Vec<ui.terminal.PaneAction> = []
+    for k in 0..240u64 { u.panes[i].term.term.palette.base_extended.push(vt.Rgb { r: k.to_u8(), g: 2, b: 3 }) }
+    u.panes[i].term.feed(std.bytes.of_str("\x1b]4;1;#102030\x07\x1b]4;200;#405060\x07\x1b]11;#0a0b0c\x07").view_of(), 0, mut acts)
+    let before = u.panes[i].term.term.palette.clone()
+    u.cfg.scheme = .Light
+    u.repaint()
+    let after = u.panes[i].term.term.palette.clone()
+    assert after.base_extended == before.base_extended
+    assert after.overrides == before.overrides
+    assert after.bg_override == before.bg_override
+    assert after.base_fg != before.base_fg
+}
+
+const IN_A3: FocusAt = FocusAt { host: "1", session: "harbor", block: "a3" }
+
+fn paste_then_enter(mut r: Rig, text: str) -> Vec<str> {
+    // Both arrive before the app gets to either, as fast typing does.
+    r.u.focus_pane("a3")
+    r.settle()
+    r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: CS, a: 0, b: 'V', t_ns: r.t }, "")
+    r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: r.t }, "")
+    let sent: Vec<str> = []
+    let work = r.u.next_work(std.VecDeque.new<Out>())
+    while move work.pop_front() is .Some(o) {
+        match o {
+            .AskPaste { host, session, block, .. } => r.u.paste(FocusAt { host, session, block }, text)
+            .Type { input: .Paste(s), .. } => sent.push(s.clone())
+            .Type { input: .Key { key, .. }, .. } => sent.push("<$key>")
+            _ => {}
+        }
+        if !r.u.out.is_empty() || r.u.overlay is .Paste { .. } { work = r.u.next_work(move work) }
+    }
+    sent
+}
+
+test "a paste goes out before the Enter typed right after it" {
+    let r = Rig.open(false)
+    defer r.close()
+    assert paste_then_enter(mut r, "ls -l") == ["ls -l", "<enter>"]
+}
+
+test "an Enter typed right after a paste that needs a yes neither runs nor agrees" {
+    let r = Rig.open(false)
+    defer r.close()
+    assert paste_then_enter(mut r, "cd /tmp\nrm -rf ./cache\n").is_empty()
+    assert r.u.overlay is .Paste { .. }
+    r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: r.t + 50_000_000 }, "")
+    assert r.u.overlay is .Paste { .. }
+    r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: ui.engine.HOST_KEY_ENTER, b: 0, t_ns: r.t + 2_000_000_000 }, "")
+    assert r.u.overlay is .None
+}
+
+test "a dialog acts on what it was opened for, whatever is on screen by then" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.paste(IN_A3, "one\ntwo\n")
+    r.u.show_session("3", "infra")
+    r.u.out = []
+    r.u.apply(.Go)
+    assert r.u.out.any({ o => o is .Type { host, session, block, input: .Paste(_) } && host == "1" && session == "harbor" && block == "a3" })
+    r.u.show_session("1", "harbor")
+    r.u.ask_close(.Pane { host: "1", session: "harbor", block: "a1" })
+    r.u.show_session("3", "infra")
+    r.u.out = []
+    r.u.apply(.Go)
+    assert r.u.out.any({ o => o is .CallIn { host, session, method, .. } && host == "1" && session == "harbor" && method == "block.close" })
+}
+
+test "closing Add Host, or changing its text, cancels the check" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.Do(.AddHost))
+    r.u.checking = true
+    r.u.apply(.Query("build-2"))
+    assert r.u.out.contains(.CancelAdd) && !r.u.checking
+    r.u.out = []
+    r.u.checking = true
+    r.u.apply(.Dismiss)
+    assert r.u.out.contains(.CancelAdd) && !r.u.checking
+}
+
+test "last time's session is not shown once the person did something, a new one is unless they left" {
+    let r = Rig.open(false)
+    defer r.close()
+    let last = Want { host: "3", session: "infra", since: r.u.touches, made: false }
+    let made = Want { host: "1", session: "tide", since: r.u.moves, made: true }
+    assert last.holds(r.u) && made.holds(r.u)
+    r.char('a', 0)
+    assert !last.holds(r.u) && made.holds(r.u)
+    r.char('2', ALT)
+    assert !made.holds(r.u)
+}
+
+test "a pane whose stream failed can be tried again" {
+    let r = Rig.open(false)
+    defer r.close()
+    let i = r.u.pane_ix("1", "a1") ?? 0
+    r.u.panes[i].sent = .Some(vt.GridSize { rows: 24, cols: 80 })
+    r.u.panes[i].ended = .Failed
+    r.settle()
+    r.u.apply(.Reopen("a1"))
+    assert r.u.panes[i].ended is .No && r.u.panes[i].sent is .None
+}
+
+test "a config that can't be read is left alone" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/rexblood-test-${std.enc.hex_str(std.sys.Random.bytes(8) ?? [])}"
+        // A folder where the file should be is an error, not a missing file.
+        let path = std.path.join(dir, "config.toml")
+        std.sys.Fs.make_dir_all(path)?
+        let c = ConfigFile { path }
+        let u = Ui.new(800.0, 600.0)
+        u.cfg.font_size = 17.0
+        let _ = c.look(mut u, 1)
+        assert u.cfg.font_size == 17.0
+        assert u.problems.len() == 1
+        u.toast = ""
+        c.save_key(mut u, "font_size", "18", false)
+        assert !u.toast.is_empty()
+        assert read_config(std.path.join(dir, "none.toml")) == .Ok("")
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "a wrong line in the config is no longer listed once Settings corrected it" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/rexblood-test-${std.enc.hex_str(std.sys.Random.bytes(8) ?? [])}"
+        let c = ConfigFile { path: std.path.join(dir, "config.toml") }
+        assert write_file(c.path, "font_size = 15\nanimation = \"snappy\"\n")
+        let u = Ui.new(800.0, 600.0)
+        let _ = c.look(mut u, 1)
+        assert u.problems.len() == 1
+        c.save_key(mut u, "animation", "false", false)
+        assert u.problems.is_empty()
+        assert !u.cfg.animation && u.cfg.font_size == 15.0
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "a close can be undone on every server that knows how" {
+    for x in [(12u64, "}"), (25u64, ",\"undoable\":true}"), (75u64, ",\"undoable_for_secs\":30}")] {
+        let r = Rig.open(false)
+        defer r.close()
+        r.u.m.hosts[0].api_revision = x.0
+        r.u.cfg.confirm_close = .Never
+        r.u.ask_close(.Tab { host: "1", session: "harbor", id: "t2" })
+        assert r.u.out.any({ o => o is .Call { payload, .. } && payload == "{\"session_id\":\"harbor\",\"window_id\":\"t2\"${x.1}" })
+    }
+}
+
+test "a new shell can reach the desktop on this computer, and is not told of it elsewhere" {
+    // A server that systemd starts at login is up before the desktop, and its shells could open no window.
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.desk_env = [("WAYLAND_DISPLAY", "wayland-1")]
+    assert r.u.shell_layout("1", "/tmp").contains("\"options\":{\"cwd\":\"/tmp\",\"env\":{\"WAYLAND_DISPLAY\":\"wayland-1\"}}")
+    assert !r.u.shell_layout("2", "/tmp").contains("env")
+}
+
+test "closing something in another session attaches to it first" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.cfg.confirm_close = .Never
+    r.u.ask_close(.Tab { host: "1", session: "tide", id: "t6" })
+    r.settle()
+    assert r.d.calls == ["session.attach", "session.close_window"]
+}
+
+test "closing the last tab closes the session, and Undo Close brings it back" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.cfg.confirm_close = .Never
+    let .Some(h) = r.u.m.host_ix("1") else { assert false; return }
+    r.u.show_tab("1", "tide", "t6")
+    r.settle()
+    r.u.ask_close(.Tab { host: "1", session: "tide", id: "t6" })
+    r.settle()
+    assert r.u.m.hosts[h].session_ix("tide") is .Some(_)
+    r.u.ask_close(.Pane { host: "1", session: "tide", block: "a8" })
+    r.settle()
+    assert r.u.m.hosts[h].session_ix("tide") is .None
+    r.u.run(.UndoClose, "")
+    r.settle()
+    assert r.u.m.hosts[h].session_ix("tide") is .Some(s) && r.u.m.hosts[h].sessions[s].tabs.len() == 1
+    // The setting to keep it leaves it with no tabs.
+    r.u.cfg.closing_last_tab = .KeepSession
+    let last = r.u.m.hosts[h].sessions[r.u.m.hosts[h].session_ix("tide") ?? 0].tabs[0].id.clone()
+    r.u.show_tab("1", "tide", last)
+    r.settle()
+    r.u.ask_close(.Tab { host: "1", session: "tide", id: last })
+    r.settle()
+    assert r.u.m.hosts[h].session_ix("tide") is .Some(e) && r.u.m.hosts[h].sessions[e].tabs.is_empty()
+    r.u.run(.UndoClose, "")
+    r.settle()
+    r.u.cfg.closing_last_tab = .CloseSession
+    // A program that runs there without a tab keeps the session.
+    r.u.show_tab("1", "tide", "t5")
+    r.settle()
+    r.u.close_last(.Tab { host: "1", session: "tide", id: "t5" }, false)
+    r.settle()
+    assert r.u.m.hosts[h].session_ix("tide") is .Some(k) && r.u.m.hosts[h].sessions[k].tabs.is_empty()
+}
+
+test "removing a host always asks, and only saved ones offer it" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.cfg.confirm_close = .Never
+    r.u.apply(.CloseAsk(.Host("2")))
+    assert r.u.overlay is .Confirm { .. }
+    r.u.apply(.Go)
+    r.settle()
+    assert r.u.m.host_ix("2") is .None
+    assert menu_items(r.u, .Host("3")).any({ it => it.title == "Remove Host" })
+    assert !menu_items(r.u, .Host(LOCAL_HOST)).any({ it => it.title == "Remove Host" || it.title == "Edit Host" })
+}
+
+fn activity_dot() -> ui.Id { bar_part("acts").child("r").child("activity").child("dot").child("box") }
+
+test "the activity button has a dot while a program waits for the person" {
+    let r = Rig.open(false)
+    defer r.close()
+    assert r.scene.rect_of(activity_dot()) is .Some(_)
+    for h in mut r.u.m.hosts { h.blocks.clear() }
+    r.settle()
+    assert r.scene.rect_of(activity_dot()) is .None
+}
+
+/// One movement of fingers on a touchpad, 8 ms after the last.
+fn Rig.touch(mut r: Rig, phase: u32, pt: f32) {
+    r.t += 8_000_000
+    let _ = r.u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_SCROLL, mods: ui.engine.WHEEL_PRECISE | (phase << ui.engine.WHEEL_PHASE_SHIFT), a: 0, b: (pt * 16.0).to_i32(), t_ns: r.t }, "")
+    for k in r.u.shown() { r.u.panes[k].term.flush_snapshot() }
+}
+
+test "fingers scroll by less than a line, the text goes on once they are lifted, and stops at a whole line" {
+    let r = Rig.open(false)
+    defer r.close()
+    let .Some(i) = r.u.pane_ix("1", "a1") else { assert false; return }
+    for n in 0..300 { r.u.panes[i].term.term.feed_str("line $n\r\n") }
+    r.u.panes[i].term.snap_dirty = true
+    let b = r.u.body_of(r.rect("a1"))
+    r.u.px = b.x + 40.0
+    r.u.py = b.y + 40.0
+    let line = r.u.panes[i].term.metrics.cell_h
+    let rows = r.u.panes[i].term.term.rows()
+    r.touch(ui.engine.WHEEL_PHASE_BEGAN, line / 2.0)
+    assert r.u.panes[i].term.term.viewport_offset() == 0
+    assert r.u.panes[i].term.snap.rows.len() == rows + 1
+    assert std.f32.abs(r.u.panes[i].term.lift() - line / 2.0) < 1.0
+    for _ in 0..10 { r.touch(ui.engine.WHEEL_PHASE_CHANGED, line) }
+    assert r.u.panes[i].term.term.viewport_offset() == 10
+    r.touch(ui.engine.WHEEL_PHASE_ENDED, 0.0)
+    assert r.u.gliding()
+    let frames: u64 = 0
+    while r.u.gliding() && frames < 1000 { r.t += 8_000_000; r.u.tick_glide(r.t); r.u.panes[i].term.flush_snapshot(); frames += 1 }
+    let at = r.u.panes[i].term.term.viewport_offset()
+    assert at > 20 && at < 200 && frames < 500
+    assert r.u.panes[i].term.lift() == 0.0 && r.u.panes[i].term.snap.rows.len() == rows
+    // A key stops it at once.
+    for _ in 0..5 { r.touch(ui.engine.WHEEL_PHASE_CHANGED, -line * 0.7) }
+    r.char('a', 0)
+    assert r.u.glide is .None
+    r.u.panes[i].term.flush_snapshot()
+    assert r.u.panes[i].term.lift() == 0.0
+}
+
+test "the eye in the sidebar lists programs by what they do, and a click goes to one" {
+    let r = Rig.open(true)
+    defer r.close()
+    r.u.apply(.Do(.Activity))
+    r.settle()
+    assert r.u.watching && r.u.overlay is .None
+    let there = activity_rows(r.u, "")
+    let .Some(i) = there.find_index({ x => x.can_pick() && !x.here }) else { assert false; return }
+    let .Some(b) = r.scene.rect_of(watch_item(there[i].host, there[i].block)) else { assert false; return }
+    r.press(b.x + 60.0, b.y + 10.0)
+    r.release(b.x + 60.0, b.y + 10.0)
+    assert r.u.m.focused_block() == there[i].block
+    r.u.sidebar_open = false
+    r.u.apply(.Do(.Activity))
+    assert r.u.watching && r.u.sidebar_open
+    r.u.apply(.Do(.Activity))
+    r.settle()
+    assert !r.u.watching && r.scene.rect_of(side_list()) is .Some(_)
+}

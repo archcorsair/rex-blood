@@ -1,0 +1,295 @@
+/// Everything here that takes time, off the UI's thread. Each request starts a job of its own and
+/// returns its number at once; what comes of it arrives as events, and a file descriptor turns
+/// readable when there are some.
+namespace hosts
+
+/// One thing that happened, and the job it belongs to.
+pub struct Event {
+    pub job: u64,
+    pub what: What,
+}
+
+pub enum What {
+    /// A step of `discover`. `.Finished` is the last.
+    Discovery(Discovery),
+    /// The answer to `check`, and its last event.
+    Checked(Check),
+    /// The tunnel of `connect` can be used: a Rex server's socket is at `path` for as long as the job
+    /// lasts. `remote` is where it is on the other machine.
+    TunnelReady { path: str, remote: str },
+    /// A connection through the tunnel was turned down at the other end. The tunnel still stands.
+    TunnelRefused(Failure),
+    /// The tunnel never came up, or it ended. The last event of `connect`. Trying again is another
+    /// `connect`.
+    TunnelEnded(Failure),
+    /// The key for the person to compare: the last event of `check_key`.
+    KeyOffered(KeyOffer),
+    /// The key was added and OpenSSH accepts it: the last event of `trust_key`.
+    KeyTrusted,
+    /// Why there is no key to show, or why it was not trusted.
+    KeyFailed(Failure),
+    /// What the Rex on this computer has saved: the last event of `find_rex_hosts`.
+    RexHosts(Vec<RexHost>),
+    /// Why it could not be read, as a sentence.
+    NoRexHosts(str),
+    /// The SSH agents here, and what the one in use says: the last event of `look_at_agent`.
+    Agent(AgentLook),
+}
+
+priv enum Task {
+    Discover,
+    Check(Vec<Endpoint>),
+    Connect(SshTarget),
+    CheckKey(SshTarget),
+    TrustKey(KeyOffer),
+    RexHosts,
+    Agent,
+}
+
+/// The end of the line that events go down, one per job.
+priv linear struct Line {
+    job: u64,
+    events: std.sync.Sink<Event>,
+    ring: std.sync.Shared<std.sync.Mutex<std.os.Fd>>,
+}
+
+priv linear struct Order {
+    ctx: Context,
+    task: Task,
+    stop: std.tasks.CancelSource,
+    line: Line,
+}
+
+priv linear struct Job {
+    id: u64,
+    stop: std.tasks.CancelSource,
+    thread: std.sys.Thread<()>,
+}
+
+/// The UI's end. End it with `close`.
+pub linear struct Worker {
+    priv ctx: Context,
+    priv events: std.sync.Channel<Event>,
+    /// Every job's line comes from this one. The channel closes for good once no sender is left, so
+    /// this keeps it open between jobs.
+    priv source: std.sync.Sink<Event>,
+    priv bell: std.os.Fd,
+    priv ring: std.sync.Shared<std.sync.Mutex<std.os.Fd>>,
+    priv jobs: Vec<Job>,
+    /// Jobs the UI let go of. Their events are dropped.
+    priv dropped: Vec<u64>,
+    priv next_job: u64,
+}
+
+/// How long a standing tunnel is left alone between looks. Letting go of one takes this long too.
+priv const TUNNEL_LOOK_NS: u64 = 400_000_000
+priv const NO_THREAD: str = "This computer has no thread to spare. Try again in a moment."
+
+priv fn tell(line: Line, move what: What) needs { std.sys.Net } {
+    let _ = line.events.send(Event { job: line.job, what })
+    // A full pipe has woken the UI already.
+    let one: [u8; 1] = [1]
+    line.ring.with_mutex { mut fd => std.sys.Net.send(fd, one) ?? () }
+}
+
+priv fn hang_up(move line: Line) needs { std.sys.Net } {
+    let Line { job: _, events, ring } = move line
+    events.release()
+    ring.release_mutex_with { move fd => std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn run_order(move o: Order) needs { Tools, Prober, Io } {
+    let Order { ctx, task, stop, line } = move o
+    match move task {
+        .Discover => discover(ctx, stop) { step => tell(line, .Discovery(step.clone())) },
+        .Check(endpoints) => tell(line, .Checked(check_endpoints(endpoints, stop))),
+        .Connect(target) => run_tunnel(ctx, target, stop, line),
+        .CheckKey(target) => {
+            let got: Result<KeyOffer, Failure> = try check_host_key(ctx, target, stop)
+            match move got {
+                .Ok(offer) => tell(line, .KeyOffered(offer)),
+                .Err(e) => tell(line, .KeyFailed(e)),
+            }
+        },
+        .TrustKey(offer) => {
+            let got: Result<(), Failure> = try trust_host_key(ctx, offer, stop)
+            match move got {
+                .Ok(_) => tell(line, .KeyTrusted),
+                .Err(e) => tell(line, .KeyFailed(e)),
+            }
+        },
+        .RexHosts => {
+            let got: Result<Vec<RexHost>, Refused> = try read_rex_hosts(ctx, stop)
+            match move got {
+                .Ok(all) => tell(line, .RexHosts(all)),
+                .Err(e) => tell(line, .NoRexHosts(e.message)),
+            }
+        },
+        .Agent => tell(line, .Agent(look_at_agent(ctx, stop))),
+    }
+    hang_up(move line)
+    stop.close()
+}
+
+priv fn run_tunnel(ctx: Context, target: SshTarget, stop: std.tasks.CancelSource, line: Line) needs { Tools, Io } {
+    let opened: Result<Tunnel, Failure> = try Tunnel.open(ctx, target, stop)
+    let t: Tunnel = match move opened {
+        .Ok(t) => move t,
+        .Err(e) => {
+            tell(line, .TunnelEnded(e))
+            return
+        },
+    }
+    tell(line, .TunnelReady { path: t.path.clone(), remote: t.remote.clone() })
+    let why: Option<Failure> = .None
+    while !stop.is_cancelled() {
+        why = t.wait(TUNNEL_LOOK_NS)
+        if t.refused() is .Some(turned_down) { tell(line, .TunnelRefused(turned_down.clone())) }
+        if why is .Some(_) { break }
+    }
+    t.close()
+    if why is .Some(e) { tell(line, .TunnelEnded(e.clone())) }
+}
+
+/// Gets ready. Starts nothing until the first request.
+pub fn Worker.open(ctx: Context) -> Worker needs { std.sys.Unix } fails { std.sys.IoError } {
+    let (bell, ring) = std.sys.Unix.pair_nonblocking()?
+    let events: std.sync.Channel<Event> = std.sync.Channel.unbounded()
+    Worker {
+        ctx: ctx.clone(),
+        source: events.sink(),
+        events,
+        bell,
+        ring: std.sync.Shared.new_mutex(ring),
+        jobs: [],
+        dropped: [],
+        next_job: 1,
+    }
+}
+
+/// Readable when `next` may have something. Hand it to `ui.app.Shell.fd`.
+pub fn Worker.fd(w: Worker) -> i32 { w.bell.borrow().raw_fd() }
+
+/// Looks up the tailnet and checks each online machine for a Rex server.
+pub fn Worker.discover(mut w: Worker) -> u64 needs { Tools, Prober, Io } { begin(mut w, .Discover) }
+
+/// Checks one server's addresses, as `expand_address` gives them for what the person typed.
+pub fn Worker.check(mut w: Worker, endpoints: Vec<Endpoint>) -> u64 needs { Tools, Prober, Io } { begin(mut w, .Check(endpoints.clone())) }
+
+/// Opens a tunnel to the Rex server on a machine and holds it until the job is dropped.
+pub fn Worker.connect(mut w: Worker, target: SshTarget) -> u64 needs { Tools, Prober, Io } { begin(mut w, .Connect(target.clone())) }
+
+/// Fetches an unknown host key to show. Changes nothing.
+pub fn Worker.check_key(mut w: Worker, target: SshTarget) -> u64 needs { Tools, Prober, Io } { begin(mut w, .CheckKey(target.clone())) }
+
+/// Adds the key to `known_hosts`. Only call it once the person accepted the fingerprint.
+pub fn Worker.trust_key(mut w: Worker, offer: KeyOffer) -> u64 needs { Tools, Prober, Io } { begin(mut w, .TrustKey(offer.clone())) }
+
+/// Asks the Rex on this computer for the hosts it has saved.
+pub fn Worker.find_rex_hosts(mut w: Worker) -> u64 needs { Tools, Prober, Io } { begin(mut w, .RexHosts) }
+
+/// Looks which SSH agents are here, and asks the one in use for its keys.
+pub fn Worker.look_at_agent(mut w: Worker) -> u64 needs { Tools, Prober, Io } { begin(mut w, .Agent) }
+
+/// Which SSH agent the connections made from now on use: the one at this socket, or the inherited one for `""`.
+pub fn Worker.set_agent(mut w: Worker, path: str) { w.ctx.ssh_agent = if path.is_empty() { .None } else { .Some(path.clone()) } }
+
+priv fn begin(mut w: Worker, move task: Task) -> u64 needs { Tools, Prober, Io } {
+    let id = w.next_job
+    w.next_job += 1
+    let stop = std.tasks.CancelSource.new()
+    let order = Order {
+        ctx: w.ctx.clone(),
+        task,
+        stop: stop.share(),
+        line: Line { job: id, events: w.source.share(), ring: w.ring.share() },
+    }
+    let how = std.sys.Thread.Options { name: .Some("rex-hosts") }
+    match std.sys.Thread.spawn(order, how, { move o => run_order(move o) }) {
+        .Ok(thread) => w.jobs.push(Job { id, stop, thread }),
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Order { ctx: _, task: undone, stop: shared, line } = move arg
+            tell(line, not_done(undone))
+            hang_up(move line)
+            shared.close()
+            stop.close()
+        },
+    }
+    id
+}
+
+/// The last event of a task that could not even start.
+priv fn not_done(task: Task) -> What {
+    match task {
+        .Discover => .Discovery(.NoTailnet(NO_THREAD)),
+        .Check(_) => .Checked(.Unknown(NO_THREAD)),
+        .Connect(_) => .TunnelEnded(failure(.Other, NO_THREAD)),
+        .CheckKey(_) | .TrustKey(_) => .KeyFailed(failure(.Other, NO_THREAD)),
+        .RexHosts => .NoRexHosts(NO_THREAD),
+        .Agent => .Agent(AgentLook { agents: [], says: .Failed(NO_THREAD) }),
+    }
+}
+
+/// The next event, or `.None` until `fd` is readable again. Never waits.
+pub fn Worker.next(mut w: Worker) -> Option<Event> needs { std.sys.Net } {
+    let quiet = false
+    loop {
+        // A job sends everything before it ends, so one seen to have ended before the line was found
+        // empty has nothing more to say.
+        let over: Vec<u64> = []
+        for j in w.jobs { if j.thread.is_finished() { over.push(j.id) } }
+        if w.events.try_recv() is .Ok(e) {
+            if w.dropped.contains(e.job) { continue }
+            return .Some(e)
+        }
+        for id in over { reap(mut w, id) }
+        if quiet { return .None }
+        // Drain the wakes, then look once more: a job sends an event before its wake.
+        let scratch = std.bytes.Bytes.new()
+        while (try std.sys.Net.recv_upto(w.bell, mut scratch, 4096)) is .Ok(n) && n > 0 { scratch.clear() }
+        quiet = true
+    }
+}
+
+/// Joins a job that has ended.
+priv fn reap(mut w: Worker, id: u64) {
+    for i in 0..w.jobs.len() {
+        if w.jobs[i].id == id {
+            if move (try w.jobs.remove(i)) is .Ok(j) {
+                let Job { id: _, stop, thread } = move j
+                thread.join()
+                stop.close()
+            }
+            break
+        }
+    }
+    w.dropped.retain({ d => d != id })
+}
+
+/// Lets go of a job: a look around or a check stops, and a tunnel closes. None of its events is
+/// delivered after this. Unknown and finished jobs are ignored.
+pub fn Worker.cancel(mut w: Worker, job: u64) {
+    for j in w.jobs {
+        if j.id == job && !w.dropped.contains(job) {
+            j.stop.cancel()
+            w.dropped.push(job)
+        }
+    }
+}
+
+/// Stops every job, closes every tunnel and waits for them. That takes under half a second, or a few
+/// seconds while an address that does not answer is being checked, so close the window first.
+pub fn Worker.close(move w: Worker) needs { std.sys.Net } {
+    let Worker { ctx: _, events, source, bell, ring, jobs, dropped: _, next_job: _ } = move w
+    for j in jobs { j.stop.cancel() }
+    for j in move jobs {
+        let Job { id: _, stop, thread } = move j
+        thread.join()
+        stop.close()
+    }
+    source.release()
+    events.close_drain { move _x => }
+    ring.release_mutex_with { move fd => std.sys.Net.close_quiet(move fd) }
+    std.sys.Net.close_quiet(move bell)
+}

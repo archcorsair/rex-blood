@@ -1,0 +1,445 @@
+namespace model
+
+const CHANNELS: [str; 3] = ["stable", "preview", "snapshot"]
+
+priv fn fixture(channel: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for root in ["fixtures/rex", "../../fixtures/rex", "/src/fixtures/rex"] {
+        let path = "$root/$channel/$name"
+        if (std.sys.Fs.exists(path) ?? false) { return std.sys.Fs.read_text(path)? }
+    }
+    std.sys.Fs.read_text("fixtures/rex/$channel/$name")?
+}
+
+priv fn one_host() -> State {
+    let s = State {}
+    s.hosts.push(Host.new("h", "Studio", .Local, "unix:///run/rex.sock"))
+    s.host = "h"
+    s
+}
+
+priv const SES: str = "{\"session_id\":\"s\",\"label\":\"storefront\"}"
+
+// Tab `a`: b1 | (b2 over b3). Tab `b`: b4, with b5 floating.
+priv fn sample_view(revision: u64) -> str {
+    "{\"revision\":$revision,\"session_id\":\"s\",\"label\":\"storefront\",\"active_window_id\":\"a\",\"windows\":[{\"window_id\":\"a\",\"label\":\"\",\"focused_block_id\":\"b1\",\"layers\":[{\"layer_id\":\"l1\",\"kind\":\"tiled\",\"bounds\":[0,0,1,1],\"layout\":{\"rect\":[0,0,1,1],\"split\":{\"split_id\":\"s1\",\"direction\":\"horizontal\",\"ratio\":0.5,\"before\":{\"rect\":[],\"block_id\":\"b1\"},\"after\":{\"rect\":[],\"split\":{\"split_id\":\"s2\",\"direction\":\"vertical\",\"ratio\":0.25,\"before\":{\"rect\":[],\"block_id\":\"b2\"},\"after\":{\"rect\":[],\"block_id\":\"b3\"}}}}},\"blocks\":[{\"block_id\":\"b1\",\"label\":\"shell\"},{\"block_id\":\"b2\",\"label\":\"logs\"},{\"block_id\":\"b3\"}]}]},{\"window_id\":\"b\",\"label\":\"api\",\"focused_block_id\":\"b4\",\"layers\":[{\"layer_id\":\"l2\",\"kind\":\"tiled\",\"bounds\":[0,0,1,1],\"blocks\":null,\"layout\":{\"rect\":[],\"block_id\":\"b4\"}},{\"layer_id\":\"l3\",\"kind\":\"floating\",\"bounds\":[0.1,0.1,0.5,0.5],\"layout\":{\"rect\":[],\"block_id\":\"b5\"},\"blocks\":[]}]}]}"
+}
+
+priv fn as_view(s: str) -> rexapi.SessionViewResponse {
+    std.json.decode<rexapi.SessionViewResponse>(s) ?? rexapi.SessionViewResponse { revision: 0, session_id: .None }
+}
+
+test "the sample view is a valid reply" { assert as_view(sample_view(5)).windows is .Some(_) }
+
+priv fn as_list(s: str) -> rexapi.SessionListResponse {
+    std.json.decode<rexapi.SessionListResponse>(s) ?? rexapi.SessionListResponse { sessions: .None }
+}
+
+priv fn as_event(s: str) -> rexapi.Event { rexapi.Event.parse(s) ?? .TailscaleStatusChanged }
+
+priv fn loaded() -> State {
+    let s = one_host()
+    let _ = s.apply_sessions("h", as_list("{\"sessions\":[$SES]}"))
+    let _ = s.apply_view("h", as_view(sample_view(5)))
+    s
+}
+
+priv fn block_ev(block: str, name: str, body: str) -> rexapi.Event {
+    as_event("{\"type\":\"session_event\",\"payload\":{\"session_id\":\"s\",\"event\":{\"type\":\"block_event\",\"payload\":{\"block_id\":\"$block\",\"creator_name\":\"com.superlogical.terminal\",\"name\":\"$name\",\"payload\":$body}}}}")
+}
+
+priv fn changed_ev(n: u64) -> rexapi.Event {
+    as_event("{\"type\":\"session_event\",\"payload\":{\"session_id\":\"s\",\"event\":{\"type\":\"session_view_changed\",\"payload\":{\"revision\":$n}}}}")
+}
+
+/// Everything a view may index must exist, whatever arrived before.
+priv fn sound(s: State) -> bool {
+    if s.hosts.len() > 0 && s.host_ix(s.host) is .None { return false }
+    for h in s.hosts {
+        if h.blocks.len() > MAX_BLOCKS { return false }
+        // Every block is in a tab, or waits for a view, and never both.
+        for id in h.blocks.keys() {
+            if block_placed(h, id) == h.waiting.contains(id) { return false }
+        }
+        for id in h.waiting { if !h.blocks.contains(id) { return false } }
+        for x in h.sessions {
+            if x.tabs.len() > 0 && x.tab_ix(x.active_tab) is .None { return false }
+            for t in x.tabs {
+                let all = t.blocks()
+                if all.len() > 0 && !all.contains(t.focused) { return false }
+                for b in all {
+                    if !h.blocks.contains(b) { return false }
+                }
+                let _ = h.tab_title(t)
+                let p = t.place(Rect.new(0.0, 0.0, 1000.0, 700.0), 8.0)
+                for q in p.panes {
+                    if !(q.rect.w >= 0.0) || !(q.rect.h >= 0.0) { return false }
+                }
+            }
+        }
+    }
+    if s.host_ix(s.host) is .Some(h) && s.hosts[h].sessions.len() > 0 && s.current() is .None { return false }
+    true
+}
+
+test "the bootstrap of every channel gives its session, tabs and panes" {
+    provide { std.sys.SystemFs } {
+        for c in CHANNELS {
+            let s = one_host()
+            let fx = s.apply_bootstrap("h", std.json.decode<rexapi.SessionBootstrapResponse>(fixture(c, "bootstrap.json")?)?)
+            assert fx.is_empty()
+            assert s.hosts[0].conn is .Online
+            assert s.hosts[0].api_revision > 0
+            let .Some((h, x, t)) = s.current_tab() else { fail std.NotFound {} }
+            let ses = s.hosts[h].sessions[x].clone()
+            assert ses.label == "storefront"
+            assert ses.tabs.len() == 2
+            assert ses.tabs[0].label == "editor"
+            assert ses.tabs[t].label == "tests"
+            assert ses.tabs[0].blocks().len() == 2
+            let p = ses.tabs[0].place(Rect.new(0.0, 0.0, 1008.0, 600.0), 8.0)
+            assert p.panes[0].rect == Rect.new(0.0, 0.0, 500.0, 600.0)
+            assert p.panes[1].rect == Rect.new(508.0, 0.0, 500.0, 600.0)
+            assert p.dividers.len() == 1
+            assert sound(s)
+        }
+    }
+}
+
+test "the recorded events of every channel apply and name the running program" {
+    provide { std.sys.SystemFs } {
+        for c in CHANNELS {
+            let s = one_host()
+            let asked: u64 = 0
+            let lines = fixture(c, "events.jsonl")?.lines()
+            for line in lines {
+                if line.trim().is_empty() { continue }
+                for e in s.apply_event("h", rexapi.Event.parse(line)?) {
+                    if e is .FetchView { .. } { asked += 1 }
+                }
+                assert sound(s)
+            }
+            assert s.hosts[0].sessions.len() == 1
+            let fx = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>(fixture(c, "session.view.json")?)?)
+            // Panes that came and went before this view.
+            assert fx.all({ e => e is .Closed { .. } })
+            assert s.hosts[0].waiting.is_empty()
+            let first = s.hosts[0].sessions[0].tabs[0].blocks()
+            let .Some(b) = s.hosts[0].blocks.get_cloned(first[0]) else { fail std.NotFound {} }
+            assert b.process == "bash"
+            assert b.folder() == "~"
+            assert !b.is_running()
+            // Replayed after the view, only revisions newer than it ask for another.
+            let have = s.hosts[0].sessions[0].revision
+            for line in lines {
+                if line.trim().is_empty() { continue }
+                let ev = rexapi.Event.parse(line)?
+                let fetches = s.apply_event("h", ev).any({ e => e is .FetchView { .. } })
+                let newer = ev is .Session { session_id: _, event } && event is .ViewChanged(r) && r > have
+                assert fetches == newer
+            }
+            // Once for the session these events begin with. Without it a new session never showed its tabs.
+            assert asked == 1
+        }
+    }
+}
+
+test "an older view never replaces a newer one" {
+    let s = loaded()
+    let old = as_view("{\"revision\":4,\"session_id\":\"s\",\"windows\":[]}")
+    let _ = s.apply_view("h", old)
+    assert s.hosts[0].sessions[0].tabs.len() == 2
+    let fx = s.apply_view("h", as_view("{\"revision\":6,\"session_id\":\"s\",\"label\":\"x\",\"windows\":[]}"))
+    assert fx.is_empty() && s.hosts[0].waiting.len() == 5
+    assert s.hosts[0].sessions[0].tabs.is_empty()
+    assert sound(s)
+    let gone = s.apply_view("h", as_view("{\"revision\":7,\"session_id\":\"s\",\"label\":\"x\",\"windows\":[]}"))
+    assert gone.len() == 5
+    assert s.hosts[0].blocks.is_empty()
+    assert sound(s)
+}
+
+test "a newer revision asks for the view once per change" {
+    let s = loaded()
+    assert s.apply_event("h", changed_ev(5)).is_empty()
+    assert s.apply_event("h", changed_ev(6)).len() == 1
+}
+
+test "titles, folders and status survive a new layout" {
+    let s = loaded()
+    let _ = s.apply_event("h", block_ev("b1", "process_changed", "{\"foreground\":{\"pid\":1,\"user_id\":1,\"name\":\"claude\",\"user\":\"mo\",\"cwd\":\"/home/mo/code\"}}"))
+    let _ = s.apply_view("h", as_view(sample_view(6)))
+    let t = s.hosts[0].tab_title(s.hosts[0].sessions[0].tabs[0])
+    assert t.main == "Claude Code"
+    assert t.sub == "~/code"
+}
+
+priv fn first_title(s: State) -> str { s.hosts[0].tab_title(s.hosts[0].sessions[0].tabs[0]).main }
+
+test "a running program's title is the tab's name, a shell's is not" {
+    let s = loaded()
+    let _ = s.apply_event("h", block_ev("b1", "process_changed", "{\"foreground\":{\"pid\":1,\"user_id\":1,\"name\":\"claude\",\"user\":\"mo\",\"cwd\":\"/home/mo/code\"}}"))
+    let _ = s.apply_event("h", block_ev("b1", "title_changed", "{\"title\":\"✳ Fix the tide alerts\",\"owner\":{\"pid\":1,\"name\":\"claude\"}}"))
+    assert first_title(s) == "Fix the tide alerts"
+    let _ = s.apply_event("h", block_ev("b1", "title_changed", "{\"title\":\"claude --continue\",\"owner\":{\"pid\":2,\"name\":\"-zsh\"}}"))
+    assert first_title(s) == "Claude Code"
+    // Left over from a program that ended.
+    let _ = s.apply_event("h", block_ev("b1", "title_changed", "{\"title\":\"Fix the tide alerts\",\"owner\":{\"pid\":1,\"name\":\"claude\"}}"))
+    let _ = s.apply_event("h", block_ev("b1", "process_changed", "{\"foreground\":{\"pid\":2,\"user_id\":1,\"name\":\"zsh\",\"user\":\"mo\",\"cwd\":\"/home/mo/code\"}}"))
+    assert first_title(s) == "zsh"
+}
+
+test "a blocked program raises its message and stays until answered" {
+    let s = loaded()
+    let fx = s.apply_event("h", block_ev("b2", "program_status_changed", "{\"id\":\"\",\"record\":{\"state\":\"blocked\",\"updated_at\":\"x\",\"msg\":\"Allow pnpm?\",\"app\":\"codex\"}}"))
+    assert fx.len() == 1
+    let tab = s.hosts[0].sessions[0].tabs[0].clone()
+    assert s.hosts[0].tab_activity(tab) is .Blocked
+    assert s.hosts[0].tab_title(tab).main == "Allow pnpm?"
+    assert s.mark_seen("h", "b2") == false
+    let again = s.apply_event("h", block_ev("b2", "program_status_changed", "{\"record\":{\"state\":\"blocked\",\"updated_at\":\"x\",\"msg\":\"Allow pnpm?\"}}"))
+    assert again.is_empty()
+    let _ = s.apply_event("h", block_ev("b2", "program_status_removed", "{\"ids\":[\"\"]}"))
+    assert s.hosts[0].tab_activity(s.hosts[0].sessions[0].tabs[0]) is .Idle
+}
+
+test "looking at a finished pane clears its mark" {
+    let s = loaded()
+    let _ = s.apply_event("h", block_ev("b1", "program_status_changed", "{\"record\":{\"state\":\"done\",\"updated_at\":\"x\"}}"))
+    assert s.hosts[0].tab_activity(s.hosts[0].sessions[0].tabs[0]) is .Done
+    assert s.mark_seen("h", "b1")
+    assert s.hosts[0].tab_activity(s.hosts[0].sessions[0].tabs[0]) is .Idle
+}
+
+fn done_ev(msg: str) -> rexapi.Event { block_ev("b1", "program_status_changed", "{\"record\":{\"state\":\"done\",\"updated_at\":\"x\",\"msg\":\"$msg\"}}") }
+
+test "a program that finishes first and says what it did later is news twice, unless the pane was looked at" {
+    let s = loaded()
+    assert s.apply_event("h", done_ev("")).len() == 1
+    assert s.apply_event("h", done_ev("Tests pass")) == [.Attention { host: "h", block: "b1", activity: .Done, msg: "Tests pass" }]
+    let t = loaded()
+    let _ = t.apply_event("h", done_ev(""))
+    assert t.mark_seen("h", "b1")
+    assert t.apply_event("h", done_ev("Tests pass")).is_empty()
+    assert t.hosts[0].tab_activity(t.hosts[0].sessions[0].tabs[0]) is .Idle
+}
+
+test "splits nest, floating panes sit on top and zoom covers the tab" {
+    let s = loaded()
+    let area = Rect.new(0.0, 0.0, 808.0, 808.0)
+    let p = s.hosts[0].sessions[0].tabs[0].place(area, 8.0)
+    assert p.panes[1].rect == Rect.new(408.0, 0.0, 400.0, 200.0)
+    assert p.panes[2].rect == Rect.new(408.0, 208.0, 400.0, 600.0)
+    assert p.neighbor("b1", .Right) == .Some("b3")
+    assert p.neighbor("b3", .Up) == .Some("b2")
+    assert p.neighbor("b3", .Left) == .Some("b1")
+    assert p.neighbor("b1", .Left) is .None
+    let q = s.hosts[0].sessions[0].tabs[1].place(area, 8.0)
+    assert q.panes.len() == 2
+    assert q.panes[1].floating
+    let t = s.hosts[0].sessions[0].tabs[0].clone()
+    t.zoomed = "b1"
+    t.tiled_zoomed = "b1"
+    let z = t.place(area, 8.0)
+    assert z.panes.len() == 1
+    assert z.panes[0].rect == area
+}
+
+test "focus and borders move at once" {
+    let s = loaded()
+    assert s.focus_block("b3")
+    assert s.focused_block() == "b3"
+    assert !s.focus_block("b4")
+    assert s.focus_tab("b")
+    assert s.focused_block() == "b4"
+    assert s.focus_tab("a")
+    assert s.set_ratio("s2", 0.5)
+    assert !s.set_ratio("s2", 0.5)
+    let p = s.hosts[0].sessions[0].tabs[0].place(Rect.new(0.0, 0.0, 808.0, 408.0), 8.0)
+    assert p.panes[1].rect.h == 200.0
+}
+
+test "text from a server is one clean line" {
+    assert clean_line("a\u{202E}b\u{0007}c\nd") == "abc d"
+    assert path_of_url("file://studio/home/mo/a%20b") == "/home/mo/a b"
+    assert path_of_url("https://example.com/x") == ""
+    assert short_path("/home/mo", "mo") == "~"
+    assert short_path("/home/mo/x", "") == "~/x"
+    assert short_path("/home/other/x", "mo") == "/home/other/x"
+    assert short_path("/srv/x", "mo") == "/srv/x"
+    assert base_name("-zsh") == "zsh"
+    assert base_name("/usr/bin/nvim") == "nvim"
+}
+
+priv fn tab_doc(id: str, block: str) -> str {
+    "{\"window_id\":\"$id\",\"focused_block_id\":\"$block\",\"layers\":[{\"layer_id\":\"l$id\",\"kind\":\"tiled\",\"bounds\":[0,0,1,1],\"layout\":{\"rect\":[0,0,1,1],\"block_id\":\"$block\"},\"blocks\":[{\"block_id\":\"$block\"}]}]}"
+}
+
+priv fn view_of_tabs(session: str, revision: u64, tabs: str) -> rexapi.SessionViewResponse {
+    as_view("{\"revision\":$revision,\"session_id\":\"$session\",\"windows\":[$tabs]}")
+}
+
+priv fn window_ev(session: str, name: str, body: str) -> rexapi.Event {
+    as_event("{\"type\":\"session_event\",\"payload\":{\"session_id\":\"$session\",\"event\":{\"type\":\"$name\",\"payload\":$body}}}")
+}
+
+/// Two sessions, `s` with tabs w1 and w2 and `q` with w3, one pane each.
+priv fn two_sessions() -> State {
+    let s = one_host()
+    let _ = s.apply_view("h", view_of_tabs("s", 1, "${tab_doc("w1", "b1")},${tab_doc("w2", "b2")}"))
+    let _ = s.apply_view("h", view_of_tabs("q", 1, tab_doc("w3", "b3")))
+    let _ = s.apply_event("h", window_ev("s", "block_event", "{\"block_id\":\"b2\",\"creator_name\":\"com.superlogical.terminal\",\"name\":\"title_changed\",\"payload\":{\"title\":\"kept\"}}"))
+    s
+}
+
+/// Panes in a row, each made by halving the last one, as the server's splits do.
+priv fn halved(n: u64, axis: Axis) -> Layer {
+    let l = Layer { nodes: [Node.Leaf { block: "b0" }], root: .Some(0) }
+    for i in 1..n {
+        let last = l.nodes.len() - 1
+        l.nodes.push(l.nodes[last].clone())
+        l.nodes.push(.Leaf { block: "b$i" })
+        l.nodes[last] = .Split { id: "s$i", axis, ratio: 0.5, before: last + 1, after: last + 2 }
+    }
+    l
+}
+
+test "many splits keep a usable size: the large panes give way first, then all get the same" {
+    let want: [Vec<f32>; 5] = [[346.0, 346.0], [346.0, 169.0, 169.0], [316.0, 120.0, 120.0, 120.0], [188.0, 120.0, 120.0, 120.0, 120.0], [110.0, 110.0, 110.0, 110.0, 110.0, 110.0]]
+    for i in 0..want.len() {
+        let out = Placement {}
+        halved(i + 2, .Vertical).place(Rect.new(0.0, 0.0, 900.0, 700.0), 8.0, mut out)
+        assert out.panes.map({ p => p.rect.h }) == want[i]
+    }
+    // A divider stops where a pane would get too small.
+    let row = Placement {}
+    halved(3, .Horizontal).place(Rect.new(0.0, 0.0, 1008.0, 700.0), 8.0, mut row)
+    assert row.dividers[0].low == 0.166 && row.dividers[0].high == 0.66
+}
+
+test "a closed tab's panes go away at the next view" {
+    let s = two_sessions()
+    assert s.apply_event("h", window_ev("s", "window_closed", "{\"window_id\":\"w2\"}")).is_empty()
+    assert sound(s) && s.hosts[0].blocks.contains("b2")
+    let fx = s.apply_view("h", view_of_tabs("s", 2, tab_doc("w1", "b1")))
+    assert fx == [Effect.Closed { host: "h", block: "b2" }]
+    assert sound(s) && !s.hosts[0].blocks.contains("b2") && s.hosts[0].waiting.is_empty()
+}
+
+test "a tab moved to another session keeps its title" {
+    let s = two_sessions()
+    assert s.apply_event("h", window_ev("s", "window_closed", "{\"window_id\":\"w2\"}")).is_empty()
+    assert s.apply_view("h", view_of_tabs("q", 2, "${tab_doc("w3", "b3")},${tab_doc("w2", "b2")}")).is_empty()
+    assert s.apply_view("h", view_of_tabs("s", 2, tab_doc("w1", "b1"))).is_empty()
+    assert sound(s) && s.hosts[0].blocks.get_view("b2") is .Some(b) && b.title == "kept"
+    // The other order: the session it left is read first.
+    let r = two_sessions()
+    assert r.apply_view("h", view_of_tabs("s", 2, tab_doc("w1", "b1"))).is_empty()
+    assert r.apply_view("h", view_of_tabs("q", 2, "${tab_doc("w3", "b3")},${tab_doc("w2", "b2")}")).is_empty()
+    assert sound(r) && r.hosts[0].blocks.get_view("b2") is .Some(c) && c.title == "kept"
+}
+
+test "a closed block goes away as soon as no tab shows it" {
+    let s = two_sessions()
+    let closed = window_ev("s", "block_closed", "{\"block_id\":\"b2\"}")
+    assert s.apply_event("h", closed).is_empty()
+    assert sound(s)
+    assert s.apply_view("h", view_of_tabs("s", 2, tab_doc("w1", "b1"))) == [Effect.Closed { host: "h", block: "b2" }]
+    let r = two_sessions()
+    let _ = r.apply_event("h", window_ev("s", "window_closed", "{\"window_id\":\"w2\"}"))
+    assert r.apply_event("h", closed) == [Effect.Closed { host: "h", block: "b2" }]
+    assert sound(r) && !r.hosts[0].blocks.contains("b2")
+}
+
+priv fn gone(session: str, tab: str) -> rexapi.Event { window_ev(session, "window_closed", "{\"window_id\":\"$tab\"}") }
+
+priv fn ended(session: str, block: str, why: str) -> rexapi.Event { window_ev(session, "block_closed", "{\"block_id\":\"$block\",\"reason\":\"$why\"}") }
+
+priv fn empties(fx: Vec<Effect>) -> bool { fx.any({ f => f is .Emptied { .. } }) }
+
+test "a session is empty once its last program ends, not when a script closes the pane" {
+    let s = two_sessions()
+    let _ = s.apply_event("h", gone("s", "w2"))
+    assert !empties(s.apply_event("h", ended("s", "b2", "exit")))
+    let _ = s.apply_event("h", gone("s", "w1"))
+    assert empties(s.apply_event("h", ended("s", "b1", "exit")))
+    let _ = s.apply_event("h", gone("q", "w3"))
+    assert !empties(s.apply_event("h", ended("q", "b3", "request")))
+}
+
+test "what a new pane reports before its first view is kept" {
+    let s = two_sessions()
+    assert s.apply_event("h", window_ev("s", "block_created", "{\"block_id\":\"b9\",\"creator_name\":\"com.superlogical.terminal\"}")).is_empty()
+    let _ = s.apply_event("h", window_ev("s", "block_event", "{\"block_id\":\"b9\",\"creator_name\":\"com.superlogical.terminal\",\"name\":\"title_changed\",\"payload\":{\"title\":\"early\"}}"))
+    assert sound(s)
+    let _ = s.apply_view("h", view_of_tabs("s", 2, "${tab_doc("w1", "b1")},${tab_doc("w2", "b9")}"))
+    assert s.hosts[0].blocks.get_view("b9") is .Some(b) && b.title == "early"
+}
+
+test "a file browser is drawn and read as a terminal, and named by what it is" {
+    let s = one_host()
+    let made = "\"creator_name\":\"com.superlogical.fs\",\"flavor\":\"com.superlogical.fs.browser\",\"label\":\"browser\",\"ui\":[\"terminal\"]"
+    let _ = s.apply_view("h", as_view("{\"revision\":1,\"session_id\":\"s\",\"windows\":[{\"window_id\":\"w\",\"focused_block_id\":\"b\",\"layers\":[{\"layer_id\":\"l\",\"kind\":\"tiled\",\"bounds\":[0,0,1,1],\"layout\":{\"rect\":[0,0,1,1],\"block_id\":\"b\"},\"blocks\":[{\"block_id\":\"b\",$made}]}]}]}"))
+    let _ = s.apply_event("h", window_ev("s", "block_event", "{\"block_id\":\"b\",\"creator_name\":\"com.superlogical.fs\",\"name\":\"pwd_changed\",\"payload\":{\"pwd\":\"file://host/srv/api\"}}"))
+    let _ = s.apply_event("h", window_ev("s", "block_created", "{\"block_id\":\"c\",$made}"))
+    assert s.hosts[0].blocks.get_view("b") is .Some(b) && b.terminal && b.cwd == "/srv/api" && b.name() == "Files"
+    assert s.hosts[0].blocks.get_view("c") is .Some(c) && c.terminal
+    // One without a picture of its own, such as a tunnel.
+    let _ = s.apply_event("h", window_ev("s", "block_created", "{\"block_id\":\"d\",\"creator_name\":\"com.superlogical.tunnel\"}"))
+    assert s.hosts[0].blocks.get_view("d") is .Some(d) && !d.terminal
+}
+
+test "a tab nobody named shows its program, on every channel" {
+    // As stable, preview and snapshot sent them for a session made with `rex new`.
+    for x in [("window:01a2bbbb-563e-7090-9b75-1f3276101a78", "Window 76101a78"), ("window:01a2bbbb-585f-7005-8e67-d24549ce6089", "Window 49ce6089"), ("window:01a2bbbb-5946-7082-98f0-2922a5701742", "Window a5701742")] {
+        let s = one_host()
+        let _ = s.apply_view("h", as_view("{\"revision\":1,\"session_id\":\"s\",\"windows\":[{\"window_id\":\"${x.0}\",\"label\":\"${x.1}\"},{\"window_id\":\"w\",\"label\":\"${x.1}\"}]}"))
+        assert s.hosts[0].sessions[0].tabs[0].label.is_empty()
+        // A person may still choose a name like that.
+        assert s.hosts[0].sessions[0].tabs[1].label == x.1
+        let _ = s.apply_event("h", as_event("{\"type\":\"session_event\",\"payload\":{\"session_id\":\"s\",\"event\":{\"type\":\"window_label_changed\",\"payload\":{\"window_id\":\"${x.0}\",\"label\":\"mine\"}}}}"))
+        assert s.hosts[0].sessions[0].tabs[0].label == "mine"
+        let _ = s.apply_event("h", as_event("{\"type\":\"session_event\",\"payload\":{\"session_id\":\"s\",\"event\":{\"type\":\"window_label_changed\",\"payload\":{\"window_id\":\"${x.0}\",\"label\":\"${x.1}\"}}}}"))
+        assert s.hosts[0].sessions[0].tabs[0].label.is_empty()
+    }
+}
+
+test "what a server answers about a pane becomes its title, folder and program" {
+    let s = loaded()
+    let b = s.hosts[0].sessions[0].tabs[0].blocks()[0].clone()
+    s.set_title("h", b, rexapi.TerminalTitleResponse { title: "a\u{202e}b\n" })
+    s.set_folder("h", b, "file://box/srv/api")
+    s.set_process("h", b, .None)
+    let .Some(x) = s.hosts[0].blocks.get_cloned(b) else { fail std.NotFound {} }
+    assert x.cwd == "/srv/api" && x.process.is_empty() && x.title == clean_line("a\u{202e}b\n")
+    s.set_title("h", "no such pane", rexapi.TerminalTitleResponse { title: "x" })
+    assert sound(s)
+}
+
+test "what the server says about focus waits while moves of ours are unanswered" {
+    let s = State {}
+    s.hosts.push(Host.new("h", "h", .Local, ""))
+    s.host = "h"
+    let doc = "{\"revision\":1,\"session_id\":\"s\",\"active_window_id\":\"w1\",\"windows\":[${one_pane("w1", "b1")},${one_pane("w2", "b2")},${one_pane("w3", "b3")}]}"
+    let _ = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>(doc)?)
+    s.settle_session()
+    assert s.focus_tab("w2")
+    s.steer("h", "s")
+    assert s.focus_tab("w3")
+    s.steer("h", "s")
+    let late = rexapi.Event.parse("{\"type\":\"session_event\",\"payload\":{\"session_id\":\"s\",\"event\":{\"type\":\"active_window_changed\",\"payload\":{\"window_id\":\"w2\"}}}}")?
+    let _ = s.apply_event("h", late)
+    assert s.hosts[0].sessions[0].active_tab == "w3"
+    // A view from between the two moves.
+    let _ = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>(doc.replace("\"active_window_id\":\"w1\"", "\"active_window_id\":\"w2\""))?)
+    assert s.hosts[0].sessions[0].active_tab == "w3"
+    assert s.steered("h", "s").is_empty()
+    assert s.steered("h", "s") == [Effect.FetchView { host: "h", session: "s" }]
+    // From here on the server is right again.
+    let _ = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>(doc)?)
+    assert s.hosts[0].sessions[0].active_tab == "w1"
+    assert s.steered("h", "s").is_empty()
+}
+
+priv fn one_pane(tab: str, block: str) -> str {
+    "{\"window_id\":\"$tab\",\"focused_block_id\":\"$block\",\"layers\":[{\"layer_id\":\"l\",\"kind\":\"tiled\",\"bounds\":[0,0,1,1],\"layout\":{\"rect\":[0,0,1,1],\"block_id\":\"$block\"}}]}"
+}

@@ -1,0 +1,191 @@
+/// The card beside a tab that the pointer rests on: the tab's panes, each with its folder and what its program says it does.
+/// A pane's title has a smaller one with the same about that pane.
+namespace app
+
+pub struct Card {
+    pub host: str, pub session: str, pub tab: str
+    /// The pane, for the card of a pane's title.
+    pub block: str = ""
+    /// The tab's or the title's place.
+    pub at: model.Rect
+    /// The card's own, once it was drawn.
+    pub place: model.Rect = model.Rect {}
+    /// When it goes away, after the pointer left the tab and the card.
+    pub end_ns: u64 = 0
+}
+
+const CARD_W: f32 = 304.0
+/// Long enough to cross the gap between a tab and its card.
+const CARD_STAY_NS: u64 = 200_000_000
+const CARD_LINES: u64 = 10
+const PANE_CARD_W: f32 = 280.0
+const PANE_CARD_LINES: u64 = 4
+const CARD_SUBS: u64 = 6
+const CARD_LINE: f32 = 17.0
+const CARD_SUB: f32 = 23.0
+
+
+/// The card for the tab or the pane's title under the pointer. A button on the tab has a name to show instead.
+fn card_under(scene: ui.Scene<Msg>, u: Ui, hover: ui.Id) -> Option<Card> {
+    if !(u.overlay is .None) || !(u.grab is .None) || u.dragging() || scene.unseen_button(hover) is .Some(_) { return .None }
+    if spot_under(scene, u, u.px, u.py) is .Some((.Tab { host, session, id }, at)) { return .Some(Card { host: host.clone(), session: session.clone(), tab: id.clone(), at }) }
+    let block = u.pane_at(u.px, u.py)?.block
+    let r = scene.rect_of(title_id(block))?
+    let at = model.Rect.new(r.x, r.y, r.w, r.h)
+    if !at.contains(u.px, u.py) { return .None }
+    let (host, session, tab) = u.here()?
+    .Some(Card { host, session, tab, block, at })
+}
+
+/// Whether a point is on a tab's card, which is in front of the panes. A pane's has nothing to click.
+fn Ui.on_card(u: Ui, x: f32, y: f32) -> bool { u.card is .Some(c) && c.block.is_empty() && c.place.contains(x, y) }
+
+/// Moves an open card along: another tab shows its own at once, and leaving both closes it.
+fn card_tick(mut u: Ui, scene: ui.Scene<Msg>, hover: ui.Id, now: u64) {
+    let .Some(c) = u.card.clone() else { return }
+    let next = card_under(scene, u, hover)
+    if scene.rect_of(card_id()) is .Some(r) { c.place = model.Rect.new(r.x, r.y, r.w, r.h) }
+    if !(u.overlay is .None) || u.dragging() || !(u.tab_of(c.host, c.session, c.tab) is .Some(t) && (c.block.is_empty() || t.blocks().contains(c.block))) { u.card = .None; u.dirty = true; return }
+    if u.on_card(u.px, u.py) { c.end_ns = 0 } else if next is .Some(n) {
+        if n.host != c.host || n.tab != c.tab || n.block != c.block { u.card = .Some(n.clone()); u.dirty = true; return }
+        if n.at != c.at { c.at = n.at; u.dirty = true }
+        c.end_ns = 0
+    } else if c.end_ns == 0 { c.end_ns = now + CARD_STAY_NS } else if now >= c.end_ns { u.card = .None; u.dirty = true; return }
+    u.card = .Some(c)
+}
+
+/// One pane in the card, laid out.
+struct CardPane {
+    block: str, name: str, icon: Icon, act: model.Activity, progress: Option<u64>
+    lines: Vec<str>, folder: str
+    /// What sub-agents and the like are at now, and how many more there are.
+    subs: Vec<(str, model.Activity)>, more: u64
+    y: f32, h: f32
+}
+
+fn draw_card(u: Ui, mut v: ui.View<Msg>, c: Card) {
+    if !c.block.is_empty() { draw_pane_card(u, mut v, c); return }
+    let p = on_sheet(u.pal)
+    let .Some(t) = u.tab_of(c.host, c.session, c.tab) else { return }
+    let ids = t.blocks()
+    let panes: Vec<CardPane> = []
+    let title = if t.label == "shell" { "" } else { t.label.clone() }
+    let room = CARD_W - 50.0
+    let y: f32 = 6.0
+    for id in ids {
+        let b = u.block_on(c.host, id) ?? { continue }
+        let name = b.name()
+        if panes.is_empty() {
+            if title.is_empty() && ids.len() > 1 { title = u.block_name(c.host, t.focused) }
+            if ids.len() == 1 && title == name { title = "" }
+            if !title.is_empty() { y = 35.0 }
+        }
+        let x = CardPane { block: id.clone(), name: name.clone(), icon: badge(b.program()).icon, act: b.activity(), progress: .None, lines: [], folder: b.folder(), subs: [], more: 0, y, h: 0.0 }
+        for r in b.records {
+            if r.id.is_empty() {
+                x.progress = r.progress
+                if r.msg != name { x.lines = wrapped(mut v, r.msg, SMALL_PT, room, CARD_LINES) }
+            } else if r.state is .Working | .Blocked | .Error {
+                let what: str = if !r.title.is_empty() { r.title.clone() } else if !r.msg.is_empty() { r.msg.clone() } else { r.app.clone() }
+                if what.is_empty() { continue }
+                if x.subs.len() < CARD_SUBS { x.subs.push((what, r.state)) } else { x.more += 1 }
+            }
+        }
+        x.h = 32.0 + (x.lines.len() + (if x.folder.is_empty() { 0 } else { 1 })).to_f32() * CARD_LINE + (x.subs.len() + (if x.more > 0 { 1 } else { 0 })).to_f32() * CARD_SUB
+        y += x.h
+        panes.push(x)
+    }
+    if panes.is_empty() { return }
+    let h = std.f32.min(y + 8.0, u.h - 16.0)
+    // Beside a tab in the sidebar, from its upper edge down, and under one in the bar.
+    let (x, top) = if u.side_shown() { (c.at.x + c.at.w + 6.0, c.at.y) } else { (c.at.x, c.at.y + c.at.h + 7.0) }
+    raised(u, mut v, "card", std.f32.round(std.f32.max(8.0, std.f32.min(x, u.w - CARD_W - 8.0))), std.f32.round(std.f32.max(8.0, std.f32.min(top, u.h - h - 8.0))), CARD_W, h, 12.0) { mut v =>
+        if !title.is_empty() { at(mut v, "title", 14.0, 10.0, CARD_W - 30.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", title, "", CARD_W - 30.0, TEXT_PT, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) } }
+        for i in 0..panes.len() { if panes.get_view(i) is .Some(x) { if x.y + x.h <= h { card_pane(u, mut v, p, c.host, i, x) } } }
+    }
+}
+
+priv fn draw_pane_card(u: Ui, mut v: ui.View<Msg>, c: Card) {
+    let p = on_sheet(u.pal)
+    let .Some(b) = u.block_on(c.host, c.block) else { return }
+    let (name, folder) = (b.name(), b.folder())
+    let (w, room) = (PANE_CARD_W, PANE_CARD_W - 28.0)
+    let progress: Option<u64> = .None
+    let lines: Vec<str> = []
+    for r in b.records { if r.id.is_empty() { progress = r.progress; if r.msg != name { lines = wrapped(mut v, r.msg, SMALL_PT, room, PANE_CARD_LINES) } } }
+    let h = 42.0 + (lines.len() + (if folder.is_empty() { 0 } else { 1 })).to_f32() * CARD_LINE
+    let x = std.f32.max(8.0, std.f32.min(c.at.x + (c.at.w - w) / 2.0, u.w - w - 8.0))
+    raised(u, mut v, "card", std.f32.round(x), std.f32.round(std.f32.min(c.at.y + c.at.h + 12.0, u.h - h - 8.0)), w, h, 12.0) { mut v =>
+        at(mut v, "n", 14.0, 10.0, room - 26.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", room - 26.0, TEXT_PT, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
+        card_state(u, mut v, p, "state", w - 6.0, 10.0, b.activity(), progress)
+        let y: f32 = 31.0
+        if !folder.is_empty() { at(mut v, "f", 14.0, y, room, CARD_LINE, ui.StyleId.none()) { mut v => title_line(mut v, "t", folder, "", room, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.sheet) }; y += CARD_LINE }
+        for i in 0..lines.len() { at(mut v, "l$i", 14.0, y, room, CARD_LINE, ui.StyleId.none()) { mut v => title_line(mut v, "t", lines[i], "", room, SMALL_PT, ui.FACE_REGULAR, p.text, p.text_2, p.sheet) }; y += CARD_LINE }
+    }
+}
+
+priv fn card_pane(u: Ui, mut v: ui.View<Msg>, p: Palette, host: str, i: u64, x: CardPane) {
+    let w = CARD_W - 12.0
+    let hot = v.hover_within(v.scope_id().child("p$i").child("box"))
+    let ground = if hot { p.hover } else { p.sheet }
+    let branch = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(ground, p.text, 0.18)) })
+    let room = CARD_W - 50.0
+    at(mut v, "p$i", 5.0, x.y, w, x.h, v.style(ui.Style { bg: .Some(ground), radius: 8.0 })) { mut v =>
+        v.on_click(Msg.ShowPane { host: host.clone(), block: x.block.clone() })
+        v.describe(ui.SELECTABLE, x.name)
+        let icon_at = if x.icon == .Letter { Icon.Prompt } else { x.icon }
+        at(mut v, "ic", 9.0, 8.0, 15.0, 15.0, ui.StyleId.none()) { mut v => icon(mut v, "g", icon_at, 15.0, p.text, 1.35) }
+        card_state(u, mut v, p, "state", w, 6.0, x.act, x.progress)
+        at(mut v, "n", 32.0, 6.0, room - 26.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", x.name, "", room - 26.0, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, ground) }
+        let y: f32 = 26.0
+        for j in 0..x.lines.len() {
+            at(mut v, "l$j", 32.0, y, room, CARD_LINE, ui.StyleId.none()) { mut v => title_line(mut v, "t", x.lines[j], "", room, SMALL_PT, ui.FACE_REGULAR, if x.act is .Blocked { p.text } else { p.text_2 }, p.text_2, ground) }
+            y += CARD_LINE
+        }
+        if !x.folder.is_empty() {
+            at(mut v, "f", 32.0, y, room, CARD_LINE, ui.StyleId.none()) { mut v => title_line(mut v, "t", x.folder, "", room, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, ground) }
+            y += CARD_LINE
+        }
+        y += 2.0
+        let n = x.subs.len()
+        if n > 0 { at(mut v, "down", 16.0, 27.0, 1.0, y + (n - 1).to_f32() * CARD_SUB + 10.0 - 27.0, branch) { mut v => v.decorative() } }
+        for j in 0..n {
+            at(mut v, "to$j", 16.0, y + 10.0, 12.0, 1.0, branch) { mut v => v.decorative() }
+            at(mut v, "si$j", 32.0, y + 3.5, 14.0, 14.0, ui.StyleId.none()) { mut v => icon(mut v, "g", icon_at, 14.0, p.text, 1.35) }
+            at(mut v, "s$j", 53.0, y, room - 47.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", x.subs[j].0, "", room - 47.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, ground) }
+            card_state(u, mut v, p, "ss$j", w, y, x.subs[j].1, .None)
+            y += CARD_SUB
+        }
+        if x.more > 0 { at(mut v, "more", 53.0, y, room - 21.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "and ${x.more} more", "", room - 21.0, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, ground) } }
+    }
+}
+
+/// At the right end of a line: dots or a percentage while a program works, else a dot in the color of its state.
+priv fn card_state(u: Ui, mut v: ui.View<Msg>, p: Palette, key: str, w: f32, y: f32, act: model.Activity, progress: Option<u64>) {
+    if act is .Working {
+        if progress is .Some(n) { at(mut v, key, w - 44.0, y, 36.0, 20.0, ui.StyleId.none()) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v => txt(mut v, "t", "$n%", SMALL_PT, ui.FACE_REGULAR, p.text_2) } } } else {
+            at(mut v, key, w - 10.0 - DOTS_W, y + 8.0, DOTS_W, DOTS_H, ui.StyleId.none()) { mut v => working_dots(mut v, "d", u.stilled(), p) }
+        }
+    } else if activity_ink(act, p) is .Some(ink) {
+        at(mut v, key, w - 16.0, y + 7.0, 6.0, 6.0, v.style(ui.Style { bg: .Some(ink), corners: .Circle })) { mut v => v.decorative() }
+    }
+}
+
+fn Ui.block_on(u: Ui, host: str, block: str) -> Option<model.Block> { u.m.hosts[u.m.host_ix(host)?].blocks.get_cloned(block) }
+
+fn Ui.block_name(u: Ui, host: str, block: str) -> str { if u.block_on(host, block) is .Some(b) { b.name() } else { "" } }
+
+/// Text broken into lines of at most `w`, and no more of them than `most`.
+fn wrapped(mut v: ui.View<Msg>, text: str, pt: f32, w: f32, most: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for word in text.split(" ") {
+        let n = lines.len()
+        if n > 0 {
+            let longer = "${lines[n - 1]} $word"
+            if line_width(mut v, longer, pt, ui.FACE_REGULAR) <= w { lines[n - 1] = longer; continue }
+            if n == most { lines[n - 1] = "${lines[n - 1]}…"; break }
+        }
+        if n > 0 || !word.is_empty() { lines.push(word.clone()) }
+    }
+    lines
+}

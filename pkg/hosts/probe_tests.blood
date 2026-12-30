@@ -1,0 +1,57 @@
+namespace hosts
+
+priv fn probe_once(t: WebTarget) -> Answer needs { Prober } {
+    let stop = std.tasks.CancelSource.new()
+    let answer = Prober.probe(t, tls.TrustStore.new(), stop)
+    stop.close()
+    answer
+}
+
+test "a welcome gives the revision, and anything else says why" {
+    assert read_welcome(r#"{"type":"welcome","protocol":"rex.control.v1","api_revision":75}"#)? == 75
+    assert read_welcome(r#"{"type":"welcome","protocol":"rex.control.v1"}"#)? == 0
+    assert (try read_welcome(r#"{"type":"welcome","api_revision":9000}"#)) is .Err(e) && e.why.contains("newer than this client")
+    assert (try read_welcome(r#"{"type":"error","message":"go away"}"#)) is .Err(e) && e.why == "go away"
+    assert (try read_welcome("nonsense")) is .Err(_)
+    assert (try read_welcome("[]")) is .Err(_)
+}
+
+test "listeners are read as facts and malformed ones are left out" {
+    let all = read_listeners(r#"{"type":"response","id":"1","payload":{"listeners":[
+      {"endpoint":"unix:///run/rex.sock","addresses":["/run/rex.sock"],"transport":"unix","admission":"peer_credentials","primary":true},
+      {"endpoint":"tailnet://:7297","addresses":["100.64.0.1:7297",7],"transport":"tcp","admission":"tailscale_owner"},
+      {"endpoint":"x","transport":"future","admission":"new_rule"}, {"transport":"tcp"}, 7, null]}}"#)
+    assert all.len() == 3
+    assert all[0].primary && all[0].access().contains("local programs")
+    assert all[1].addresses == ["100.64.0.1:7297"] && all[1].access().contains("signed this device in")
+    assert all[2].access() == "new_rule" && all[2].addresses.is_empty()
+    for text in ["", "{}", r#"{"payload":{"listeners":null}}"#, r#"{"payload":{"listeners":"invalid"}}"#, r#"{"error":{"code":"x"}}"#] {
+        assert read_listeners(text).is_empty()
+    }
+}
+
+test "a closed port is refused and an unknown name says so" {
+    provide { std.sys.Host, Prober.Live } {
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port = std.sys.Net.local_port(fd) ?? 0
+        std.sys.Net.close_quiet(move fd)
+        assert probe_once(WebTarget { scheme: .Http, host: "127.0.0.1", port: .Some(port) }) == .Refused
+        assert probe_once(WebTarget { scheme: .Http, host: "no-such-name.invalid", port: .Some(port) }) == .NoSuchName
+    }
+}
+
+test "a server that accepts and says nothing is given up on" {
+    provide { std.sys.Host } {
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        let port = std.sys.Net.local_port(fd) ?? 0
+        let stop = std.tasks.CancelSource.new()
+        let began = std.sys.Clock.now()
+        let plain = probe_within(WebTarget { scheme: .Http, host: "127.0.0.1", port: .Some(port) }, tls.TrustStore.new(), stop, 150_000_000)
+        let secure_one = probe_within(WebTarget { scheme: .Https, host: "localhost", port: .Some(port) }, tls.TrustStore.new(), stop, 150_000_000)
+        let took = std.sys.Clock.now() - began
+        stop.close()
+        std.sys.Net.close_quiet(move fd)
+        assert plain == .Unclear("timed out") && secure_one == .Unclear("timed out")
+        assert took < 3 * SECOND_NS
+    }
+}

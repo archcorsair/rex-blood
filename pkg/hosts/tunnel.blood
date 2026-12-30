@@ -1,0 +1,276 @@
+/// A Rex socket on another machine, forwarded to a private Unix socket on this one by the system's
+/// `ssh`. The remote end is held by a `cat` that ends when its input does, so if this program dies
+/// without closing the tunnel, the closed pipe still ends the login and the forward with it.
+///
+/// Holding the forward and telling when it is ready follow rex-rune's `src/ssh.rs` (MIT).
+namespace hosts
+
+/// The login shell runs its startup files before the command, and an alias or function for `cat`
+/// there can hold the echo back. Given only `sh -c`, it runs `sh`, which reads no such files. Single
+/// quotes mean the same in sh, bash, zsh, fish, csh and tcsh.
+priv const HOLD_COMMAND: str = "sh -c 'exec cat'"
+
+priv const READY_NS: u64 = 20 * SECOND_NS
+/// How much of what `ssh` says is remembered. The end is what explains.
+priv const STDERR_MAX: u64 = 16 * 1024
+
+/// A private folder for one tunnel's socket. It is locked for as long as the tunnel lives, so that a
+/// later run can tell a crashed one's folder from one in use.
+priv linear struct Folder {
+    path: str,
+    lock: std.sys.Fs.Lock,
+}
+
+/// An open forward. `close` it: that ends the login and removes the socket.
+pub linear struct Tunnel {
+    priv child: std.sys.IoChild,
+    priv folder: Folder,
+    priv target: SshTarget,
+    /// The socket on the other machine.
+    pub remote: str,
+    /// The socket on this one.
+    pub path: str,
+    /// Everything `ssh` said lately.
+    priv said: std.bytes.Bytes,
+    /// Bytes of it already looked at for refused connections.
+    priv seen: u64,
+}
+
+/// Makes sure `path` is a folder only this person can enter.
+priv fn private_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let made: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir_mode(path, 448)
+    if made is .Ok(_) { return }
+    let st = std.sys.Fs.stat(path)?
+    // Another person's folder with these permissions can't be entered, so whose it is shows later.
+    if !(st.kind is .Dir) || st.mode & 63 != 0 { fail std.sys.io(.Denied, path) }
+}
+
+priv fn tunnels_folder(ctx: Context) -> str {
+    if !ctx.tunnel_dir.is_empty() { return ctx.tunnel_dir.clone() }
+    if !ctx.runtime_dir.is_empty() { return std.path.join(ctx.runtime_dir, APP) }
+    "/tmp/$APP-${ctx.uid}"
+}
+
+/// Ends the `ssh` a crashed run left behind and removes its folder. The process id was written by
+/// that run, so it only counts if that process still has this folder's socket on its command line.
+priv fn sweep_folder(path: str) needs { std.sys.Fs, std.sys.Process } {
+    let pid = std.num.parse_u64((std.sys.Fs.read_text("$path/pid") ?? "").trim()) ?? 0
+    if pid > 1 {
+        let line = std.text.from_utf8_lossy((std.sys.Fs.read("/proc/$pid/cmdline") ?? []).view_of())
+        if line.contains("$path/s:") { std.sys.Process.kill(pid, 15) ?? () }
+    }
+    std.sys.Fs.remove_tree(path) ?? ()
+}
+
+/// Makes a new locked folder, and clears away those whose run is gone.
+priv fn make_folder(ctx: Context) -> Folder needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let base = tunnels_folder(ctx)
+    if !ctx.tunnel_dir.is_empty() { std.sys.Fs.make_dir_all(std.path.parent(base) ?? "/")? }
+    private_folder(base)?
+    // Held while a folder has no lock of its own yet, so no other run takes it for a dead one.
+    let gate = std.sys.Fs.lock_path_within("$base/all", std.time.Duration { ns: 5_000_000_000 })?
+    defer gate.release()
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(base) ?? []
+    for entry in entries {
+        if !(entry.kind is .Dir) || entry.name.len() != 12 { continue }
+        let old = "$base/${entry.name}"
+        let got: Result<Option<std.sys.Fs.Lock>, std.sys.IoError> = try std.sys.Fs.try_lock_path("$old/tunnel")
+        match move got {
+            .Ok(.Some(lock)) => {
+                sweep_folder(old)
+                lock.release()
+            },
+            .Ok(.None) | .Err(_) => {},
+        }
+    }
+    let random = try { std.sys.Random.bytes(6)? } catch { e => fail std.sys.io_of(e.code, base) }
+    let path = "$base/${std.enc.hex_str(random)}"
+    std.sys.Fs.create_dir_mode(path, 448)?
+    Folder { lock: std.sys.Fs.lock_path("$path/tunnel")?, path }
+}
+
+priv fn Folder.remove(move f: Folder) needs { std.sys.Fs } {
+    let Folder { path, lock } = move f
+    std.sys.Fs.remove_tree(path) ?? ()
+    lock.release()
+}
+
+/// `%` starts a token in `ssh -L`, in both paths.
+priv fn forward_path(path: str) -> str { std.text.replace(path, "%", "%%") }
+
+priv fn forward_command(ctx: Context, t: SshTarget, local: str, remote: str, hold: bool) -> std.sys.Command {
+    let args = connect_options(t)
+    // The last two undo what the person's own configuration may ask for, where `ssh` knows them.
+    for o in ["ExitOnForwardFailure=yes", "StreamLocalBindUnlink=yes", "IgnoreUnknown=SessionType,ForkAfterAuthentication", "ForkAfterAuthentication=no", "SessionType=${if hold { "default" } else { "none" }}"] {
+        args.push("-o")
+        args.push(o.clone())
+    }
+    if !hold { args.push("-N") }
+    args.push("-L")
+    args.push("${forward_path(local)}:${forward_path(remote)}")
+    args.push("--")
+    args.push(t.destination())
+    if hold { args.push(HOLD_COMMAND.clone()) }
+    ssh_command(ctx, move args, 0)
+}
+
+/// Whether the machine turned the command down, not the login or the forward: a Rex gateway runs no
+/// commands but Rex's own.
+priv fn is_command_refused(stderr: str) -> bool {
+    for raw in stderr.lines() {
+        let line: str = raw.trim()
+        if line.starts_with("exec request failed on channel") { return true }
+    }
+    false
+}
+
+/// Whether `ssh` reports a connection through the forward that the other end turned down.
+priv fn is_forward_refused(line: str) -> bool {
+    line.contains("open failed: connect failed") || line.contains("open failed: administratively prohibited")
+        || line.contains("open failed: unknown channel type") || line.contains("Stream local forwarding is disabled")
+}
+
+priv fn Tunnel.words(t: Tunnel) -> str { std.text.from_utf8_lossy(t.said.view_of()) }
+
+/// Takes in what `ssh` said since the last look, without waiting.
+priv fn listen(mut t: Tunnel) {
+    for _ in 0..64 {
+        if (t.child.read_stderr_within(mut t.said, 0) ?? 0) == 0 { break }
+    }
+    if t.said.len() > STDERR_MAX {
+        let all = t.words()
+        let from = all.len() - STDERR_MAX / 2
+        while from < all.len() && all.byte(from) != 10 { from += 1 }
+        t.said = std.bytes.Bytes.new()
+        t.said.push_str(all[from..])
+        t.seen = if t.seen > from { t.seen - from } else { 0 }
+    }
+}
+
+priv fn ended_failure(t: Tunnel, exit: std.sys.Exit) -> Failure {
+    ssh_failure(t.target, t.words(), if is_success(exit) { "closed the connection" } else { exit_words(exit) })
+}
+
+/// Starts one `ssh`. On failure everything it made is gone again.
+priv fn start(ctx: Context, target: SshTarget, remote: str, hold: bool) -> Tunnel
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Failure } {
+    let made: Result<Folder, std.sys.IoError> = try make_folder(ctx)
+    let folder: Folder = match move made {
+        .Ok(f) => move f,
+        .Err(e) => fail Failure { problem: .Other, message: "Couldn't make a private folder for the tunnel at ${e.path}: ${e.kind.message()}" },
+    }
+    let path = "${folder.path}/s"
+    if !is_socket_path(path) {
+        folder.remove()
+        fail Failure { problem: .Other, message: "The tunnel's socket path $path can't be used with ssh. Set XDG_RUNTIME_DIR to a short plain path." }
+    }
+    let spawned: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(forward_command(ctx, target, path, remote, hold), std.sys.SpawnOptions.piped())
+    let child: std.sys.IoChild = match move spawned {
+        .Ok(c) => move c,
+        .Err(e) => {
+            folder.remove()
+            fail run_failure(target, e)
+        },
+    }
+    if hold {
+        // Its echo is the sign that the machine ran the command.
+        let nul: [u8; 1] = [0]
+        child.write_all(nul) ?? ()
+    } else {
+        child.close_stdin()
+        // Nothing ends this one if this program dies, so the next run is told whom to end.
+        std.sys.Fs.write("${folder.path}/pid", std.bytes.of_str("${child.pid()}")) ?? ()
+    }
+    Tunnel { child: move child, folder: move folder, target: target.clone(), remote: remote.clone(), path, said: std.bytes.Bytes.new(), seen: 0 }
+}
+
+/// Waits until the forward can be used. `.None` means it can.
+priv fn wait_ready(mut t: Tunnel, hold: bool, stop: std.tasks.CancelSource) -> Option<Failure> needs { std.sys.Clock, std.sys.Fs } {
+    let until = std.sys.Clock.now() + READY_NS
+    let echoed = !hold
+    while std.sys.Clock.now() < until {
+        if stop.is_cancelled() { return .Some(failure(.Cancelled, "Stopped.")) }
+        if !echoed {
+            let out = std.bytes.Bytes.new()
+            // A login may print a banner first, so look for the byte itself.
+            let _ = t.child.read_stdout_within(mut out, LOOK_NS) ?? 0
+            for i in 0..out.len() { if out.view_of()[i] == 0 { echoed = true } }
+        }
+        listen(mut t)
+        let step: Result<Option<std.sys.Exit>, std.sys.IoError> = try t.child.wait_within(if echoed { LOOK_NS } else { 1_000_000 })
+        match step {
+            .Ok(.Some(exit)) => {
+                listen(mut t)
+                return .Some(ended_failure(t, exit))
+            },
+            .Ok(.None) => {},
+            .Err(e) => return .Some(run_failure(t.target, e)),
+        }
+        // `ssh` binds the socket before it asks for the command, so with the echo it is there.
+        if echoed && is_socket(t.path) { return .None }
+    }
+    .Some(failure(.TimedOut, "ssh ${t.target.destination()} did not open the forward in time."))
+}
+
+/// Finds the Rex socket on the machine and forwards it. Returns once the forward can be used, or
+/// with why not; blocks for up to about a minute, so not for the UI thread. That something answers
+/// at the remote socket shows only when a connection through it does: see `refused`.
+pub fn Tunnel.open(ctx: Context, target: SshTarget, stop: std.tasks.CancelSource) -> Tunnel
+    needs { Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Failure } {
+    let remote = find_socket(ctx, target, stop)?
+    let hold = true
+    loop {
+        let t = start(ctx, target, remote, hold)?
+        match wait_ready(mut t, hold, stop) {
+            .None => return t,
+            .Some(why) => {
+                let retry = hold && is_command_refused(t.words())
+                t.close()
+                if !retry { fail why.clone() }
+                hold = false
+            },
+        }
+    }
+}
+
+/// Waits up to `timeout_ns` for the forward to end, and says why it did. `.None` means it still
+/// stands.
+pub fn Tunnel.wait(mut t: Tunnel, timeout_ns: u64) -> Option<Failure> {
+    let step: Result<Option<std.sys.Exit>, std.sys.IoError> = try t.child.wait_within(timeout_ns)
+    listen(mut t)
+    match step {
+        .Ok(.Some(exit)) => .Some(ended_failure(t, exit)),
+        .Ok(.None) => .None,
+        .Err(e) => .Some(run_failure(t.target, e)),
+    }
+}
+
+/// Whether a connection made since the last call was turned down at the other end, with words for
+/// the person: the server there stopped, or this login may not reach its socket. The forward itself
+/// still stands.
+pub fn Tunnel.refused(mut t: Tunnel) -> Option<Failure> {
+    let all = t.words()
+    if t.seen >= all.len() { return .None }
+    let fresh: str = all[t.seen..].clone()
+    // An unfinished line is looked at next time.
+    let end = 0u64
+    for i in 0..fresh.len() { if fresh.byte(i) == 10 { end = i + 1 } }
+    t.seen += end
+    let whole: str = fresh[0..end].clone()
+    for line in whole.lines() {
+        if !is_forward_refused(line) { continue }
+        let said: str = clean_text(line, 200).trim()
+        return .Some(Failure {
+            problem: .ForwardRefused,
+            message: "${t.target.host} turned down the connection to ${t.remote}. Is Rex still running there? ($said)",
+        })
+    }
+    .None
+}
+
+/// Ends the login and removes the socket.
+pub fn Tunnel.close(move t: Tunnel) needs { std.sys.Fs, std.sys.Process } {
+    let Tunnel { child, folder, target: _, remote: _, path: _, said: _, seen: _ } = move t
+    child.abort()
+    folder.remove()
+}

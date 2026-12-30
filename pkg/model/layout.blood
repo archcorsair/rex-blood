@@ -1,0 +1,303 @@
+/// A tab's split tree, and the rectangles it gives to panes and dividers.
+namespace model
+
+/// A rectangle in points, or in fractions of a tab for `Layer.bounds`.
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+}
+
+pub fn Rect.new(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+
+pub fn Rect.contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+/// `Horizontal` puts the two halves side by side; `Vertical` stacks them.
+@derive(Copy, Eq, Show)
+pub enum Axis { Horizontal, Vertical }
+
+@derive(Copy, Eq, Show)
+pub enum Direction { Left, Right, Up, Down }
+
+/// A node of a layer's split tree. `before` and `after` index `Layer.nodes`.
+@derive(Eq, Show)
+pub enum Node {
+    Leaf { pub block: str }
+    Split { pub id: str, pub axis: Axis, pub ratio: f32, pub before: u64, pub after: u64 }
+}
+
+/// The tiled layer of a tab, or one floating pane group over it.
+@derive(Eq, Show)
+pub struct Layer {
+    pub id: str = ""
+    pub floating: bool = false
+    pub minimized: bool = false
+    pub bounds: Rect = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+    pub nodes: Vec<Node> = []
+    pub root: Option<u64> = .None
+}
+
+/// Where a floating window is, with the tab in `area`.
+pub fn Layer.rect_in(l: Layer, area: Rect) -> Rect {
+    let b = l.bounds
+    Rect { x: std.f32.round(area.x + b.x * area.w), y: std.f32.round(area.y + b.y * area.h), w: std.f32.round(b.w * area.w), h: std.f32.round(b.h * area.h) }
+}
+
+/// Where one pane sits.
+@derive(Eq, Show)
+pub struct PaneRect {
+    pub block: str
+    pub rect: Rect
+    pub floating: bool = false
+}
+
+/// The draggable gap of one split. `start` and `span` are the split's extent along its axis.
+/// `before` and `after` are panes on either side, which is how the server names a border.
+/// `ratio` is where it is drawn, and it can go from `low` to `high`: see `MIN_PANE_W`.
+@derive(Eq, Show)
+pub struct Divider {
+    pub split: str
+    pub axis: Axis
+    pub rect: Rect
+    pub start: f32
+    pub span: f32
+    pub before: str
+    pub after: str
+    pub ratio: f32
+    pub low: f32
+    pub high: f32
+}
+
+@derive(Eq, Show)
+pub struct Placement {
+    pub panes: Vec<PaneRect> = []
+    pub dividers: Vec<Divider> = []
+}
+
+/// No pane is drawn smaller than this while there is room for all of them. The larger ones give way, and
+/// once there is too little room, all get the same. The server's ratios stay as they are, so the sizes
+/// come back when a pane closes.
+const MIN_PANE_W: f32 = 166.0
+const MIN_PANE_H: f32 = 120.0
+
+/// Deeper trees than this are cut: a pane that deep would be under a point wide.
+const MAX_DEPTH: u64 = 48
+const MIN_RATIO: f32 = 0.05
+const MAX_RATIO: f32 = 0.95
+
+/// A finite ratio inside the range the client draws and sends.
+pub fn clamp_ratio(r: f32) -> f32 {
+    if !std.f32.is_finite(r) { return 0.5 }
+    std.f32.min(MAX_RATIO, std.f32.max(MIN_RATIO, r))
+}
+
+/// The first pane under node `ix`, in reading order.
+fn Layer.first_leaf(l: Layer, ix: u64) -> str {
+    let at = ix
+    let steps: u64 = 0
+    while steps < MAX_DEPTH && at < l.nodes.len() {
+        match l.nodes[at] {
+            .Leaf { block } => return block.clone()
+            .Split { before, .. } => at = before
+        }
+        steps += 1
+    }
+    ""
+}
+
+/// Every pane of the layer in reading order.
+pub fn Layer.blocks(l: Layer) -> Vec<str> {
+    let out: Vec<str> = []
+    if l.root is .Some(r) { collect(l, r, 0, mut out) }
+    out
+}
+
+priv fn collect(l: Layer, ix: u64, depth: u64, mut out: Vec<str>) {
+    if depth > MAX_DEPTH || ix >= l.nodes.len() { return }
+    match l.nodes[ix] {
+        .Leaf { block } => out.push(block.clone())
+        .Split { before, after, .. } => {
+            collect(l, before, depth + 1, mut out)
+            collect(l, after, depth + 1, mut out)
+        }
+    }
+}
+
+/// Lays the layer out in `area`, leaving `gap` points between neighbours. Edges land on whole
+/// points so borders stay sharp.
+pub fn Layer.place(l: Layer, area: Rect, gap: f32, mut out: Placement) {
+    if l.root is .Some(r) { place_node(l, r, area, gap, 0, mut out) }
+}
+
+priv fn place_node(l: Layer, ix: u64, area: Rect, gap: f32, depth: u64, mut out: Placement) {
+    if depth > MAX_DEPTH || ix >= l.nodes.len() { return }
+    match l.nodes[ix] {
+        .Leaf { block } => out.panes.push(PaneRect { block: block.clone(), rect: area, floating: l.floating })
+        .Split { id, axis, ratio, before, after } => {
+            let r = clamp_ratio(ratio)
+            let side = axis is .Horizontal
+            let start = if side { area.x } else { area.y }
+            let span = if side { area.w } else { area.h }
+            let usable = std.f32.max(0.0, span - gap)
+            let (low, high) = l.room_for(before, after, axis, usable, gap, depth + 1)
+            let first = std.f32.round(std.f32.min(high, std.f32.max(low, usable * r)))
+            let rest = std.f32.max(0.0, usable - first)
+            let a = if side { Rect { w: first, ..area } } else { Rect { h: first, ..area } }
+            let b = if side {
+                Rect { x: area.x + first + gap, w: rest, ..area }
+            } else {
+                Rect { y: area.y + first + gap, h: rest, ..area }
+            }
+            let bar = if side {
+                Rect { x: area.x + first, w: gap, ..area }
+            } else {
+                Rect { y: area.y + first, h: gap, ..area }
+            }
+            out.dividers.push(Divider {
+                split: id.clone(), axis, rect: bar, start, span,
+                before: l.first_leaf(before), after: l.first_leaf(after),
+                ratio: first / std.f32.max(1.0, usable), low: low / std.f32.max(1.0, usable), high: high / std.f32.max(1.0, usable),
+            })
+            place_node(l, before, a, gap, depth + 1, mut out)
+            place_node(l, after, b, gap, depth + 1, mut out)
+        }
+    }
+}
+
+/// The least and the most that the first half of a split can have of `usable`.
+priv fn Layer.room_for(l: Layer, before: u64, after: u64, axis: Axis, usable: f32, gap: f32, depth: u64) -> (f32, f32) {
+    let (a, b) = (l.least(before, axis, gap, depth), l.least(after, axis, gap, depth))
+    let short = a + b - usable
+    if short <= 0.0 { return (a, usable - b) }
+    let (n, m) = (l.panes_along(before, axis, depth).to_f32(), l.panes_along(after, axis, depth).to_f32())
+    let even = std.f32.max(0.0, a - short * n / (n + m))
+    (even, even)
+}
+
+/// What the panes under a node need along `axis`, with the gaps between them.
+priv fn Layer.least(l: Layer, ix: u64, axis: Axis, gap: f32, depth: u64) -> f32 {
+    if depth > MAX_DEPTH || ix >= l.nodes.len() { return 0.0 }
+    match l.nodes[ix] {
+        .Leaf { .. } => if axis is .Horizontal { MIN_PANE_W } else { MIN_PANE_H }
+        .Split { axis: way, before, after, .. } => {
+            let (a, b) = (l.least(before, axis, gap, depth + 1), l.least(after, axis, gap, depth + 1))
+            if way == axis { a + gap + b } else { std.f32.max(a, b) }
+        }
+    }
+}
+
+/// The border of one split, named as the server does it.
+@derive(Eq, Show)
+pub struct Border { pub split: str, pub axis: Axis, pub ratio: f32, pub before: str, pub after: str }
+
+priv fn Layer.border_at(l: Layer, ix: u64) -> Option<Border> {
+    if ix >= l.nodes.len() { return .None }
+    match l.nodes[ix] {
+        .Split { id, axis, ratio, before, after } => .Some(Border { split: id.clone(), axis, ratio, before: l.first_leaf(before), after: l.first_leaf(after) })
+        .Leaf { .. } => .None
+    }
+}
+
+/// The border along `axis` that is nearest to a pane: that of the innermost split holding it.
+pub fn Layer.border_of(l: Layer, block: str, axis: Axis) -> Option<Border> {
+    let best: Option<u64> = .None
+    if l.root is .Some(r) { let _ = find_split(l, r, 0, block, axis, mut best) }
+    if best is .Some(ix) { l.border_at(ix) } else { .None }
+}
+
+priv fn find_split(l: Layer, ix: u64, depth: u64, block: str, axis: Axis, mut best: Option<u64>) -> bool {
+    if depth > MAX_DEPTH || ix >= l.nodes.len() { return false }
+    match l.nodes[ix] {
+        .Leaf { block: b } => b == block
+        .Split { axis: way, before, after, .. } => {
+            let inside = find_split(l, before, depth + 1, block, axis, mut best) || find_split(l, after, depth + 1, block, axis, mut best)
+            if inside && way == axis && best is .None { best = .Some(ix) }
+            inside
+        }
+    }
+}
+
+/// Every border, with the ratio that gives the panes along it the same room.
+pub fn Layer.even_borders(l: Layer) -> Vec<Border> {
+    let out: Vec<Border> = []
+    if l.root is .Some(r) { even_out(l, r, 0, mut out) }
+    out
+}
+
+priv fn even_out(l: Layer, ix: u64, depth: u64, mut out: Vec<Border>) {
+    if depth > MAX_DEPTH || ix >= l.nodes.len() { return }
+    if l.nodes[ix] is .Split { axis, before, after, .. } {
+        let (a, b) = (l.panes_along(before, axis, depth + 1), l.panes_along(after, axis, depth + 1))
+        if l.border_at(ix) is .Some(x) { out.push(Border { ratio: clamp_ratio(a.to_f32() / (a + b).to_f32()), ..x }) }
+        even_out(l, before, depth + 1, mut out)
+        even_out(l, after, depth + 1, mut out)
+    }
+}
+
+/// The borders that give everything beside a split's border the same room, along the row or column it is in. Panes
+/// split the other way count as one.
+pub fn Layer.even_row(l: Layer, split: str) -> Vec<Border> {
+    let out: Vec<Border> = []
+    for i in 0..l.nodes.len() { if l.nodes[i] is .Split { id, axis, .. } && id == split { let _ = even_run(l, i, axis, 0, mut out) } }
+    out
+}
+
+/// Answers how many there are in the row.
+priv fn even_run(l: Layer, ix: u64, axis: Axis, depth: u64, mut out: Vec<Border>) -> u64 {
+    if depth > MAX_DEPTH || !(l.border_at(ix) is .Some(_)) { return 1 }
+    let .Split { axis: way, before, after, .. } = l.nodes[ix] else { return 1 }
+    if way != axis { return 1 }
+    let (a, b) = (even_run(l, before, axis, depth + 1, mut out), even_run(l, after, axis, depth + 1, mut out))
+    if l.border_at(ix) is .Some(x) { out.push(Border { ratio: clamp_ratio(a.to_f32() / (a + b).to_f32()), ..x }) }
+    a + b
+}
+
+/// How many panes stand next to each other along `axis` under a node, at most.
+priv fn Layer.panes_along(l: Layer, ix: u64, axis: Axis, depth: u64) -> u64 {
+    if depth > MAX_DEPTH || ix >= l.nodes.len() { return 1 }
+    match l.nodes[ix] {
+        .Leaf { .. } => 1
+        .Split { axis: way, before, after, .. } => {
+            let (a, b) = (l.panes_along(before, axis, depth + 1), l.panes_along(after, axis, depth + 1))
+            if way == axis { a + b } else { std.num.max(a, b) }
+        }
+    }
+}
+
+/// The nearest pane in `dir` from `from`, preferring the one that overlaps it most.
+pub fn Placement.neighbor(p: Placement, from: str, dir: Direction) -> Option<str> {
+    let here: Option<Rect> = .None
+    for q in p.panes {
+        if q.block == from { here = .Some(q.rect) }
+    }
+    let .Some(a) = here else { return .None }
+    let best: Option<str> = .None
+    let best_gap: f32 = 1.0e9
+    let best_overlap: f32 = 0.0
+    for q in p.panes {
+        if q.block == from { continue }
+        let b = q.rect
+        let gap = match dir {
+            .Left => a.x - (b.x + b.w)
+            .Right => b.x - (a.x + a.w)
+            .Up => a.y - (b.y + b.h)
+            .Down => b.y - (a.y + a.h)
+        }
+        let overlap = if dir is .Left | .Right {
+            std.f32.min(a.y + a.h, b.y + b.h) - std.f32.max(a.y, b.y)
+        } else {
+            std.f32.min(a.x + a.w, b.x + b.w) - std.f32.max(a.x, b.x)
+        }
+        if gap < -0.5 || overlap <= 0.0 { continue }
+        if gap < best_gap - 0.5 || (gap < best_gap + 0.5 && overlap > best_overlap) {
+            best = .Some(q.block.clone())
+            best_gap = gap
+            best_overlap = overlap
+        }
+    }
+    best
+}

@@ -1,0 +1,30 @@
+namespace ui
+
+test "a window's state reads every flag and squares its corners when they meet something" {
+    let cases: [(u32, WindowState); 8] = [
+        (0, WindowState {})
+        (0x100, WindowState { maximized: true })
+        (0x200, WindowState { fullscreen: true })
+        (0x400, WindowState { tiled_top: true })
+        (0x800, WindowState { tiled_right: true })
+        (0x1000, WindowState { tiled_bottom: true })
+        (0x2000, WindowState { tiled_left: true })
+        (0x4000, WindowState { client_decorations: true })
+    ]
+    for (flags, want) in cases {
+        // The bits below 8 are the display's.
+        assert WindowState.from_flags(flags | 7) == want
+        assert want.square_corners() == (flags != 0 && flags != 0x4000)
+        assert want.is_tiled() == (flags >= 0x400 && flags < 0x4000)
+    }
+}
+
+test "window controls leave headless windows alone" {
+    provide { ui.WindowHost, ui.LinuxHost } {
+        let sh = ui.Window.headless(.Dark)
+        assert !sh.begin_move() && !sh.begin_resize(.Left) && !sh.minimize() && !sh.set_maximized(true)
+        assert !sh.show_window_menu(4.0, 4.0) && !sh.set_decorations(.Client) && !sh.set_edge_cursor(.Some(.Top))
+        assert sh.state() == WindowState {}
+        assert !sh.primary_write("text") && sh.primary_read() is .None
+    }
+}

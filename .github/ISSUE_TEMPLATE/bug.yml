@@ -1,0 +1,56 @@
+name: Bug report
+description: Something in Rex Blood doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Every step from the start, what you expected, and what you saw instead
+      placeholder: |
+        1. Open two tabs
+        2. Drag the second one to the front
+        3. The first tab disappears. It should move to the right.
+    validations:
+      required: true
+  - type: dropdown
+    id: demo
+    attributes:
+      label: Does it also happen in the demo?
+      description: "`rex-blood --demo` opens it. It needs no server, so a bug that shows up there is much easier to find"
+      options:
+        - "Yes"
+        - "No"
+        - The demo can't show it
+        - I haven't tried
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Debug info
+      description: >-
+        Settings > About > Debug info > Copy. It has no names or addresses of your hosts. If the app doesn't start, take what
+        `rex-blood --version` prints, and your distribution and desktop
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Installed from
+      options:
+        - Arch package
+        - Debian or Ubuntu package
+        - Fedora, RHEL or openSUSE package
+        - Nix
+        - Built from source
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Pictures and output
+      description: >-
+        Start `rex-blood` in a terminal to see what it prints. Look through everything first: other people can read the names of your
+        computers and whatever is in your terminals

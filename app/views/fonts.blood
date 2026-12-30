@@ -1,0 +1,44 @@
+/// Terminal fonts: the family's four styles, and the cell size they give.
+namespace app
+
+const FACE_TERM: u8 = ui.FACE_USER
+const FACE_TERM_BOLD: u8 = ui.FACE_USER + 1
+const FACE_TERM_ITALIC: u8 = ui.FACE_USER + 2
+const FACE_TERM_BOLD_ITALIC: u8 = ui.FACE_USER + 3
+
+/// Binds `family`, or the desktop's fixed-width font when it is empty or missing: `desk` if the
+/// desktop's settings name one, else Fontconfig's. A style the family lacks falls back to its regular
+/// face, never to another family.
+fn bind_fonts(mut sh: ui.Window, family: str, desk: str) -> Fonts needs { ui.WindowHost } {
+    let want: str = "monospace"
+    let f = Fonts {}
+    for name in [family.trim(), desk.clone(), "monospace", "DejaVu Sans Mono"] {
+        if name.is_empty() || !sh.font(FACE_TERM, name, 0) { continue }
+        want = name.clone()
+        f.mono = FACE_TERM
+        break
+    }
+    f.fallback = want != family.trim()
+    f.bold = if sh.font(FACE_TERM_BOLD, want, 3) || sh.font(FACE_TERM_BOLD, "DejaVu Sans Mono", 3) { FACE_TERM_BOLD } else { f.mono }
+    f.italic = if sh.font(FACE_TERM_ITALIC, "$want:italic", 0) { FACE_TERM_ITALIC } else { f.mono }
+    f.bold_italic = if sh.font(FACE_TERM_BOLD_ITALIC, "$want:italic", 3) { FACE_TERM_BOLD_ITALIC } else { f.bold }
+    f
+}
+
+/// The cell at this size, with rows snapped to whole device pixels. Columns keep the font's own
+/// advance, because a run of text is drawn in one piece.
+fn measure_cell(sh: ui.Window, cfg: settings.Config, face: u8, scale: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let d = ui.terminal.CellMetrics.default_mono()
+    let k = cfg.font_size / 13.0
+    let w = sh.measure_text("MMMMMMMMMM", cfg.font_size, face, "") / 10.0
+    let cell_w = if std.f32.is_finite(w) && w > 2.0 { w } else { d.cell_w * k }
+    let (ascent, descent, h) = match sh.font_metrics(cfg.font_size, face) {
+        .Some(m) => if m.valid() { (m.ascent, m.descent, m.line_h()) } else { (d.ascent * k, d.descent * k, d.cell_h * k) }
+        .None => (d.ascent * k, d.descent * k, d.cell_h * k)
+    }
+    let cell_h = std.f32.max(4.0, h * cfg.line_height)
+    ui.terminal.CellMetrics {
+        cell_w, cell_h: std.f32.ceil(cell_h * scale) / scale, ascent, descent
+        pad_x: cfg.padding, pad_y: if cfg.pane_headers { 2.0 } else { cfg.padding }, scale_factor: scale
+    }
+}

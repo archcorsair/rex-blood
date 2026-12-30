@@ -1,0 +1,11 @@
+/// What a person can set: the config file, every action with its shortcuts, and the terminal's color themes. No I/O.
+Package {
+    name: "settings"
+    caps: []
+    deps: [
+        Dep { name: "model" }
+        Dep { name: "vt" }
+        // The numbers of the keys that have names.
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

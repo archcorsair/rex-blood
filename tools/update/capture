@@ -1,0 +1,57 @@
+#!/bin/sh
+# Starts the Rex server at /in/rex, asks it to describe itself, records a few real replies and events, and writes them
+# to stdout as a tar file. Runs inside a throwaway container without a network: see `capture` in tools/update/check.
+set -eu
+exec 3>&1 >/tmp/capture.log 2>&1
+out=/tmp/out home=/home/me sock=/tmp/s.sock
+mkdir -p "$out" "$home"
+cp /in/rex /tmp/rex
+chmod 755 /tmp/rex
+cd "$home"
+export HOME="$home" SHELL=/bin/bash TERM=xterm-256color
+fail() {
+  echo "capture: $1" >&3
+  tail -c 2000 /tmp/capture.log >&3
+  exit 1
+}
+/tmp/rex server run --listen "unix://$sock" --state-dir /tmp/state --restore=false &
+i=0
+while [ ! -S "$sock" ]; do
+  i=$((i + 1))
+  [ "$i" -lt 100 ] || fail "the server didn't start"
+  sleep 0.2
+done
+rex() { timeout 20 /tmp/rex -S "unix://$sock" "$@"; }
+# call FILE ARGS...: one reply
+call() {
+  file=$1
+  shift
+  rex api call "$@" >"$out/$file.json" || fail "$* failed"
+}
+id() { grep -o "\"$1:[0-9a-f-]*\"" "$2" | head -n 1 | tr -d '"'; }
+shell='{"block":{"flavor":"com.superlogical.terminal.shell"}}'
+
+rex api list --json >"$out/help.json" || fail "api list failed"
+call version server.version
+timeout 60 /tmp/rex -S "unix://$sock" events --all --json >"$out/events.jsonl" &
+events=$!
+sleep 1
+call session.create session.create "{\"label\":\"storefront\",\"initial_windows\":[{\"window_label\":\"editor\",\"layout\":$shell}]}"
+session=$(id session "$out/session.create.json")
+block=$(id block "$out/session.create.json")
+call new_split -s "$session" session.new_split "{\"anchor_id\":\"$block\",\"direction\":\"horizontal\",\"side\":\"after\",\"layout\":{\"block\":{\"flavor\":\"com.superlogical.terminal.shell\",\"label\":\"logs\"}},\"focus\":true}"
+call new_window -s "$session" session.new_window "{\"window_label\":\"tests\",\"layout\":$shell}"
+call session.view -s "$session" session.view
+call session.list session.list
+call server.status server.status
+call hosts.list hosts.list
+call format -s "$session" com.superlogical.terminal.format "{\"block_id\":\"$block\",\"args\":{\"format\":\"vt\"}}"
+call bootstrap session.bootstrap '{"event_scope":"session"}'
+rex api call -s "$session" session.set_label '{"label":"api"}' || fail "session.set_label failed"
+sleep 2
+kill "$events" || true
+wait "$events" || true
+# Drop a last line that was cut off.
+sed -i '$ { /}$/!d }' "$out/events.jsonl"
+cd "$out"
+tar -cf - -- *.json *.jsonl >&3

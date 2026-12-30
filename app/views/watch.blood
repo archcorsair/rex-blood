@@ -1,0 +1,145 @@
+/// The sidebar while it shows what programs do, instead of sessions with their tabs.
+namespace app
+
+const WATCH_HEAD: f32 = 33.0
+const WATCH_ROW: f32 = 50.0
+/// What a row grows by for a working program's message.
+const WATCH_NEWS: f32 = 22.0
+const NEWS_LINE: f32 = 16.0
+const NEWS_LINES: u64 = 4
+/// A message that is too long for its row rests, then runs by and comes around again.
+const NEWS_REST_NS: u64 = 1_500_000_000
+const NEWS_SPEED: f32 = 36.0
+const NEWS_GAP: f32 = 30.0
+
+/// A working program's message, and since when it is in the sidebar.
+pub struct News { pub host: str, pub block: str, pub msg: str, pub since_ns: u64 }
+
+pub fn Ui.watch_shown(u: Ui) -> bool { u.watching && u.side_shown() }
+
+/// Switches between programs and sessions. A hidden sidebar comes back with the programs.
+fn Ui.toggle_watch(mut u: Ui) {
+    u.close_overlay()
+    u.watching = !u.watch_shown()
+    u.sidebar_open = true
+    u.card = .None
+    u.tip = .None
+    u.dirty = true
+}
+
+/// How far a message that is `w` wide has run, and when it moves next.
+fn news_run(since: u64, now: u64, w: f32) -> (f32, u64) {
+    let run = ((w + NEWS_GAP) / NEWS_SPEED * 1_000_000_000.0).to_u64()
+    let at = (now - std.num.min(now, since)) % (NEWS_REST_NS + run)
+    if at < NEWS_REST_NS { (0.0, now + NEWS_REST_NS - at) } else { ((at - NEWS_REST_NS).to_f32() / 1_000_000_000.0 * NEWS_SPEED, now) }
+}
+
+fn Ui.tick_watch(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
+    if !u.watch_shown() { u.news_ns = .None; if !u.news.is_empty() { u.news = [] }; return }
+    if u.dirty {
+        let next: Vec<News> = []
+        for r in activity_rows(u, "") {
+            if !(r.status is .Some(s) && s.0 is .Working) || r.msg.is_empty() { continue }
+            let since = now
+            for n in u.news { if n.block == r.block && n.host == r.host && n.msg == r.msg { since = n.since_ns } }
+            next.push(News { host: r.host.clone(), block: r.block.clone(), msg: r.msg.clone(), since_ns: since })
+        }
+        u.news = next
+    }
+    let due: Option<u64> = .None
+    if !u.stilled() {
+        for n in u.news {
+            let clip = watch_item(n.host, n.block).child("news").child("box").child("clip").child("box")
+            let (.Some(room), .Some(line)) = (scene.rect_of(clip), scene.rect_of(clip.child("line").child("box"))) else { continue }
+            if line.w <= room.w - 8.0 { continue }
+            let (_, next) = news_run(n.since_ns, now, line.w)
+            due = .Some(std.num.min(due ?? next, next))
+        }
+    }
+    if due is .Some(at) && at <= now {
+        if now >= (u.news_ns ?? 0) { u.dirty = true; u.news_ns = .Some(now + u.drift_ns) }
+    } else { u.news_ns = due }
+}
+
+fn draw_watch(u: Ui, mut v: ui.View<Msg>, w: f32) {
+    let p = u.pal
+    let rows = activity_rows(u, "")
+    if rows.is_empty() {
+        v.stack("none", ui.Box.fixed(w, 60.0)) { mut v => at(mut v, "t", 10.0, 8.0, w - 20.0, 44.0, ui.StyleId.none()) { mut v => para(mut v, "p", "No program has reported anything.", TEXT_PT, p.text_2) } }
+    }
+    for i in 0..rows.len() {
+        let .Some(head) = rows.get_view(i) else { continue }
+        if !(head.kind is .Group) { continue }
+        side_group(u, mut v, head.name, w)
+        let end = i + 1
+        let tall: f32 = 0.0
+        while end < rows.len() && !(rows[end].kind is .Group) {
+            if rows.get_view(end) is .Some(r) && !u.folds.is_empty() { tall += watch_shape(mut v, r, w).2 }
+            end += 1
+        }
+        rows_under(u, mut v, "", head.name, w, tall) { mut v => for j in i + 1..end { if rows.get_view(j) is .Some(r) { watch_row(u, mut v, r, w) } } }
+    }
+}
+
+/// Where the text of a program's row starts.
+const WATCH_TEXT: f32 = TILE_W + 19.0
+
+/// What a program says in more than one line, whether it runs by in one, and how high its row is.
+priv fn watch_shape(mut v: ui.View<Msg>, r: PickRow, w: f32) -> (Vec<str>, bool, f32) {
+    let state = (r.status ?? (model.Activity.Idle, 0u64)).0
+    let lines: Vec<str> = if state is .Blocked | .Error && !r.msg.is_empty() { wrapped(mut v, r.msg, SMALL_PT, w - WATCH_TEXT - 30.0, NEWS_LINES) } else { [] }
+    let runs = state is .Working && !r.msg.is_empty()
+    let h = WATCH_ROW + (if runs { WATCH_NEWS } else if lines.is_empty() { 0.0 } else { lines.len().to_f32() * NEWS_LINE + 13.0 })
+    (lines, runs, h)
+}
+
+/// A program: its pane's name, its session and how long ago it reported, and what it says while that matters.
+priv fn watch_row(u: Ui, mut v: ui.View<Msg>, r: PickRow, w: f32) {
+    let p = u.pal
+    let key = "w:${r.host}:${r.block}"
+    let hot = v.hover_within(v.scope_id().child(key))
+    let ground = side_ground(p, if r.here { .On } else if hot { .Hot } else { .Plain })
+    let (state, since) = r.status ?? (model.Activity.Idle, 0u64)
+    let from = WATCH_TEXT
+    let wide = w - from - 14.0
+    let (lines, runs, h) = watch_shape(mut v, r, w)
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { radius: 16.0, ..side_look(p, r.here, ground) }) }) { mut v =>
+        v.on_click(.ShowPane { host: r.host.clone(), block: r.block.clone() })
+        v.describe(if r.here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "${r.name}, ${r.note}")
+        at(mut v, "tiles", 9.0, 23.0 - TILE_H / 2.0 - 4.0, tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", [r.programs[0].clone()], r.act, p, ground) }
+        let room = std.f32.max(8.0, w - from - (if hot || state is .Working { 36.0 } else { 14.0 }))
+        at(mut v, "title", from, 6.0, room, 20.0, ui.StyleId.none()) { mut v =>
+            title_line(mut v, "l", r.name, "", room, TEXT_PT, if r.here { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if r.here { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, p.text_2, ground)
+        }
+        let time = ago(since, u.wall)
+        let tw = line_width(mut v, time, SMALL_PT, ui.FACE_REGULAR)
+        if tw > 0.0 { at(mut v, "time", w - 14.0 - tw, 25.0, tw, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "t", time, SMALL_PT, ui.FACE_REGULAR, p.text_2) } }
+        let left = std.f32.max(8.0, wide - tw - 8.0)
+        at(mut v, "note", from, 25.0, left, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", r.note, "", left, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, ground) }
+        tab_end(u, mut v, w, SIDE_ROW, hot, state, r.progress, .Pane { host: r.host.clone(), session: r.session.clone(), block: r.block.clone() })
+        let under = ui.Color.over_srgb(ground, p.text, if p.dark { 0.07 } else { 0.05 })
+        if runs { at(mut v, "news", from, 46.0, wide, 19.0, v.style(ui.Style { bg: .Some(under), corners: .Capsule })) { mut v => news_line(u, mut v, r, wide, under) } }
+        if !lines.is_empty() {
+            at(mut v, "asks", from, 46.0, wide, lines.len().to_f32() * NEWS_LINE + 8.0, v.style(ui.Style { bg: .Some(under), radius: 8.0 })) { mut v =>
+                for i in 0..lines.len() { at(mut v, "l$i", 8.0, 3.0 + i.to_f32() * NEWS_LINE, wide - 16.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", lines[i], "", wide - 16.0, SMALL_PT, ui.FACE_REGULAR, p.text, p.text_2, under) } }
+            }
+        }
+    }
+}
+
+/// A message in one line, which runs by if it is too long.
+priv fn news_line(u: Ui, mut v: ui.View<Msg>, r: PickRow, w: f32, ground: ui.Color) {
+    let room = w - 10.0
+    let tw = line_width(mut v, r.msg, SMALL_PT, ui.FACE_REGULAR)
+    let over = tw > room - 8.0
+    let off: f32 = 0.0
+    if over && !u.stilled() { for n in u.news { if n.block == r.block && n.host == r.host && n.msg == r.msg { off = news_run(n.since_ns, u.now_ns, tw).0 } } }
+    // As high as the capsule is that far from its round ends.
+    at(mut v, "clip", 5.0, 1.5, room, 16.0, v.style(ui.Style { clip_children: true })) { mut v =>
+        at(mut v, "line", 4.0, 0.0, if over { tw } else { room - 8.0 }, 16.0, ui.StyleId.none()) { mut v => txt(mut v, "t", r.msg, SMALL_PT, ui.FACE_REGULAR, u.pal.text_2); let _ = v.slide_text(-off, 0.0, 0.0) }
+        // Text whose own place is outside the clip isn't drawn, so this one starts from the same place.
+        if off > 0.0 { at(mut v, "again", 4.0, 0.0, tw, 16.0, ui.StyleId.none()) { mut v => txt(mut v, "t", r.msg, SMALL_PT, ui.FACE_REGULAR, u.pal.text_2); let _ = v.slide_text(tw + NEWS_GAP - off, 0.0, 0.0) } }
+        if over { fade(mut v, "fade", room - 16.0, 0.0, 16.0, 16.0, ground) }
+        if off > 0.0 { at(mut v, "fade_in", 0.0, 0.0, 10.0, 16.0, v.style(ui.Style { gradient: .Some(ui.Gradient { from: ground, to: ground.with_alpha(0.0) }) })) { mut v => v.decorative() } }
+    }
+}

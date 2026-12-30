@@ -1,0 +1,136 @@
+#!/usr/bin/env -S python3 -I
+"""Records what a Rex server really sends, and checks the counting in it without any of our own client code.
+
+  tools/dev/tap record SERVER_SOCKET SOCKET DIR   listen on SOCKET, pass everything to SERVER_SOCKET, and write
+                                                  DIR/<n>.up and DIR/<n>.down for each connection, until killed
+  tools/dev/tap read DIR                          for every terminal stream: how much of the last connection had not
+                                                  arrived when a resume was asked for and whether the server took it,
+                                                  and where eight-digit lines that count up by one skip or repeat
+
+To look for output that a server skips or repeats (see CONTRIBUTING.md), inside `CPUS=1.5 tools/dev/rex-server CHANNEL '...'`:
+
+  for i in 1 2 3 4; do while :; do :; done & done
+  mkdir /tmp/t; tools/dev/tap record ${REX_URL#unix://} /tmp/tap.sock /tmp/t & sleep 1
+  out/probe resume unix:///tmp/tap.sock; tools/dev/tap read /tmp/t
+
+The recordings hold everything the terminals showed and typed, and tickets: use them only with servers of your own.
+"""
+import glob
+import os
+import re
+import socket
+import struct
+import sys
+import threading
+
+
+def record(server, path, folder):
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(path)
+    listener.listen(64)
+
+    def pump(a, b, name):
+        with open(name, "wb") as f:
+            try:
+                while data := a.recv(262144):
+                    f.write(data)
+                    f.flush()
+                    b.sendall(data)
+            except OSError:
+                pass
+        for s in (a, b):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    n = 0
+    while True:
+        client, _ = listener.accept()
+        n += 1
+        upstream = socket.socket(socket.AF_UNIX)
+        upstream.connect(server)
+        for a, b, end in ((client, upstream, "up"), (upstream, client, "down")):
+            threading.Thread(target=pump, args=(a, b, os.path.join(folder, f"{n:04}.{end}")), daemon=True).start()
+
+
+def messages(name):
+    """The binary messages in one direction of a WebSocket, after its HTTP header."""
+    raw = open(name, "rb").read()
+    at = raw.find(b"\r\n\r\n") + 4
+    out = []
+    while at + 2 <= len(raw):
+        kind, size, masked = raw[at] & 15, raw[at + 1] & 127, raw[at + 1] >> 7
+        at += 2
+        for short, width, form in ((126, 2, ">H"), (127, 8, ">Q")):
+            if size == short:
+                size = struct.unpack(form, raw[at:at + width].ljust(width, b"\0"))[0]
+                at += width
+                break
+        key = raw[at:at + 4 * masked]
+        at += 4 * masked
+        body = raw[at:at + size]
+        at += size
+        if masked:
+            body = bytes(b ^ key[i % 4] for i, b in enumerate(body))
+        if kind in (0, 2):
+            out.append(body)
+    return out
+
+
+def snapshot_size(stream):
+    at = 10
+    while at + 10 <= len(stream):
+        tag, size = struct.unpack_from("<HI", stream, at)
+        at += 10 + size
+        if tag == 6:
+            return at
+    return len(stream)
+
+
+def breaks(output):
+    """Where a count goes wrong: (last right line, next line). Lines torn by a gap are left out, and
+    10000000 starts a new count."""
+    output = re.sub(rb"\x1b_rex1;.*?\x1b\\", b"", output, flags=re.S)
+    lines = [int(x) for x in re.findall(rb"(?<![\d ])\d{8}(?=\r\n)", output)]
+    return [(a, b) for a, b in zip(lines, lines[1:]) if b not in (a + 1, 10_000_000)]
+
+
+def report(name, stream):
+    end = snapshot_size(stream)
+    shown = re.sub(rb"\0\x08\0", b"", stream[:end])
+    highest = max((int(x) for x in re.findall(rb"\d{8}", shown)), default=0)
+    print(f"{name}: snapshot of {end} bytes up to {highest}, live from {stream[end:].split(bytes([27, 92]))[-1][:22]}, "
+          f"breaks in live output: {breaks(stream[end:]) or 'none'}")
+
+
+def read(folder):
+    stream, first = b"", ""
+    for up in sorted(glob.glob(os.path.join(glob.escape(folder), "*.up"))):
+        if b"/api/data" not in open(up, "rb").read(200):
+            continue
+        name = os.path.basename(up)[:-3]
+        sent, got = messages(up), messages(up[:-2] + "down")
+        if not sent or not got:
+            continue
+        welcome = got[0][:1] == b"\x81"
+        if sent[0][:1] == b"\x02":
+            received = struct.unpack("<Q", sent[0][17:25])[0]
+            print(f"{name}: resume with {len(stream) - received} bytes lost on the way: {'taken' if welcome else 'refused'}")
+            stream = stream[:received]
+        elif stream:
+            report(first, stream)
+            stream = b""
+        if welcome:
+            first = first if stream else name
+            stream += b"".join(got[1:])
+    if stream:
+        report(first, stream)
+
+
+if len(sys.argv) == 5 and sys.argv[1] == "record":
+    record(*sys.argv[2:])
+elif len(sys.argv) == 3 and sys.argv[1] == "read":
+    read(sys.argv[2])
+else:
+    sys.exit(__doc__)

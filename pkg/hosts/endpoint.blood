@@ -1,0 +1,336 @@
+/// Endpoints: where a Rex server is reached, as typed, saved and shown.
+///
+/// Every host, user and socket path that comes out of `Endpoint.parse` is safe to hand to a child
+/// process as one argument: none starts with `-`, and none holds a character `ssh` or a shell on the
+/// other machine could read as syntax.
+namespace hosts
+
+/// The port a Rex server listens on for plain or TLS connections of its own.
+const REX_PORT: u16 = 7297
+/// The longest path a Unix socket address holds, less its final NUL (`sun_path` on Linux).
+const SOCKET_PATH_MAX: u64 = 107
+
+@derive(Copy, Eq, Show)
+pub enum Scheme { Http, Https }
+
+/// A server on the network. `user` picks an account on a Rex login server.
+@derive(Eq, Show)
+pub struct WebTarget {
+    pub scheme: Scheme,
+    pub user: Option<str> = .None,
+    pub host: str,
+    pub port: Option<u16> = .None,
+}
+
+/// A server behind SSH. No `socket` means the machine is asked where its server listens.
+@derive(Eq, Show)
+pub struct SshTarget {
+    pub user: Option<str> = .None,
+    pub host: str,
+    pub port: Option<u16> = .None,
+    pub socket: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub enum Endpoint {
+    Unix(str),
+    Ssh(SshTarget),
+    Web(WebTarget),
+}
+
+/// Why an endpoint was refused, as a sentence for the person who typed it.
+@derive(Eq, Show)
+pub struct BadEndpoint { pub message: str }
+
+priv const SSH_USAGE: str = "Use ssh://user@host, with an optional :port and /path/to/server.sock"
+priv const WEB_USAGE: str = "Use https://host or http://host, with an optional :port"
+
+priv fn bad<T>(message: str) -> T fails { BadEndpoint } { fail BadEndpoint { message: message.clone() } }
+
+priv fn is_word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+/// Whether `s` is a host name or IPv4 address: letters, digits, `.`, `-` and `_`, no empty label
+/// except one after a final dot, and nothing a program could take for an option.
+fn is_host_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 253 || s.byte(0) == '-' || s.byte(0) == '.' { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(is_word(c) || c == '.' || c == '-' || c == '_') { return false }
+        if c == '.' && i > 0 && s.byte(i - 1) == '.' { return false }
+    }
+    true
+}
+
+/// Whether `s` is an IPv6 address, with a zone such as `%eth0` when `zone` allows one.
+priv fn is_ipv6(s: str, zone: bool) -> bool {
+    let cut = s.find("%") ?? s.len()
+    if cut < s.len() {
+        if !zone || cut + 1 == s.len() { return false }
+        for i in cut + 1..s.len() {
+            let c = s.byte(i)
+            if !(is_word(c) || c == '.' || c == '-' || c == '_') { return false }
+        }
+    }
+    let address: str = s[0..cut].clone()
+    (try std.sys.Ipv6Addr.parse(address)) is .Ok(_)
+}
+
+/// Whether `s` is a login name `ssh` accepts on its command line. Its own list of refused
+/// characters, plus `$`, spaces, control and non-ASCII characters.
+priv fn is_user(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 || s.byte(0) == '-' || s.byte(s.len() - 1) == '\\' { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c <= ' ' || c > '~' { return false }
+        if "'`\";&<>|(){}$:/[]*?#!".contains(s[i..i + 1]) { return false }
+    }
+    true
+}
+
+/// Whether `s` is a socket path that `ssh -L`, a double-quoted word in a POSIX shell and a socket
+/// address all take as it is. Spaces are allowed: macOS keeps the socket under "Application Support".
+fn is_socket_path(s: str) -> bool {
+    if s.len() < 2 || s.len() > SOCKET_PATH_MAX || s.byte(0) != '/' || s.byte(s.len() - 1) == '/' { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < ' ' || c == 127 { return false }
+        if c == ':' || c == '\'' || c == '"' || c == '$' || c == '`' || c == '\\' || c == '!' { return false }
+    }
+    true
+}
+
+priv fn parse_port(s: str) -> u16 fails { BadEndpoint } {
+    let digits = !s.is_empty() && s.len() <= 5
+    for i in 0..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' { digits = false }
+    }
+    let n = if digits { std.num.parse_u64(s) ?? 0 } else { 0 }
+    if n == 0 || n > 65535 { bad<()>("\"$s\" is not a port number")? }
+    n.to_u16()
+}
+
+/// `host`, `host:port`, `[v6]` or `[v6]:port`. The host comes back without brackets.
+priv fn parse_address(s: str, zone: bool, usage: str) -> (str, Option<u16>) fails { BadEndpoint } {
+    if s.starts_with("[") {
+        let end = s.find("]") ?? bad<u64>(usage)?
+        let host: str = s[1..end].clone()
+        if !is_ipv6(host, zone) { bad<()>("\"$host\" is not an IPv6 address")? }
+        let rest: str = s[end + 1..].clone()
+        if rest.is_empty() { return (host, .None) }
+        if !rest.starts_with(":") { bad<()>(usage)? }
+        return (host, .Some(parse_port(rest[1..])?))
+    }
+    let cut = s.find(":") ?? s.len()
+    let host: str = s[0..cut].clone()
+    let port: Option<u16> = .None
+    if cut < s.len() {
+        let after: str = s[cut + 1..].clone()
+        if after.contains(":") { bad<()>("Write an IPv6 address in brackets, such as [fd7a::1]")? }
+        port = .Some(parse_port(after)?)
+    }
+    if host.is_empty() { bad<()>(usage)? }
+    if !is_host_name(host) { bad<()>("\"${clean_text(host, 80)}\" is not a host name")? }
+    (host, port)
+}
+
+/// Splits `user@rest` at the last `@`, as `ssh` does.
+priv fn split_user(s: str) -> (Option<str>, str) {
+    for k in 0..s.len() {
+        let i = s.len() - 1 - k
+        if s.byte(i) == '@' {
+            let user: str = s[0..i].clone()
+            let rest: str = s[i + 1..].clone()
+            return (.Some(user), rest)
+        }
+    }
+    (.None, s.clone())
+}
+
+priv fn parse_ssh(rest: str) -> SshTarget fails { BadEndpoint } {
+    let cut = rest.find("/") ?? rest.len()
+    let socket: Option<str> = .None
+    if cut < rest.len() {
+        let path: str = rest[cut..].clone()
+        if !is_socket_path(path) {
+            bad<()>("Use an absolute socket path after the host, such as /run/rex/server.sock")?
+        }
+        socket = .Some(path)
+    }
+    let head: str = rest[0..cut].clone()
+    let (user, address) = split_user(head)
+    if user is .Some(u) && !is_user(u) { bad<()>(SSH_USAGE)? }
+    let (host, port) = parse_address(address, true, SSH_USAGE)?
+    SshTarget { user, host, port, socket }
+}
+
+priv fn parse_web(scheme: Scheme, rest: str) -> WebTarget fails { BadEndpoint } {
+    let end = if rest.ends_with("/") { rest.len() - 1 } else { rest.len() }
+    let body: str = rest[0..end].clone()
+    if body.contains("/") || body.contains("?") || body.contains("#") {
+        bad<()>("Leave out everything after the host and port")?
+    }
+    let (user, address) = split_user(body)
+    if user is .Some(u) && !is_user(u) { bad<()>(WEB_USAGE)? }
+    let (host, port) = parse_address(address, false, WEB_USAGE)?
+    let last = host.len() - 1
+    let bare: str = if host.byte(last) == '.' { host[0..last].clone() } else { host.clone() }
+    WebTarget { scheme, user, host: bare, port }
+}
+
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+    }
+    out.to_str() ?? s.clone()
+}
+
+/// Reads an endpoint of any scheme. `ws` and `wss` are other spellings of `http` and `https`.
+/// Spaces around it are dropped.
+pub fn Endpoint.parse(text: str) -> Endpoint fails { BadEndpoint } {
+    let s: str = text.trim()
+    let cut = s.find("://") ?? bad<u64>("Start with ssh://, https://, http:// or unix://")?
+    let named: str = s[0..cut].clone()
+    let scheme = lower(named)
+    let rest: str = s[cut + 3..].clone()
+    if scheme == "unix" {
+        for i in 0..rest.len() {
+            if rest.byte(i) < ' ' || rest.byte(i) == 127 { bad<()>("The socket path has a control character in it")? }
+        }
+        if rest.len() < 2 || rest.byte(0) != '/' { bad<()>("Use an absolute path, such as unix:///run/rex/server.sock")? }
+        if rest.len() > SOCKET_PATH_MAX { bad<()>("That socket path is longer than Linux allows (107 bytes)")? }
+        return .Unix(rest)
+    }
+    for i in 0..rest.len() {
+        // A socket path may hold spaces; nothing before it may, which `parse_address` checks.
+        if rest.byte(i) < ' ' || rest.byte(i) > '~' { bad<()>("Use only plain ASCII characters in the address")? }
+    }
+    if scheme == "ssh" { return .Ssh(parse_ssh(rest)?) }
+    if scheme == "https" || scheme == "wss" { return .Web(parse_web(.Https, rest)?) }
+    if scheme == "http" || scheme == "ws" { return .Web(parse_web(.Http, rest)?) }
+    bad<Endpoint>("Start with ssh://, https://, http:// or unix://")?
+}
+
+/// `host` as a URL writes it: an IPv6 address in brackets.
+priv fn url_host(host: str) -> str { if host.contains(":") { "[$host]" } else { host.clone() } }
+
+priv fn authority(user: Option<str>, host: str, port: Option<u16>) -> str {
+    let out = ""
+    if user is .Some(u) {
+        out.push(u)
+        out.push("@")
+    }
+    out.push(url_host(host))
+    if port is .Some(p) {
+        out.push(":")
+        out.push_u64(p.to_u64())
+    }
+    out
+}
+
+pub fn SshTarget.text(t: SshTarget) -> str {
+    let out = "ssh://"
+    out.push(authority(t.user, t.host, t.port))
+    if t.socket is .Some(path) { out.push(path) }
+    out
+}
+
+pub fn WebTarget.text(t: WebTarget) -> str {
+    let out = if t.scheme is .Https { "https://" } else { "http://" }
+    out.push(authority(t.user, t.host, t.port))
+    out
+}
+
+/// The port to dial.
+fn WebTarget.dial_port(t: WebTarget) -> u16 {
+    t.port ?? if t.scheme is .Https { 443 } else { 80 }
+}
+
+/// `user@host` as one `ssh` argument. An IPv6 address goes without brackets there.
+pub fn SshTarget.destination(t: SshTarget) -> str {
+    if t.user is .Some(u) { "$u@${t.host}" } else { t.host.clone() }
+}
+
+/// The endpoint as it is saved and shown.
+pub fn Endpoint.text(e: Endpoint) -> str {
+    match e {
+        .Unix(path) => "unix://$path",
+        .Ssh(t) => t.text(),
+        .Web(t) => t.text(),
+    }
+}
+
+/// One spelling per server: lower-case host, no default port. Two endpoints are the same host when
+/// this is the same. A login name and a socket path keep their case.
+pub fn Endpoint.canonical(e: Endpoint) -> str {
+    match e {
+        .Unix(path) => {
+            let end = path.len()
+            while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+            "unix://${path[0..end]}"
+        },
+        .Ssh(t) => {
+            let port: Option<u16> = if t.port == .Some(22) { .None } else { t.port }
+            let host = lower(t.host)
+            SshTarget { user: t.user.clone(), host, port, socket: t.socket.clone() }.text()
+        },
+        .Web(t) => {
+            let default_port: u16 = if t.scheme is .Https { 443 } else { 80 }
+            let port: Option<u16> = if t.port == .Some(default_port) { .None } else { t.port }
+            let host = lower(t.host)
+            WebTarget { scheme: t.scheme, user: t.user.clone(), host, port }.text()
+        },
+    }
+}
+
+/// Whether two endpoints, as typed, name the same server the same way.
+pub fn same_endpoint(a: str, b: str) -> bool {
+    let left = Endpoint.parse(a) ?? return a == b
+    let right = Endpoint.parse(b) ?? return false
+    left.canonical() == right.canonical()
+}
+
+/// The host name or address in an endpoint, lower-case, or `""` for a Unix socket.
+pub fn Endpoint.host(e: Endpoint) -> str {
+    match e {
+        .Unix(_) => "",
+        .Ssh(t) => lower(t.host),
+        .Web(t) => lower(t.host),
+    }
+}
+
+priv fn web_at(t: WebTarget, scheme: Scheme, port: Option<u16>) -> Endpoint {
+    .Web(WebTarget { scheme, user: t.user.clone(), host: t.host.clone(), port })
+}
+
+/// The endpoints a typed address may mean, in the order Rex's own clients try them. An address with
+/// a scheme or an absolute path is itself. `host:port` is HTTPS, then HTTP. `host` is HTTPS on 443,
+/// HTTPS on 7297, then HTTP on 7297.
+pub fn expand_address(text: str) -> Vec<Endpoint> fails { BadEndpoint } {
+    let s: str = text.trim()
+    if s.contains("://") { return [Endpoint.parse(s)?] }
+    if s.starts_with("/") { return [Endpoint.parse("unix://$s")?] }
+    let first = parse_web(.Https, s)?
+    if first.port is .Some(port) { return [web_at(first, .Https, .Some(port)), web_at(first, .Http, .Some(port))] }
+    [web_at(first, .Https, .None), web_at(first, .Https, .Some(REX_PORT)), web_at(first, .Http, .Some(REX_PORT))]
+}
+
+/// `s` made safe to show: control characters dropped, runs of spaces kept, cut to `max` bytes on a
+/// character boundary. For text that came from another machine.
+fn clean_text(s: str, max: u64) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c < 32 || c == 127 || (c >= 128 && c < 160) || c == 0x202e || c == 0x2066 || c == 0x2067 || c == 0x2068 || c == 0x202d {
+            continue
+        }
+        if out.len() + 4 > max {
+            out.push("…")
+            break
+        }
+        std.text.push_scalar(mut out, c)
+    }
+    out
+}

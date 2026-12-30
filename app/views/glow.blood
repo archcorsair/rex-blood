@@ -1,0 +1,150 @@
+/// The light that runs over text when it is copied: a slanted band goes from left to right, the text swells a little
+/// while it does, and its outline glints.
+namespace app
+
+pub struct Glow { host: str, block: str, sel: vt.Selection, from_ns: u64, took_ns: u64 }
+
+/// How far to the right the light is at the top of a line one point high.
+const SLANT: f32 = 0.33
+/// How far the text's sides move out, in points, and the most it may grow.
+const SWELL: f32 = 1.3
+const SWELL_MAX: f32 = 0.02
+/// The part of the time in which the light is on its way.
+const SWEEP: f32 = 0.8
+
+/// Shows that the selected text of a pane was copied.
+fn Ui.glow_over(mut u: Ui, i: u64) {
+    if u.calm || !u.cfg.animation { return }
+    let .Some(sel) = u.panes[i].term.selection else { return }
+    let parts = u.panes[i].term.selection_rects(sel)
+    if parts.is_empty() { return }
+    let all = around(parts)
+    // More text takes longer.
+    let secs = std.f32.max(0.36, std.f32.min(0.6, 0.14 + std.f32.sqrt(all.w * all.w + all.h * all.h) * 0.0008))
+    u.glow = .Some(Glow { host: u.panes[i].host.clone(), block: u.panes[i].block.clone(), sel, from_ns: u.now_ns, took_ns: (secs * 1_000_000_000.0).to_u64() })
+    u.dirty = true
+}
+
+fn Ui.tick_glow(mut u: Ui, now: u64) {
+    let .Some(g) = u.glow.clone() else { return }
+    if now >= g.from_ns + g.took_ns { u.glow = .None }
+    u.dirty = true
+}
+
+fn around(parts: Vec<ui.Rect>) -> ui.Rect {
+    let (x0, y0, x1, y1) = (parts[0].x, parts[0].y, parts[0].right(), parts[0].bottom())
+    for r in parts { x0 = std.f32.min(x0, r.x); y0 = std.f32.min(y0, r.y); x1 = std.f32.max(x1, r.right()); y1 = std.f32.max(y1, r.bottom()) }
+    ui.Rect.new(x0, y0, x1 - x0, y1 - y0)
+}
+
+/// Where the light is and how bright.
+@derive(Copy)
+struct Light { x: f32, y: f32, wide: f32, peak: f32, ground: ui.Color, ink: ui.Color }
+
+/// The light at a point. It reaches `spread` times as far as usual.
+fn Light.at(l: Light, x: f32, y: f32, top: f32, spread: f32) -> ui.Color {
+    let d = (x - l.x - (l.y - y) * SLANT) / (l.wide * spread)
+    wash(l.ground, l.ink, top * std.f32.exp(-d * d / 2.0))
+}
+
+/// Draws the light over a pane's terminal, which is `w` by `h`.
+fn draw_glow(u: Ui, mut v: ui.View<Msg>, i: u64, g: Glow, w: f32, h: f32, bg: ui.Color) {
+    let parts = u.panes[i].term.selection_rects(g.sel)
+    if parts.is_empty() || w < 1.0 || h < 1.0 { return }
+    let p = u.pal
+    let theme = u.panes[i].term.snap_theme
+    let far = std.f32.min(1.0, (u.now_ns - std.num.min(u.now_ns, g.from_ns)).to_f32() / g.took_ns.to_f32())
+    let all = around(parts)
+    let (mx, my) = (all.x + all.w / 2.0, all.y + all.h / 2.0)
+    let k = 1.0 + std.f32.min(SWELL_MAX, SWELL * 2.0 / all.w) * std.f32.sin(std.f32.PI * far)
+    let go = std.f32.min(1.0, far / SWEEP)
+    go = if go < 0.5 { 4.0 * go * go * go } else { 1.0 - 4.0 * (1.0 - go) * (1.0 - go) * (1.0 - go) }
+    let wide = std.f32.max(15.0, std.f32.min(52.0, all.w * 0.094))
+    let run = wide * 3.5 + all.h * SLANT / 2.0
+    let ground = ui.Color.over_srgb(bg, ui.terminal.srgb_to_ui(theme.selection_bg, 1.0), theme.selection_alpha)
+    let l = Light {
+        x: all.x - run + (all.w + run * 2.0) * go, y: my, wide, peak: 0.14 + 0.36 * u.panes[i].term.metrics.cell_h / all.h
+        ground, ink: if p.dark { solid(0xFFFFFF) } else { p.accent }
+    }
+    for n in 0..parts.len() {
+        let r = parts[n]
+        let s = ui.Rect.new(mx + (r.x - mx) * k, my + (r.y - my) * k, r.w * k, r.h * k)
+        at(mut v, "glow$n", std.f32.max(0.0, s.x), std.f32.max(0.0, s.y), s.w, s.h, v.style(ui.Style { bg: .Some(bg), clip_children: true })) { mut v =>
+            v.decorative()
+            // The same terminal again, a little larger, of which this shows the copied part.
+            v.col("lens", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+                v.stack("to", ui.Box { w: .Fixed { pt: std.f32.max(0.0, s.x) + s.w }, h: .Fixed { pt: std.f32.max(0.0, s.y) + s.h } }) { mut v =>
+                    v.stack("all", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { scale: k, anchor_x: mx / w, anchor_y: my / h }) }) { mut v => ui.terminal.view_pane(u.panes[i].term, mut v) }
+                }
+            }
+            let above: Option<ui.Rect> = if n > 0 { .Some(parts[n - 1]) } else { .None }
+            let below: Option<ui.Rect> = if n + 1 < parts.len() { .Some(parts[n + 1]) } else { .None }
+            v.canvas_static("light", ui.Size { w: s.w, h: s.h }) { c =>
+                band(mut c, l, s)
+                let (a0, a1) = bare(r, above)
+                edge(mut c, l, s, (a0 - r.x) * k, (a1 - r.x) * k, 0.0)
+                let (b0, b1) = bare(r, below)
+                edge(mut c, l, s, (b0 - r.x) * k, (b1 - r.x) * k, s.h - 1.0)
+                side(mut c, l, s, 0.0)
+                side(mut c, l, s, s.w - 1.0)
+            }
+        }
+    }
+}
+
+/// The part of a line's edge that the lines next to it leave open.
+fn bare(r: ui.Rect, by: Option<ui.Rect>) -> (f32, f32) {
+    let .Some(o) = by else { return (r.x, r.right()) }
+    if o.x > r.x + 0.5 { (r.x, std.f32.min(o.x, r.right())) } else if o.right() < r.right() - 0.5 { (std.f32.max(o.right(), r.x), r.right()) } else { (r.x, r.x) }
+}
+
+fn spot(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+/// The band of light itself.
+fn band(mut c: ui.canvas.Ctx, l: Light, s: ui.Rect) {
+    let steps: u64 = 18
+    let lean = (l.y - s.y) * SLANT
+    let drop = s.h * SLANT
+    for n in 0..steps {
+        let x0 = l.x + l.wide * 2.8 * (n.to_f32() / steps.to_f32() * 2.0 - 1.0)
+        let x1 = l.x + l.wide * 2.8 * ((n + 1).to_f32() / steps.to_f32() * 2.0 - 1.0)
+        let (a, b) = (l.at(x0, l.y, l.peak, 1.0), l.at(x1, l.y, l.peak, 1.0))
+        let (t0, t1) = (spot(x0 + lean - s.x, 0.0), spot(x1 + lean - s.x, 0.0))
+        let (d0, d1) = (spot(x0 + lean - drop - s.x, s.h), spot(x1 + lean - drop - s.x, s.h))
+        c.tri(t0, t1, d0, a, b, a, 0)
+        c.tri(t1, d1, d0, b, b, a, 0)
+    }
+}
+
+/// How bright the outline gets, and how much wider than the band.
+fn Light.rim(l: Light) -> f32 { std.f32.min(0.9, l.peak * 1.7) }
+const RIM_SPREAD: f32 = 2.0
+
+/// A line of light along the top or the bottom.
+fn edge(mut c: ui.canvas.Ctx, l: Light, s: ui.Rect, x0: f32, x1: f32, y: f32) {
+    if x1 - x0 < 0.5 { return }
+    let steps: u64 = 12
+    let mid = l.x + (l.y - s.y - y) * SLANT - s.x
+    let reach = l.wide * RIM_SPREAD * 2.6
+    let (from, to) = (std.f32.max(x0, mid - reach), std.f32.min(x1, mid + reach))
+    if to <= from { return }
+    for n in 0..steps {
+        let a = from + (to - from) * n.to_f32() / steps.to_f32()
+        let b = from + (to - from) * (n + 1).to_f32() / steps.to_f32()
+        let (ia, ib) = (l.at(a + s.x, y + s.y, l.rim(), RIM_SPREAD), l.at(b + s.x, y + s.y, l.rim(), RIM_SPREAD))
+        c.tri(spot(a, y), spot(b, y), spot(a, y + 1.0), ia, ib, ia, 0)
+        c.tri(spot(b, y), spot(b, y + 1.0), spot(a, y + 1.0), ib, ib, ia, 0)
+    }
+}
+
+/// A line of light along the left or the right.
+fn side(mut c: ui.canvas.Ctx, l: Light, s: ui.Rect, x: f32) {
+    let steps: u64 = 8
+    for n in 0..steps {
+        let a = s.h * n.to_f32() / steps.to_f32()
+        let b = s.h * (n + 1).to_f32() / steps.to_f32()
+        let (ia, ib) = (l.at(x + s.x, a + s.y, l.rim(), RIM_SPREAD), l.at(x + s.x, b + s.y, l.rim(), RIM_SPREAD))
+        c.tri(spot(x, a), spot(x + 1.0, a), spot(x, b), ia, ia, ib, 0)
+        c.tri(spot(x + 1.0, a), spot(x + 1.0, b), spot(x, b), ia, ib, ib, 0)
+    }
+}

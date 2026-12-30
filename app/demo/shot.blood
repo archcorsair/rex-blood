@@ -1,0 +1,201 @@
+/// `--demo` and `--screenshot`: the real views over fictional content, with no server.
+namespace app
+
+pub struct ShotOptions { pub path: str, pub scene: str = "tabs", pub scale: f32 = 2.0, pub dark: bool = true, pub w: f32 = 1240.0, pub h: f32 = 780.0 }
+
+pub fn load_demo(mut u: Ui, now: u64) { load_state(mut u, demo_state(), now) }
+
+priv fn load_state(mut u: Ui, move m: model.State, now: u64) {
+    u.m = m
+    u.wall = DEMO_NOW
+    u.panes = []
+    for h in u.m.hosts {
+        for id in h.blocks.keys() {
+            let term = ui.terminal.PaneState.new(24, 80, if u.dark() { .Dark } else { .Light })
+            u.panes.push(Pane { host: h.id.clone(), block: id.clone(), term: move term, tracker: ui.terminal.InputTracker.new() })
+        }
+    }
+    u.repaint()
+    fit_panes(mut u, now)
+    let (dark, theme) = (u.dark(), demo_theme(u))
+    for p in mut u.panes {
+        // A full-screen program that is on screen has filled its pane already.
+        if p.term.term.size().cols != 80 && full_screen(p.block, theme, 80, 24) is .Some(_) { continue }
+        let acts: Vec<ui.terminal.PaneAction> = []
+        p.term.feed(std.bytes.of_str(demo_screen(p.block, dark)).view_of(), now, mut acts)
+    }
+}
+
+/// Draws what the demo's programs show again, at the size their panes have now.
+fn redraw(mut u: Ui, sized: Vec<(u64, vt.GridSize)>, now: u64) {
+    let (dark, theme) = (u.dark(), demo_theme(u))
+    for x in sized {
+        let acts: Vec<ui.terminal.PaneAction> = []
+        // Full-screen programs did it already, and a pane that the person opened has no text of its own.
+        let block = u.panes[x.0].block.clone()
+        if !block.starts_with("x") && full_screen(block, theme, 80, 24) is .None { u.panes[x.0].term.feed(std.bytes.of_str("\x1b[H\x1b[2J\x1b[3J${demo_screen(block, dark)}").view_of(), now, mut acts) }
+    }
+}
+
+priv fn demo_theme(u: Ui) -> settings.TermPalette { settings.terminal_theme(u.dark(), if u.dark() { u.cfg.dark_theme } else { u.cfg.light_theme }) }
+
+/// Sizes the terminals on screen to their panes. Returns the ones whose grid changed.
+pub fn fit_panes(mut u: Ui, now: u64) -> Vec<(u64, vt.GridSize)> {
+    let out: Vec<(u64, vt.GridSize)> = []
+    let host = u.m.host.clone()
+    let focus = u.m.focused_block()
+    for pr in u.placement().panes {
+        let .Some(i) = u.pane_ix(host, pr.block) else { continue }
+        let body = u.body_of(pr.rect)
+        let size = u.fonts.cell.grid_for(body.w, body.h)
+        if u.panes[i].term.term.size() != size {
+            u.panes[i].term.term.resize(size.rows, size.cols)
+            if full_screen(pr.block, demo_theme(u), size.cols, size.rows) is .Some(s) {
+                let acts: Vec<ui.terminal.PaneAction> = []
+                u.panes[i].term.feed(std.bytes.of_str(s).view_of(), now, mut acts)
+            }
+            u.panes[i].term.snap_dirty = true
+            u.panes[i].term.flush_snapshot()
+            out.push((i, size))
+        }
+        u.panes[i].term.focused = u.active && pr.block == focus
+    }
+    out
+}
+
+pub fn run_shot(move o: ShotOptions) -> u8 needs { ui.WindowHost } {
+    let mode = ui.SurfaceMode.Headless { scale: if o.scale >= 2.0 { .Retina2x } else { .Scale1x } }
+    let sh = ui.Window.open(o.w, o.h, "Rex", if o.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, mode)
+    defer sh.close()
+    if !sh.is_open() { return 1 }
+    if o.scale > 1.0 && o.scale < 2.0 { let ok = sh.set_ui_scale(std.f32.round(o.scale * 1000.0).to_u64()); if !ok { return 1 } }
+    let u = Ui.new(o.w, o.h)
+    u.cfg.scheme = if o.dark { .Dark } else { .Light }
+    u.fonts = bind_fonts(mut sh, u.cfg.font, "")
+    u.app_icons = load_app_icons(mut sh)
+    u.fonts.cell = measure_cell(sh, u.cfg, u.fonts.mono, o.scale)
+    u.keys = settings.Keymap.build([])
+    set_scene(mut u, o.scene)
+    load_state(mut u, if o.scene.starts_with("theme:") { themes_state() } else { demo_state() }, 1_000_000_000)
+    open_scene(mut u, o.scene)
+    fit_panes(mut u, 1_000_000_000)
+    let scene: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, o.w, o.h)
+    defer scene.close()
+    if shoot(mut sh, mut scene, mut u, draw, o.path) { 0 } else { 1 }
+}
+
+/// Puts the toasts at their place at once, as no time passes in a picture.
+fn Ui.land_toasts(mut u: Ui) {
+    let calm = std.mem.replace(mut u.calm, true)
+    u.tick_toasts(u.now_ns)
+    u.calm = calm
+}
+
+/// Draws the window with `paint` until nothing moves, and writes its picture.
+fn shoot(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut u: Ui, paint: |Ui, mut ui.View<Msg>| -> (), path: str) -> bool needs { ui.WindowHost } {
+    scene.prefer(.Instant)
+    u.land_toasts()
+    for i in 0..3 {
+        for p in mut u.panes { p.term.flush_snapshot(); if p.term.has_pending_media_sync() { p.term.sync_gpu_media(mut sh) } }
+        scene.invalidate()
+        let kind = scene.step_host_with(u, mut sh, paint)
+        let shown = sh.present_offscreen(mut scene, kind, false)
+        if shown == 0 && i == 0 { return false }
+    }
+    sh.screenshot(path)
+}
+
+fn set_scene(mut u: Ui, name: str) {
+    // As the window looks unless the person asks for the desktop's own title bar.
+    u.chrome.client = true
+    // The host cuts the round corners, and there is none here.
+    u.chrome.square = true
+    // `theme:Nord`, for the website.
+    if name.starts_with("theme:") { u.cfg.dark_theme = name.replace("theme:", ""); u.cfg.light_theme = u.cfg.dark_theme.clone() }
+    match name {
+        "sidebar" | "card" | "marks" | "disconnected" | "host-menu" => u.cfg.tabs = .Side
+        "buttons-left" => { u.chrome.left = [.Close, .Minimize, .Maximize]; u.chrome.right = [] }
+        "desktop-title-bar" => u.chrome.client = false
+        _ => {}
+    }
+}
+
+/// Scenes that open something over the demo.
+fn open_scene(mut u: Ui, name: str) {
+    u.now_ns = 1_000_000_000
+    // On the button that opens the main menu.
+    u.px = 24.0 + win_buttons_w(u.chrome.left.len())
+    u.py = BAR_H - 12.0
+    if name.starts_with("settings") { u.apply(.Do(.Settings)) }
+    match name {
+        "commands" => u.apply(.Open(.Commands { query: "", sel: 0 }))
+        "commands-search" => u.apply(.Open(.Commands { query: "tab", sel: 1 }))
+        "switcher" => u.apply(.Do(.SwitchSession))
+        "switcher-blocks" => u.apply(.List(.Blocks))
+        "switcher-search" => u.apply(.Open(u.pick(.Blocks, "code")))
+        "go-to-tab" => u.apply(.Do(.GoToTab))
+        "activity" => u.apply(.Do(.ViewActivity))
+        "activity-sidebar" => { u.cfg.tabs = .Side; u.apply(.Do(.Activity)) }
+        "main-menu" => u.apply(.Open(.Menu { of: .Main, x: 0.0, y: 0.0 }))
+        "tab-menu" => { u.muted = [("1", "t2")]; u.apply(.Open(.Menu { of: .Tab("t2"), x: 380.0, y: 44.0 })) }
+        "host-menu" => u.apply(.Open(.Menu { of: .Host("2"), x: 120.0, y: 300.0 }))
+        "marks" => { u.muted = [("1", "t2"), ("1", "t3")]; u.m.mark_unread("1", "a7") }
+        "disconnected" => {
+            for i in 1u64..3 { u.m.hosts[i].sessions = []; u.m.hosts[i].conn = .Off }
+            u.folded.push(("", OFF_OPEN))
+        }
+        "pane-menu" => u.apply(.Open(.Menu { of: .Pane("a1"), x: 300.0, y: 260.0 }))
+        "rename" => u.apply(.Do(.RenameTab))
+        "confirm" => u.apply(.Do(.CloseTab))
+        "paste" => u.paste(FocusAt { host: "1", session: "harbor", block: "a3" }, "cd /srv/harbor\nsudo systemctl restart harbor\nrm -rf ./cache\n")
+        "add-host" => { u.machines = demo_machines(); u.apply(.Do(.AddHost)) }
+        "offline" => u.m.hosts[0].conn = .Waiting { retry_at_ns: 9_000_000_000, why: "" }
+        "sized" => {
+            for p in mut u.panes { if p.block == "a1" || p.block == "a3" { p.owner = "c2"; p.sent = .Some(vt.GridSize { cols: 60, rows: 20 }) } }
+        }
+        "card" => {
+            let more = [("", model.Activity.Working, "", "Adding the unsubscribe link"), ("a", .Working, "Find every place that sends a push message", ""), ("b", .Working, "Run the alert tests", "")]
+            if u.m.hosts[0].blocks.get_cloned("a1") is .Some(b) {
+                b.records = []
+                for r in more { b.records.push(model.StatusRecord { id: r.0.clone(), state: r.1, app: "claude", title: r.2.clone(), msg: r.3.clone() }) }
+                u.m.hosts[0].blocks.insert("a1", b)
+            }
+            u.card = .Some(Card { host: "1", session: "harbor", tab: "t1", at: if u.cfg.tabs is .Side { model.Rect.new(8.0, 101.0, settings.SIDE_W - 16.0, SIDE_ROW) } else { model.Rect.new(162.0, 10.0, 208.0, 28.0) } })
+        }
+        "uploads" => {
+            let at = u.m.focused_block()
+            for x in [("rex-clipboard-22E7C787-0B3C-4CBC-936A-D0A001D0E9A8.png", UploadState.Going), ("rex-clipboard-6F1B9C52-7D0E-4A53-9C1F-5E2A7B8D4410.png", UploadState.Failed("The connection dropped.")), ("rex-clipboard-223CC2A3-CECB-45E2-8178-F3F5527CA304.jpg", UploadState.Done)] {
+                u.uploads.push(Upload { host: u.m.host.clone(), block: at.clone(), call: u.uploads.len(), name: x.0.clone(), size: 100, done: 42, state: x.1.clone() })
+            }
+            u.apply(.Open(.Uploads(at)))
+        }
+        "zoom" => { u.m.hosts[0].sessions[0].tabs[0].tiled_zoomed = "a1"; u.m.hosts[0].sessions[0].tabs[0].zoomed = "a1" }
+        "find" => {
+            u.apply(.Do(.Find))
+            if u.pane_ix("1", "a1") is .Some(i) { u.panes[i].term.set_find_query("alerts") }
+        }
+        "settings" => u.settings_page = .Look
+        "settings-themes" => u.settings_page = .Themes
+        "settings-terminal" => u.settings_page = .Terminal
+        "settings-behavior" => { u.settings_page = .Behavior; u.config_path = "~/.config/rex-blood/config.toml" }
+        "settings-notifications" => u.settings_page = .Notifications
+        "settings-shortcuts" => u.settings_page = .Shortcuts
+        "settings-record" => { u.settings_page = .Shortcuts; u.set_keys([("new_tab", .Some("ctrl+shift+y")), ("close_tab", .Some(""))]); u.apply(.Record(.RenameTab)) }
+        "settings-search" => u.apply(.Seek("cursor"))
+        "settings-about" => { u.settings_page = .About; u.update.own = true; u.update.looked = DEMO_NOW - 7200 }
+        "update" => { u.update = Updates { own: true }; u.take_update(.Newest { version: "9.0.0", way: .Install }) }
+        "updated" => { u.update.step = .Installing; u.take_update(.OnDisk("9.0.0")) }
+        "up-to-date" => { u.update.asked = true; u.take_update(.Newest { version: VERSION, way: .Page }) }
+        "settings-hosts" | "edit-host" => {
+            u.cfg.ssh_agent = DEMO_AGENT
+            u.took_agent(demo_agent(DEMO_AGENT))
+            u.settings_page = .Hosts
+            u.m.hosts[1].conn = .Failed { why: "It does not let this user in." }
+            if name == "edit-host" { u.apply(.EditHost("3")) }
+        }
+        "no-hosts" => u.m = model.State {}
+        "codex" => u.apply(.ShowTab { host: "1", session: "harbor", tab: "t2" })
+        "nvim" => u.apply(.ShowTab { host: "1", session: "harbor", tab: "t4" })
+        _ => {}
+    }
+}

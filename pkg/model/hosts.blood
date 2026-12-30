@@ -1,0 +1,63 @@
+/// The list of hosts, and what is on screen. The app decides on these; what servers say comes in through `apply.blood`.
+namespace model
+
+/// Puts a host at the end of the list. The first one is on screen.
+pub fn State.add_host(mut s: State, move h: Host) {
+    s.hosts.push(move h)
+    s.settle_session()
+}
+
+/// Takes a host off the list, with all it had.
+pub fn State.drop_host(mut s: State, id: str) {
+    s.hosts.retain({ h => h.id != id })
+    s.settle_session()
+}
+
+/// Ends a host's connection, which stays in the list with nothing in it.
+pub fn State.switch_off(mut s: State, id: str) {
+    let .Some(h) = s.host_ix(id) else { return }
+    s.hosts[h].conn = .Off
+    s.hosts[h].sessions = []
+    s.hosts[h].blocks = Map.new()
+    s.hosts[h].waiting = []
+    s.settle_session()
+}
+
+/// True when that is a change.
+pub fn State.set_conn(mut s: State, id: str, move c: Conn) -> bool {
+    let .Some(h) = s.host_ix(id) else { return false }
+    if s.hosts[h].conn == c { return false }
+    s.hosts[h].conn = c
+    true
+}
+
+/// Who we are to this server.
+pub fn State.set_client(mut s: State, id: str, client: str) {
+    if s.host_ix(id) is .Some(h) { s.hosts[h].client_id = client.clone() }
+}
+
+/// The version of Rex its server runs.
+pub fn State.set_version(mut s: State, id: str, version: str) {
+    if s.host_ix(id) is .Some(h) { s.hosts[h].version = clean_line(version) }
+}
+
+/// Puts the hosts in the order of `ids`, after those that are not in it.
+pub fn State.order_hosts(mut s: State, ids: Vec<str>) {
+    s.hosts.sort_by_key({ h => if ids.find_index({ x => x == h.id }) is .Some(k) { k.to_i64() } else { -1 } })
+}
+
+/// Puts a session on screen, or the first one the host has if this is "".
+pub fn State.show(mut s: State, host: str, session: str) {
+    s.host = host.clone()
+    s.session = session.clone()
+    if session.is_empty() { s.settle_session() }
+}
+
+/// A block's program ended.
+pub fn State.set_exit(mut s: State, host: str, block: str, code: i64) {
+    let .Some(h) = s.host_ix(host) else { return }
+    if s.hosts[h].blocks.get_cloned(block) is .Some(b) {
+        b.exit_code = .Some(code)
+        s.hosts[h].blocks.insert(block.clone(), move b)
+    }
+}

@@ -1,0 +1,252 @@
+/// Looking for Rex servers on the tailnet: every online machine is asked at the three addresses a
+/// server may answer at, many machines at a time, and each answer is handed on as it comes in.
+namespace hosts
+
+/// What checking one online machine found.
+@derive(Eq, Show)
+pub enum Check {
+    /// A Rex server answered. `server.endpoint` is ready to save, and `server.trouble` says when it
+    /// can't be used as it is.
+    Rex(RexServer),
+    /// Every address refused: no Rex server on the tailnet there. The machine can still be reached
+    /// over SSH.
+    Nothing,
+    /// It could not be told, with why. The machine can still be tried over SSH.
+    Unknown(str),
+}
+
+/// One step of a look around. `Machines` or `NoTailnet` comes first and `Finished` comes last.
+@derive(Eq, Show)
+pub enum Discovery {
+    /// Every machine worth showing, by name. Only the online ones are checked.
+    Machines(Vec<Machine>),
+    /// There is no list, and why, as a sentence.
+    NoTailnet(str),
+    /// The answer for the machine with this `Machine.address`. A second one for the same machine
+    /// replaces the first: a better address of it answered later.
+    Checked { address: str, check: Check },
+    Finished,
+}
+
+/// How many addresses are asked at once. A thread each, and most of them only wait.
+priv const LANES_MAX: u64 = 48
+/// A look around ends after this long whatever is still open.
+priv const DISCOVER_NS: u64 = 30 * SECOND_NS
+
+/// The addresses that may lead to one server, best first.
+priv struct Group {
+    targets: Vec<WebTarget>,
+    /// The machine's IP, to use when its name does not resolve, or `""`.
+    ip: str = "",
+}
+
+priv struct Ask {
+    group: u64,
+    /// Its place among the group's addresses, 0 first.
+    rank: u64,
+    target: WebTarget,
+    ip: str,
+}
+
+priv struct Told {
+    group: u64,
+    rank: u64,
+    /// `https 443`: enough to tell the checks apart.
+    label: str,
+    answer: Answer,
+}
+
+priv struct Lane {
+    asks: std.sync.Receiver<Ask>,
+    told: std.sync.Sink<Told>,
+    roots: std.sync.Shared<tls.TrustStore>,
+    stop: std.tasks.CancelSource,
+}
+
+priv fn probe_label(t: WebTarget) -> str { "${if t.scheme is .Https { "https" } else { "http" }} ${t.dial_port()}" }
+
+priv fn ask(a: Ask, roots: std.sync.Shared<tls.TrustStore>, stop: std.tasks.CancelSource) -> Told needs { Prober } {
+    let answer = roots.with { r => Prober.probe(a.target, r, stop) }
+    // No certificate covers a bare IP, so only the plain port is worth asking that way.
+    if answer is .NoSuchName && a.target.scheme is .Http && !a.ip.is_empty() && a.ip != a.target.host {
+        let by_ip = WebTarget { scheme: .Http, host: a.ip.clone(), port: a.target.port }
+        answer = roots.with { r => Prober.probe(by_ip, r, stop) }
+    }
+    Told { group: a.group, rank: a.rank, label: probe_label(a.target), answer }
+}
+
+priv fn run_lane(move lane: Lane) needs { Prober } {
+    let Lane { asks, told, roots, stop } = move lane
+    loop {
+        if stop.is_cancelled() { break }
+        let next: Result<Ask, std.sync.TryRecvError> = asks.try_recv()
+        let .Ok(a) = next else { break }
+        if told.send(ask(a, roots, stop)) is .Err(_) { break }
+    }
+    asks.release()
+    told.release()
+    roots.release()
+    stop.close()
+}
+
+/// What is known so far about one group.
+priv struct Tally {
+    left: u64,
+    /// The rank of the best address that answered, or 99.
+    best: u64 = 99,
+    /// The addresses that could not be told, each with its label and why.
+    unclear: Vec<(u64, str, str)> = [],
+}
+
+priv const NO_NAME_WORDS: str = "its name doesn't resolve on this computer"
+
+/// Counts one answer in, and gives what to show when that changed something.
+priv fn count_in(mut t: Tally, told: Told) -> Option<Check> {
+    t.left -= 1
+    match told.answer {
+        .Rex(server) => {
+            if told.rank >= t.best { return .None }
+            t.best = told.rank
+            return .Some(.Rex(server.clone()))
+        },
+        .Refused => {},
+        .NoSuchName => t.unclear.push((told.rank, told.label.clone(), NO_NAME_WORDS.clone())),
+        .Unclear(why) => t.unclear.push((told.rank, told.label.clone(), why.clone())),
+    }
+    if t.left > 0 || t.best < 99 { return .None }
+    .Some(verdict(mut t))
+}
+
+/// The answer for a group where no server spoke up.
+priv fn verdict(mut t: Tally) -> Check {
+    if t.left > 0 { t.unclear.push((98, "", "no answer in time")) }
+    if t.unclear.is_empty() { return .Nothing }
+    t.unclear.sort_by { a, b => a.0.cmp(b.0) }
+    let first = t.unclear[0].2.clone()
+    // The same trouble at every address is about the machine, not the address.
+    let same = t.unclear.len() > 1
+    let parts: Vec<str> = []
+    for u in t.unclear {
+        if u.2 != first { same = false }
+        parts.push(if u.1.is_empty() { u.2.clone() } else { "${u.1}: ${u.2}" })
+    }
+    .Unknown(if same { first } else { std.text.join(parts, "; ") })
+}
+
+/// Lists the tailnet and checks each online machine for a Rex server, passing every step to `emit`
+/// on the calling thread. Reads only: it opens a control connection, asks for `server.status` and
+/// leaves. Returns when every machine has its answer, after 30 seconds, or soon after `stop`.
+pub fn discover(ctx: Context, stop: std.tasks.CancelSource, emit: |Discovery| -> ())
+    needs { Tools, Prober, std.sys.Clock, std.sys.Threads, std.sys.TlsRoots } {
+    let machines = try { list_tailnet(ctx, stop)? } catch {
+        e => {
+            emit(.NoTailnet(e.message.clone()))
+            emit(.Finished)
+            return
+        },
+    }
+    emit(.Machines(machines.clone()))
+    let groups: Vec<Group> = []
+    for m in machines { groups.push(Group { targets: if m.online { m.rex_endpoints() } else { [] }, ip: m.ip.clone() }) }
+    check_groups(groups, stop) { i, check => emit(.Checked { address: machines[i].address.clone(), check: check.clone() }) }
+    emit(.Finished)
+}
+
+/// Asks the network addresses among `endpoints`, which are one server's, best first, and gives the
+/// answer of the best one. For an address the person typed, once `expand_address` has read it.
+fn check_endpoints(endpoints: Vec<Endpoint>, stop: std.tasks.CancelSource) -> Check
+    needs { Prober, std.sys.Clock, std.sys.Threads, std.sys.TlsRoots } {
+    let targets: Vec<WebTarget> = []
+    for e in endpoints { if e is .Web(t) { targets.push(t.clone()) } }
+    if targets.is_empty() { return .Unknown("only an http or https address can be checked") }
+    let found: Vec<Check> = []
+    check_groups([Group { targets }], stop) { _, check => found.push(check.clone()) }
+    found.pop() ?? .Unknown("stopped")
+}
+
+/// Asks every address of every group and passes each group's answer to `emit` as it comes in, with
+/// the group's place. A group without addresses gets no answer.
+priv fn check_groups(groups: Vec<Group>, stop: std.tasks.CancelSource, emit: |u64, Check| -> ())
+    needs { Prober, std.sys.Clock, std.sys.Threads, std.sys.TlsRoots } {
+    let asks: std.sync.Channel<Ask> = std.sync.Channel.unbounded()
+    let told: std.sync.Channel<Told> = std.sync.Channel.unbounded()
+    let tallies: Vec<Tally> = []
+    let open: u64 = 0
+    let most: u64 = 0
+    for g in groups {
+        tallies.push(Tally { left: g.targets.len() })
+        most = std.num.max(most, g.targets.len())
+    }
+    // One address of every group first, so that none waits for another's slow ones. The last one leads:
+    // plain 7297 is what a server with a Tailscale listener has.
+    for turn in 0..most {
+        for i in 0..groups.len() {
+            let n = groups[i].targets.len()
+            if turn >= n { continue }
+            let rank = (turn + n - 1) % n
+            let _ = asks.send(Ask { group: i, rank, target: groups[i].targets[rank].clone(), ip: groups[i].ip.clone() })
+            open += 1
+        }
+    }
+    asks.close()
+    let roots: tls.TrustStore = if open > 0 { load_roots() } else { tls.TrustStore.new() }
+    let shared = std.sync.Shared.new(roots)
+    let own_stop = std.tasks.CancelSource.new()
+    let lanes: Vec<std.sys.Thread<()>> = []
+    let wanted = std.num.min(open, LANES_MAX)
+    while lanes.len() < wanted {
+        let lane = Lane {
+            asks: asks.with_receiver { r => r.share() },
+            told: told.sink(),
+            roots: shared.share(),
+            stop: own_stop.share(),
+        }
+        match std.sys.Thread.spawn(lane, { move l => run_lane(move l) }) {
+            .Ok(t) => lanes.push(move t),
+            .Err(e) => {
+                // No more threads to be had. With none at all, this one does the work.
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                if lanes.is_empty() {
+                    run_lane(move arg)
+                } else {
+                    let Lane { asks: a, told: b, roots: c, stop: d } = move arg
+                    a.release()
+                    b.release()
+                    c.release()
+                    d.close()
+                }
+                break
+            },
+        }
+    }
+    let until = std.sys.Clock.now() + DISCOVER_NS
+    while open > 0 && !stop.is_cancelled() && std.sys.Clock.now() < until {
+        let got: Result<Told, std.sync.RecvTimeoutError> = told.recv_timeout(LOOK_NS)
+        match got {
+            .Ok(t) => {
+                open -= 1
+                let step = count_in(mut tallies[t.group], t)
+                if step is .Some(check) { emit(t.group, check) }
+            },
+            .Err(.Closed) => break,
+            .Err(_) => {},
+        }
+    }
+    own_stop.cancel()
+    if !stop.is_cancelled() {
+        for i in 0..groups.len() {
+            if tallies[i].left > 0 && tallies[i].best == 99 { emit(i, verdict(mut tallies[i])) }
+        }
+    }
+    for t in move lanes { std.sys.Thread.join(move t) }
+    own_stop.close()
+    shared.release()
+    asks.close_drain { move _x => }
+    told.close_drain { move _x => }
+}
+
+/// The certificates this computer trusts, or none when they can't be read: then every HTTPS check
+/// says so instead of passing.
+priv fn load_roots() -> tls.TrustStore needs { std.sys.TlsRoots } {
+    tls.TrustStore.system() ?? tls.TrustStore.new()
+}

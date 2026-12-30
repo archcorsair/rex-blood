@@ -1,0 +1,56 @@
+/// Real replies and events of servers on all three channels decode with the generated types.
+namespace rexapi
+
+const CHANNELS: [str; 3] = ["stable", "preview", "snapshot"]
+
+/// Checks one captured reply. The types come from the snapshot channel, so its replies must come back
+/// whole. The other channels may send fields that these types don't have.
+priv fn check_reply<T: std.Json>(channel: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("fixtures/rex/$channel/$name.json")?
+    let wrong = round_trip<T>(text)
+    if wrong.is_empty() || channel != "snapshot" && wrong.ends_with(" is lost") { "" } else { "$channel $name: $wrong" }
+}
+
+test "captured replies decode and come back whole" {
+    provide { std.sys.Host } {
+        for channel in CHANNELS {
+            assert check_reply<ServerVersionResponse>(channel, "version")? == ""
+            assert check_reply<ServerStatusResponse>(channel, "server.status")? == ""
+            assert check_reply<SessionBootstrapResponse>(channel, "bootstrap")? == ""
+            assert check_reply<SessionViewResponse>(channel, "session.view")? == ""
+            assert check_reply<SessionListResponse>(channel, "session.list")? == ""
+            assert check_reply<SessionCreateResponse>(channel, "session.create")? == ""
+            assert check_reply<SessionNewSplitResponse>(channel, "new_split")? == ""
+            assert check_reply<SessionNewWindowResponse>(channel, "new_window")? == ""
+            assert check_reply<HostsListResponse>(channel, "hosts.list")? == ""
+            assert check_reply<TerminalFormatResponse>(channel, "format")? == ""
+        }
+    }
+}
+
+/// The type of an event this package can't read, or an empty text.
+priv fn unread(e: Event) -> str {
+    match e {
+        .Unknown(u) => u.name.clone(),
+        .Session { event, .. } => match event {
+            .Unknown(u) => u.name.clone(),
+            .Terminal { event, .. } => if event is .Unknown(u) { u.name.clone() } else { "" },
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+test "captured events are all known" {
+    provide { std.sys.Host } {
+        for channel in CHANNELS {
+            let count: u64 = 0
+            for line in std.sys.Fs.read_text("fixtures/rex/$channel/events.jsonl")?.lines() {
+                if line.is_empty() { continue }
+                assert unread(Event.parse(line)?) == ""
+                count += 1
+            }
+            assert count > 20
+        }
+    }
+}

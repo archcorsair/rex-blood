@@ -1,0 +1,332 @@
+/// Record framing and the order records must arrive in.
+///
+/// Memory stays bounded by `Limits`: a record is buffered only when its announced length is
+/// allowed, and page payloads are kept encoded until `finish`.
+namespace snap
+
+priv const MAGIC: [u8; 8] = ['G', 'H', 'O', 'S', 'T', 'S', 'N', 'P']
+priv const HEADER_LEN: u64 = 10
+
+priv const TAG_TERMINAL: u16 = 1
+priv const TAG_SCREEN: u16 = 2
+priv const TAG_PAGE: u16 = 3
+priv const TAG_HISTORY: u16 = 4
+priv const TAG_READY: u16 = 5
+priv const TAG_FINISH: u16 = 6
+priv const TAG_CONTINUATION: u16 = 7
+priv const TAG_IMAGES: u16 = 8
+priv const TAG_PIXELS: u16 = 9
+priv const TAG_PAGE_PLACES: u16 = 10
+
+/// Result of `Decoder.push`.
+@derive(Copy, Eq, Show)
+pub enum Progress {
+    /// All input was used and the snapshot is not complete.
+    NeedMore,
+    /// The snapshot is complete. The first `consumed` bytes of this input belong to it; the rest is the live stream.
+    Done { consumed: u64 },
+}
+
+/// State the client shows but `vt.Terminal` has no field for.
+pub struct Info {
+    /// Pointer shape the program asked for, as a CSS cursor name.
+    pub mouse_shape: str,
+    /// The program turned echo off for a password prompt.
+    pub password_input: bool,
+    /// Default colors of the server's terminal. `.None` means the server has none and the client's theme applies.
+    pub foreground: Option<vt.Rgb>,
+    pub background: Option<vt.Rgb>,
+    pub cursor: Option<vt.Rgb>,
+}
+
+/// Which record may come next.
+@derive(Copy, Eq, Show)
+priv enum Stage {
+    Envelope,
+    Terminal,
+    Screen,
+    ScreenPages,
+    /// After a screen's last page: its images, the next screen or the unfinished input.
+    AfterScreen,
+    Ready,
+    History,
+    HistoryPages,
+    Done,
+}
+
+/// Incremental snapshot decoder. Feed bytes to `push` until it answers `.Done`, then call `finish`.
+pub struct Decoder {
+    priv limits: Limits,
+    priv stage: Stage,
+    priv failed: Option<Error>,
+    priv total: u64,
+    /// Bytes of the envelope, a record header or a kept payload.
+    priv buf: std.bytes.Bytes,
+    priv in_payload: bool,
+    priv tag: u16,
+    priv crc: u32,
+    priv running_crc: u32,
+    /// Payload bytes still to come, and whether they are buffered.
+    priv left: u64,
+    priv keep: bool,
+    priv term: Option<TermState>,
+    priv screens: Vec<ScreenState>,
+    /// The screen whose pages are arriving.
+    priv current: u64,
+    priv histories: u64,
+    /// The previous record was a history page, so placements for it may follow.
+    priv after_page: bool,
+    priv held: u64,
+    priv image_room: u64,
+    priv continuation: std.bytes.Bytes,
+}
+
+pub fn Decoder.new(limits: Limits) -> Decoder {
+    Decoder {
+        limits: limits.clone(), stage: .Envelope, failed: .None, total: 0, buf: std.bytes.Bytes.new(), in_payload: false, tag: 0, crc: 0, running_crc: 0,
+        left: 0, keep: false, term: .None, screens: [], current: 0, histories: 0, after_page: false, held: 0,
+        image_room: std.num.min(limits.image_bytes, vt.KITTY_DEFAULT_MAX_BYTES), continuation: std.bytes.Bytes.new(),
+    }
+}
+
+/// Decode the next bytes of the stream, split anywhere.
+///
+/// After an error every later call fails the same way. After `.Done`, `push` uses nothing.
+pub fn Decoder.push(mut d: Decoder, data: [u8]) -> Progress fails { Error } {
+    if d.failed is .Some(e) { fail e }
+    try {
+        push_bytes(mut d, data)?
+    } catch {
+        e => {
+            d.failed = .Some(e)
+            d.buf = std.bytes.Bytes.new()
+            d.screens.clear()
+            d.term = .None
+            fail e
+        },
+    }
+}
+
+/// True once the FINISH record was read.
+pub fn Decoder.is_done(d: Decoder) -> bool {
+    d.stage is .Done
+}
+
+/// State outside the terminal. Meaningful once the decoder is done.
+pub fn Decoder.info(d: Decoder) -> Info {
+    if d.term is .Some(t) {
+        return Info {
+            mouse_shape: MOUSE_SHAPES[t.mouse_shape.to_u64()],
+            password_input: t.password_input,
+            foreground: t.foreground.base,
+            background: t.background.base,
+            cursor: t.cursor.base,
+        }
+    }
+    Info { mouse_shape: "text", password_input: false, foreground: .None, background: .None, cursor: .None }
+}
+
+priv const MOUSE_SHAPES: [str; 34] = [
+    "default", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy",
+    "move", "no-drop", "not-allowed", "grab", "grabbing", "all-scroll", "col-resize", "row-resize", "n-resize", "e-resize", "s-resize",
+    "w-resize", "ne-resize", "nw-resize", "se-resize", "sw-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "zoom-in",
+    "zoom-out",
+]
+
+priv fn push_bytes(mut d: Decoder, data: [u8]) -> Progress fails { Error } {
+    let at: u64 = 0
+    while !(d.stage is .Done) {
+        if d.in_payload {
+            let n: u64 = std.num.min(d.left, data.len() - at)
+            let chunk: [u8] = data[at..at + n]
+            d.running_crc = std.hash.crc32c_from(d.running_crc, chunk)
+            if d.keep { d.buf.push_bytes(chunk) }
+            d.left -= n
+            at += n
+            count_bytes(mut d, n)?
+            if d.left > 0 { return .NeedMore }
+            if d.running_crc != d.crc { fail .BadChecksum }
+            d.in_payload = false
+            if d.keep {
+                let payload: std.bytes.Bytes = std.mem.replace(mut d.buf, std.bytes.Bytes.new())
+                take_record(mut d, move payload)?
+            }
+            d.buf.clear()
+            continue
+        }
+        // The envelope and every record header are ten bytes.
+        let n: u64 = std.num.min(HEADER_LEN - d.buf.len(), data.len() - at)
+        d.buf.push_bytes(data[at..at + n])
+        at += n
+        count_bytes(mut d, n)?
+        if d.stage is .Envelope {
+            let seen: u64 = std.num.min(d.buf.len(), 8)
+            for i in 0..seen {
+                if d.buf.byte(i) != MAGIC[i] { fail .BadMagic }
+            }
+        }
+        if d.buf.len() < HEADER_LEN { return .NeedMore }
+        if d.stage is .Envelope {
+            if le16(d.buf.view_of(), 8) != 1 { fail .UnsupportedVersion }
+            d.stage = .Terminal
+        } else {
+            start_record(mut d)?
+        }
+        d.buf.clear()
+    }
+    .Done { consumed: at }
+}
+
+priv fn count_bytes(mut d: Decoder, n: u64) fails { Error } {
+    if n > d.limits.total_bytes.saturating_sub(d.total) { fail .LimitExceeded }
+    d.total += n
+}
+
+/// Read a record header, check that the record may come here and decide whether to buffer it.
+priv fn start_record(mut d: Decoder) fails { Error } {
+    let h: [u8] = d.buf.view_of()
+    d.tag = le16(h, 0)
+    d.left = le32(h, 2).to_u64()
+    d.crc = le32(h, 6)
+    d.running_crc = std.hash.crc32c(h[0..6])
+    d.in_payload = true
+    let known: bool = d.tag >= TAG_TERMINAL && d.tag <= TAG_PAGE_PLACES
+    d.keep = known
+    if !known { return }
+    if !allowed(d) { fail .UnexpectedRecord }
+    if d.tag == TAG_PIXELS && d.left > d.limits.record_bytes {
+        // Pixels too large to keep belong to an image that was not kept either.
+        d.after_page = false
+        d.keep = false
+        return
+    }
+    let limit: u64 = if d.tag == TAG_CONTINUATION { std.num.min(d.limits.continuation_bytes, d.limits.record_bytes) } else { d.limits.record_bytes }
+    if d.left > limit { fail .LimitExceeded }
+}
+
+priv fn allowed(d: Decoder) -> bool {
+    match d.stage {
+        .Terminal => d.tag == TAG_TERMINAL,
+        .Screen => d.tag == TAG_SCREEN,
+        .ScreenPages => d.tag == TAG_PAGE,
+        .AfterScreen => {
+            if d.tag == TAG_IMAGES { return !d.screens[d.current].images.present }
+            if d.screens.len() < screen_count(d) { d.tag == TAG_SCREEN } else { d.tag == TAG_CONTINUATION }
+        },
+        .Ready => d.tag == TAG_READY,
+        .History => {
+            if d.tag == TAG_PIXELS || (d.tag == TAG_PAGE_PLACES && d.after_page) { return true }
+            if d.histories < screen_count(d) { d.tag == TAG_HISTORY } else { d.tag == TAG_FINISH }
+        },
+        .HistoryPages => d.tag == TAG_PAGE || d.tag == TAG_PIXELS || (d.tag == TAG_PAGE_PLACES && d.after_page),
+        .Envelope | .Done => false,
+    }
+}
+
+priv fn screen_count(d: Decoder) -> u64 {
+    if d.term is .Some(t) { t.screens } else { 0 }
+}
+
+priv fn find_screen(d: Decoder, key: u16) -> Option<u64> {
+    for i in 0..d.screens.len() {
+        if d.screens[i].alt == (key == 1) && key <= 1 { return .Some(i) }
+    }
+    .None
+}
+
+/// Decode a complete record whose checksum matched.
+priv fn take_record(mut d: Decoder, move payload: std.bytes.Bytes) fails { Error } {
+    let after_page: bool = d.after_page
+    d.after_page = false
+    match d.tag {
+        TAG_TERMINAL => {
+            d.term = .Some(parse_terminal(payload.view_of(), d.limits)?)
+            d.stage = .Screen
+        },
+        TAG_SCREEN => {
+            let .Some(t) = d.term else { fail .UnexpectedRecord }
+            let s: ScreenState = parse_screen(payload.view_of(), t)?
+            if find_screen(d, if s.alt { 1 } else { 0 }) is .Some(_) { fail .DuplicateKey }
+            d.current = d.screens.len()
+            d.screens.push(move s)
+            d.stage = .ScreenPages
+        },
+        TAG_PAGE => take_page(mut d, move payload)?,
+        TAG_IMAGES => {
+            let alt: bool = d.screens[d.current].alt
+            let images: ImageSet = parse_images(payload.view_of(), alt, d.screens[d.current].pages, d.limits, mut d.image_room)?
+            d.screens[d.current].images = move images
+        },
+        TAG_CONTINUATION => {
+            check_continuation(payload.view_of())?
+            d.continuation = move payload
+            d.stage = .Ready
+        },
+        TAG_READY => {
+            if payload.len() != 0 { fail .TrailingPayload }
+            d.stage = .History
+        },
+        TAG_HISTORY => {
+            let b: [u8] = payload.view_of()
+            let at: u64 = 0
+            let key: u16 = rd_u16(b, mut at)?
+            let pages: u64 = rd_u32(b, mut at)?.to_u64()
+            if at != b.len() { fail .TrailingPayload }
+            let .Some(i) = find_screen(d, key) else { fail .InvalidKey }
+            if d.screens[i].history_seen { fail .DuplicateKey }
+            d.screens[i].history_seen = true
+            d.screens[i].pages_left = pages
+            d.current = i
+            d.histories += 1
+            if pages > 0 { d.stage = .HistoryPages }
+        },
+        TAG_PAGE_PLACES => {
+            if !after_page { fail .UnexpectedRecord }
+            parse_page_places(payload.view_of(), mut d.screens[d.current], d.limits)?
+        },
+        TAG_PIXELS => {
+            let b: [u8] = payload.view_of()
+            let at: u64 = 0
+            let key: u16 = rd_u16(b, mut at)?
+            need(b, 0, PIXEL_HEADER_LEN)?
+            let .Some(i) = find_screen(d, key) else { fail .InvalidKey }
+            take_pixels(b, mut d.screens[i].images)?
+        },
+        _ => {
+            if payload.len() != 0 { fail .TrailingPayload }
+            d.stage = .Done
+        },
+    }
+}
+
+/// Keep one page. History that no longer fits is checked and dropped, oldest rows first.
+priv fn take_page(mut d: Decoder, move payload: std.bytes.Bytes) fails { Error } {
+    let page: PageRec = check_page(payload.view_of())?
+    page.data = move payload
+    let size: u64 = page.data.len() + PAGE_OVERHEAD
+    let i: u64 = d.current
+    d.screens[i].pages_left -= 1
+    let more: bool = d.screens[i].pages_left > 0
+    if d.stage is .ScreenPages {
+        if size > d.limits.held_bytes.saturating_sub(d.held) { fail .LimitExceeded }
+        d.held += size
+        d.screens[i].rows += page.rows
+        d.screens[i].pages.push(move page)
+        if !more {
+            if d.term is .Some(t) && d.screens[i].rows < t.rows { fail .InsufficientRows }
+            d.stage = .AfterScreen
+        }
+        return
+    }
+    d.after_page = true
+    if !more { d.stage = .History }
+    let cap: u64 = if d.term is .Some(t) && !d.screens[i].alt { history_cap(t, d.limits) } else { 0 }
+    if d.screens[i].history_rows >= cap || size > d.limits.held_bytes.saturating_sub(d.held) { d.screens[i].history_full = true }
+    if d.screens[i].history_full { return }
+    d.held += size
+    d.screens[i].history_rows += page.rows
+    d.screens[i].history.push(move page)
+}
+
+/// Bookkeeping memory of a kept page, so that tiny pages count too.
+priv const PAGE_OVERHEAD: u64 = 128

@@ -1,0 +1,202 @@
+/// The UI's end of the worker.
+namespace link
+
+/// The most commands that wait for the worker.
+priv const MAX_COMMANDS: u64 = 8192
+/// The worker hears about taken events in steps of this much.
+priv const CREDIT_STEP: u64 = 262_144
+
+priv struct Credit {
+    host: u32
+    block: str
+    weight: u64
+}
+
+/// A running worker. End it with `Client.close`.
+pub linear struct Client {
+    priv thread: std.sys.Thread<()>
+    priv inbox: std.sync.Sink<Message>
+    priv notes: std.sync.Channel<Note>
+    priv waker: std.sys.Waker
+    priv bell: std.os.Fd
+    priv serial: u64 = 0
+    priv credits: Vec<Credit> = []
+    priv owed: u64 = 0
+    /// Events of these hosts from before this command are stale.
+    priv removed: Map<u32, u64>
+}
+
+/// Starts the worker thread. It does nothing until the first command.
+pub fn start(options: Options) -> Client
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Threads, std.os.Libc } fails { std.sys.IoError } {
+    let seed = [0u8; 32]
+    let raw = try { std.sys.Random.bytes(32)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
+    for i in 0u64..32 { seed[i] = raw[i] }
+    let (bell, ring) = try { std.os.unix_pair_nonblocking()? } catch { std.os.Errno { code } => fail std.sys.io_of(code, "socketpair") }
+    let poller = std.sys.Poll.open() ?? {
+        close_fd(move bell)
+        close_fd(move ring)
+        fail std.sys.io_of(24, "epoll")
+    }
+    let waker = std.sys.Poller.waker(mut poller, std.sys.Token { raw: WAKE }) ?? {
+        close_fd(move bell)
+        close_fd(move ring)
+        fail std.sys.io_of(24, "eventfd")
+    }
+    let inbox = std.sync.Channel.new<Message>(MAX_COMMANDS)
+    let notes = std.sync.Channel.unbounded<Note>()
+    let sink = inbox.sink()
+    let begin = Start {
+        options: options.clone(),
+        seed,
+        poller,
+        waker: waker.share(),
+        back: inbox.sink(),
+        inbox,
+        notes: notes.sink(),
+        bell: ring,
+    }
+    let how = std.sys.Thread.Options { name: .Some("rex-link") }
+    let started = std.sys.Thread.spawn(move begin, how, { move s => run_worker(move s) })
+    match move started {
+        .Ok(thread) => Client { thread, inbox: sink, notes, waker, bell, removed: Map.new() },
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            let Start { inbox: a, back, notes: b, bell: c, waker: d, .. } = move arg
+            a.release()
+            back.release()
+            b.release()
+            close_fd(move c)
+            d.release()
+            sink.release()
+            notes.release()
+            waker.release()
+            close_fd(move bell)
+            fail error
+        }
+    }
+}
+
+/// Readable when `next` may have something. Wait for it with the UI's own loop.
+pub fn Client.fd(c: Client) -> i32 { c.bell.borrow().raw_fd() }
+
+/// Hands a command to the worker. False when it is thousands of commands behind: then this one was
+/// not taken.
+pub fn Client.send(mut c: Client, move command: Command) -> bool {
+    c.serial += 1
+    let serial = c.serial
+    let gone: Option<u32> = if command is .RemoveHost { host } { .Some(host) } else { .None }
+    if !(c.inbox.try_send(.Command { serial, command }) is .Ok(_)) { return false }
+    c.waker.wake()
+    if gone is .Some(host) { c.removed.insert(host, serial) }
+    true
+}
+
+/// Cuts a terminal's connection, or the control connection when `block` is empty, the way a dying
+/// network does. For tests.
+pub fn Client.cut(mut c: Client, host: u32, block: str) {
+    let _ = c.inbox.send(.Cut { host, block: block.clone() })
+    c.waker.wake()
+}
+
+/// The next event, or `.None` until `fd` is readable again. Never waits.
+pub fn Client.next(mut c: Client) -> Option<Event> needs { std.sys.Net } {
+    let quiet = false
+    loop {
+        if c.notes.try_recv() is .Ok(note) {
+            let Note { serial, weight, event } = move note
+            client_owe(mut c, weight, event)
+            if c.removed.get_view(event.host()) is .Some(cut) && serial < cut { continue }
+            return .Some(event)
+        }
+        client_pay(mut c)
+        if quiet { return .None }
+        // Drain the wakes, then look once more: the worker sends an event before its wake.
+        let scratch = std.bytes.Bytes.new()
+        while (try std.sys.Net.recv_upto(c.bell, mut scratch, 4096)) is .Ok(n) && n > 0 { scratch.clear() }
+        quiet = true
+    }
+}
+
+priv fn client_owe(mut c: Client, weight: u64, event: Event) {
+    let host = event.host()
+    // These two arrive on the control connection, so its reading is what they hold up.
+    let control = event is .TerminalClosed { .. } | .InputDropped { .. }
+    let block: view str = if control { "" } else { event.block() }
+    c.owed += weight
+    let merged = false
+    for x in mut c.credits {
+        if x.host == host && x.block == block {
+            x.weight += weight
+            merged = true
+        }
+    }
+    if !merged { c.credits.push(Credit { host, block: block.to_owned(), weight }) }
+    if c.owed >= CREDIT_STEP { client_pay(mut c) }
+}
+
+/// Tells the worker what was taken, so that it reads on.
+priv fn client_pay(mut c: Client) {
+    if c.credits.is_empty() { return }
+    c.owed = 0
+    while (try c.credits.pop()).ok() is .Some(x) {
+        // What doesn't fit goes with the next event.
+        if !(c.inbox.try_send(.Consumed { host: x.host, block: x.block.clone(), weight: x.weight }) is .Ok(_)) {
+            c.owed = CREDIT_STEP
+            c.credits.push(x)
+            break
+        }
+    }
+    c.waker.wake()
+}
+
+/// Stops the worker: says goodbye to the servers, which takes half a second at most, and waits for
+/// it. A name lookup that hangs can hold this up.
+pub fn Client.close(move c: Client) needs { std.sys.Net } {
+    let Client { thread, inbox, notes, waker, bell, .. } = move c
+    // The worker empties its queue all the time, so this waits only for that.
+    let _ = inbox.send(.Quit)
+    waker.wake()
+    thread.join()
+    inbox.release()
+    waker.release()
+    notes.release()
+    close_fd(move bell)
+}
+
+/// The host an event is about.
+pub fn Event.host(e: Event) -> u32 {
+    match e {
+        .Connecting { host, .. } => host,
+        .Connected { host, .. } => host,
+        .Bootstrapped { host, .. } => host,
+        .Disconnected { host, .. } => host,
+        .Server { host, .. } => host,
+        .Reply { host, .. } => host,
+        .Uploading { host, .. } => host,
+        .Attached { host, .. } => host,
+        .Restored { host, .. } => host,
+        .Output { host, .. } => host,
+        .Resized { host, .. } => host,
+        .Themed { host, .. } => host,
+        .Exited { host, .. } => host,
+        .Live { host, .. } => host,
+        .TerminalClosed { host, .. } => host,
+        .InputDropped { host, .. } => host,
+    }
+}
+
+/// The terminal an event is about, or nothing.
+pub fn Event.block(e: Event) -> view str {
+    match e {
+        .TerminalClosed { block, .. } => block,
+        .InputDropped { block, .. } => block,
+        .Restored { block, .. } => block,
+        .Output { block, .. } => block,
+        .Resized { block, .. } => block,
+        .Themed { block, .. } => block,
+        .Exited { block, .. } => block,
+        .Live { block, .. } => block,
+        _ => "",
+    }
+}

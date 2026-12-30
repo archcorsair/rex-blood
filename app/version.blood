@@ -1,0 +1,6 @@
+namespace app
+
+/// What `--version` prints and servers are told. `packaging/build-tarball` puts the real one here while it builds.
+pub const VERSION: str = "dev"
+/// The commit it was built from, or nothing.
+pub const COMMIT: str = ""

@@ -1,0 +1,169 @@
+/// The machines on this person's tailnet, from `tailscale status --json`. That output is untrusted:
+/// other machines choose their own names, and a name goes on to a command line and into a URL.
+///
+/// What is listed, and in which order, follows rex-rune's `src/tailnet.rs` (MIT).
+namespace hosts
+
+/// A machine that could be a host. This computer, iPhones and iPads (which run neither Rex nor
+/// `sshd`) and Mullvad's exit nodes are never listed.
+@derive(Eq, Show)
+pub struct Machine {
+    /// Its name on the tailnet: the first label of its MagicDNS name, else what it calls itself.
+    pub name: str,
+    /// What reaches it: its MagicDNS name without the final dot, else its Tailscale IP. It is
+    /// always a valid host for an endpoint, and it tells machines apart.
+    pub address: str,
+    /// Its Tailscale IP, IPv4 when it has one, or `""`.
+    pub ip: str,
+    /// What the machine calls itself, or `""` when that adds nothing to `name`.
+    pub host_name: str,
+    /// `Linux`, `macOS`, `Windows`, `Android`, whatever else Tailscale said, or `""`.
+    pub os: str,
+    pub online: bool,
+    /// It runs Tailscale SSH: the tailnet's policy signs logins in, with no keys.
+    pub tailscale_ssh: bool,
+}
+
+/// The endpoints a Rex server on the machine may answer at, in the order Rex's own clients try a
+/// bare host name.
+fn Machine.rex_endpoints(m: Machine) -> Vec<WebTarget> {
+    [
+        WebTarget { scheme: .Https, host: m.address.clone() },
+        WebTarget { scheme: .Https, host: m.address.clone(), port: .Some(REX_PORT) },
+        WebTarget { scheme: .Http, host: m.address.clone(), port: .Some(REX_PORT) },
+    ]
+}
+
+/// Why there is no list, as a sentence for the panel.
+@derive(Eq, Show)
+pub struct NoTailnet { pub message: str }
+
+/// More machines than this are not listed: a guard against nonsense, far above a real tailnet.
+priv const MACHINES_MAX: u64 = 5000
+
+priv fn os_words(os: str) -> str {
+    match os {
+        "linux" => "Linux",
+        "windows" => "Windows",
+        "android" => "Android",
+        _ => clean_text(os, 24),
+    }
+}
+
+/// The first Tailscale IP that parses, IPv4 before IPv6, or `""`.
+priv fn machine_ip(node: std.json.Value) -> str {
+    let .Some(all) = node.get_view("TailscaleIPs") else { return "" }
+    let v6 = ""
+    for i in 0..all.len() {
+        let .Some(item) = all.at_view(i) else { break }
+        let ip = item.as_str() ?? continue
+        if (try std.sys.Ipv4Addr.parse(ip)) is .Ok(_) { return ip }
+        if v6.is_empty() && is_ipv6(ip, false) { v6 = ip }
+    }
+    v6
+}
+
+priv fn has_tag(node: std.json.Value, tag: str) -> bool {
+    let .Some(all) = node.get_view("Tags") else { return false }
+    for i in 0..all.len() {
+        if all.at_view(i) is .Some(item) && (item.as_str() ?? "") == tag { return true }
+    }
+    false
+}
+
+/// The machine a peer describes, or none when it has neither a usable name nor an address.
+/// `magic_dns` is whether the tailnet hands out names that resolve.
+priv fn machine_of(node: std.json.Value, magic_dns: bool) -> Option<Machine> {
+    let ip = machine_ip(node)
+    let dns = json_text(node, "DNSName")
+    if dns.ends_with(".") { dns = dns[0..dns.len() - 1].clone() }
+    if !is_host_name(dns) { dns = "" }
+    let own: str = clean_text(json_text(node, "HostName"), 80).trim()
+    if own == "localhost" { own = "" }
+    let address = if magic_dns && !dns.is_empty() { dns.clone() } else { ip.clone() }
+    if address.is_empty() { return .None }
+    let name = if !dns.is_empty() {
+        let cut = dns.find(".") ?? dns.len()
+        dns[0..cut].clone()
+    } else if own.is_empty() {
+        ip.clone()
+    } else {
+        own.clone()
+    }
+    let keys: u64 = match node.get_view("sshHostKeys") {
+        .Some(v) => if v.is_array() { v.len() } else { 0 },
+        .None => 0,
+    }
+    let host_name = if lower(own) == lower(name) { "" } else { own }
+    .Some(Machine {
+        name,
+        address,
+        ip,
+        host_name,
+        os: os_words(json_text(node, "OS")),
+        online: json_bool(node, "Online"),
+        tailscale_ssh: keys > 0,
+    })
+}
+
+/// The machines in a `tailscale status --json` answer, by name.
+pub fn parse_tailnet(text: str) -> Vec<Machine> fails { NoTailnet } {
+    let doc = std.json.Value.parse(text) ?? fail NoTailnet { message: "Tailscale gave an answer this client can't read." }
+    if !doc.is_object() { fail NoTailnet { message: "Tailscale gave an answer this client can't read." } }
+    match json_text(doc, "BackendState") {
+        "NeedsLogin" | "NeedsMachineAuth" => fail NoTailnet { message: "Tailscale isn't signed in on this computer." },
+        "Stopped" => fail NoTailnet { message: "Tailscale is turned off on this computer." },
+        "NoState" | "Starting" => fail NoTailnet { message: "Tailscale is still starting. Try again in a moment." },
+        _ => {},
+    }
+    let magic_dns = match doc.get_view("CurrentTailnet") {
+        .Some(t) => match t.get_view("MagicDNSEnabled") {
+            .Some(v) => v.as_bool() ?? true,
+            .None => true,
+        },
+        .None => true,
+    }
+    let own = ""
+    if doc.get_view("Self") is .Some(me) && machine_of(me, magic_dns) is .Some(m) { own = m.address }
+    let out: Vec<Machine> = []
+    if doc.get_view("Peer") is .Some(peers) && peers is .Object { values, .. } {
+        for i in 0..values.len() {
+            let node = values.get(i)
+            if out.len() >= MACHINES_MAX { break }
+            if json_text(node, "OS") == "iOS" || has_tag(node, "tag:mullvad-exit-node") { continue }
+            let .Some(m) = machine_of(node, magic_dns) else { continue }
+            if m.address != own { out.push(m) }
+        }
+    }
+    out.sort_by { a, b =>
+        match lower(a.name).cmp(lower(b.name)) {
+            .Equal => a.address.cmp(b.address),
+            other => other,
+        }
+    }
+    out
+}
+
+/// Asks this computer's Tailscale for the machines.
+pub fn list_tailnet(ctx: Context, stop: std.tasks.CancelSource) -> Vec<Machine> needs { Tools } fails { NoTailnet } {
+    let cmd = std.sys.command(ctx.tailscale)
+    cmd.args = ["status", "--json"]
+    cmd.timeout_ns = 10 * SECOND_NS
+    let out = try { Tools.run(cmd, stop)? } catch {
+        e => fail NoTailnet { message: match e.kind {
+            .NotFound => "Tailscale isn't installed on this computer, so there's nothing to list.",
+            .TimedOut => "Tailscale didn't answer. Is it running?",
+            _ => "Couldn't run tailscale: ${e.kind.message()}",
+        } },
+    }
+    if !is_success(out.status) {
+        for raw in out.stderr.lines() {
+            let line: str = raw.trim()
+            if !line.is_empty() && !line.starts_with("Warning:") { fail NoTailnet { message: "Tailscale: ${clean_text(line, 300)}" } }
+        }
+        fail NoTailnet { message: "Tailscale didn't answer. Is it running and signed in?" }
+    }
+    let machines = parse_tailnet(out.stdout)?
+    if machines.is_empty() { fail NoTailnet { message: "Tailscale is running and lists no other machines." } }
+    machines
+}

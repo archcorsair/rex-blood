@@ -1,0 +1,225 @@
+/// A window with a text field above a terminal pane, to see the Linux host work without a server.
+/// The pane echoes what it is sent: there is no shell in it. What each side receives goes to
+/// standard error, one line an event. With DEMO_BAR set the app draws its own title bar: drag it, double-
+/// click it, right-click it, or pull the window's edges. With DEMO_MOUSE set the pane tracks the mouse;
+/// without, dragging over it selects and a middle click pastes. Run it in the headless KWin with
+/// `blood build -o /tmp/demo vendor/blood/ui/examples && tools/dev/kwin/run --scale 1.5 --im -- /tmp/demo`.
+namespace ui.examples.linux_demo
+
+const FONT_PT: f32 = 14.0
+const BAR_H: f32 = 36.0
+const GRIP: f32 = 6.0
+
+enum Msg { Changed { change: ui.FieldChange } }
+
+struct Demo {
+    field: ui.TextField = ui.TextField {}
+    pane: ui.terminal.PaneState
+    in_pane: bool = false
+    bar: bool = false
+    state: ui.WindowState = ui.WindowState {}
+    log: Vec<str> = []
+}
+
+fn changed(move change: ui.FieldChange) -> Msg { .Changed { change: move change } }
+
+fn draw(s: Demo, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(12.0) })
+    let line = v.style(ui.Style { bg: .Some(t.border) })
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, style: root }) { mut v =>
+        if s.bar {
+            let bar = v.style(ui.Style { bg: .Some(t.border), radius: if s.state.square_corners() { 0.0 } else { 10.0 } })
+            v.row("bar", ui.Box { h: .Fixed(BAR_H - 12.0), pad: ui.Insets.all(4.0), style: bar }) { mut v =>
+                v.text("title", if s.state.maximized { "Maximized" } else { "Drag here" }, v.style(ui.Style {}))
+            }
+        }
+        v.text_field("field", "Type here", s.field, ui.FieldSpec { h: .Fixed(28.0) }, changed)
+        v.rect("rule", ui.Box { h: .Fixed(1.0), style: line })
+        v.stack("pane", ui.Box.fill()) { mut v => ui.terminal.view_pane<Msg>(s.pane, mut v) }
+    }
+}
+
+fn on(mut s: Demo, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Changed { change } => {
+            let _ = s.field.apply_change(change)
+            s.log.push("field: ${s.field.value}")
+        }
+    }
+    cmds
+}
+
+fn pane_rect(w: ui.Scene<Msg>) -> ui.Rect {
+    w.rect_of(ui.key("root").child("pane")) ?? ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+}
+
+fn feed(mut pane: ui.terminal.PaneState, text: str) {
+    let bytes = std.bytes.Bytes.with_capacity(text.len())
+    bytes.push_str(text)
+    let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+    pane.feed(bytes.view_of(), 1u64, mut actions)
+}
+
+/// A line discipline of sorts: Enter starts a line, Backspace takes a character back.
+fn echo(mut pane: ui.terminal.PaneState, sent: std.bytes.Bytes, mut log: Vec<str>) {
+    let text = std.text.from_utf8_lossy(sent.view_of())
+    log.push("pane: ${text.replace("\u{1b}", "ESC").replace("\r", "CR").replace("\u{7f}", "DEL")}")
+    match text {
+        "\r" => feed(mut pane, "\r\n$ ")
+        "\u{7f}" => feed(mut pane, "\u{8} \u{8}")
+        _ => feed(mut pane, text)
+    }
+}
+
+fn measure(sh: ui.Window) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let d = ui.terminal.CellMetrics.default_mono()
+    let scale = match sh.window_display() { .Some(m) => m.scale, .None => 1.0 }
+    let w = sh.measure_text("MMMMMMMMMM", FONT_PT, ui.FACE_MONO, "") / 10.0
+    match sh.font_metrics(FONT_PT, ui.FACE_MONO) {
+        .Some(m) => ui.terminal.CellMetrics {
+            cell_w: w, cell_h: m.line_h() * 1.12, ascent: m.ascent, descent: m.descent, scale_factor: scale, ..d
+        }
+        .None => ui.terminal.CellMetrics { cell_w: w, scale_factor: scale, ..d }
+    }
+}
+
+const SAMPLE: str = "\u{1b}[1;34m┌──────────┬──────────┐\u{1b}[0m  \u{1b}[7m reverse \u{1b}[0m \u{1b}[4munderline\u{1b}[0m
+\u{1b}[1;34m│\u{1b}[0m box      \u{1b}[1;34m│\u{1b}[0m ▁▂▃▄▅▆▇█ \u{1b}[1;34m│\u{1b}[0m  \u{1b}[41m  \u{1b}[42m  \u{1b}[43m  \u{1b}[44m  \u{1b}[45m  \u{1b}[46m  \u{1b}[0m
+\u{1b}[1;34m╞══════════╪══════════╡\u{1b}[0m  \u{e0b0} \u{f015} \u{f09b} ❯ ✓ ⚡
+\u{1b}[1;34m│\u{1b}[0m 你好世界 \u{1b}[1;34m│\u{1b}[0m 한국어あ \u{1b}[1;34m│\u{1b}[0m  😀 👩‍💻 🇩🇪 ❤️
+\u{1b}[1;34m└──────────┴──────────┘\u{1b}[0m  العربية ไทย हिन्दी
+$ "
+
+/// The edge of the window within reach of a point.
+fn edge_at(x: f32, y: f32, w: f32, h: f32) -> Option<ui.WindowEdge> {
+    let (left, right, top, bottom) = (x < GRIP, x >= w - GRIP, y < GRIP, y >= h - GRIP)
+    if top && left { return .Some(.TopLeft) }
+    if top && right { return .Some(.TopRight) }
+    if bottom && left { return .Some(.BottomLeft) }
+    if bottom && right { return .Some(.BottomRight) }
+    if top { return .Some(.Top) }
+    if bottom { return .Some(.Bottom) }
+    if left { return .Some(.Left) }
+    if right { return .Some(.Right) }
+    .None
+}
+
+pub fn main() -> u8 { provide { ui.WindowHost, ui.LinuxHost, std.sys.SystemStdio, std.sys.SystemEnv } { run() } }
+
+fn run() -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio, std.sys.Env } {
+    let bar = std.sys.Env.var("DEMO_BAR") is .Some(_)
+    ui.set_window_defaults(ui.WindowDefaults {
+        app_id: "org.example.LinuxDemo"
+        decorations: if bar { .Client } else { .Server }
+        quit_chord: false
+        corner_radius: 10.0
+        shadow: true
+    })
+    let sh = ui.Window.open(760.0, 480.0, "Linux demo", .Dark, .Standard {})
+    if !sh.is_open() { std.sys.Stdio.eprintln("no window"); return 2u8 }
+    let app = Demo { bar, state: sh.state(), pane: ui.terminal.PaneState.new(10u64, 60u64, .Dark) }
+    let pressed_ns: u64 = 0
+    app.pane.set_metrics(measure(sh), FONT_PT)
+    app.pane.copy_on_select = true
+    feed(mut app.pane, SAMPLE.replace("\n", "\r\n"))
+    if std.sys.Env.var("DEMO_MOUSE") is .Some(_) { feed(mut app.pane, "\u{1b}[?1000h\u{1b}[?1006h") }
+    let w = ui.Scene.open<Msg>(4096, 760.0, 480.0)
+    w.prefer(.Instant)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText {}
+    let tracker = ui.terminal.InputTracker.new()
+    let ime = ui.ImeCursor.inactive()
+    let focused = true
+    let laid = ui.Rect.new(0.0, 0.0, 0.0, 0.0)
+    loop {
+        let n = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 32u64)
+            sh.poll_window(30u64, mut into, mut w, text)
+        }
+        let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+        for i in 0..n {
+            let e = ev.get(i)
+            if e.kind == ui.engine.EV_QUIT { sh.close(); return 0u8 }
+            if e.kind == ui.engine.EV_FOCUS { focused = true }
+            if e.kind == ui.engine.EV_BLUR { focused = false }
+            if e.kind == ui.engine.EV_MOVE && app.bar {
+                let edge = edge_at(e.a.to_f32() / 16.0, e.b.to_f32() / 16.0, w.slab.v.vw, w.slab.v.vh)
+                let _ = sh.set_edge_cursor(if e.a < 0 || app.state.square_corners() { .None } else { edge })
+            }
+            if e.kind == ui.engine.EV_UP { app.log.push("release at ${e.a.to_f32() / 16.0}, ${e.b.to_f32() / 16.0}") }
+            let now = sh.state()
+            if e.kind == ui.engine.EV_RESIZE && now != app.state { app.state = now; app.log.push("state ${now}"); w.invalidate() }
+            let at = pane_rect(w)
+            let typed = e.kind == ui.engine.EV_KEY || e.kind == ui.engine.EV_TEXT
+                || e.kind == ui.engine.EV_PREEDIT || e.kind == ui.engine.EV_COMMIT
+            let pointed = e.kind == ui.engine.EV_MOVE || e.kind == ui.engine.EV_DOWN || e.kind == ui.engine.EV_UP
+            if e.kind == ui.engine.EV_DOWN {
+                let x = e.a.to_f32() / 16.0
+                let y = e.b.to_f32() / 16.0
+                app.in_pane = x >= at.x && y >= at.y && x < at.x + at.w && y < at.y + at.h
+                app.log.push("press at ${x}, ${y}")
+                if app.bar {
+                    let right = ui.engine.button_from_mods(e.mods) is .Right
+                    if edge_at(x, y, w.slab.v.vw, w.slab.v.vh) is .Some(edge) && !app.state.square_corners() {
+                        app.log.push("resize ${sh.begin_resize(edge)}")
+                    } else if y < BAR_H && right {
+                        app.log.push("menu ${sh.show_window_menu(x, y)}")
+                    } else if y < BAR_H && e.t_ns - pressed_ns < 400_000_000 {
+                        app.log.push("maximize ${sh.set_maximized(!app.state.maximized)}")
+                    } else if y < BAR_H {
+                        app.log.push("move ${sh.begin_move()}")
+                    }
+                    pressed_ns = e.t_ns
+                }
+                if app.in_pane && ui.engine.button_from_mods(e.mods) is .Middle && std.sys.Env.var("DEMO_MOUSE") is .None {
+                    let selected = sh.primary_read()
+                    app.log.push("primary: ${selected}")
+                    if selected is .Some(text) { app.pane.handle_input(ui.terminal.PaneInput.Paste(text), e.t_ns, mut actions) }
+                    continue
+                }
+            }
+            if app.in_pane && typed || e.kind == ui.engine.EV_FOCUS || e.kind == ui.engine.EV_BLUR || e.kind == ui.engine.EV_SCROLL || pointed {
+                let composed = if e.kind == ui.engine.EV_PREEDIT || e.kind == ui.engine.EV_COMMIT { ui.field_ime_text(sh.core.host_handle(), e) } else { "" }
+                if e.kind == ui.engine.EV_PREEDIT { app.log.push("pane preedit: ${composed}") }
+                let local = if pointed {
+                    ui.engine.HostEvent { a: e.a - (at.x * 16.0).to_i32(), b: e.b - (at.y * 16.0).to_i32(), ..e }
+                } else { e }
+                let inp = ui.terminal.translate_host_event(
+                    local, app.pane.metrics, app.pane.term.size(), w.eph.pointer_x - at.x, w.eph.pointer_y - at.y,
+                    ui.terminal.InputContext {}, composed, mut tracker,
+                )
+                if inp is .Some(p) { app.pane.handle_input(p, e.t_ns, mut actions) }
+                if typed { continue }
+            }
+            let into_scene = sh.event_input(e, w.eph.pointer_x, w.eph.pointer_y)
+            if into_scene is .Some(inp) {
+                if inp is .Preedit { text: composing, .. } { app.log.push("field preedit: ${composing}") }
+                w.input_with(mut app, inp, draw, on)
+            }
+            if e.kind == ui.engine.EV_RESIZE { app.pane.set_metrics(measure(sh), FONT_PT); laid = ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+        }
+        for a in actions {
+            match a {
+                .SendBytes(b) => echo(mut app.pane, b, mut app.log)
+                .CopyText(text) => app.log.push("select ${text}: ${sh.primary_write(text)}")
+                _ => {}
+            }
+        }
+        for l in app.log { std.sys.Stdio.eprintln(l) }
+        app.log.clear()
+        if app.pane.dirty { w.invalidate() }
+        let kind = w.step_host_with(app, mut sh, draw)
+        let at = pane_rect(w)
+        if at != laid {
+            laid = at
+            app.pane.handle_input(ui.terminal.PaneInput.Resize { width_pt: at.w, height_pt: at.h }, w.now_ns, mut actions)
+            w.invalidate()
+            kind = w.step_host_with(app, mut sh, draw)
+        }
+        app.pane.dirty = false
+        if !(kind is .Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+        let want = if app.in_pane && focused { app.pane.ime_cursor(at.x, at.y) } else { ui.ImeCursor.inactive() }
+        if want != ime && (app.in_pane || ime.active != 0u32) { let _ = sh.set_ime_cursor(want); ime = want }
+    }
+}

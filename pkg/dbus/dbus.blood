@@ -1,0 +1,236 @@
+/// D-Bus messages. Everything read comes from other programs, so every length is checked and nesting is bounded.
+namespace dbus
+
+/// A value as the wire carries it. Variants are unwrapped.
+@derive(Eq, Show)
+pub enum Value { Nothing, Num(i64), Real(f64), Text(str), List(Vec<Value>), Entry(Vec<Value>) }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Call, Return, Error, Signal }
+
+pub struct Message {
+    pub kind: Kind = .Call
+    pub serial: u32 = 0
+    /// The call this answers.
+    pub reply_to: u32 = 0
+    pub path: str = ""
+    pub iface: str = ""
+    pub member: str = ""
+    pub error: str = ""
+    pub sender: str = ""
+    pub body: Vec<Value> = []
+}
+
+/// No message is longer.
+pub const MAX_LEN: u64 = 4 * 1024 * 1024
+const MAX_DEPTH: u64 = 12
+
+/// Builds one message body or header, little-endian.
+pub struct Writer { pub out: std.bytes.Bytes }
+
+pub fn Writer.new() -> Writer { Writer { out: std.bytes.Bytes.new() } }
+fn Writer.align(mut w: Writer, n: u64) { while w.out.len() % n != 0 { w.out.push_byte(0) } }
+pub fn Writer.u32(mut w: Writer, v: u32) {
+    w.align(4)
+    w.out.push_u32_le(v)
+}
+pub fn Writer.text(mut w: Writer, s: str) {
+    // A NUL would end the message early on the other side.
+    let t = s.replace("\0", "")
+    w.u32(t.len().to_u32())
+    w.out.push_str(t)
+    w.out.push_byte(0)
+}
+fn Writer.sig(mut w: Writer, s: str) {
+    w.out.push_byte(s.len().to_u8())
+    w.out.push_str(s)
+    w.out.push_byte(0)
+}
+
+/// Starts an array: gives where its length goes. The items follow at `n`.
+pub fn Writer.open(mut w: Writer, n: u64) -> (u64, u64) {
+    w.u32(0)
+    let at = w.out.len() - 4
+    w.align(n)
+    (at, w.out.len())
+}
+pub fn Writer.shut(mut w: Writer, at: (u64, u64)) {
+    w.out.put_u32_le(at.0, (w.out.len() - at.1).to_u32())
+}
+
+fn Writer.field(mut w: Writer, code: u8, sig: str, val: str) {
+    if val.is_empty() { return }
+    w.align(8)
+    w.out.push_byte(code)
+    w.sig(sig)
+    if sig == "g" { w.sig(val) } else { w.text(val) }
+}
+
+/// Where a call goes, and the types of its arguments.
+pub struct Target { pub dest: str, pub path: str, pub iface: str, pub member: str, pub sig: str = "" }
+
+/// A method call, ready to send.
+pub fn call(serial: u32, to: Target, body: Writer) -> std.bytes.Bytes {
+    let w = Writer.new()
+    for b in [108u8, 1, 0, 1] { w.out.push_byte(b) }
+    w.u32(body.out.len().to_u32())
+    w.u32(serial)
+    let f = w.open(8)
+    w.field(1, "o", to.path)
+    w.field(2, "s", to.iface)
+    w.field(3, "s", to.member)
+    w.field(6, "s", to.dest)
+    w.field(8, "g", to.sig)
+    w.shut(f)
+    w.align(8)
+    w.out.push_bytes(body.out.view_of())
+    let Writer { out } = move w
+    out
+}
+
+@derive(Copy)
+struct Reader { at: u64 = 0, big: bool = false }
+
+/// The bytes are not D-Bus.
+@derive(Copy)
+pub struct Malformed {}
+
+fn Reader.align(mut r: Reader, n: u64) { r.at = (r.at + n - 1) / n * n }
+fn Reader.byte(mut r: Reader, b: [u8]) -> u8 fails { Malformed } {
+    if r.at >= b.len { fail Malformed {} }
+    r.at += 1
+    b[r.at - 1]
+}
+fn Reader.wide(mut r: Reader, b: [u8], n: u64) -> u64 fails { Malformed } {
+    r.align(n)
+    if r.at > b.len || b.len - r.at < n { fail Malformed {} }
+    let v: u64 = 0
+    for k in 0..n {
+        let x = b[r.at + k].to_u64()
+        v |= x << ((if r.big { n - 1 - k } else { k }) * 8).to_u32()
+    }
+    r.at += n
+    v
+}
+fn Reader.chars(mut r: Reader, b: [u8], n: u64) -> str fails { Malformed } {
+    if r.at > b.len || b.len - r.at < n + 1 { fail Malformed {} }
+    let s = std.text.from_utf8_lossy(b[r.at..r.at + n])
+    r.at += n + 1
+    s
+}
+
+/// How long the first complete type of a signature is.
+fn sig_len(s: str, at: u64, deep: u64) -> u64 fails { Malformed } {
+    if at >= s.len() || deep > MAX_DEPTH { fail Malformed {} }
+    let c = s.byte(at)
+    if c == 'a' { return 1 + sig_len(s, at + 1, deep + 1)? }
+    if c != '(' && c != '{' { return 1 }
+    let end: u8 = if c == '(' { ')' } else { '}' }
+    let i = at + 1
+    while i < s.len() && s.byte(i) != end { i += sig_len(s, i, deep + 1)? }
+    if i >= s.len() { fail Malformed {} }
+    i + 1 - at
+}
+
+fn Reader.value(mut r: Reader, b: [u8], s: str, at: u64, deep: u64) -> Value fails { Malformed } {
+    if deep > MAX_DEPTH || at >= s.len() { fail Malformed {} }
+    match s.byte(at) {
+        'y' => .Num(r.byte(b)?.to_i64())
+        'n' | 'q' => .Num(r.wide(b, 2)?.to_i64())
+        'b' | 'u' | 'h' => .Num(r.wide(b, 4)?.to_i64())
+        'i' => { let v = r.wide(b, 4)?.to_i64(); .Num(if v > 0x7fff_ffff { v - 0x1_0000_0000 } else { v }) }
+        'x' | 't' => { let v = r.wide(b, 8)?; .Num(if v > 0x7fff_ffff_ffff_ffff { 0x7fff_ffff_ffff_ffff } else { v.to_i64() }) }
+        'd' => .Real(std.f64.from_bits(r.wide(b, 8)?))
+        's' | 'o' => { let n = r.wide(b, 4)?; .Text(r.chars(b, n)?) }
+        'g' => { let n = r.byte(b)?.to_u64(); .Text(r.chars(b, n)?) }
+        'v' => {
+            let n = r.byte(b)?.to_u64()
+            let inner = r.chars(b, n)?
+            if sig_len(inner, 0, deep)? != inner.len() { fail Malformed {} }
+            r.value(b, inner, 0, deep + 1)?
+        }
+        'a' => {
+            let n = r.wide(b, 4)?
+            let item = s.byte(at + 1)
+            r.align(if item == '(' || item == '{' || item == 'x' || item == 't' || item == 'd' { 8 } else if item == 's' || item == 'o' || item == 'a' || item == 'u' || item == 'i' || item == 'b' { 4 } else { 1 })
+            if n > MAX_LEN || r.at > b.len || b.len - r.at < n { fail Malformed {} }
+            let end = r.at + n
+            let list: Vec<Value> = []
+            while r.at < end {
+                let was = r.at
+                list.push(r.value(b, s, at + 1, deep + 1)?)
+                if r.at <= was || r.at > end { fail Malformed {} }
+            }
+            .List(move list)
+        }
+        '(' | '{' => {
+            r.align(8)
+            let end = at + sig_len(s, at, deep)? - 1
+            let i = at + 1
+            let list: Vec<Value> = []
+            while i < end {
+                list.push(r.value(b, s, i, deep + 1)?)
+                i += sig_len(s, i, deep + 1)?
+            }
+            .Entry(move list)
+        }
+        _ => fail Malformed {}
+    }
+}
+
+/// Reads the message at the start of `b`, and how long it is. `.None` until all of it is there.
+pub fn read(b: [u8]) -> Option<(Message, u64)> fails { Malformed } {
+    if b.len < 16 { return .None }
+    if b[0] != 'l' && b[0] != 'B' { fail Malformed {} }
+    let r = Reader { big: b[0] == 'B', at: 4 }
+    let body = r.wide(b, 4)?
+    let m = Message { serial: r.wide(b, 4)?.to_u32() }
+    m.kind = match b[1] { 1 => .Call, 2 => .Return, 3 => .Error, _ => .Signal }
+    let fields = r.wide(b, 4)?
+    if body > MAX_LEN || fields > MAX_LEN { fail Malformed {} }
+    let start = (16 + fields + 7) / 8 * 8
+    if b.len < start + body { return .None }
+    let sig: str = ""
+    r.at = 12
+    let .List(list) = r.value(b[..start], "a(yv)", 0, 0)? else { fail Malformed {} }
+    for f in list {
+        let .Entry(e) = f else { continue }
+        if e.len() < 2 { continue }
+        let .Num(code) = e[0] else { continue }
+        if e[1] is .Num(n) && code == 5 { m.reply_to = n.to_u32() }
+        let .Text(t) = e[1] else { continue }
+        if code == 1 { m.path = t.clone() } else if code == 2 { m.iface = t.clone() } else if code == 3 { m.member = t.clone() } else if code == 4 { m.error = t.clone() } else if code == 7 { m.sender = t.clone() } else if code == 8 { sig = t.clone() }
+    }
+    let part = b[start..start + body]
+    let br = Reader { big: r.big }
+    let i: u64 = 0
+    while i < sig.len() {
+        m.body.push(br.value(part, sig, i, 0)?)
+        i += sig_len(sig, i, 0)?
+    }
+    .Some((m, start + body))
+}
+
+/// The socket in `DBUS_SESSION_BUS_ADDRESS`, or nothing for a kind we don't use.
+pub fn socket_path(address: str) -> str {
+    for one in address.split(";") {
+        if !one.starts_with("unix:") { continue }
+        let rest: str = one[5..].clone()
+        for kv in rest.split(",") {
+            if kv.starts_with("path=") { return unescape_percent(kv[5..].clone()) }
+        }
+    }
+    ""
+}
+
+fn unescape_percent(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let code: Option<u64> = if s.byte(i) == '%' && i + 2 < s.len() { try std.num.parse_u64_radix(s[i + 1..i + 3], 16) } else { .None }
+        if code is .Some(v) { out.push_byte(v.to_u8()); i += 3; continue }
+        out.push_byte(s.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

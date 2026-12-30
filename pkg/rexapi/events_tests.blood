@@ -1,0 +1,96 @@
+namespace rexapi
+
+/// Something decoded as the wrong thing.
+priv struct Other { got: str }
+
+priv fn terminal(name: str, payload: str) -> TerminalEvent {
+    let text = "{\"type\":\"session_event\",\"payload\":{\"session_id\":\"s\",\"event\":{\"type\":\"block_event\",\"payload\":{\"block_id\":\"b\",\"creator_name\":\"com.superlogical.terminal\",\"name\":\"$name\",\"payload\":$payload}}}}"
+    if (try Event.parse(text)).ok() is .Some(e) {
+        if e is .Session { event, .. } { if event is .Terminal { event: inner, .. } { return inner.clone() } }
+    }
+    .Unknown(UnknownEvent { name: "not a terminal event" })
+}
+
+priv fn session(name: str, payload: str) -> SessionEvent { SessionEvent.read(name, payload) }
+
+test "an event keeps what it says" {
+    let e = Event.parse(r#"{"type":"session_event","payload":{"session_id":"s1","event":{"type":"block_closed","payload":{"block_id":"b1","reason":"exit","new":[1]}}}}"#)?
+    let .Session { session_id, event } = e else { fail Other { got: "not a session event" } }
+    assert session_id == "s1"
+    let .BlockClosed(closed) = event else { fail Other { got: "not block_closed" } }
+    assert closed.block_id == "b1"
+    assert (closed.reason ?? "") == "exit"
+    assert closed.label.is_none()
+}
+
+test "terminal events" {
+    let .ChildExited(x) = terminal("child_exited", r#"{"exit_code":2,"error":"exit status 2"}"#) else { fail Other { got: "child_exited" } }
+    assert (x.exit_code ?? 0) == 2
+    let .SizeChanged(size) = terminal("size_changed", r#"{"columns":80,"rows":24,"owner":"client:1"}"#) else { fail Other { got: "size_changed" } }
+    assert size.columns == 80 && size.rows == 24
+    let .DesktopNotification(n) = terminal("desktop_notification", r#"{"title":"Done","body":null}"#) else { fail Other { got: "desktop_notification" } }
+    assert (n.title ?? "") == "Done" && n.body.is_none()
+    let .UrlClicked(url) = terminal("url_clicked", r#"{"url":"https://example.com"}"#) else { fail Other { got: "url_clicked" } }
+    assert url == "https://example.com"
+    let .ProgramStatusChanged(p) = terminal("program_status_changed", r#"{"id":"a","reason":"report","record":{"state":"working","updated_at":"2026-01-01T00:00:00Z"}}"#) else { fail Other { got: "program_status_changed" } }
+    let .Some(record) = p.record else { fail Other { got: "no record" } }
+    assert record.state == "working"
+    assert terminal("bell", "{}") is .Bell
+    assert terminal("pwd_changed", r#"{"pwd":"file://h/tmp"}"#) is .PwdChanged(_)
+    assert terminal("title_changed", r#"{"title":"vim","owner":{"pid":1,"name":"vim"}}"#) is .TitleChanged(_)
+    assert terminal("process_changed", r#"{"generation":3,"foreground":null}"#) is .ProcessChanged(_)
+    assert terminal("ports_changed", r#"{"status":"ok","ports":[],"processes":[]}"#) is .PortsChanged(_)
+    assert terminal("selection_copied", r#"{"id":7,"bytes":9}"#) is .SelectionCopied(_)
+    assert terminal("progress_report", r#"{"state":"set","progress":40}"#) is .ProgressReport(_)
+    assert terminal("clipboard_written", r#"{"text":"hi"}"#) is .ClipboardWritten(_)
+    assert terminal("program_status_removed", r#"{"ids":["a"],"reason":"clear"}"#) is .ProgramStatusRemoved(_)
+    assert terminal("program_resume_changed", r#"{"records":[{"owner":{"pid":1,"name":"vim"},"program":"vim"}],"reason":"report"}"#) is .ProgramResumeChanged(_)
+}
+
+test "session events" {
+    assert session("window_created", r#"{"window_id":"w","label":"x"}"#) is .WindowCreated(_)
+    assert session("window_closed", r#"{"window_id":"w"}"#) is .WindowClosed(_)
+    assert session("window_label_changed", r#"{"window_id":"w","label":"x"}"#) is .WindowLabelChanged(_)
+    assert session("client_connection_changed", r#"{"client_id":"c","connection_state":"suspended"}"#) is .ClientConnectionChanged(_)
+    assert session("creator_changed", "") is .CreatorChanged
+    assert session("session_view_changed", r#"{"revision":7}"#) is .ViewChanged(7)
+}
+
+test "server events" {
+    assert Event.parse(r#"{"type":"session_destroyed","payload":{"session_id":"s"}}"#)? is .SessionDestroyed("s")
+    assert Event.parse(r#"{"type":"session_moved","payload":{"session_id":"s","before_session_id":"t"}}"#)? is .SessionMoved(m) && m.before_session_id == .Some("t")
+    assert Event.parse(r#"{"type":"keymap_changed","payload":{"generation":2,"hash":"h"}}"#)? is .KeymapChanged(_)
+    assert Event.parse(r#"{"type":"hosts_changed","payload":{"hash":"h"}}"#)? is .HostsChanged(_)
+    assert Event.parse(r#"{"type":"tailscale_status_changed"}"#)? is .TailscaleStatusChanged
+}
+
+test "an unknown event or payload is kept" {
+    let .Unknown(u) = Event.parse(r#"{"type":"brand_new","payload":{"a":[1, 2]}}"#)? else { fail Other { got: "known?" } }
+    assert u.name == "brand_new" && u.payload == r#"{"a":[1, 2]}"#
+    assert session("session_view_changed", r#"{"revision":"seven"}"#) is .Unknown(_)
+    assert terminal("size_changed", "{}") is .Unknown(_)
+    assert (try Event.parse("[]")).is_err()
+}
+
+test "an unknown enum value is kept" {
+    assert std.json.decode<Direction>("\"diagonal\"")? == Direction.Unknown("diagonal")
+    assert std.json.encode(Direction.Unknown("diagonal")) == "\"diagonal\""
+    assert std.json.encode(Direction.Vertical) == "\"vertical\""
+}
+
+test "null and missing are the same, and unset fields are left out" {
+    let a = std.json.decode<SessionViewResponse>(r#"{"revision":1,"session_id":null,"windows":null,"later":{"x":1}}"#)?
+    assert a.windows.is_none() && a.session_id.is_none() && a.label.is_none()
+    let request = SessionNewSplitRequest { session_id: "s", direction: .Horizontal, side: .After, layout: "{\"block\":{}}" }
+    assert std.json.encode(request) == r#"{"session_id":"s","direction":"horizontal","side":"after","layout":{"block":{}}}"#
+    let call = BlockCall { session_id: "s", block_id: "b", args: TerminalBlobReadRequest { id: .Some(7) } }
+    assert std.json.encode(call) == r#"{"session_id":"s","block_id":"b","args":{"id":7}}"#
+    assert SessionNewSplitRequest.METHOD == "session.new_split" && TerminalBlobReadRequest.method() == "com.superlogical.terminal.blob_read"
+}
+
+test "a layout nests" {
+    let node = std.json.decode<LayoutNode>(r#"{"rect":[0,0,1,1],"split":{"split_id":"s","direction":"horizontal","ratio":0.5,"before":{"rect":[0,0,0.5,1],"block_id":"left"},"after":{"rect":[0.5,0,0.5,1],"block_id":"right"}}}"#)?
+    let .Some(split) = node.split else { fail Other { got: "no split" } }
+    let .Some(before) = split.before else { fail Other { got: "no before" } }
+    assert (before.get().block_id ?? "") == "left"
+}

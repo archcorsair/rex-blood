@@ -1,0 +1,276 @@
+#!/bin/bash
+# Live checks beyond `accept`: images a program draws, the mouse, an input method, two windows changing the list of hosts,
+# a session bus that goes away, and machines found through Tailscale. Called by `app/dev/try more`.
+set -uo pipefail
+if [ "${1:-}" != .steps ]; then
+  home=$(dirname "${REX_URL#unix://}")
+  export OUT=$(realpath "$1") HOME=$home XDG_CONFIG_HOME=$home/config XDG_STATE_HOME=$home/xstate
+  "$home/rex" -S "$REX_URL" --autostart=false new harbor --window web >/dev/null
+  exec tools/dev/kwin/run --im --scale "${SCALE:-1.5}" --size "${SIZE:-2100x1320}" --log /tmp/kwin.log -- "$0" .steps
+fi
+bad=0
+# KWin has a mouse and a keyboard only while a kwinctl runs. This one stays, as real ones do: a press
+# in the moment after a new mouse appears never reaches the app.
+kwinctl move 1390 870 sleep 1800000 & hold=$!
+say() { echo "$1: $2"; [ "$1" = ok ] || bad=1; }
+check() { local what=$1; shift; if "$@"; then say ok "$what"; else say FAIL "$what"; fi; }
+line() { kwinctl type "$1"; kwinctl key enter; sleep "${2:-0.7}"; }
+ticks() { awk '{ print $14 + $15 }' "/proc/$P/stat"; }
+frames() { grep -c "wl_surface#[0-9]*\.commit" /tmp/app.err; }
+# How many pixels of a screenshot have exactly this color.
+pixels() { convert "$1" -alpha off -depth 8 -fill black +opaque "#$2" -fill white -opaque "#$2" -format '%[fx:round(mean*w*h)]' info:; }
+many() { local n; n=$(pixels "$1" "$2"); echo "  $n pixels of $2 in $(basename "$1")"; [ "$n" -ge "$3" ]; }
+
+echo "== Images"
+python3 - "$HOME" <<'PY'
+import base64, struct, sys, zlib
+home = sys.argv[1]
+W, H = 240, 120
+def pic(colors):  # four quarters
+    return b"".join(b"".join(bytes.fromhex(colors[(y >= H // 2) * 2 + (x >= W // 2)]) for x in range(W)) for y in range(H))
+def png(rgb):
+    part = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    rows = b"".join(b"\0" + rgb[y * W * 3:(y + 1) * W * 3] for y in range(H))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+def send(keys, data):
+    d, out = base64.b64encode(data), b""
+    chunks = [d[i:i + 4096] for i in range(0, len(d), 4096)]
+    for i, c in enumerate(chunks):
+        k = (keys + "," if i == 0 else "") + f"m={int(i < len(chunks) - 1)}"
+        out += b"\x1b_G" + k.encode() + b";" + c + b"\x1b\\"
+    return out
+open(home + "/png", "wb").write(send("a=T,q=2,f=100", png(pic(["e01b24", "33d17a", "3584e4", "f6d32d"]))) + b"\r\n")
+open(home + "/raw", "wb").write(send(f"a=T,q=2,f=24,s={W},v={H},c=30,r=8", pic(["c061cb", "ff7800", "26a269", "99c1f1"])) + b"\r\n")
+PY
+"$APP" --host "$REX_URL" 2>/tmp/app.err & P=$!
+sleep 3
+line 'clear; echo a PNG at its own size; cat ~/png; echo below'
+kwinctl shot "$OUT/image-png.png"
+for c in e01b24 33d17a 3584e4 f6d32d; do check "the PNG shows $c" many "$OUT/image-png.png" $c 1500; done
+kwinctl key alt+d; sleep 1
+line 'clear; echo raw pixels scaled to 30 by 8 cells; cat ~/raw; echo below'
+kwinctl shot "$OUT/image-both.png"
+for c in c061cb ff7800 26a269 99c1f1; do check "the raw image shows $c" many "$OUT/image-both.png" $c 1500; done
+kill $P; wait $P 2>/dev/null; sleep 1
+"$APP" --host "$REX_URL" 2>/tmp/app.err & P=$!
+sleep 3
+kwinctl shot "$OUT/image-again-right.png"
+for c in c061cb ff7800 26a269 99c1f1; do check "after coming back, the raw image shows $c" many "$OUT/image-again-right.png" $c 1500; done
+kwinctl key alt+left; sleep 0.5
+kwinctl shot "$OUT/image-again-left.png"
+for c in e01b24 33d17a 3584e4 f6d32d; do check "after coming back, the PNG shows $c" many "$OUT/image-again-left.png" $c 1500; done
+kill $P; wait $P 2>/dev/null
+
+# Places are in logical pixels, for a window of 1240 by 780 in the middle of a screen of 1400 by 880.
+echo "== The mouse"
+tty_of() { rm -f "$HOME/$1"; line "tty > ~/$1" 0.6; cat "$HOME/$1" 2>/dev/null; }
+same() { [ -n "$1" ] && [ "$1" = "$2" ]; }
+other() { [ -n "$1" ] && [ -n "$2" ] && [ "$1" != "$2" ]; }
+# A hand presses for a moment. `kwinctl click` lets go at once, as a tap on a touchpad does.
+tap() { kwinctl move "$1" "$2" sleep 80 down "${3:-left}" sleep 80 up "${3:-left}"; sleep 0.7; }
+drag() { kwinctl move "$1" "$2" sleep 80 down left sleep 80 move $((($1 + $3) / 2)) $((($2 + $4) / 2)) sleep 80 move "$3" "$4" sleep 80 up left; sleep 1; }
+# Where the window is on the black screen: WxH+X+Y in pixels, with the mouse out of the way inside it.
+place() { kwinctl move 700 500 sleep 200; kwinctl shot "$OUT/$1.png" >/dev/null; convert "$OUT/$1.png" -alpha off -threshold 2% -bordercolor black -border 1 -trim -format '%wx%h%O' info:; }
+# Clicks into the title bar of a window at such a place, that many points from its right edge.
+tap_bar() { local w h x y; IFS=x+ read -r w h x y <<< "$1"; tap $(((x + w) * 2 / 3 - $2)) $((y * 2 / 3 + 22)); }
+mkdir -p "$HOME/bin"; printf '#!/bin/sh\necho "$1" >> "$HOME/opened"\n' > "$HOME/bin/xdg-open"; chmod +x "$HOME/bin/xdg-open"
+start() { PATH="$HOME/bin:$PATH" "$APP" --host "$REX_URL" 2>/tmp/m.err & P=$!; sleep 3; }
+start
+left=$(tty_of left)
+kwinctl key ctrl+shift+t; sleep 1
+second=$(tty_of second)
+check "a new tab is another terminal" other "$left" "$second"
+tap 353 76
+check "a click on a tab shows it" same "$left" "$(tty_of t1)"
+kwinctl move 640 76 sleep 80 click left; sleep 0.7
+check "a tap on a tab shows it" same "$second" "$(tty_of t2)"
+kwinctl move 353 76 click left; sleep 0.7
+check "a tap right after a move shows it" same "$left" "$(tty_of t3)"
+tap 1100 600
+right=$(tty_of right)
+check "a click on a pane focuses it" other "$left" "$right"
+line 'stty size > ~/size1; clear; echo pickword'
+kwinctl move 740 143 sleep 80 click left sleep 60 click left; sleep 0.4; kwinctl key ctrl+shift+c; sleep 0.4
+check "a double click selects a word, and Copy copies it" same pickword "$(timeout 3 wl-paste -n)"
+# A program that takes the mouse gets every press but this one. There is no portal here, so the link goes to xdg-open.
+line "printf '\\033[?1000h\\033[?1006h'; clear; echo https://example.com/link"
+kwinctl move 740 143 sleep 300 click ctrl+left; sleep 1
+line "printf '\\033[?1000l\\033[?1006l'; clear"
+check "Ctrl and a click open a link in a program that takes the mouse" same https://example.com/link "$(cat "$HOME/opened" 2>/dev/null)"
+line 'mkdir -p notes; echo hi > notes/plan.md; clear; echo notes/plan.md'
+kwinctl move 760 200 sleep 100 move 740 143 sleep 300 shot "$OUT/file-link.png" click ctrl+left; sleep 1
+check "Ctrl and a click open a file" same "$(dirname "${REX_URL#unix://}")/notes/plan.md" "$(tail -n 1 "$HOME/opened" 2>/dev/null)"
+# More than a pipe holds at once, and than one message carries.
+convert -size 900x700 plasma: "$HOME/copied.png"; wl-copy -t image/png < "$HOME/copied.png"; sleep 0.5
+line clear; kwinctl type 'cp '; kwinctl key ctrl+shift+v; sleep 2; line ' ~/pasted.png' 1
+check "a pasted picture arrives whole, and its path is typed" cmp "$HOME/copied.png" "$HOME/pasted.png"
+mkdir -p "$HOME/with space"; echo copied > "$HOME/with space/a file.txt"; printf 'file://%s\r\n' "$HOME/with%20space/a%20file.txt" | wl-copy -t text/uri-list; sleep 0.5
+line clear; kwinctl type 'cp '; kwinctl key ctrl+shift+v; sleep 0.7; line '~/pasted.txt' 1
+check "the path of a copied file is typed, in quotes" cmp "$HOME/with space/a file.txt" "$HOME/pasted.txt"
+kwinctl move 1147 113 sleep 900 shot "$OUT/upload-button.png" click left sleep 500 shot "$OUT/uploads.png" key esc; sleep 0.3
+drag 700 500 800 500
+line 'stty size > ~/size2'
+echo "  $(cat "$HOME/size1") before dragging the divider, $(cat "$HOME/size2") after"
+check "dragging the divider resizes the panes" other "$(cat "$HOME/size1")" "$(cat "$HOME/size2")"
+line 'for i in $(seq 300); do echo row $i; done'
+kwinctl shot "$OUT/mouse-end.png"; kwinctl move 1000 500 wheel 0 -10; sleep 0.6; kwinctl shot "$OUT/mouse-wheel.png"
+check "the wheel scrolls back" [ "$(compare -metric AE "$OUT/mouse-end.png" "$OUT/mouse-wheel.png" null: 2>&1 | awk '{ print int($1) }')" -gt 5000 ]
+tap 1000 300 right; kwinctl shot "$OUT/mouse-menu.png"
+tap 1060 472
+split=$(tty_of split); check "a menu opened with the right button splits the pane" other "$right" "$split"
+line 'sleep 1000' 1.5; kwinctl key ctrl+shift+w; sleep 0.7; kwinctl shot "$OUT/mouse-dialog.png"
+tap 833 368
+check "a dialog's button closes the pane" other "$split" "$(tty_of dialog)"
+tap 1167 76; kwinctl shot "$OUT/mouse-palette.png"
+kwinctl type "split pane right"; sleep 0.4; tap 700 216
+row=$(tty_of row); check "a click on a palette row splits" other "$right" "$row"
+kwinctl key ctrl+shift+w; sleep 0.7
+tap 1203 76
+new=$(tty_of new); check "the + button opens a tab" other "$right" "$new"
+kwinctl key ctrl+alt+w; sleep 0.7
+tap 104 76; kwinctl shot "$OUT/mouse-main-menu.png"
+tap 160 147
+new=$(tty_of menu); check "New Tab in the main menu opens one" other "$right" "$new"
+kwinctl key ctrl+alt+w; sleep 0.7
+kwinctl key alt+/; sleep 0.8
+tap 200 170; a=$(tty_of s1); tap 200 204; b=$(tty_of s2)
+kwinctl shot "$OUT/mouse-sidebar.png"
+check "a click on a sidebar row shows its tab" other "$a" "$b"
+check "the second row is the second tab" same "$second" "$b"
+kwinctl key alt+/; sleep 0.3; kwinctl key ctrl+shift+p; sleep 0.4; kwinctl type "toggle toolbar layout"; kwinctl key enter; sleep 0.8
+a=$(place mouse-place); drag 950 76 1000 96; b=$(place mouse-moved)
+echo "  the window was at $a, now at $b"
+check "dragging the title bar moves the window" [ "${a%%+*}" = "${b%%+*}" -a "$a" != "$b" ]
+# From here on the buttons are found from the window's own place: on a slow machine a drag may end early.
+moved=$b
+tap_bar "$moved" 53; b=$(place mouse-max); echo "  maximized: $b"
+check "the maximize button fills the screen" [ "${b%%+*}" = "${SIZE:-2100x1320}" ]
+# Maximized, its buttons are in the screen's corner.
+tap 1349 26; b=$(place mouse-restored); echo "  restored: $b"
+check "and the same button puts it back" same "$moved" "$b"
+tap_bar "$b" 23; sleep 1
+if kill -0 $P 2>/dev/null; then say FAIL "the close button ends the app"; kill $P; else say ok "the close button ends the app"; fi
+wait $P 2>/dev/null
+start
+tap 1240 76; kwinctl shot "$OUT/mouse-minimized.png"
+check "the minimize button hides the window" [ "$(pixels "$OUT/mouse-minimized.png" 0c0f16)" -lt 1000 ]
+check "and the app still runs" kill -0 $P
+kill $P; wait $P 2>/dev/null
+
+echo "== An input method"
+"$APP" --host "$REX_URL" 2>/tmp/i.err & P=$!
+sleep 3
+kwinctl type 'echo '; fakeim commit 你好; sleep 0.3; kwinctl type ' > ~/ime'; kwinctl key enter; sleep 0.7
+check "composed text reaches the shell" same 你好 "$(cat "$HOME/ime" 2>/dev/null)"
+kwinctl key ctrl+shift+p; sleep 0.5; kwinctl type "rename tab"; sleep 0.3; kwinctl key enter; sleep 0.7; fakeim preedit nihao 5; sleep 0.3; kwinctl shot "$OUT/ime-field.png"
+fakeim commit 你好; sleep 0.3; kwinctl key enter; sleep 0.7
+here=$(tty_of here); kwinctl key ctrl+tab; sleep 0.7; check "Ctrl+Tab leaves the tab" other "$here" "$(tty_of there)"
+kwinctl key ctrl+shift+p; sleep 0.5; kwinctl type "go to tab"; sleep 0.3; kwinctl key enter; sleep 0.7; fakeim commit 你好; sleep 0.3; kwinctl shot "$OUT/ime-tabs.png"; kwinctl key enter; sleep 0.7
+check "a tab renamed with composed text is found by it" same "$here" "$(tty_of found)"
+line 'clear; seq 60; cat ~/ime ~/ime'
+kwinctl key ctrl+shift+f; sleep 0.5; fakeim preedit nihao 5; sleep 0.4; kwinctl shot "$OUT/ime-find.png"
+# The input method's popup is plain magenta. The shell's cursor is at the bottom, the find bar at the top.
+top=$(convert "$OUT/ime-find.png" -alpha off -fill black +opaque '#ff00ff' -trim -format '%Y' info:); echo "  the popup is $top pixels from the top"
+check "the input method's popup is at the find bar" [ "${top:-9999}" -gt 150 -a "${top:-9999}" -lt 330 ]
+fakeim commit 你好; sleep 0.5; kwinctl shot "$OUT/ime-found.png"
+check "Find takes composed text and marks it" many "$OUT/ime-found.png" 4e411e 100
+kwinctl key esc; sleep 0.3
+check "and the shell never saw it" same "$here" "$(tty_of clean)"
+kill $P; wait $P 2>/dev/null
+
+echo "== Two windows, one list of hosts"
+add() { kwinctl key ctrl+shift+p; sleep 0.5; kwinctl type "add host"; sleep 0.3; kwinctl key enter; sleep 0.7; kwinctl type "$1"; sleep 0.3; kwinctl shot "$OUT/$2.png"; kwinctl key enter; sleep 1.5; }
+"$APP" 2>/tmp/a.err & A=$!
+sleep 2.5
+"$APP" 2>/tmp/b.err & B=$!
+sleep 2.5
+add "ssh://me@two.example" two-adds
+kill $B; wait $B 2>/dev/null; sleep 1
+add "$REX_URL" one-adds
+kwinctl shot "$OUT/two-after.png"
+kill $A; wait $A 2>/dev/null
+check "the second window's host is kept" grep -rqF two.example "$XDG_CONFIG_HOME/rex-blood"
+check "the first window's host is kept" grep -rqF "${REX_URL#unix://}" "$XDG_CONFIG_HOME/rex-blood"
+
+echo "== The session bus"
+bus=$HOME/bus
+dbus-daemon --session --address="unix:path=$bus" --nofork & D=$!
+sleep 0.5
+# Everyone on the bus but the bus itself and the asker.
+others() { dbus-send --bus="unix:path=$bus" --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>/dev/null | grep -c '":1\.' | awk '{ print $1 - 1 }'; }
+on_bus() { [ "$(others)" = 1 ]; }
+fds() { ls "/proc/$P/fd" | wc -l; }
+WAYLAND_DEBUG=client DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" "$APP" --host "$REX_URL" 2>/tmp/app.err & P=$!
+sleep 4
+check "the app is on the bus" on_bus
+before=$(fds)
+for turn in 1 2; do
+  kill -9 $D; wait $D 2>/dev/null; rm -f "$bus"; sleep 1
+  # A window nobody typed in for a minute draws nothing, so all it does now is look for the bus.
+  sleep 61
+  a=$(ticks) f=$(frames); sleep 24; b=$(ticks)
+  echo "  the bus is gone: $(($(frames) - f)) frames and $((b - a)) ticks of 10 ms in 24 s"
+  check "looking for a bus stays under 1% of a core" [ $((b - a)) -le 24 ]
+  rm -f "$HOME/alone"; line 'tty > ~/alone' 1
+  check "it takes keys without a bus" [ -s "$HOME/alone" ]
+  dbus-daemon --session --address="unix:path=$bus" --nofork & D=$!
+  sleep 13
+  check "it is on the new bus by itself" on_bus
+done
+after=$(fds); echo "  open files: $before before, $after after"
+check "nothing is left open" [ "$after" -le "$before" ]
+dbus-monitor --address "unix:path=$bus" >"$HOME/seen" 2>&1 & M=$!
+sleep 0.5
+line "sleep 2; printf '\\033]9;tide warning\\007'" 0.3
+kwinctl key ctrl+shift+t; sleep 4
+check "a notification goes to the new bus" grep -q "tide warning" "$HOME/seen"
+kill $M $D 2>/dev/null
+line 'tty > ~/after' 1
+check "the app still takes keys" [ -s "$HOME/after" ]
+echo "== Machines on the tailnet"
+kill $P 2>/dev/null; wait $P 2>/dev/null
+rm -rf "$XDG_CONFIG_HOME/rex-blood" "$XDG_STATE_HOME/rex-blood"
+# A stand-in for `tailscale`, the name service and the certificates, in this throwaway container: atlas
+# serves a real Rex over TLS on 443, as `tailscale serve` does, borealis runs no Rex, and comet is off.
+net=tail1a2b.ts.net atlas=$HOME/atlas tail=$HOME/tail
+mkdir -p "$atlas" "$tail"
+env -i HOME="$atlas" TMPDIR="$atlas" SHELL=/bin/sh TERM=xterm-256color PATH="$PATH" \
+  "$HOME/rex" server run --listen "unix://$atlas/s" --state-dir "$atlas/state" >"$atlas/log" 2>&1 & R=$!
+for _ in $(seq 100); do [ -S "$atlas/s" ] && break; sleep 0.05; done
+"$HOME/rex" -S "unix://$atlas/s" --autostart=false new deck --window logs >/dev/null
+printf '127.0.1.1 atlas.%s\n127.0.1.2 borealis.%s\n127.0.1.3 comet.%s\n' $net $net $net >>/etc/hosts
+tools/dev/tls-proxy "$atlas/s" 443 "$tail/ca.pem" atlas.$net 127.0.1.1 2>"$tail/log" & T=$!
+for _ in $(seq 100); do [ -s "$tail/ca.pem" ] && break; sleep 0.05; done
+cp "$tail/ca.pem" /usr/local/share/ca-certificates/rexblood-test.crt; update-ca-certificates >/dev/null 2>&1
+peer() { printf '"k%s":{"HostName":"%s","DNSName":"%s.%s.","OS":"linux","Online":%s,"TailscaleIPs":["%s"]}' "$1" "$2" "$2" $net "$3" "$4"; }
+self='"Self":{"HostName":"here","DNSName":"here.'$net'.","OS":"linux","Online":true},"CurrentTailnet":{"MagicDNSEnabled":true}'
+echo "{\"BackendState\":\"Running\",$self,\"Peer\":{$(peer 1 atlas true 127.0.1.1),$(peer 2 borealis true 127.0.1.2),$(peer 3 comet false 127.0.1.3)}}" >"$tail/found"
+echo "{\"BackendState\":\"Running\",$self,\"Peer\":{}}" >"$tail/alone"
+echo '{"BackendState":"NeedsLogin"}' >"$tail/signed-out"
+python3 -m json.tool "$tail/found" >/dev/null || say FAIL "the stand-in's answer is JSON"
+printf '#!/bin/sh\n[ "$*" = "status --json" ] && exec cat "%s/now"\nexit 9\n' "$tail" >"$tail/stand-in"
+open_panel() { kwinctl key ctrl+shift+p; sleep 0.5; kwinctl type "add host"; sleep 0.3; kwinctl key enter; sleep "$1"; }
+PATH="$tail:$PATH" "$APP" 2>/tmp/t.err & P=$!
+sleep 2.5
+open_panel 1; kwinctl shot "$OUT/tail-missing.png"; kwinctl key esc; sleep 0.3
+mv "$tail/stand-in" "$tail/tailscale"; chmod 755 "$tail/tailscale"
+for m in signed-out alone; do
+  cp "$tail/$m" "$tail/now"; open_panel 1; kwinctl shot "$OUT/tail-$m.png"; kwinctl key esc; sleep 0.3
+done
+cp "$tail/found" "$tail/now"; open_panel 3; kwinctl shot "$OUT/tail-found.png"
+# From the field: its own Add button, Look again, then the first machine's button.
+kwinctl key tab key tab key tab; sleep 0.4; kwinctl shot "$OUT/tail-picked.png"
+kwinctl key enter; sleep 3; kwinctl shot "$OUT/tail-connected.png"
+line 'tty > ~/mark' 1
+check "a machine picked with the keyboard opens a terminal on it" [ -s "$atlas/mark" ]
+check "it is saved under its name on the tailnet" grep -rqF "https://atlas.$net" "$XDG_CONFIG_HOME/rex-blood"
+kill $P; wait $P 2>/dev/null
+PATH="$tail:$PATH" "$APP" 2>>/tmp/t.err & P=$!
+sleep 4; line 'tty > ~/again' 1
+check "after a restart the app is on it again" [ -s "$atlas/again" ]
+open_panel 3; kwinctl shot "$OUT/tail-added.png"; kwinctl key esc
+kill $R $T 2>/dev/null
+err=$(cat /tmp/app.err /tmp/t.err /tmp/m.err /tmp/i.err /tmp/a.err /tmp/b.err | grep -v '^\[' | head -20); [ -z "$err" ] && say ok "it printed no errors" || { say FAIL "it printed errors"; echo "$err"; }
+kill $P 2>/dev/null; wait $P 2>/dev/null
+kill $hold 2>/dev/null
+exit $bad

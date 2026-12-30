@@ -1,0 +1,40 @@
+#!/bin/bash
+# Tries the built package on a real graphics card, in a KWin of its own that nobody sees. Run it on the desktop itself:
+#   tools/dev/dev run 'packaging/build-tarball && KWIN_TOOLS=/src/out/kwin-tools tools/dev/kwin/run -- true'
+#   tools/dev/gpu-check OUT
+# It uses the demo content, a home folder of its own and no server. OUT gets the screenshots and logs.
+set -uo pipefail
+if [ "${1:-}" != .steps ]; then
+  cd "$(dirname "$0")/../.."; mkdir -p "$1"; out=$(realpath "$1"); tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  tar -xzf "$(ls -t dist/rex-blood-*.tar.gz | head -1)" -C "$tmp" --strip-components=1
+  export OUT=$out APP=$tmp/rex-blood HOME=$tmp/home KWIN_TOOLS=$PWD/out/kwin-tools; mkdir -p "$HOME"
+  bad=0
+  for k in 1 1.25 1.5 2; do
+    K=$k KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 tools/dev/kwin/run --scale keep --size 2560x1600 --log "$out/kwin-$k.log" -- "$PWD/tools/dev/gpu-check" .steps || bad=1
+  done
+  exit $bad
+fi
+# A current KWin on a real card needs KDE's own tools: kwinctl can neither scale its screen nor read its picture.
+if ! kwinctl scale "$K" 2>/dev/null; then
+  plain() { sed 's/\x1b\[[0-9;]*m//g'; }
+  screen=$(kscreen-doctor -o | plain | awk '/^Output/ { print $3; exit }')
+  timeout 10 kscreen-doctor "output.$screen.scale.$K"; sleep 1
+  kscreen-doctor -o | plain | grep -i scale
+fi
+shot() { kwinctl shot "$1" 2>/dev/null || QT_QPA_PLATFORM=wayland timeout 15 spectacle -b -n -f -o "$1"; [ -s "$1" ] || { say FAIL "a picture: $(basename "$1")"; return 1; }; }
+bad=0; say() { echo "$K $1: $2"; [ "$1" = ok ] || bad=1; }
+# Set here, because KWin has file capabilities and is started without LD_LIBRARY_PATH.
+LD_LIBRARY_PATH=${APP%/*}/lib WAYLAND_DEBUG=client "$APP" --demo 2>"$OUT/app-$K.err" & P=$!
+sleep 4
+kill -0 $P 2>/dev/null && say ok "the app started" || { say FAIL "the app started"; grep -v '^\[' "$OUT/app-$K.err" | head; exit 1; }
+nvidia-smi --query-compute-apps=pid,name,used_memory --format=csv,noheader 2>/dev/null; nvidia-smi pmon -c 1 2>/dev/null | grep -i rex
+grep -o 'libnvidia-glcore[^ ]*\|libGLX_nvidia[^ ]*\|libvulkan_[a-z]*[^ ]*' /proc/$P/maps | sort -u | tr '\n' ' '; echo
+shot "$OUT/start-$K.png"
+kwinctl key ctrl+shift+p && sleep 1 && shot "$OUT/palette-$K.png" && kwinctl type settings && sleep 0.5 && kwinctl key enter && sleep 1 \
+  && shot "$OUT/settings-$K.png" && kwinctl key esc && sleep 0.5 || say FAIL "keys reach the app"
+cmp -s "$OUT/palette-$K.png" "$OUT/settings-$K.png" && say FAIL "settings open"
+t() { awk '{ print $14 + $15 }' "/proc/$P/stat"; }; f() { grep -c 'wl_surface.*\.commit' "$OUT/app-$K.err"; }
+a=$(t) b=$(f); sleep 10; echo "$K in 10 s: $(($(f) - b)) frames, $(($(t) - a)) ticks of 10 ms, $(awk '/VmRSS/ { print int($2 / 1024) }' /proc/$P/status) MiB"
+kill -0 $P 2>/dev/null && say ok "it still runs" || say FAIL "it still runs"
+errs=$(grep -v '^\[' "$OUT/app-$K.err" | head -10); [ -z "$errs" ] && say ok "no errors printed" || { say FAIL "errors printed"; echo "$errs"; }
+kill $P; wait $P 2>/dev/null; exit $bad

@@ -1,0 +1,215 @@
+# Tests the app, builds and installs every package, and puts them into a draft that only maintainers see. Nobody gets
+# anything from here: publish.yml does that. Runs on a v* tag, or when update.yml asks because of new Rex builds.
+# docs/RELEASING.md has the steps.
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish it when everything passed, unless something changed that a person should try first
+        type: boolean
+        default: false
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  # What can fail in seconds fails here: the version, and the text of the release.
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      news: ${{ steps.v.outputs.news }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: v
+        env:
+          FROM: ${{ github.ref_type == 'tag' && github.ref_name || github.run_number }}
+        run: |
+          version=$(packaging/release/version "$FROM")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          # News is all that update.yml doesn't write itself, compared with what people have.
+          last=$(jq -r '.version // empty' packaging/nix/release.json)
+          if [ -n "$last" ] && git diff --quiet "v$last" HEAD -- . ':!fixtures/rex' ':!pkg/rexapi/generated' ':!tools/update/used.txt' ':!packaging/nix/release.json' ':!*.md'; then
+            echo "news=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "news=true" >> "$GITHUB_OUTPUT"
+          fi
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          gh pr list --state merged --base master --limit 1000 --json number,title,author,mergeCommit > "$RUNNER_TEMP/pulls.json"
+          packaging/release/notes "$VERSION" "$RUNNER_TEMP/pulls.json" > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+  test:
+    needs: start
+    uses: ./.github/workflows/ci.yml
+  build:
+    needs: start
+    strategy:
+      matrix:
+        include:
+          # The releases with the oldest libraries, and the newest of each. On ARM, RHEL 9 has no Vulkan driver, and
+          # the software one of Debian 12 is too old to draw with.
+          - arch: x86_64
+            runner: ubuntu-24.04
+            deb: debian:12-slim ubuntu:22.04 debian:13-slim ubuntu:26.04
+            rpm: almalinux:9 registry.fedoraproject.org/fedora:latest registry.opensuse.org/opensuse/leap:16.0 registry.opensuse.org/opensuse/tumbleweed:latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            deb: ubuntu:22.04 debian:13-slim ubuntu:26.04
+            rpm: almalinux:10 registry.fedoraproject.org/fedora:latest registry.opensuse.org/opensuse/leap:16.0 registry.opensuse.org/opensuse/tumbleweed:latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/dev/dev build
+      - run: tools/dev/dev sh "blood pkg fetch && VERSION=${{ needs.start.outputs.version }} COMMIT=$GITHUB_SHA SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) packaging/build-tarball"
+      - run: tools/dev/dev sh "VERSION=${{ needs.start.outputs.version }} SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) packaging/deb/build"
+      - run: |
+          for image in ${{ matrix.deb }}; do
+            docker run --rm -v "$PWD:/src:ro" "$image" /src/packaging/deb/check
+          done
+      - run: tools/dev/dev sh "VERSION=${{ needs.start.outputs.version }} SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) packaging/rpm/build"
+      - run: |
+          for image in ${{ matrix.rpm }}; do
+            docker run --rm -v "$PWD:/src:ro" "$image" /src/packaging/rpm/check
+          done
+      - run: docker run --rm -v "$PWD:/src:ro" nixos/nix /src/packaging/nix/check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tarball-${{ matrix.arch }}
+          path: dist/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/deb/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rpm-${{ matrix.arch }}
+          path: dist/rpm/*
+  # The program from the package, used in a window against the servers that Rex offers today.
+  servers:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tarball-x86_64
+          path: dist
+      - run: tools/dev/dev build
+      - run: tools/update/check --force find "$RUNNER_TEMP/rex"
+      - run: |
+          mkdir -p out/app
+          tar -xzf dist/*.tar.gz -C out/app --strip-components=1
+          export REX_BINS="$RUNNER_TEMP/rex/rex"
+          for channel in stable preview snapshot; do
+            tools/dev/rex-server sh "APP=/src/out/app/rex-blood LD_LIBRARY_PATH=/src/out/app/lib app/dev/try accept $channel out/accept-$channel"
+          done
+          tools/dev/rex-server sh 'APP=/src/out/app/rex-blood LD_LIBRARY_PATH=/src/out/app/lib app/dev/try more stable out/more'
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: servers
+          path: out/
+  package:
+    needs: [start, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tarball-x86_64
+          path: dist
+      # Signs only when the PACKAGE_SIGNING_KEY secret (an armored private key) is set.
+      - env:
+          KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+          VERSION: ${{ needs.start.outputs.version }}
+        run: |
+          docker run --rm -i -v "$PWD:/src" -e KEY -e VERSION archlinux:base-devel bash -euc '
+            if [[ -n "${KEY:-}" ]]; then
+              printf "%s\n" "$KEY" | gpg --batch --import
+              export SIGN_KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: "\$1==\"fpr\"{print \$10; exit}")
+            fi
+            unset KEY
+            /src/packaging/arch/build'
+      - run: docker run --rm -v "$PWD:/src:ro" archlinux:base-devel /src/packaging/arch/check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arch
+          path: dist/arch/*
+  draft:
+    needs: [start, test, servers, build, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: in
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.start.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir files
+          cp in/tarball-*/*.tar.gz in/deb-*/*.deb in/rpm-*/*.rpm in/arch/*.pkg.tar.zst* in/arch/rex-blood.db.tar.gz* in/arch/rex-blood.files.tar.gz* files/
+          for f in "rex-blood-$VERSION-"{x86_64,aarch64}.tar.gz "rex-blood_${VERSION}_"{amd64,arm64}.deb "rex-blood-$VERSION-1."{x86_64,aarch64}.rpm "rex-blood-$VERSION-1-x86_64.pkg.tar.zst"; do
+            [ -s "files/$f" ] || { echo "no $f"; exit 1; }
+          done
+          (cd files && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .)
+          # An earlier attempt may have left its draft. A release that is out makes the next line but one fail.
+          if [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null || true)" = true ]; then gh release delete "v$VERSION" --yes; fi
+          gh release create "v$VERSION" files/* --draft --target "$GITHUB_SHA" --title "Rex Blood $VERSION" --notes-file in/notes/notes.md
+          # What GitHub has must be what was tested.
+          gh release download "v$VERSION" --dir back
+          diff files/SHA256SUMS back/SHA256SUMS
+          cd back && sha256sum --check --strict SHA256SUMS
+          echo "The draft of $VERSION is on the [releases page]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases). Install it, try it, then press Publish there." >> "$GITHUB_STEP_SUMMARY"
+  publish:
+    if: inputs.publish
+    needs: [start, draft]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.start.outputs.version }}
+          NEWS: ${{ needs.start.outputs.news }}
+        run: |
+          if [ "$NEWS" = false ]; then
+            gh workflow run publish.yml --ref master -f version="$VERSION"
+          else
+            gh issue create --title "Release $VERSION waits for you" --body "It is for new Rex builds, but it also has changes nobody has tried in a release. Install the draft from the [releases page]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases), try it, then press Publish there."
+          fi

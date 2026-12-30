@@ -1,0 +1,460 @@
+/// Copy mode: the keyboard moves a cursor through a terminal's text, to select and copy it. The keys are those of tmux
+/// in vi style.
+namespace app
+
+@derive(Copy, Eq, Show)
+enum CopyMove {
+    Left, Right, Up, Down, LineStart, LineFirst, LineEnd
+    WordForward, WordBackward, WordEnd, BigForward, BigBackward, BigEnd
+    ScreenTop, ScreenMiddle, ScreenBottom, HalfUp, HalfDown, PageUp, PageDown, ScrollUp, ScrollDown
+    HistoryTop, HistoryBottom, ParagraphUp, ParagraphDown, Bracket
+}
+
+/// f, F, t or T: which way it looks along the line, and whether it stops before the letter.
+@derive(Copy, Eq, Show)
+struct Seek { down: bool, till: bool }
+
+pub struct CopyMode {
+    at: vt.AbsPoint
+    /// The column that up and down keep to where the lines are long enough.
+    want: u64
+    /// The other end of the selection.
+    mark: Option<(vt.AbsPoint, vt.SelectionKind)> = .None
+    /// The number typed before a key.
+    count: u64 = 0
+    /// Its letter comes next.
+    seek: Option<Seek> = .None
+    sought: Option<(u32, Seek)> = .None
+    /// The search being typed, and whether it goes down.
+    asking: Option<(str, bool)> = .None
+    needle: str = ""
+    down: bool = true
+    problem: str = ""
+    // What the terminal was like, to follow its changes: columns, screen, lines dropped from the top, and lines in all.
+    cols: u64, alt: bool, gone: u64, seen: u64
+}
+
+/// What a column holds that belongs to the wide character before it.
+const WIDE_REST: u32 = 0x110000
+
+fn is_alt(t: vt.Terminal) -> bool { t.modes().screen is .Alternate }
+fn lines_gone(t: vt.Terminal) -> u64 { if is_alt(t) { t.alt.evicted_rows } else { t.primary.evicted_rows } }
+fn line_count(t: vt.Terminal) -> u64 { t.scrollback_len() + t.rows() }
+/// The line at the top of what is shown.
+fn top_line(t: vt.Terminal) -> u64 { t.scrollback_len() - std.num.min(t.scrollback_len(), t.viewport_offset()) }
+
+fn show_from(mut t: vt.Terminal, top: u64) {
+    t.scroll(.Bottom)
+    let sb = t.scrollback_len()
+    if top < sb { t.scroll(.Delta((sb - top).to_i64())) }
+}
+
+/// The characters of a line by column, without the blanks at its end. The terminal must be scrolled to the bottom.
+fn line_chars(t: vt.Terminal, row: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let (sb, cols) = (t.scrollback_len(), t.cols())
+    let end: u64 = 0
+    for c in 0..cols {
+        let cell = if row < sb { t.scrollback_cell(row, c) } else { t.cell(row - sb, c) }
+        let ch: u32 = if cell.width() is .WideTail { WIDE_REST } else if cell.tag() is .Grapheme { 0xFFFD } else { std.num.max<u32>(32, cell.codepoint()) }
+        out.push(ch)
+        if ch != 32 { end = c + 1 }
+    }
+    out.truncate(end)
+    out
+}
+
+/// A place in the text that can go on into the next line.
+struct Walk { row: u64, col: u64, line: Vec<u32> }
+
+fn Walk.at(t: vt.Terminal, p: vt.AbsPoint) -> Walk { Walk { row: p.abs_row, col: p.col, line: line_chars(t, p.abs_row) } }
+fn Walk.char(w: Walk) -> u32 { if w.col < w.line.len() { w.line[w.col] } else { 32 } }
+fn Walk.place(w: Walk) -> vt.AbsPoint { vt.AbsPoint.new(w.row, w.col) }
+
+/// One character on. False at the end of the text. `broke` says that a line ended: a full one goes on in the next.
+fn Walk.next(mut w: Walk, t: vt.Terminal, mut broke: bool) -> bool {
+    broke = false
+    if w.col + 1 < w.line.len() { w.col += 1; return true }
+    if w.row + 1 >= line_count(t) { return false }
+    broke = w.line.len() < t.cols()
+    w.row += 1
+    w.col = 0
+    w.line = line_chars(t, w.row)
+    true
+}
+
+fn Walk.prev(mut w: Walk, t: vt.Terminal, mut broke: bool) -> bool {
+    broke = false
+    if w.col > 0 { w.col -= 1; return true }
+    if w.row == 0 { return false }
+    w.row -= 1
+    w.line = line_chars(t, w.row)
+    broke = w.line.len() < t.cols()
+    w.col = std.num.max<u64>(1, w.line.len()) - 1
+    true
+}
+
+/// 0 for a blank, 1 for a letter, 2 for a sign. A big word has no signs.
+fn class_of(c: u32, big: bool) -> u8 {
+    if c == 32 { return 0 }
+    if big || c == '_' || c >= 128 || std.text.is_ascii_alnum(c.to_u8()) { 1 } else { 2 }
+}
+
+fn line_end(t: vt.Terminal, row: u64) -> vt.AbsPoint { vt.AbsPoint.new(row, std.num.max<u64>(1, line_chars(t, row).len()) - 1) }
+
+fn word_forward(t: vt.Terminal, p: vt.AbsPoint, big: bool) -> vt.AbsPoint {
+    let w = Walk.at(t, p)
+    let c = class_of(w.char(), big)
+    let broke = false
+    while c != 0 && !broke && class_of(w.char(), big) == c { if !w.next(t, mut broke) { return line_end(t, p.abs_row) } }
+    while class_of(w.char(), big) == 0 { if !w.next(t, mut broke) { return line_end(t, p.abs_row) } }
+    w.place()
+}
+
+fn word_end(t: vt.Terminal, p: vt.AbsPoint, big: bool) -> vt.AbsPoint {
+    let w = Walk.at(t, p)
+    let broke = false
+    if !w.next(t, mut broke) { return p }
+    while class_of(w.char(), big) == 0 { if !w.next(t, mut broke) { return line_end(t, p.abs_row) } }
+    let c = class_of(w.char(), big)
+    let last = w.place()
+    while w.next(t, mut broke) && !broke && class_of(w.char(), big) == c { last = w.place() }
+    last
+}
+
+fn word_backward(t: vt.Terminal, p: vt.AbsPoint, big: bool) -> vt.AbsPoint {
+    let w = Walk.at(t, p)
+    let broke = false
+    if !w.prev(t, mut broke) { return p }
+    while class_of(w.char(), big) == 0 { if !w.prev(t, mut broke) { return w.place() } }
+    let c = class_of(w.char(), big)
+    let first = w.place()
+    while w.prev(t, mut broke) && !broke && class_of(w.char(), big) == c { first = w.place() }
+    first
+}
+
+/// How many lines a search for the other bracket covers.
+const BRACKET_LINES: u64 = 2000
+
+/// The other one of the pair that is under the cursor or next in its line.
+fn other_bracket(t: vt.Terminal, p: vt.AbsPoint) -> vt.AbsPoint {
+    let w = Walk.at(t, p)
+    let pairs: [(u32, u32); 3] = [('(', ')'), ('[', ']'), ('{', '}')]
+    while w.col < w.line.len() {
+        for x in pairs {
+            let c = w.char()
+            if c != x.0 && c != x.1 { continue }
+            let (down, depth, broke) = (c == x.0, 0i64, false)
+            loop {
+                if w.char() == x.0 { depth += 1 } else if w.char() == x.1 { depth -= 1 }
+                if depth == 0 { return w.place() }
+                let on = if down { w.next(t, mut broke) } else { w.prev(t, mut broke) }
+                if !on || w.row > p.abs_row + BRACKET_LINES || w.row + BRACKET_LINES < p.abs_row { return p }
+            }
+        }
+        w.col += 1
+    }
+    p
+}
+
+/// Moves the cursor, and with it what is shown.
+fn CopyMode.go(mut m: CopyMode, mut t: vt.Terminal, how: CopyMove, times: u64) {
+    let (rows, all, sb) = (t.rows(), line_count(t), t.scrollback_len())
+    let top = top_line(t)
+    t.scroll(.Bottom)
+    let up_down = how is .Up | .Down | .HalfUp | .HalfDown | .PageUp | .PageDown | .ScrollUp | .ScrollDown
+    let by: u64 = match how { .HalfUp | .HalfDown => std.num.max<u64>(1, rows / 2), .PageUp | .PageDown => std.num.max<u64>(3, rows) - 2, _ => 1 } * times
+    match how {
+        .Up => m.at.abs_row -= std.num.min(m.at.abs_row, by)
+        .Down => m.at.abs_row = std.num.min(all - 1, m.at.abs_row + by)
+        .HalfUp | .PageUp => { top -= std.num.min(top, by); m.at.abs_row -= std.num.min(m.at.abs_row, by) }
+        .HalfDown | .PageDown => { top = std.num.min(sb, top + by); m.at.abs_row = std.num.min(all - 1, m.at.abs_row + by) }
+        .ScrollUp => { top -= std.num.min(top, by); m.at.abs_row = std.num.min(m.at.abs_row, top + rows - 1) }
+        .ScrollDown => { top = std.num.min(sb, top + by); m.at.abs_row = std.num.max(m.at.abs_row, top) }
+        .ScreenTop => m.at = vt.AbsPoint.new(top, 0), .ScreenMiddle => m.at = vt.AbsPoint.new(top + rows / 2, 0), .ScreenBottom => m.at = vt.AbsPoint.new(top + rows - 1, 0)
+        .HistoryTop => m.at = vt.AbsPoint.new(0, 0)
+        .HistoryBottom => {
+            // The last line with text: a screen is often empty below the prompt.
+            let last = all - 1
+            while last > sb && line_chars(t, last).is_empty() { last -= 1 }
+            m.at = vt.AbsPoint.new(last, 0)
+        }
+        .LineStart => m.at.col = 0
+        .LineFirst => m.at.col = line_chars(t, m.at.abs_row).find_index({ c => c != 32 }) ?? 0
+        .LineEnd => m.at = line_end(t, m.at.abs_row)
+        .Bracket => m.at = other_bracket(t, m.at)
+        _ => for _ in 0..times {
+            m.at = match how {
+                .Left => { let line = line_chars(t, m.at.abs_row); let c = m.at.col; while c > 0 { c -= 1; if c >= line.len() || line[c] != WIDE_REST { break } }; vt.AbsPoint.new(m.at.abs_row, c) }
+                .Right => { let line = line_chars(t, m.at.abs_row); let c = m.at.col + 1; while c < line.len() && line[c] == WIDE_REST { c += 1 }; vt.AbsPoint.new(m.at.abs_row, std.num.min(c, t.cols() - 1)) }
+                .WordForward => word_forward(t, m.at, false), .WordBackward => word_backward(t, m.at, false), .WordEnd => word_end(t, m.at, false)
+                .BigForward => word_forward(t, m.at, true), .BigBackward => word_backward(t, m.at, true), .BigEnd => word_end(t, m.at, true)
+                .ParagraphUp | .ParagraphDown => {
+                    let (row, down) = (m.at.abs_row, how == .ParagraphDown)
+                    let blank = line_chars(t, row).is_empty()
+                    let text = !blank
+                    // Past the blank lines it is on, then to the next one.
+                    while (if down { row + 1 < all } else { row > 0 }) {
+                        row = if down { row + 1 } else { row - 1 }
+                        let empty = line_chars(t, row).is_empty()
+                        if !empty { text = true } else if text { break }
+                    }
+                    vt.AbsPoint.new(row, 0)
+                }
+                _ => m.at
+            }
+        }
+    }
+    if up_down { m.at.col = m.want } else { m.want = if how is .LineEnd { t.cols() - 1 } else { m.at.col } }
+    m.settle(mut t, top)
+}
+
+/// Keeps the cursor on the text of its line, and shows the lines from `top`, or as near to it as the cursor allows.
+fn CopyMode.settle(mut m: CopyMode, mut t: vt.Terminal, top: u64) {
+    t.scroll(.Bottom)
+    m.at.abs_row = std.num.min(m.at.abs_row, line_count(t) - 1)
+    let line = line_chars(t, m.at.abs_row)
+    // A rectangle can go past the ends of its lines.
+    let wide = m.mark is .Some(x) && x.1 is .Block
+    m.at.col = std.num.min(m.at.col, if wide { t.cols() - 1 } else { std.num.max<u64>(1, line.len()) - 1 })
+    while m.at.col > 0 && m.at.col < line.len() && line[m.at.col] == WIDE_REST { m.at.col -= 1 }
+    let row = m.at.abs_row
+    show_from(mut t, if row < top { row } else if row >= top + t.rows() { row + 1 - t.rows() } else { top })
+    m.gone = lines_gone(t)
+    m.seen = m.gone + t.scrollback_len()
+}
+
+/// Goes to a letter in the cursor's line.
+fn CopyMode.go_to_char(mut m: CopyMode, mut t: vt.Terminal, c: u32, s: Seek, times: u64, again: bool) {
+    let top = top_line(t)
+    t.scroll(.Bottom)
+    let line = line_chars(t, m.at.abs_row)
+    let (col, left) = (m.at.col, times)
+    // The one it stopped before last time would stop it again.
+    let from = if s.till && again { 2u64 } else { 1u64 }
+    if s.down {
+        for i in col + from..line.len() { if line[i] == c { left -= 1; if left == 0 { m.at.col = if s.till { i - 1 } else { i }; break } } }
+    } else {
+        let i = col
+        while i > 0 { i -= 1; if i + from <= col && i < line.len() && line[i] == c { left -= 1; if left == 0 { m.at.col = if s.till { i + 1 } else { i }; break } } }
+    }
+    m.want = m.at.col
+    m.settle(mut t, top)
+}
+
+/// Goes to the next place with the searched text, from the other end if there is none on the way.
+fn CopyMode.find(mut m: CopyMode, mut t: vt.Terminal, down: bool, times: u64) {
+    if m.needle.is_empty() { return }
+    // Capitals count only if the search has some.
+    let exact = std.text.ascii_lower_str(m.needle) != m.needle
+    let all = if exact { t.find_all(m.needle) } else if is_alt(t) { vt.search_find_all_icase(t.alt, m.needle) } else { vt.search_find_all_icase(t.primary, m.needle) }
+    let n = all.len()
+    if n == 0 { m.problem = "${m.needle} was not found"; return }
+    let (row, col) = (m.at.abs_row, m.at.col)
+    let step = (times - 1) % n
+    let after = all.count({ x => x.abs_row < row || (x.abs_row == row && x.start_col <= col) })
+    let before = all.count({ x => x.abs_row < row || (x.abs_row == row && x.start_col < col) })
+    let i = if down { (after + step) % n } else { (before + n + n - 1 - step) % n }
+    m.at = vt.AbsPoint.new(all[i].abs_row, all[i].start_col)
+    m.want = m.at.col
+    // In the middle, when it wasn't on screen.
+    let top = top_line(t)
+    let shown = m.at.abs_row >= top && m.at.abs_row < top + t.rows()
+    m.settle(mut t, if shown { top } else { m.at.abs_row - std.num.min(m.at.abs_row, t.rows() / 2) })
+}
+
+/// The movement a key stands for, and whether it also selects.
+fn copy_move_of(ke: vt.KeyEvent) -> Option<(CopyMove, bool)> {
+    let m = ke.mods
+    if m.alt || m.super_key { return .None }
+    let both = m.ctrl && m.shift
+    match ke.key {
+        .Left => if both { .Some((.WordBackward, true)) } else if m.ctrl { .None } else { .Some((.Left, m.shift)) }
+        .Right => if both { .Some((.WordForward, true)) } else if m.ctrl { .None } else { .Some((.Right, m.shift)) }
+        .Up => if m.ctrl { .None } else { .Some((.Up, m.shift)) }
+        .Down => if m.ctrl { .None } else { .Some((.Down, m.shift)) }
+        .Home => if both { .Some((.HistoryTop, true)) } else if m.ctrl { .None } else { .Some((.LineStart, m.shift)) }
+        .End => if both { .Some((.HistoryBottom, true)) } else if m.ctrl { .None } else { .Some((.LineEnd, m.shift)) }
+        .PageUp => if m.ctrl { .None } else { .Some((.PageUp, m.shift)) }
+        .PageDown => if m.ctrl { .None } else { .Some((.PageDown, m.shift)) }
+        .Char(c) => if m.ctrl {
+            if m.shift { return .None }
+            let how: CopyMove = match c { 'u' => .HalfUp, 'd' => .HalfDown, 'b' => .PageUp, 'f' => .PageDown, 'y' => .ScrollUp, 'e' => .ScrollDown, _ => return .None }
+            .Some((how, false))
+        } else {
+            let how: CopyMove = match c {
+                'h' => .Left, 'l' => .Right, 'k' => .Up, 'j' => .Down, '0' => .LineStart, '^' => .LineFirst, '$' => .LineEnd
+                'w' => .WordForward, 'b' => .WordBackward, 'e' => .WordEnd, 'W' => .BigForward, 'B' => .BigBackward, 'E' => .BigEnd
+                'H' => .ScreenTop, 'M' => .ScreenMiddle, 'L' => .ScreenBottom, 'g' => .HistoryTop, 'G' => .HistoryBottom
+                '{' => .ParagraphUp, '}' => .ParagraphDown, '%' => .Bracket, _ => return .None
+            }
+            .Some((how, false))
+        }
+        _ => .None
+    }
+}
+
+/// Starts copy mode in a terminal, or ends it.
+fn Ui.toggle_copy_mode(mut u: Ui, block: str) {
+    let host = u.m.host.clone()
+    let .Some(i) = u.pane_ix(host, block) else { return }
+    if u.panes[i].copying is .Some(_) { u.end_copy_mode(i); return }
+    if u.panes[i].term.overlay is .Find(_) { u.in_pane(block, .CloseOverlay) }
+    u.panes[i].term.term.decompress_all_scrollback()
+    let c = u.panes[i].term.term.cursor()
+    let (sb, top, rows) = (u.panes[i].term.term.scrollback_len(), top_line(u.panes[i].term.term), u.panes[i].term.term.rows())
+    let m = CopyMode { at: vt.AbsPoint.new(std.num.min(sb + c.row, top + rows - 1), c.col), want: c.col, cols: u.panes[i].term.term.cols(), alt: is_alt(u.panes[i].term.term), gone: 0, seen: 0 }
+    m.settle(mut u.panes[i].term.term, top)
+    u.show_copy(i, m)
+}
+
+fn Ui.end_copy_mode(mut u: Ui, i: u64) {
+    if u.panes[i].copying is .None { return }
+    u.panes[i].copying = .None
+    u.panes[i].term.select(.None, false)
+    u.panes[i].term.term.scroll(.Bottom)
+    u.redraw_pane(i)
+}
+
+fn Ui.redraw_pane(mut u: Ui, i: u64) {
+    u.panes[i].term.snap_dirty = true
+    u.panes[i].term.flush_snapshot()
+    u.panes[i].term.dirty = true
+    u.dirty = true
+}
+
+/// Puts the state back after a change, with the selection it means.
+fn Ui.show_copy(mut u: Ui, i: u64, m: CopyMode) {
+    let sel: Option<vt.Selection> = if m.mark is .Some((from, kind)) { .Some(vt.Selection { anchor: from, focus: m.at, kind }) } else { .None }
+    u.panes[i].term.select(sel, true)
+    u.panes[i].copying = .Some(m.clone())
+    u.redraw_pane(i)
+}
+
+/// Follows what the program writes meanwhile, and the wheel.
+fn Ui.tick_copy_mode(mut u: Ui, i: u64) {
+    let .Some(m) = u.panes[i].copying.clone() else { return }
+    let (cols, alt, gone) = (u.panes[i].term.term.cols(), is_alt(u.panes[i].term.term), lines_gone(u.panes[i].term.term))
+    if cols != m.cols || alt != m.alt || gone < m.gone { u.end_copy_mode(i); return }
+    let (seen, top, rows) = (gone + u.panes[i].term.term.scrollback_len(), top_line(u.panes[i].term.term), u.panes[i].term.term.rows())
+    let row = m.at.abs_row - std.num.min(m.at.abs_row, gone - m.gone)
+    if seen == m.seen && row >= top && row < top + rows { return }
+    let lost = gone - m.gone
+    let wheel = seen == m.seen
+    m.at.abs_row = if wheel { std.num.max(top, std.num.min(row, top + rows - 1)) } else { row }
+    if m.mark is .Some((from, kind)) { m.mark = .Some((vt.AbsPoint.new(from.abs_row - std.num.min(from.abs_row, lost), from.col), kind)) }
+    m.settle(mut u.panes[i].term.term, top)
+    u.show_copy(i, m)
+}
+
+/// A key in copy mode. False for one that means nothing there.
+fn Ui.copy_mode_key(mut u: Ui, i: u64, ke: vt.KeyEvent) -> bool {
+    let .Some(m) = u.panes[i].copying.clone() else { return false }
+    let plain = !ke.mods.ctrl && !ke.mods.alt && !ke.mods.super_key
+    let ch: u32 = if ke.key is .Char(c) && plain { c } else { 0 }
+    m.problem = ""
+    if m.asking.clone() is .Some((q, down)) {
+        if ke.key is .Escape { m.asking = .None } else if ke.key is .Backspace {
+            m.asking = if q.is_empty() { .None } else { let n = q.len() - 1; while n > 0 && (q.byte(n) & 0xC0) == 0x80 { n -= 1 }; .Some((q[..n].clone(), down)) }
+        } else if ke.key is .Enter {
+            m.asking = .None
+            // An empty search repeats the last one.
+            if !q.is_empty() { m.needle = q.clone() }
+            m.down = down
+            m.find(mut u.panes[i].term.term, down, 1)
+        } else if plain && !ke.text.is_empty() { m.asking = .Some(("$q${ke.text}", down)) }
+        u.show_copy(i, m)
+        return true
+    }
+    let n = std.num.max<u64>(1, m.count)
+    if m.seek is .Some(s) {
+        m.seek = .None
+        m.count = 0
+        if ch != 0 { m.sought = .Some((ch, s)); m.go_to_char(mut u.panes[i].term.term, ch, s, n, false) }
+        u.show_copy(i, m)
+        return true
+    }
+    if (ch >= '1' && ch <= '9') || (ch == '0' && m.count > 0) {
+        m.count = std.num.min<u64>(9999, m.count * 10 + (ch - '0').to_u64())
+        u.show_copy(i, m)
+        return true
+    }
+    let count = m.count
+    m.count = 0
+    if copy_move_of(ke) is .Some((how, selects)) {
+        if selects && m.mark is .None { m.mark = .Some((m.at, .Char)) }
+        m.go(mut u.panes[i].term.term, how, n)
+        u.show_copy(i, m)
+        return true
+    }
+    if ke.key is .Escape || ch == 'q' { u.end_copy_mode(i); return true }
+    if (ke.key is .Enter && plain) || ch == 'y' || ch == 'D' {
+        if ch == 'D' {
+            m.mark = .Some((m.at, .Char))
+            m.go(mut u.panes[i].term.term, .LineEnd, 1)
+            u.show_copy(i, m)
+        }
+        let text = u.panes[i].term.term.selected_text()
+        if !text.is_empty() { u.glow_over(i); u.out.push(.Copy(text)) }
+        u.end_copy_mode(i)
+        return true
+    }
+    let block = ke.mods.ctrl && !ke.mods.shift && !ke.mods.alt && ke.key is .Char(c) && c == 'v'
+    if block || ch == 'v' || ch == 'V' {
+        let kind: vt.SelectionKind = if block { .Block } else if ch == 'V' { .Line } else { .Char }
+        m.mark = match m.mark { .None => .Some((m.at, kind)), .Some((from, old)) => if old == kind { .None } else { .Some((from, kind)) } }
+    } else if ch == 'o' {
+        if m.mark is .Some((from, kind)) {
+            let top = top_line(u.panes[i].term.term)
+            m.mark = .Some((m.at, kind))
+            m.at = from
+            m.want = from.col
+            m.settle(mut u.panes[i].term.term, top)
+        }
+    } else if ch == '/' || ch == '?' { m.asking = .Some(("", ch == '/')) } else if ch == 'n' || ch == 'N' {
+        m.find(mut u.panes[i].term.term, m.down == (ch == 'n'), n)
+    } else if ch == 'f' || ch == 'F' || ch == 't' || ch == 'T' {
+        m.seek = .Some(Seek { down: ch == 'f' || ch == 't', till: ch == 't' || ch == 'T' })
+        m.count = count
+    } else if ch == ';' || ch == ',' {
+        if m.sought is .Some((c, s)) { m.go_to_char(mut u.panes[i].term.term, c, Seek { down: s.down == (ch == ';'), ..s }, n, true) }
+    } else { u.show_copy(i, m); return false }
+    u.show_copy(i, m)
+    true
+}
+
+/// Takes a commit from an input method while a search is typed.
+fn Ui.copy_mode_text(mut u: Ui, i: u64, text: str) {
+    let .Some(m) = u.panes[i].copying.clone() else { return }
+    if m.asking is .Some((q, down)) { m.asking = .Some(("$q$text", down)); u.show_copy(i, m) }
+}
+
+/// Moves the cursor to the prompt before or after it.
+fn Ui.copy_mode_prompt(mut u: Ui, i: u64, down: bool) {
+    let .Some(m) = u.panes[i].copying.clone() else { return }
+    let row = m.at.abs_row
+    let to = if down { u.panes[i].term.term.next_prompt_row(row) } else { u.panes[i].term.term.prev_prompt_row(row) }
+    let .Some(r) = to else { return }
+    let top = top_line(u.panes[i].term.term)
+    m.at = vt.AbsPoint.new(r, 0)
+    m.want = 0
+    m.settle(mut u.panes[i].term.term, top)
+    u.show_copy(i, m)
+}
+
+/// The cursor over the text, and a note at the top right with what is typed.
+fn draw_copy_mode(u: Ui, mut v: ui.View<Msg>, i: u64, m: CopyMode, w: f32) {
+    let t = u.panes[i].term.metrics
+    let (top, rows) = (top_line(u.panes[i].term.term), u.panes[i].term.term.rows())
+    if m.at.abs_row >= top && m.at.abs_row < top + rows {
+        let wide = u.panes[i].term.term.cell(m.at.abs_row - top, m.at.col).width() is .Wide
+        at(mut v, "cc", t.pad_x + m.at.col.to_f32() * t.cell_w, t.pad_y + (m.at.abs_row - top).to_f32() * t.cell_h, if wide { t.cell_w * 2.0 } else { t.cell_w }, t.cell_h, v.style(ui.Style { bg: .Some(u.pal.accent.with_alpha(0.6)) })) { mut v => v.decorative() }
+    }
+    let p = u.pal
+    let text: str = if m.asking is .Some((q, down)) { "${if down { "Search down" } else { "Search up" }}: $q" } else if !m.problem.is_empty() { m.problem.clone() } else if m.count > 0 { "Copy mode · ${m.count}" } else { "Copy mode" }
+    let room = std.f32.max(0.0, std.f32.min(line_width(mut v, text, SMALL_PT, ui.FACE_MEDIUM), w - 38.0))
+    let y = (if u.panes[i].term.overlay is .Find(_) { 54.0f32 } else { 8.0f32 }) + (if u.other_size(i) is .Some(_) { 34.0f32 } else { 0.0f32 })
+    at(mut v, "cm", w - room - 30.0, y, room + 22.0, 28.0, v.style(ui.Style { bg: .Some(p.raised), corners: .Capsule, border: .Some(p.raised_edge), border_w: if p.dark { 0.0 } else { 1.0 } })) { mut v =>
+        center(mut v, "c") { mut v => title_line(mut v, "t", text, "", room, SMALL_PT, ui.FACE_MEDIUM, p.text, p.text, p.raised) }
+    }
+}

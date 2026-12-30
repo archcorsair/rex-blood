@@ -1,0 +1,152 @@
+/// The way from one version of the app to the next, with one shortcut or the buttons.
+namespace app
+
+fn Rig.took(mut r: Rig, news: updates.News) { r.u.take_update(news); r.settle() }
+fn Rig.wants(mut r: Rig, o: Out) -> bool { let got = r.left.contains(o); r.left = []; got }
+
+/// What the desktop asks GitHub and the package manager is left to the test, unlike in the demo.
+fn Rig.update_key(mut r: Rig) { r.u.now_ns = r.t; r.char('U', ALT | SHIFT) }
+
+test "the update shortcut looks, installs and restarts, one step for each press" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.update_key()
+    // The demo is always up to date, and says so.
+    assert r.u.update.shown && r.u.update_toast().text == "Rex Blood is up to date"
+    r.took(.Newest { version: "9.0.0", way: .Install })
+    assert r.u.update.shown && r.u.update_button() == "Install"
+    r.u.apply(.SettingsAt(.About))
+    r.settle()
+    r.update_key()
+    assert r.u.overlay is .Settings
+    r.u.close_overlay()
+    assert r.u.update.step is .Installing && r.wants(.InstallUpdate)
+    // Another press must not start a second one.
+    r.update_key()
+    assert !r.wants(.InstallUpdate)
+    // The person closes the question for the password: it can be tried again.
+    r.took(.Dismissed)
+    assert r.u.update.step is .Newer && !r.u.update.shown
+    r.took(.Newest { version: "9.0.0", way: .Install })
+    // It stays until somebody decides.
+    r.u.age_update(r.t + 3_600_000_000_000)
+    let .Some(x) = r.scene.rect_of(root_id().child("update").child("box").child("x").child("box").child("b")) else { assert false; return }
+    let before = r.u.m.focused_block()
+    r.click(x.x + 5.0, x.y + 5.0)
+    // The terminal behind it gets nothing of the click.
+    assert !r.u.update.shown && !r.wants(.InstallUpdate) && r.u.m.focused_block() == before
+    r.took(.Newest { version: "9.0.0", way: .Install })
+    let .Some(b) = r.scene.rect_of(root_id().child("update").child("box").child("b").child("box").child("go")) else { assert false; return }
+    r.click(b.x + 5.0, b.y + 5.0)
+    assert r.wants(.InstallUpdate)
+    r.took(.OnDisk("9.0.0"))
+    assert r.u.update.step is .Installed && r.u.update_button() == "Restart"
+    r.update_key()
+    assert r.wants(.Restart)
+}
+
+test "a copy from a repository only gets the command, and a release taken back is no update" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.took(.Newest { version: "9.0.0", way: .Command("sudo pacman -Syu") })
+    r.update_key()
+    assert r.wants(.Copy("sudo pacman -Syu")) && r.u.update.step is .Newer
+    r.took(.Newest { version: VERSION, way: .Install })
+    assert r.u.update.step is .Idle && !r.u.update.shown
+    // A package of the same version was installed again.
+    r.took(.OnDisk(VERSION))
+    assert r.u.update.step is .Idle && !r.u.update.shown
+}
+
+test "one look at a time, its answer holds for a minute, and a failed one can be tried again" {
+    let u = Ui.new(800.0, 600.0)
+    u.now_ns = 1
+    u.check_for_updates()
+    u.check_for_updates()
+    assert u.out.len() == 1 && u.update_toast().busy
+    u.take_update(.NoAnswer("Can't reach GitHub."))
+    u.age_update(3_600_000_000_000)
+    assert u.update.shown && u.update_toast().note == "Can't reach GitHub" && u.update_toast().button == "Retry"
+    u.update_next()
+    assert u.out.len() == 2 && u.update_toast().busy
+    u.take_update(.Newest { version: VERSION, way: .Page })
+    u.now_ns += 59_000_000_000
+    u.check_for_updates()
+    assert u.out.len() == 2 && u.update_toast().text == "Rex Blood is up to date"
+    u.now_ns += 2_000_000_000
+    u.check_for_updates()
+    assert u.out.len() == 3 && u.update_toast().busy
+}
+
+test "a newer version that was found but not installed is looked for again after a restart" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rexblood")?
+        defer dir.close_quiet()
+        let path = std.path.join(dir.path(), "updates")
+        assert write_file(path, "looked=5\nnewest=$VERSION\n") && last_look(path) == 5
+        assert write_file(path, "looked=5\nnewest=9.0.0\n") && last_look(path) == 0
+    }
+}
+
+test "beside a toast the terminals still get the mouse" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.took(.Newest { version: "9.0.0", way: .Install })
+    r.u.toast = "One."
+    r.settle()
+    let at: Vec<(f32, f32)> = []
+    for p in r.u.placement().panes { at.push((p.rect.x + 60.0, p.rect.y + 60.0)) }
+    assert !at.is_empty()
+    for (x, y) in at {
+        r.press(x, y)
+        assert r.u.grab is .Pane(_)
+        r.release(x, y)
+    }
+}
+
+/// Presses the toast's button some time after the last answer. The demo must not answer, so this takes the question.
+fn Rig.late_press(mut r: Rig) -> bool {
+    r.u.now_ns += 86_400_000_000_000
+    r.u.apply(.UpdateNext)
+    let asks = r.u.update.checking() && r.u.out.contains(.FindUpdate)
+    r.u.out = []
+    asks
+}
+
+test "an old toast asks GitHub again before it installs" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.took(.Newest { version: "9.0.0", way: .Install })
+    assert r.late_press() && r.u.update.step is .Newer
+    r.took(.NoAnswer("Can't reach GitHub."))
+    assert r.u.update_toast().button == "Retry" && r.late_press()
+    // One press is enough, for the version that is the newest by now.
+    r.took(.Newest { version: "9.1.0", way: .Install })
+    assert r.u.update.step is .Installing && r.u.update.version == "9.1.0"
+    r.took(.Dismissed)
+    assert r.late_press()
+    // Whoever closes the toast meanwhile wants nothing installed.
+    r.u.apply(.CloseUpdate)
+    r.took(.Newest { version: "9.1.0", way: .Install })
+    assert r.u.update.step is .Newer
+}
+
+test "an update is told once, by the first window of the new version" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rexblood")?
+        defer dir.close_quiet()
+        let path = std.path.join(dir.path(), "version")
+        for (now, want) in [("0.0.1", false), ("0.0.1", false), ("0.0.2", true), ("0.0.2", false), ("0.0.1", false)] { assert is_update(path, now) == want }
+    }
+}
+
+test "the keys that dismiss a notice go to the program when there is none" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.took(.Newest { version: "9.0.0", way: .Install })
+    r.u.typed = false
+    r.key('.' | 0i32, CS)
+    assert !r.u.update.shown && !r.u.typed
+    r.key('.' | 0i32, CS)
+    assert r.u.typed
+}

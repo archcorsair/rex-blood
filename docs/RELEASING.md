@@ -1,0 +1,149 @@
+# New Rex versions, packages and releases
+
+For maintainers, and for changes to `packaging`, `tools/update` or the workflows.
+
+## Follow a new Rex version
+
+A Rex server describes its own API with `rex api list --json`. `fixtures/rex/<channel>/help.json` holds the last capture
+for each channel, and `tools/apigen/apigen regen` rebuilds `pkg/rexapi` from the snapshot one.
+
+`.github/workflows/update.yml` does this for every new Rex build. It captures the API, regenerates the code and tests it
+against all three channels. If that passes, it commits and starts a release. If not, it changes nothing and opens an
+issue. `tools/update/check --force` tries the same on your machine and changes nothing.
+
+The description does not cover the terminal stream. A pane starts with a Ghostty snapshot, which `pkg/snap` decodes. A
+change in that format shows up only when a test opens a real terminal.
+
+## Update the Blood packages
+
+`vendor/blood` holds patched copies of two Blood packages. Log every change in
+[vendor/blood/PATCHES.md](../vendor/blood/PATCHES.md), which also says how to update them.
+
+## Build the package
+
+```sh
+E=docker    # or podman
+tools/dev/dev run 'packaging/build-tarball'
+$E run --rm -v "$PWD:/src" docker.io/library/archlinux:base-devel /src/packaging/arch/build
+$E run --rm -v "$PWD:/src:ro" docker.io/library/archlinux:base-devel /src/packaging/arch/check
+```
+
+The result is in `dist/arch`. The last command installs it in a clean Arch container and draws a window there.
+
+The Debian and Ubuntu package comes from the same tarball:
+
+```sh
+tools/dev/dev run 'packaging/deb/build'
+$E run --rm -v "$PWD:/src:ro" docker.io/library/debian:12-slim /src/packaging/deb/check
+$E run --rm -v "$PWD:/src:ro" docker.io/library/ubuntu:22.04 /src/packaging/deb/check
+```
+
+The result is in `dist/deb`. These two releases have the oldest libraries it supports. The program must run on glibc 2.34.
+
+The package for Fedora, RHEL and openSUSE comes from that tarball too:
+
+```sh
+tools/dev/dev run 'packaging/rpm/build'
+$E run --rm -v "$PWD:/src:ro" docker.io/library/almalinux:9 /src/packaging/rpm/check
+$E run --rm -v "$PWD:/src:ro" registry.fedoraproject.org/fedora:latest /src/packaging/rpm/check
+$E run --rm -v "$PWD:/src:ro" registry.opensuse.org/opensuse/tumbleweed:latest /src/packaging/rpm/check
+```
+
+The result is in `dist/rpm`. If `rpmbuild` is missing, your image is from before this package: run `tools/dev/dev build`.
+
+The Nix package wraps that tarball as well. This builds it from the one in `dist`, starts it and draws a window:
+
+```sh
+$E run --rm -v "$PWD:/src:ro" docker.io/nixos/nix:latest /src/packaging/nix/check
+```
+
+The flake itself downloads the tarball of the last release, which is named in `packaging/nix/release.json`.
+
+Each build is for the CPU of the image. For ARM packages on an x86-64 machine, set `ARCH=arm64` for the dev commands and add
+`--platform linux/arm64` to the checks. Under emulation the tarball takes about five minutes. There, use AlmaLinux 10 instead
+of 9 and skip Debian 12: their software Vulkan drivers are missing or too old.
+
+## Release
+
+A release goes through four stages. Nobody can download anything before the third.
+
+| Stage | Who | What happens |
+|---|---|---|
+| Draft | `release.yml`, from a tag | Runs all tests, builds every package, installs it on every distribution, and uses the program against today's Rex servers. Then it makes a draft and compares the files there with the tested ones |
+| Try | You | Install the package from the draft and use it |
+| Publish | You, with a button | `publish.yml` puts it into the pacman repository and the flake |
+| Confirm | `publish.yml` | Downloads and installs it from outside, the way the README says, and lets the release before update itself. If that fails three times, people get the release before again, and an issue says so |
+
+### Write what changed
+
+The text of a release is its section in [CHANGELOG.md](../CHANGELOG.md). Collect the points under `## Next` while you work, in this form:
+
+```md
+### New
+
+- **Record a shortcut:** Click one in Settings and press the keys you want (#12)
+
+### Fixed
+
+- **Links in long lines:** A link that wraps opens as a whole
+```
+
+- The headings are New, Changed and Fixed, in this order. Leave out the ones with nothing below them
+- A point starts with a few bold words and a colon. One or two sentences follow, about what people can do now, without a period at the end
+- Leave out what only developers notice
+- End the point with the pull request if there is one, as in `(#12)`, or `(#12, #15)`. The release then thanks its author. Merged pull
+  requests that no point names are added by themselves
+
+The downloads and the link to every change are added too. `packaging/release/notes VERSION` prints the whole text.
+
+### Make a release
+
+1. In one commit, rename `## Next` to the version, as in `## 0.0.2`, and put the same version into `packaging/VERSION`.
+2. Push it to `master`, then its tag: `git tag -m 0.0.2 v0.0.2 && git push origin v0.0.2`
+3. When the Release run is green, open the draft on the releases page. Install its package and use it.
+4. Press Publish release. The Publish run takes about ten minutes. Wait until it is green.
+
+If a run fails before step 4, nobody has noticed anything. Delete the tag, fix the cause and start again with the same version:
+`git push --delete origin v0.0.2 && git tag -d v0.0.2`
+
+For new Rex builds, `update.yml` starts the same runs by itself. Such a release gets a fourth number, as in 0.0.2.57. It is published
+without you only if nothing else changed since the last release. Otherwise its draft waits, and an issue says so. The hourly schedule in
+`update.yml` is off until the first release is out.
+
+The Arch package is signed if the repository has a `PACKAGE_SIGNING_KEY` secret with an armored GPG private key.
+
+### Take a release back
+
+Start Publish from the Actions tab. Enter the last good release as the version, and the bad one as the one to take back. Or:
+
+```sh
+gh workflow run publish.yml -f version=0.0.1 -f withdraw=0.0.2
+```
+
+The releases page, the pacman repository and the flake then give people 0.0.1 again. The bad release becomes a draft with all its files.
+If there is no good release, enter `none` as the version.
+
+This stops new installations. Nobody who already has 0.0.2 goes back by themselves, because package managers only go up:
+
+- Fix it, or revert the commit that broke it, and release 0.0.3. Everybody gets that one. Never use a number again that was out.
+- Until then, people on Arch can go back with `sudo pacman -Syu rex-blood`, and with Nix by `nix profile upgrade rex-blood`. Others
+  install the older package from the releases page.
+
+## The README's video
+
+`tools/film/make` makes it, from the app to the finished files. It needs Blender and about three hours on a fast graphics card, and
+its first lines say what else. The app draws its part itself, from the script in `app/demo/film.blood`.
+
+GitHub doesn't play videos from the repository. Put the two files into a comment field of any issue here, and use the links it makes:
+
+| File from `out/film/videos` | Where its link goes in `README.md` |
+|---|---|
+| `readme.webp` | `src` of the first picture |
+| `github.mp4` | `href` around it |
+
+A video of the demo alone needs no Blender:
+
+```sh
+tools/dev/dev run 'app/dev/try film /src/out/demo'
+ffmpeg -framerate 60 -i out/demo/f%05d.png -pix_fmt yuv420p -crf 16 out/demo.mp4
+```

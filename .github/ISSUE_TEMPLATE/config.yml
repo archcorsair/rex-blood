@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A problem with Rex itself
+    url: https://www.superlogical.com/rex/docs/community/discord
+    about: The Rex server, the rex command and the official apps are made by Superlogical, not here

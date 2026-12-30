@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Installs the package with its real dependencies in a clean archlinux container and starts it.
+#   packaging/arch/check                    the one in dist/arch, with that folder as the pacman repository
+#   packaging/arch/check VERSION [BEFORE]   what the README's repository gives people, who may have BEFORE installed
+set -euo pipefail
+version=${1:-} before=${2:-}
+# This container is thrown away, and pacman's download sandbox doesn't work under CPU emulation.
+sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
+repo=$(sed -n '/^\[rex-blood\]/,/^Server/p' /src/README.md)
+server=$(sed -n 's/^Server = //p' <<<"$repo")
+if [[ -z $version ]]; then repo=${repo/"$server"/file:///src/dist/arch}; fi
+printf '\n%s\n' "$repo" >> /etc/pacman.conf
+pacman -Syu --noconfirm --needed >/dev/null
+if [[ -n $before ]]; then
+    pkg=rex-blood-$before-1-x86_64.pkg.tar.zst
+    curl -fsSL -o "/tmp/$pkg" "$server/$pkg"
+    pacman -U --noconfirm "/tmp/$pkg"
+fi
+# An update comes with everything else. Going back needs the name of the package.
+if [[ -n $before && $(vercmp "$before" "$version") -lt 0 ]]; then pacman -Syu --noconfirm; else pacman -S --noconfirm rex-blood; fi
+[[ -z $version || $(rex-blood --version) == "rex-blood $version" ]]
+if ldd /usr/bin/rex-blood | grep 'not found'; then exit 1; fi
+rex-blood --version
+# Draws the demo with a software Vulkan driver, which loads the bundled wgpu-native and the fonts.
+pacman -S --noconfirm --needed vulkan-swrast ttf-dejavu >/dev/null
+rex-blood --screenshot /tmp/demo.png --scene tabs --size 1240x780
+[[ $(head -c 4 /tmp/demo.png | tail -c 3) == PNG && $(stat -c %s /tmp/demo.png) -gt 20000 ]]
+if [[ -d /out ]]; then cp /tmp/demo.png /out/; fi
+pacman -Qlq rex-blood
+echo "package check passed"

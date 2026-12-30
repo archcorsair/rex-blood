@@ -1,0 +1,349 @@
+/// The session bus: the desktop's colors and motion setting, notifications, and opening links.
+/// Without a bus the app works the same, with its own defaults.
+namespace app
+
+enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), Quiet }
+
+struct Asked { serial: u32, what: BusAsk }
+
+/// A notification on screen, to go to its pane when clicked and to replace when it says more. `token`
+/// comes just before the click and lets the window take the focus.
+struct Shown { id: i64, host: str, block: str, token: str = "" }
+
+pub linear struct Desktop {
+    fd: Option<std.os.Fd>
+    inbox: std.bytes.Bytes
+    outbox: std.bytes.Bytes
+    /// The bus accepted us and messages flow.
+    ready: bool = false
+    held: Vec<std.bytes.Bytes> = []
+    serial: u32 = 0
+    asked: Vec<Asked> = []
+    shown: Vec<Shown> = []
+    look: DeskLook = DeskLook {}
+    /// The session has a bus, whether or not it answers now.
+    has_bus: bool
+    /// GNOME's own settings count. Elsewhere the portal can give them too, but only their defaults.
+    gnome: bool
+    notes: NoteQueue = NoteQueue {}
+    /// The app's icon, for notifications.
+    icon: str = APP_ID
+}
+
+/// Notifications waiting to go out: the newest of each pane, and few a second, since a program can
+/// ask for as many as it likes.
+struct NoteQueue { list: Vec<Note> = [], next_ns: u64 = 0 }
+
+const NOTES_MAX: u64 = 32
+const NOTE_GAP_NS: u64 = 400_000_000
+/// Nothing more goes to a bus this far behind.
+const OUTBOX_MAX: u64 = 256 * 1024
+
+fn NoteQueue.add(mut q: NoteQueue, n: Note) {
+    q.list.retain({ x => x.host != n.host || x.block != n.block })
+    if q.list.len() >= NOTES_MAX { drop_at(mut q.list, 0) }
+    q.list.push(Note { title: cut(n.title, 200), body: cut(n.body, 600), ..n.clone() })
+}
+
+/// The next one to show, unless it is too soon. `busy` says which panes have one on its way.
+fn NoteQueue.take(mut q: NoteQueue, now: u64, busy: Vec<(str, str)>) -> Option<Note> {
+    if now < q.next_ns { return .None }
+    let .Some(i) = q.list.find_index({ n => !busy.any({ b => b.0 == n.host && b.1 == n.block }) }) else { return .None }
+    let n = q.list[i].clone()
+    drop_at(mut q.list, i)
+    q.next_ns = now + NOTE_GAP_NS
+    .Some(n)
+}
+
+const NOTES: str = "org.freedesktop.Notifications"
+const PORTAL: str = "org.freedesktop.portal.Desktop"
+const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+const DBUS: str = "org.freedesktop.DBus"
+const GNOME_LOOK: str = "org.gnome.desktop.interface"
+const GNOME_WINDOWS: str = "org.gnome.desktop.wm.preferences"
+
+pub fn Desktop.open(uid: u32) -> Desktop needs { std.sys.Env, std.sys.Net, std.os.Libc } {
+    let path = dbus.socket_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
+    let fd: Option<std.os.Fd> = if path.is_empty() { .None } else { try std.os.unix_connect_nonblocking(path) }
+    let gnome = (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").split(":").contains("GNOME")
+    let d = Desktop { fd, has_bus: !path.is_empty(), gnome, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new() }
+    if d.fd is .None { return d }
+    d.outbox.push_byte(0)
+    d.outbox.push_str("AUTH EXTERNAL ")
+    d.outbox.push_str(std.enc.hex_str(std.bytes.of_str("$uid")))
+    d.outbox.push_str("\r\n")
+    d.call(.Hello, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "Hello" }, dbus.Writer.new())
+    for rule in [
+        "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'"
+        "type='signal',interface='$NOTES',member='ActivationToken'"
+        "type='signal',interface='$NOTES',member='ActionInvoked'"
+        "type='signal',interface='$NOTES',member='NotificationClosed'"
+    ] {
+        let w = dbus.Writer.new()
+        w.text(rule)
+        d.call(.Quiet, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "AddMatch", sig: "s" }, w)
+    }
+    let w = dbus.Writer.new()
+    let list = w.open(4)
+    for s in ["org.freedesktop.appearance", "org.kde.kdeglobals.KDE", "org.kde.kdeglobals.General"] { w.text(s) }
+    if gnome { w.text(GNOME_LOOK); w.text(GNOME_WINDOWS) }
+    w.shut(list)
+    d.call(.Look, dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: "org.freedesktop.portal.Settings", member: "ReadAll", sig: "as" }, w)
+    d.send()
+    d
+}
+
+pub fn Desktop.raw_fd(d: Desktop) -> i32 { if d.fd is .Some(f) { f.borrow().raw_fd() } else { -1 } }
+
+fn Desktop.call(mut d: Desktop, move what: BusAsk, to: dbus.Target, body: dbus.Writer) {
+    if d.fd is .None { return }
+    d.serial += 1
+    let m = dbus.call(d.serial, to, body)
+    d.asked.push(Asked { serial: d.serial, what })
+    if d.asked.len() > 256 { drop_at(mut d.asked, 0) }
+    if d.ready { d.outbox.push_bytes(m.view_of()) } else { d.held.push(move m) }
+}
+
+fn Desktop.send(mut d: Desktop) needs { std.sys.Net } {
+    let sent = 0u64
+    while sent < d.outbox.len() {
+        let .Some(fd) = d.fd else { return }
+        let n: Result<u64, std.sys.IoError> = try std.sys.Net.send_vectored2(fd, d.outbox.view_of()[sent..], [])
+        match n {
+            .Ok(n) => sent += n
+            .Err(e) => { if !(e.kind is .WouldBlock) { d.hang_up(); return }; break }
+        }
+    }
+    d.outbox.consume(sent)
+}
+
+fn Desktop.hang_up(mut d: Desktop) needs { std.sys.Net } {
+    if move std.mem.replace(mut d.fd, .None) is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    d.outbox.clear()
+    d.inbox.clear()
+}
+
+/// Takes what arrived. Changes `u` when the desktop's look changed or a notification was clicked.
+pub fn Desktop.drain(mut d: Desktop, mut u: Ui) needs { std.sys.Net } {
+    loop {
+        let .Some(fd) = d.fd else { return }
+        let n: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut d.inbox, 65_536)
+        match n {
+            .Ok(n) => if n == 0 { d.hang_up(); return }
+            .Err(e) => { if !(e.kind is .WouldBlock) { d.hang_up(); return }; break }
+        }
+        if d.inbox.len() > dbus.MAX_LEN * 2 { d.hang_up(); return }
+    }
+    if !d.ready && !d.log_in() { d.send(); return }
+    let read = 0u64
+    loop {
+        let one: Result<Option<(dbus.Message, u64)>, dbus.Malformed> = try dbus.read(d.inbox.view_of()[read..])
+        let .Ok(got) = one else { d.hang_up(); return }
+        let .Some(m) = got else { break }
+        read += m.1
+        d.take(mut u, m.0)
+    }
+    d.inbox.consume(read)
+    d.send()
+}
+
+/// The text lines before messages start. True once they are over.
+fn Desktop.log_in(mut d: Desktop) -> bool {
+    let text = std.text.from_utf8_lossy(d.inbox.view_of())
+    let end = text.find("\r\n") ?? 0
+    if end == 0 { return false }
+    if !text.starts_with("OK ") { return false }
+    d.inbox.consume(end + 2)
+    d.outbox.push_str("BEGIN\r\n")
+    for m in std.mem.replace(mut d.held, []) { d.outbox.push_bytes(m.view_of()) }
+    d.ready = true
+    true
+}
+
+fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
+    match m.kind {
+        .Return | .Error => {
+            let .Some(i) = d.asked.find_index({ a => a.serial == m.reply_to }) else { return }
+            let failed = m.kind is .Error
+            match d.asked[i].what {
+                .Look => if !failed { d.look.take_all(m.body); d.show_look(mut u) }
+                .Note { host, block } => if !failed && m.body.len() > 0 && m.body[0] is .Num(id) {
+                    d.shown.retain({ s => s.id != id })
+                    d.shown.push(Shown { id, host: host.clone(), block: block.clone() })
+                }
+                .Link(url) => if failed { u.out.push(.RunOpener(url.clone())) }
+                _ => {}
+            }
+            drop_at(mut d.asked, i)
+        }
+        .Signal => {
+            if m.member == "SettingChanged" && m.body.len() == 3 && m.body[0] is .Text(space) && m.body[1] is .Text(key) && (d.gnome || !space.starts_with("org.gnome.")) {
+                d.look.take(space, key, m.body[2])
+                d.show_look(mut u)
+            }
+            if m.body.is_empty() || !(m.body[0] is .Num(_)) { return }
+            let .Num(id) = m.body[0] else { return }
+            let .Some(i) = d.shown.find_index({ s => s.id == id }) else { return }
+            if m.member == "ActivationToken" && m.body.len() == 2 && m.body[1] is .Text(token) { d.shown[i].token = token.clone() }
+            if m.member == "ActionInvoked" {
+                u.go_to(d.shown[i].host, d.shown[i].block)
+                u.out.push(.Raise(d.shown[i].token.clone()))
+            }
+            if m.member == "ActionInvoked" || m.member == "NotificationClosed" { drop_at(mut d.shown, i) }
+        }
+        .Call => {}
+    }
+}
+
+/// Gives the look to the views. GNOME says "no preference" for its light style.
+fn Desktop.show_look(d: Desktop, mut u: Ui) {
+    let l = d.look.clone()
+    if d.gnome && l.dark is .None { l.dark = .Some(false) }
+    u.take_look(l)
+}
+
+/// Sends the notification whose turn it is.
+fn Desktop.send_notes(mut d: Desktop, now: u64) needs { std.sys.Net } {
+    if d.fd is .None { d.notes.list = []; return }
+    if d.notes.list.is_empty() || d.outbox.len() > OUTBOX_MAX { return }
+    let busy: Vec<(str, str)> = []
+    for a in d.asked { if a.what is .Note { host, block } { busy.push((host.clone(), block.clone())) } }
+    if d.notes.take(now, busy) is .Some(n) { d.notify(n) }
+}
+
+/// Milliseconds until the next notification may go, if one waits.
+fn Desktop.rest(d: Desktop, now: u64) -> u64 {
+    if d.notes.list.is_empty() { return 60_000 }
+    // One held back by an answer still to come goes when the bus wakes us.
+    if d.notes.next_ns > now { (d.notes.next_ns - now) / 1_000_000 + 1 } else { 1_000 }
+}
+
+/// Shows a notification. A newer one about the same pane takes the older one's place.
+pub fn Desktop.notify(mut d: Desktop, n: Note) needs { std.sys.Net } {
+    let old: i64 = 0
+    for s in d.shown { if s.host == n.host && s.block == n.block { old = s.id } }
+    let w = dbus.Writer.new()
+    w.text("Rex Blood")
+    w.u32(old.to_u32())
+    w.text(d.icon)
+    w.text(n.title)
+    w.text(escape_markup(n.body))
+    let acts = w.open(4)
+    w.text("default")
+    w.text("Show")
+    w.shut(acts)
+    let hints = w.open(8)
+    w.align(8)
+    w.text("desktop-entry")
+    w.sig("s")
+    w.text(APP_ID)
+    w.shut(hints)
+    w.u32(0xffff_ffff)
+    d.call(.Note { host: n.host.clone(), block: n.block.clone() }, dbus.Target { dest: NOTES, path: "/org/freedesktop/Notifications", iface: NOTES, member: "Notify", sig: "susssasa{sv}i" }, w)
+    d.send()
+}
+
+/// Takes down the notification about a pane the person is looking at now.
+pub fn Desktop.dismiss(mut d: Desktop, host: str, block: str) needs { std.sys.Net } {
+    let .Some(i) = d.shown.find_index({ s => s.host == host && s.block == block }) else { return }
+    let w = dbus.Writer.new()
+    w.u32(d.shown[i].id.to_u32())
+    d.call(.Quiet, dbus.Target { dest: NOTES, path: "/org/freedesktop/Notifications", iface: NOTES, member: "CloseNotification", sig: "u" }, w)
+    drop_at(mut d.shown, i)
+    d.send()
+}
+
+/// Notification bodies are markup to Plasma. The text is a program's, so it shows as written.
+fn escape_markup(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// Selects a file in the desktop's file manager. False without a bus.
+pub fn Desktop.show_file(mut d: Desktop, path: str) -> bool needs { std.sys.Net } {
+    if d.fd is .None { return false }
+    let w = dbus.Writer.new()
+    let urls = w.open(4)
+    w.text(url_of_path(path))
+    w.shut(urls)
+    w.text("")
+    // Without a file manager that knows how, its folder opens.
+    d.call(.Link(std.path.parent(path) ?? "/"), dbus.Target { dest: "org.freedesktop.FileManager1", path: "/org/freedesktop/FileManager1", iface: "org.freedesktop.FileManager1", member: "ShowItems", sig: "ass" }, w)
+    d.send()
+    true
+}
+
+/// Opens a link through the portal, which asks or uses the default browser. False without a bus.
+pub fn Desktop.open_url(mut d: Desktop, url: str) -> bool needs { std.sys.Net } {
+    if d.fd is .None { return false }
+    let w = dbus.Writer.new()
+    w.text("")
+    w.text(url)
+    let none = w.open(8)
+    w.shut(none)
+    d.call(.Link(url.clone()), dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: "org.freedesktop.portal.OpenURI", member: "OpenURI", sig: "ssa{sv}" }, w)
+    d.send()
+    true
+}
+
+pub fn Desktop.close(move d: Desktop) needs { std.sys.Net } {
+    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, look: _, has_bus: _, gnome: _, notes: _, icon: _ } = move d
+    if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
+}
+
+/// Follows the desktop's look.
+pub fn Ui.take_look(mut u: Ui, l: DeskLook) {
+    let dark = l.dark ?? true
+    let calm = l.still || (l.calm ?? false)
+    // The window binds the font on its next turn.
+    u.desk_mono = l.mono.clone()
+    if l.buttons is .Some(b) && (u.chrome.left != b.0 || u.chrome.right != b.1) {
+        u.chrome.left = b.0.clone()
+        u.chrome.right = b.1.clone()
+        u.dirty = true
+    }
+    if u.desk_dark == dark && u.desk_accent == l.accent && u.calm == calm { return }
+    u.desk_dark = dark
+    u.desk_accent = l.accent
+    u.calm = calm
+    u.repaint()
+}
+
+/// Shows the pane a notification was about.
+pub fn Ui.go_to(mut u: Ui, host: str, block: str) {
+    let .Some(h) = u.m.host_ix(host) else { return }
+    for s in u.m.hosts[h].sessions.clone() {
+        for t in s.tabs {
+            if !t.blocks().contains(block) { continue }
+            u.close_overlay()
+            u.show_tab(host, s.id, t.id)
+            u.focus_pane(block)
+            return
+        }
+    }
+}
+
+/// Work that needs the desktop or this computer's files. Gives back what it is not for.
+fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlace, st: ui.WindowState, move o: Out) -> Option<Out> needs { std.sys.Fs, std.sys.Net, std.sys.Process } {
+    match move o {
+        .OpenUrl(url) => if !d.open_url(url) { u.out.push(.RunOpener(url)) }
+        .RunOpener(url) => if !run_opener(url) { u.toast = "Can't open it: xdg-open is not installed."; u.dirty = true }
+        .FindFile { host, block, link } => if find_file(link.target, u.home) is .Some(_) { u.found_file(host, block, link) }
+        .OpenFile(link) => if find_file(link, u.home) is .Some(f) {
+            if f.runs {
+                if !d.show_file(f.path) { u.out.push(.RunOpener(std.path.parent(f.path) ?? "/")) }
+                u.toast = "${model.base_name(f.path)} can run as a program, so it's shown in the file manager."
+                u.dirty = true
+            } else { u.out.push(.RunOpener(f.path)) }
+        }
+        .NewWindow => {
+            place.keep(u, st)
+            if !start_window(place.given) { u.toast = "Can't start another window."; u.dirty = true }
+        }
+        .OpenConfig => {
+            cfg.start_file()
+            if !run_opener(cfg.path) { u.toast = "Can't open ${cfg.path}."; u.dirty = true }
+        }
+        .SaveKey { key, val, text } => cfg.save_key(mut u, key, val, text)
+        .SaveKeys(all) => cfg.save_shortcuts(mut u, all)
+        other => return .Some(other)
+    }
+    .None
+}

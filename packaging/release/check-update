@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Lets a release update itself from the releases page, in a clean Arch or Debian container.
+#   packaging/release/check-update VERSION [BEFORE]     from BEFORE, or without an older one only asks for updates
+set -euo pipefail
+version=$1 before=${2:-}
+if command -v pacman >/dev/null; then
+    # This container is thrown away, and pacman's download sandbox doesn't work under CPU emulation.
+    sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
+    pacman -Syu --noconfirm --needed >/dev/null
+    name() { echo "rex-blood-$1-1-x86_64.pkg.tar.zst"; }
+    install() { pacman -U --noconfirm "$1"; }
+    older() { [[ $(vercmp "$1" "$2") -lt 0 ]]; }
+else
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends ca-certificates curl >/dev/null
+    name() { echo "rex-blood_$1_$(dpkg --print-architecture).deb"; }
+    install() { apt-get install -y -qq --no-install-recommends "$1" >/dev/null; }
+    older() { dpkg --compare-versions "$1" lt "$2"; }
+fi
+if [[ -z $before ]] || ! older "$before" "$version"; then before=$version; fi
+page=https://github.com/archcorsair/rex-blood/releases
+curl -fsSL -o "/tmp/$(name "$before")" "$page/download/v$before/$(name "$before")"
+install "/tmp/$(name "$before")"
+rex-blood --update
+[[ $(rex-blood --version) == "rex-blood $version" ]]
+echo "update check passed"

@@ -1,0 +1,216 @@
+/// Names for the programs that run in panes, and short forms of their folders.
+namespace model
+
+// Process or reported app name, then the name people know it by.
+priv const KNOWN: [(str, str); 58] = [
+    ("claude", "Claude Code"), ("claude-code", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"),
+    ("gemini", "Gemini"), ("pi", "Pi"), ("aider", "Aider"), ("nvim", "Neovim"), ("vim", "Vim"), ("vi", "Vi"),
+    ("hx", "Helix"), ("helix", "Helix"), ("emacs", "Emacs"), ("nano", "nano"), ("git", "Git"), ("lazygit", "Lazygit"),
+    ("tig", "tig"), ("gh", "GitHub CLI"), ("cargo", "Cargo"), ("rustc", "Rust"), ("node", "Node.js"), ("npm", "npm"),
+    ("pnpm", "pnpm"), ("yarn", "Yarn"), ("bun", "Bun"), ("deno", "Deno"), ("vite", "Vite"), ("vercel", "Vercel"),
+    ("next", "Next.js"), ("turbo", "Turborepo"), ("python", "Python"), ("python3", "Python"), ("ipython", "IPython"),
+    ("ruby", "Ruby"), ("go", "Go"), ("zig", "Zig"), ("blood", "Blood"), ("make", "Make"), ("cmake", "CMake"),
+    ("ninja", "Ninja"), ("docker", "Docker"), ("podman", "Podman"), ("kubectl", "kubectl"), ("k9s", "K9s"),
+    ("helm", "Helm"), ("terraform", "Terraform"), ("btop", "btop"), ("htop", "htop"), ("top", "top"), ("ssh", "SSH"),
+    ("mosh", "Mosh"), ("psql", "PostgreSQL"), ("sqlite3", "SQLite"), ("redis-cli", "Redis"), ("mysql", "MySQL"),
+    ("tmux", "tmux"), ("less", "less"), ("man", "man"),
+]
+
+pub fn is_shell(name: str) -> bool {
+    name == "bash" || name == "zsh" || name == "fish" || name == "sh" || name == "dash" || name == "ksh"
+        || name == "nu" || name == "elvish" || name == "xonsh" || name == "pwsh" || name == "tcsh"
+}
+
+/// A process name without its path or a login shell's leading dash.
+pub fn base_name(name: str) -> str {
+    let from: u64 = 0
+    for i in 0..name.len() {
+        if name.byte(i) == '/' { from = i + 1 }
+    }
+    if from < name.len() && name.byte(from) == '-' { from += 1 }
+    let tail: view str = name[from..]
+    tail.to_owned()
+}
+
+/// Stable key for a pane's icon and color: the reported app, else the process.
+pub fn Block.program(b: Block) -> str {
+    for r in b.records {
+        if !r.app.is_empty() && r.id.is_empty() { return canonical(r.app) }
+    }
+    if b.creator == "com.superlogical.viewer" { return "viewer" }
+    if b.creator == "com.superlogical.fs" { return "files" }
+    if b.creator == "com.superlogical.tunnel" { return "tunnel" }
+    if b.creator == "com.superlogical.audio" { return "audio" }
+    if b.process.is_empty() { "shell" } else { canonical(b.process) }
+}
+
+priv fn canonical(raw: str) -> str {
+    let p = base_name(raw)
+    if p == "claude-code" { return "claude" }
+    if p == "helix" { return "hx" }
+    if p == "vc" { return "vercel" }
+    if p.starts_with("python") { return "python" }
+    p
+}
+
+/// The name shown for a program key.
+pub fn program_name(key: str) -> str {
+    for k in KNOWN {
+        if k.0 == key { return k.1.clone() }
+    }
+    if key == "shell" { return "Terminal" }
+    if key == "viewer" { return "Viewer" }
+    if key == "files" { return "Files" }
+    if key == "tunnel" { return "Port Forward" }
+    if key == "audio" { return "Audio" }
+    key.clone()
+}
+
+/// A title without the sign some programs begin it with: Claude Code has a star or a spinner there.
+fn without_sign(s: str) -> str {
+    for c in s.chars() {
+        if c < 0x2190 || c > 0x2BFF { break }
+        // Each of them takes three bytes.
+        return s[3..].trim()
+    }
+    s.clone()
+}
+
+/// The title the running program gave itself, or nothing. A shell's repeats the program and folder, which show anyway.
+priv fn own_title(b: Block, program: str) -> str {
+    let theirs = if b.title_by.is_empty() { !b.records.is_empty() } else { !is_shell(base_name(b.title_by)) }
+    if !theirs || b.process.is_empty() || is_shell(b.process) { return "" }
+    let low = std.text.ascii_lower_str(b.title)
+    if low == program || low == std.text.ascii_lower_str(program_name(program)) || b.title == b.folder() || b.title == b.cwd { "" } else { b.title.clone() }
+}
+
+/// A label someone chose, else the title its program set, or nothing.
+priv fn given_name(b: Block, program: str) -> str {
+    // Unless told otherwise, the server labels a pane with its flavor's short name, such as "browser".
+    let given = !b.label.is_empty() && b.label != "shell" && !(program != "shell" && b.flavor.ends_with(".${b.label}"))
+    if given { b.label.clone() } else { own_title(b, program) }
+}
+
+/// What a pane's header calls it: its own name if it has one, else the program's.
+pub fn Block.name(b: Block) -> str {
+    let program = b.program()
+    let own = given_name(b, program)
+    if own.is_empty() { program_name(program) } else { own }
+}
+
+/// The dimmer text after the name: the folder, but only where the name is just the program's.
+pub fn Block.note(b: Block) -> str { if given_name(b, b.program()).is_empty() { b.folder() } else { "" } }
+
+/// The pane's folder with the account's home written as `~`.
+pub fn Block.folder(b: Block) -> str { short_path(b.cwd, b.user) }
+
+fn short_path(path: str, user: str) -> str {
+    if path.is_empty() { return "" }
+    let home = home_of(path, user)
+    if home.is_empty() { return path.clone() }
+    if path == home { return "~" }
+    let rest: view str = path[home.len()..]
+    "~$rest"
+}
+
+// The remote home isn't reported, so it's read off the path: /home/NAME, /Users/NAME or /root.
+priv fn home_of(path: str, user: str) -> str {
+    let under = if path.starts_with("/home/") { 6 } else if path.starts_with("/Users/") { 7 } else { 0u64 }
+    if under == 0 {
+        if user == "root" && (path == "/root" || path.starts_with("/root/")) { return "/root" }
+        return ""
+    }
+    let end = under
+    while end < path.len() && path.byte(end) != '/' { end += 1 }
+    let name: view str = path[under..end]
+    if name.is_empty() || (!user.is_empty() && name != user) { return "" }
+    path[..end]
+}
+
+/// The path in an OSC 7 `file://host/path` URL. A plain absolute path comes back unchanged.
+fn path_of_url(url: str) -> str {
+    if url.starts_with("/") { return url.clone() }
+    let from: u64 = 0
+    if url.starts_with("file://") {
+        from = 7
+    } else if url.starts_with("kitty-shell-cwd://") {
+        from = 18
+    } else {
+        return ""
+    }
+    while from < url.len() && url.byte(from) != '/' { from += 1 }
+    let out = std.bytes.Bytes.new()
+    let i = from
+    while i < url.len() {
+        let c = url.byte(i)
+        if c == '%' && i + 2 < url.len() && hex(url.byte(i + 1)) < 16 && hex(url.byte(i + 2)) < 16 {
+            out.push_byte(hex(url.byte(i + 1)) * 16 + hex(url.byte(i + 2)))
+            i += 3
+        } else {
+            out.push_byte(c)
+            i += 1
+        }
+    }
+    clean_line(std.text.from_utf8_lossy(out.view_of()))
+}
+
+priv fn hex(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    255
+}
+
+/// Longest title, path or message kept, in bytes.
+const MAX_LINE: u64 = 2048
+
+/// Text from a program or server as one safe line: no control characters, no direction overrides,
+/// no invisible formatting, and a bounded length.
+pub fn clean_line(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        if out.len() + 4 > MAX_LINE { break }
+        if c == '\t' || c == '\n' || c == '\r' { out.push(" ") }
+        let hidden = c < 32 || (c >= 0x7F && c <= 0x9F) || (c >= 0x200B && c <= 0x200F && c != 0x200D)
+            || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF
+        if !hidden { std.text.push_char(mut out, c) }
+    }
+    out.trim()
+}
+
+/// A tab's title and the dimmer text after it. A blocked program's message replaces both, because
+/// that is what the person needs to read.
+@derive(Eq, Show)
+pub struct TabTitle { pub main: str, pub sub: str = "" }
+
+pub fn TabTitle.text(t: TabTitle) -> str { if t.sub.is_empty() { t.main.clone() } else { "${t.main} ${t.sub}" } }
+
+pub fn Host.tab_title(h: Host, t: Tab) -> TabTitle {
+    for id in t.blocks() {
+        if h.blocks.get_view(id) is .Some(b) && b.activity() is .Blocked {
+            if b.lead_record() is .Some(r) && !r.msg.is_empty() { return TabTitle { main: r.msg.clone() } }
+        }
+    }
+    let focus = h.blocks.get_view(t.focused)
+    if !t.label.is_empty() && t.label != "shell" { return TabTitle { main: t.label.clone() } }
+    if focus is .Some(b) { return TabTitle { main: b.name(), sub: b.note() } }
+    TabTitle { main: "Terminal" }
+}
+
+/// The most urgent activity among a tab's panes.
+pub fn Host.tab_activity(h: Host, t: Tab) -> Activity {
+    let best: Activity = .Idle
+    for id in t.blocks() {
+        if h.blocks.get_view(id) is .Some(b) && b.activity().rank() > best.rank() { best = b.activity() }
+    }
+    best
+}
+
+/// How far a tab's working programs are, in percent. The one with the most left counts.
+pub fn Host.tab_progress(h: Host, t: Tab) -> Option<u64> {
+    let least: Option<u64> = .None
+    for id in t.blocks() {
+        if h.blocks.get_view(id) is .Some(b) { for r in b.records { if r.id.is_empty() && r.state is .Working && r.progress is .Some(n) { least = .Some(std.num.min(n, least ?? 100)) } } }
+    }
+    least
+}

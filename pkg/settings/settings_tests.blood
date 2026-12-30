@@ -1,0 +1,94 @@
+/// The config file as people and the app write it, and the shortcuts.
+namespace settings
+
+test "a config with mistakes keeps the good lines and names the bad ones" {
+    let got = Config.parse("tabs = \"sidebar\" # my way\nfont_size = 15.5\nfont_size = 900\nwat\ncursor_blink = maybe\nfont = \"A # B\"\n[keys]\nnew_tab = \"ctrl+shift+y\"\n[other]\nx = 1\n")
+    assert got.config.tabs is .Side
+    assert got.config.font_size == 15.5
+    assert got.config.font == "A # B"
+    assert got.config.cursor_blink
+    assert got.config.keys == [("new_tab", "ctrl+shift+y")]
+    assert got.problems.len() == 4
+    assert got.problems[0].starts_with("Line 3")
+}
+
+test "saving a setting keeps comments, order and tables" {
+    let src = "# mine\nfont_size = 13 # small\n\n[keys]\nnew_tab = \"ctrl+shift+y\"\n"
+    assert edit_key(src, "font_size", "14", false) == "# mine\nfont_size = 14 # small\n\n[keys]\nnew_tab = \"ctrl+shift+y\"\n"
+    let more = edit_key(src, "tabs", "sidebar", true)
+    assert more == "# mine\nfont_size = 13 # small\ntabs = \"sidebar\"\n\n[keys]\nnew_tab = \"ctrl+shift+y\"\n"
+    assert Config.parse(more).problems.is_empty()
+    let odd = "a \"quoted\" \\ name"
+    assert Config.parse(edit_key("", "font", odd, true)).config.font == odd
+    assert Config.parse(edit_key(FIRST_CONFIG, "font_size", "14", false)).config.font_size == 14.0
+    assert edit_key("", "favorites", "~/code\n/srv/a \"b\"", true) == "favorites = [\"~/code\", \"/srv/a \\\"b\\\"\"]\n"
+    assert Config.parse("favorites = [\"~/code\", \"/srv/a \\\"b\\\"\"] # mine").config.favorites == ["~/code", "/srv/a \"b\""]
+}
+
+test "saving a shortcut changes its line under [keys] only" {
+    let src = "# mine\nfont_size = 13\n\n[keys]\nnew_tab = \"ctrl+shift+y\" # as at work\n\n[other]\nfind = \"no\"\n"
+    assert edit_shortcut(src, "new_tab", .Some("alt+t")) == "# mine\nfont_size = 13\n\n[keys]\nnew_tab = \"alt+t\" # as at work\n\n[other]\nfind = \"no\"\n"
+    assert edit_shortcut(src, "find", .Some("")) == "# mine\nfont_size = 13\n\n[keys]\nnew_tab = \"ctrl+shift+y\" # as at work\nfind = \"\"\n\n[other]\nfind = \"no\"\n"
+    assert edit_shortcut(src, "new_tab", .None) == "# mine\nfont_size = 13\n\n[keys]\n\n[other]\nfind = \"no\"\n"
+    assert edit_shortcut("tabs = \"top\"\n", "find", .Some("f3")) == "tabs = \"top\"\n\n[keys]\nfind = \"f3\"\n"
+    assert Config.parse(edit_shortcut(FIRST_CONFIG, "find", .Some("ctrl+#"))).config.keys == [("find", "ctrl+#")]
+}
+
+test "a chord is spelled the way the config file has it" {
+    for a in ACTIONS { for part in a.chords.split(" ") {
+        if part.is_empty() { continue }
+        let .Some(c) = Chord.parse(part) else { assert false; return }
+        assert Chord.parse(c.spell()) == .Some(c) && c.usable()
+    } }
+    for x in [("a", false), ("shift+a", false), ("space", false), ("enter", false), ("escape", false), ("shift+enter", true), ("alt+a", true), ("ctrl+space", true), ("f5", true), ("ctrl+#", true), ("super+plus", true)] {
+        let .Some(c) = Chord.parse(x.0) else { assert false; return }
+        assert c.usable() == x.1 && c.spell() == x.0
+    }
+}
+
+test "every setting key parses its own default" {
+    for kv in [("tabs", "top"), ("appearance", "auto"), ("animation", "true"), ("dark_theme", "Default"), ("light_theme", "Default"), ("line_height", "1"), ("padding", "10"), ("pane_headers", "true"), ("desktop_title_bar", "false"), ("notifications", "true"), ("confirm_close", "auto"), ("closing_last_tab", "close_session"), ("check_updates", "daily"), ("copy_on_select", "false"), ("programs_may_copy", "true"),
+        ("app_icon", "sunset"), ("font_size", "13"), ("sidebar_width", "250"), ("cursor_blink", "true"), ("cursor_shape", "block"), ("force_cursor_shape", "false"), ("improve_contrast", "false"),
+        ("ssh_agent", ""), ("undo_close", "30s"), ("notify_waiting", "true"), ("notify_failed", "true"), ("notify_finished", "true"), ("notify_messages", "true"), ("idle_in_activity", "true"), ("hide_buttons", ""), ("focus_follows_mouse", "false")] {
+        let c = Config {}
+        assert set_key(mut c, kv.0, kv.1)
+        assert c == Config {}
+        assert !set_key(mut c, kv.0, "\x1b nonsense")
+        assert c == Config {}
+    }
+}
+
+test "a font name can be typed with its spaces" {
+    let c = Config {}
+    let typed: str = ""
+    for ch in "JetBrains Mono".chars() {
+        typed.push_char(ch)
+        assert set_key(mut c, "font", typed)
+        // What the field shows is what the next key adds to.
+        assert c.font == typed
+    }
+    assert set_key(mut c, "font", "a\x1bb")
+    assert c.font == "ab"
+}
+
+test "chords read and show the way Plasma writes them" {
+    for x in [("ctrl+shift+t", "Ctrl+Shift+T"), ("Ctrl+PageUp", "Ctrl+PgUp"), ("alt+1", "Alt+1"), ("ctrl+plus", "Ctrl++"), ("super+f11", "Meta+F11"), ("shift+insert", "Shift+Ins")] {
+        let .Some(c) = Chord.parse(x.0) else { assert false; return }
+        assert c.show() == x.1
+    }
+    for bad in ["", "ctrl", "ctrl+", "ctrl+tt", "t+ctrl+x", "hyper+t"] { assert Chord.parse(bad) is .None }
+}
+
+test "default shortcuts all parse and none is used twice" {
+    let k = Keymap.build([])
+    assert k.problems.is_empty()
+    for i in 0..k.binds.len() { for j in i + 1..k.binds.len() { assert k.binds[i].chord != k.binds[j].chord } }
+}
+
+test "a shortcut from the config takes the defaults' place, and an empty one removes it" {
+    let k = Keymap.build([("new_tab", "ctrl+shift+y"), ("close_tab", ""), ("no_such", "ctrl+a"), ("find", "ctrl+wat")])
+    assert k.find(Chord { ctrl: true, shift: true, key: 'y' }) is .Some(a) && a == .NewTab
+    assert k.find(Chord { ctrl: true, shift: true, key: 't' }) is .None
+    assert k.find(Chord { ctrl: true, shift: true, key: 'q' }) is .None
+    assert k.problems.len() == 2
+}

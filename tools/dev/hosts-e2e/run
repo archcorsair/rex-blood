@@ -1,0 +1,26 @@
+#!/bin/sh
+# Tries pkg/hosts against a real sshd and real Rex servers, all inside throwaway containers without a network.
+# Usage: REX=/dir/with/rex tools/dev/hosts-e2e/run [PART...]     PARTs are the files in parts/, all of them by default.
+# REX_OLD may name more such directories, separated by spaces; discovery then meets those builds too.
+set -eu
+cd "$(dirname "$0")"; here=$PWD; root=$(cd ../../..; pwd)
+: "${REX:?set REX to a directory holding a Linux rex binary}"
+. "$root/tools/dev/engine.sh"; IMG=rexblood-hosts-e2e:$ARCH
+"$ENGINE" image inspect "$IMG" >/dev/null 2>&1 || "$ENGINE" build -q --platform "linux/$ARCH" --build-arg "ARCH=$ARCH" -t "$IMG" . >/dev/null
+# The driver gets a workspace of its own, so that the project's has no test program in it.
+"$root/tools/dev/dev" sh 'set -e; w=/tmp/hosts-e2e; rm -rf $w; mkdir -p $w/pkg dist
+  cp -r pkg/hosts pkg/rexapi $w/pkg/; cp -r tools/dev/hosts-e2e/driver $w/
+  # In the project itself pkg/link asks for tls. Here only http does, which takes a grant.
+  sed "s#members: .*#members: [\"pkg/*\", \"driver\"]#; s#grants: \[#grants: [Grant { via: [\"http\", \"tls\"], caps: [.Fs] }, Grant { via: [\"http\", \"tls.io\"], caps: [.Fs, .Net] },#" workspace.blood > $w/workspace.blood
+  cd $w; blood pkg lock >/dev/null; blood pkg fetch >/dev/null; blood build driver.main -o /src/dist/hosts-e2e-driver'
+old=""; n=0
+for d in ${REX_OLD:-}; do n=$((n + 1)); old="$old -v $d:/rex$n:ro"; done
+[ $# -gt 0 ] || set -- $(cd parts && ls | sed 's/\.sh$//')
+out=$(mktemp -d); pids=""
+for part in "$@"; do
+  timeout 100 "$ENGINE" run --rm --init --network none --platform "linux/$ARCH" -v "$here:/e2e:ro" -v "$root/dist/hosts-e2e-driver:/usr/local/bin/driver:ro" \
+    -v "$REX:/rex0:ro" $old "$IMG" bash "/e2e/parts/$part.sh" > "$out/$part" 2>&1 & pids="$pids $!"
+done
+bad=0; for p in $pids; do wait "$p" || bad=1; done
+for part in "$@"; do echo "== $part"; cat "$out/$part"; done
+rm -rf "$out"; exit $bad

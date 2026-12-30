@@ -1,0 +1,22 @@
+#!/bin/sh
+# Builds apigen by itself and runs it. Usage: tools/apigen/apigen gen|diff ... (see main.blood)
+#        tools/apigen/apigen regen   rewrites pkg/rexapi/generated from the snapshot fixtures
+# It builds from a copy, so that it also works while pkg/rexapi doesn't compile.
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd)
+src=$root/tools/apigen
+key=$(cat "$src"/*.blood | sha256sum | cut -c1-16)
+dir=${APIGEN_CACHE:-${TMPDIR:-/tmp}/apigen-$(id -u)}/$key
+if [ ! -x "$dir/apigen" ]; then
+  mkdir -p "$dir/src"
+  cp "$src"/*.blood "$dir/src/"
+  rm -f "$dir/src"/*_tests.blood
+  (cd "$dir/src" && blood build apigen.main -o "$dir/apigen.new" >&2)
+  mv "$dir/apigen.new" "$dir/apigen"
+fi
+if [ "${1:-}" = regen ]; then
+  shift
+  f=$root/fixtures/rex/snapshot
+  set -- gen "$@" "$f/help.json" "$f/version.json" "$src/names.txt" "$root/pkg/rexapi/generated"
+fi
+exec "$dir/apigen" "$@"

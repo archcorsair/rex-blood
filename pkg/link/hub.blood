@@ -1,0 +1,204 @@
+/// What every host and pane in the worker shares: the connections, the way to the UI, the clock.
+namespace link
+
+priv const MS: u64 = 1_000_000
+priv const SECOND: u64 = 1_000_000_000
+/// A due time that never comes.
+priv const NEVER: u64 = std.u64.MAX
+
+/// An event on its way to the UI. `serial` names the `AddHost` it belongs to, and `weight` is what
+/// it costs until the UI took it.
+priv struct Note {
+    serial: u64
+    weight: u64
+    event: Event
+}
+
+/// What reaches the worker from outside.
+priv enum Message {
+    Command { serial: u64, command: Command }
+    /// The UI took events. `block` is empty for those that are not about a terminal.
+    Consumed { host: u32, block: str, weight: u64 }
+    Resolved { serial: u64, attempt: u32, found: Result<Vec<std.sys.SocketAddr>, Fault> }
+    /// Drop a connection, as if the network had. `block` is empty for the control connection.
+    Cut { host: u32, block: str }
+    Quit
+}
+
+priv struct Hub {
+    options: Options
+    /// The time this turn started.
+    now: u64
+    conns: Vec<Conn>
+    next_key: u64 = 1
+    notes: std.sync.Sink<Note>
+    /// Something went to the UI since it was last woken.
+    noisy: bool = false
+    /// The way back to the worker, for lookups.
+    inbox: std.sync.Sink<Message>
+    waker: std.sys.Waker
+    lookups: Vec<std.sys.Thread<()>>
+    /// The certificates we trust, once a host needs them.
+    roots: Option<std.sync.Shared<tls.TrustStore>>
+    chance: Masks
+    scratch: std.bytes.Bytes
+}
+
+priv fn hub_emit(mut hub: Hub, serial: u64, weight: u64, move event: Event) {
+    // The UI is gone when this fails, and so is the need for events.
+    hub.noisy = (hub.notes.send(Note { serial, weight, event }) is .Ok(_)) || hub.noisy
+}
+
+/// A number from 0 to 999.
+priv fn hub_chance(mut hub: Hub) -> u64 {
+    let m = next_mask(mut hub.chance)
+    (m[0].to_u64() | (m[1].to_u64() << 8) | (m[2].to_u64() << 16)) % 1000
+}
+
+/// How long to wait before attempt `n + 1`: doubling from 250 ms to `cap`, and randomly up to half
+/// less, so that clients of one server don't come back all at once.
+priv fn backoff(n: u32, cap: u64, chance: u64) -> u64 {
+    let wait = std.num.min((250 * MS) << std.num.min(n, 10).to_u64(), cap)
+    wait / 2 + wait / 2000 * chance
+}
+
+priv fn conn_index(hub: Hub, key: u64) -> Option<u64> {
+    for i in 0u64..hub.conns.len() { if hub.conns[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// Opens a connection for a host's control channel, or for one of its panes.
+priv fn hub_open(mut hub: Hub, target: Target, addrs: Vec<std.sys.SocketAddr>, path: str, protocol: str, limit: u64, host: u32, pane: bool) -> u64
+    needs { std.sys.Net, std.sys.Random, std.os.Libc } fails { Fault } {
+    let key = hub.next_key
+    hub.next_key += 1
+    let up = Upgrade { host: target.header.clone(), path: path.clone(), protocol: protocol.clone(), max_message: limit }
+    let c = conn_open(key, target, addrs, up, hub.now)?
+    c.host = host
+    c.pane = pane
+    hub.conns.push(move c)
+    key
+}
+
+/// Drops a connection without a goodbye, so that the server keeps its side for a resume.
+priv fn hub_drop(mut hub: Hub, mut key: u64) needs { std.sys.Net } {
+    let found = conn_index(hub, key)
+    key = 0
+    if found is .Some(i) {
+        if hub.conns.try_remove(i) is .Some(c) { conn_drop(move c) }
+    }
+}
+
+/// Says goodbye: the server ends the client or the stream. The connection goes away by itself once
+/// the server has answered, or soon after.
+priv fn hub_close(mut hub: Hub, mut key: u64, linger: u64) {
+    let found = conn_index(hub, key)
+    key = 0
+    if found is .Some(i) {
+        socket_close(mut hub.conns[i].ws)
+        hub.conns[i].closing = hub.now + linger
+        hub.conns[i].paused = false
+        hub.conns[i].hungry = false
+    }
+}
+
+priv fn hub_pause(mut hub: Hub, key: u64, paused: bool) {
+    if conn_index(hub, key) is .Some(i) { hub.conns[i].paused = paused }
+}
+
+priv fn hub_hungry(mut hub: Hub, key: u64, hungry: bool) {
+    if conn_index(hub, key) is .Some(i) { hub.conns[i].hungry = hungry }
+}
+
+/// The bytes that wait to be sent on a connection.
+priv fn hub_backlog(hub: Hub, key: u64) -> u64 {
+    if conn_index(hub, key) is .Some(i) { hub.conns[i].ws.ws.tx_view().len } else { 0 }
+}
+
+priv fn hub_send_text(mut hub: Hub, key: u64, text: str) fails { Fault } {
+    if conn_index(hub, key) is .Some(i) { socket_send_text(mut hub.conns[i].ws, text)? }
+}
+
+priv fn hub_send_binary(mut hub: Hub, key: u64, data: [u8]) fails { Fault } {
+    if conn_index(hub, key) is .Some(i) { socket_send_binary(mut hub.conns[i].ws, data)? }
+}
+
+/// Reads the trusted certificates, once.
+priv fn hub_roots(mut hub: Hub) needs { std.sys.TlsRoots } fails { Fault } {
+    if hub.roots is .Some(_) { return }
+    let store = try {
+        match hub.options.ca_pem {
+            .Some(pem) => tls.TrustStore.from_pem(std.bytes.of_str(pem))?,
+            .None => tls.TrustStore.system()?,
+        }
+    } catch {
+        e => {
+            let why = tls_fault(e)
+            fail if why is .Tls { .. } { why } else { Fault.Tls { why: "no trusted certificates on this system" } }
+        }
+    }
+    let old = std.mem.replace(mut hub.roots, .Some(std.sync.Shared.new(move store)))
+    if move old is .Some(shared) { shared.release() }
+}
+
+priv struct Lookup {
+    serial: u64
+    attempt: u32
+    name: str
+    port: u16
+    inbox: std.sync.Sink<Message>
+    waker: std.sys.Waker
+}
+
+/// Looks a name up on a thread of its own, since the system's resolver blocks.
+priv fn hub_resolve(mut hub: Hub, serial: u64, attempt: u32, target: Target) needs { std.sys.Threads, std.sys.Dns } fails { Fault } {
+    let job = Lookup {
+        serial,
+        attempt,
+        name: target.place.clone(),
+        port: target.port,
+        inbox: hub.inbox.share(),
+        waker: hub.waker.share(),
+    }
+    let options = std.sys.Thread.Options { name: .Some("rex-lookup") }
+    let started = std.sys.Thread.spawn(move job, options, { move j => look_up(move j) })
+    match move started {
+        .Ok(thread) => hub.lookups.push(move thread),
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            let Lookup { inbox, waker, .. } = move arg
+            inbox.release()
+            waker.release()
+            fail .Unreachable { why: "no thread for the name lookup" }
+        }
+    }
+}
+
+priv fn look_up(move job: Lookup) needs { std.sys.Dns } {
+    let Lookup { serial, attempt, name, port, inbox, waker } = move job
+    let found: Result<Vec<std.sys.SocketAddr>, Fault> = try {
+        .Ok(std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(name)?, port)?)
+    } catch {
+        std.Malformed { .. } => .Err(.Unreachable { why: "the name has no usable address" }),
+        std.sys.DnsError.NotFound { .. } => .Err(.Unreachable { why: "no such host" }),
+        std.sys.DnsError.InvalidHost { .. } => .Err(.Unreachable { why: "not a host name" }),
+        _ => .Err(.Unreachable { why: "the name lookup failed" }),
+    }
+    // A worker that is quitting no longer reads.
+    let _ = inbox.send(.Resolved { serial, attempt, found })
+    waker.wake()
+    inbox.release()
+    waker.release()
+}
+
+/// Collects lookups that ended, or all of them.
+priv fn hub_reap(mut hub: Hub, all: bool) {
+    let i: u64 = 0
+    while i < hub.lookups.len() {
+        if !all && !hub.lookups[i].is_finished() {
+            i += 1
+            continue
+        }
+        if hub.lookups.try_remove(i) is .Some(thread) { thread.join() }
+    }
+}

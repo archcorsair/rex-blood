@@ -1,0 +1,351 @@
+/// The command palette, dialogs and Add host.
+namespace app
+
+const ROW_H: f32 = 34.0
+
+fn draw_overlay(u: Ui, mut v: ui.View<Msg>) {
+    let strip = draw_offline(u, mut v)
+    if !u.on_settings { draw_open(u, mut v) } else {
+        draw_settings(u, mut v)
+        v.stack("over", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_open(u, mut v) }
+    }
+    // Over everything, so that their buttons work in Settings too.
+    draw_toasts(u, mut v, strip)
+}
+
+priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
+    match u.overlay {
+        .None => {}
+        .Commands { query, sel } => draw_commands(u, mut v, query, sel)
+        .Switcher { query, sel, list } => draw_picker(u, mut v, query, sel, list)
+        .Paths { what, query, sel } => draw_paths(u, mut v, what, query, sel)
+        .Uploads(block) => draw_uploads(u, mut v, block)
+        .Settings => draw_settings(u, mut v)
+        .Menu { of, x, y, sel, path, query } => draw_menu(u, mut v, of, x, y, sel, path, query)
+        .Rename { what, text } => draw_rename(u, mut v, what, text)
+        .TrustKey { name, key_type, print, .. } => draw_trust(u, mut v, name, key_type, print)
+        .Confirm { what, running, name } => draw_confirm(u, mut v, what, running, name)
+        .EditHost { host, to, problem } => draw_edit_host(u, mut v, host, to, problem)
+        .AddHost { url, problem } => draw_add_host(u, mut v, url, problem)
+        .Paste { text, lines, odd, .. } => draw_paste(u, mut v, text, lines, odd)
+    }
+}
+
+/// Takes clicks outside the sheet, dimming what is behind a dialog.
+fn backdrop(u: Ui, mut v: ui.View<Msg>, dim: bool) {
+    v.stack("back", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(if dim { u.pal.scrim } else { u.pal.scrim.with_alpha(0.0) }) }) }) { mut v =>
+        v.on_click(.Dismiss)
+        v.decorative()
+    }
+}
+
+/// A raised surface at a place in the window.
+fn sheet(u: Ui, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, radius: f32, body: |mut ui.View<Msg>| -> ()) { raised(u, mut v, "sheet", x, y, w, h, radius) { mut v => body(mut v) } }
+
+fn raised(u: Ui, mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, radius: f32, body: |mut ui.View<Msg>| -> ()) {
+    let p = u.pal
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(p.sheet), radius, border: .Some(p.sheet_edge), border_w: 1.0
+        shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: if p.dark { 0.45 } else { 0.16 }
+    })
+    at(mut v, key, x, y, w, h, st) { mut v =>
+        v.on_click(.Nothing)
+        body(mut v)
+    }
+}
+
+/// The text field of an overlay that has one.
+fn field_box(u: Ui, mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, hint: str, val: str, pt: f32, framed: bool) {
+    entry(u, mut v, "input", x, y, w, h, hint, val, pt, framed) { move q => .Query(q) }
+}
+
+/// A text field on a sheet.
+fn entry(u: Ui, mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, hint: str, val: str, pt: f32, framed: bool, send: |move str| -> Msg) {
+    let p = u.pal
+    let st = if framed {
+        v.style(ui.Style { bg: .Some(if p.dark { ui.Color.over_srgb(p.sheet, p.ground, 0.55) } else { p.ground }), radius: 7.0, border: .Some(p.sheet_edge), border_w: 1.0 })
+    } else { ui.StyleId.none() }
+    at(mut v, key, x, y, w, h, st) { mut v =>
+        let f = v.style(ui.Style { font: ui.Font.sized(pt, ui.FACE_REGULAR), color: .Some(if val.is_empty() { p.text_3 } else { p.text }), caret_ink: .Some(p.accent), bg: .Some(p.sheet.with_alpha(0.0)), border_w: 0.0, pad: ui.Insets.xy(if framed { 10.0 } else { 0.0 }, std.f32.max(0.0, std.f32.round((h - pt * 1.45) / 2.0))) })
+        v.field("field", hint, val, ui.FieldSpec { w: .Fill, h: .Fill, style: f }) { move q => send(move q) }
+    }
+}
+
+/// The palette for controls on a raised surface. Its fills are opaque, because translucent ones
+/// blend differently in the overlay layer.
+fn on_sheet(p: Palette) -> Palette {
+    Palette {
+        hover: ui.Color.over_srgb(p.sheet, p.text, if p.dark { 0.10 } else { 0.07 }), press: ui.Color.over_srgb(p.sheet, p.text, if p.dark { 0.16 } else { 0.12 })
+        line: ui.Color.over_srgb(p.sheet, p.text, 0.11), ..p
+    }
+}
+
+fn hline(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, ink: ui.Color) {
+    at(mut v, key, x, y, w, 1.0, v.style(ui.Style { bg: .Some(ink) })) { mut v => v.decorative() }
+}
+
+/// First row to show so `sel` stays in view.
+fn list_top(sel: u64, rows: u64, total: u64) -> u64 {
+    if total <= rows || sel < rows { return 0 }
+    std.num.min<u64>(sel + 1 - rows, total - rows)
+}
+
+const PALETTE_W: f32 = 560.0
+const PALETTE_HEAD: f32 = 48.0
+const PALETTE_ROWS: u64 = 10
+
+@derive(Copy)
+struct PaletteBox { x: f32, y: f32, w: f32, h: f32, rows: u64 }
+
+fn palette_box(u: Ui, total: u64) -> PaletteBox {
+    let w = std.f32.min(PALETTE_W, u.w - 24.0)
+    let y = std.f32.max(12.0, std.f32.round(std.f32.min(110.0, u.h * 0.12)))
+    let room = std.num.max<u64>(1, ((u.h - y - PALETTE_HEAD - 24.0) / ROW_H).to_u64())
+    let rows = std.num.min<u64>(std.num.max<u64>(1, total), std.num.min<u64>(PALETTE_ROWS, room))
+    PaletteBox { x: std.f32.round((u.w - w) / 2.0), y, w, h: PALETTE_HEAD + 1.0 + rows.to_f32() * ROW_H + 13.0, rows }
+}
+
+fn palette_head(u: Ui, mut v: ui.View<Msg>, b: PaletteBox, hint: str, query: str) {
+    let p = on_sheet(u.pal)
+    at(mut v, "well", 6.0, 6.0, b.w - 14.0, 34.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.08)), radius: 9.0 })) { mut v => v.decorative() }
+    at(mut v, "glass", 17.0, 15.0, 16.0, 16.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Search, 16.0, p.text_2) }
+    field_box(u, mut v, 42.0, 6.0, b.w - 60.0, 34.0, hint, query, 14.0, false)
+}
+
+fn row_style(mut v: ui.View<Msg>, p: Palette, on: bool) -> ui.StyleId {
+    // Opaque, because translucent fills blend differently in the overlay layer.
+    let lit = ui.Color.over_srgb(p.sheet, p.text, 0.10)
+    v.style(ui.Style { bg: .Some(if on { lit } else { p.sheet }), hover_bg: .Some(if on { lit } else { ui.Color.over_srgb(p.sheet, p.text, 0.06) }), radius: 7.0 })
+}
+
+/// The chosen row of a palette, in the accent color.
+fn pick_style(mut v: ui.View<Msg>, p: Palette, on: bool) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(if on { p.accent } else { p.sheet }), hover_bg: .Some(if on { p.accent } else { ui.Color.over_srgb(p.sheet, p.text, 0.06) }), radius: 8.0 })
+}
+
+/// The palette for what is on the chosen row.
+fn on_lit(p: Palette) -> Palette {
+    Palette {
+        sheet: p.accent, accent: p.on_accent, on_accent: p.accent, danger: p.on_accent
+        text: p.on_accent, text_2: ui.Color.mix_srgb(p.accent, p.on_accent, 0.74), text_3: ui.Color.mix_srgb(p.accent, p.on_accent, 0.5), ..p
+    }
+}
+
+fn no_rows(mut v: ui.View<Msg>, p: Palette, w: f32, y: f32, line: str) {
+    at(mut v, "none", 16.0, y + 12.0, w - 32.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "t", line, TEXT_PT, ui.FACE_REGULAR, p.text_2) }
+}
+
+fn draw_commands(u: Ui, mut v: ui.View<Msg>, query: str, sel: u64) {
+    let p = on_sheet(u.pal)
+    let rows = u.command_rows(query)
+    let b = palette_box(u, rows.len())
+    backdrop(u, mut v, true)
+    sheet(u, mut v, b.x, b.y, b.w, b.h, 12.0) { mut v =>
+        palette_head(u, mut v, b, "Search commands", query)
+        hline(mut v, "hl", 0.0, PALETTE_HEAD, b.w - 2.0, p.line)
+        if rows.is_empty() { no_rows(mut v, p, b.w, PALETTE_HEAD, "No command matches.") }
+        let top = list_top(sel, b.rows, rows.len())
+        for k in 0..b.rows {
+            let i = top + k
+            if i >= rows.len() { break }
+            at(mut v, "row$k", 7.0, PALETTE_HEAD + 7.0 + k.to_f32() * ROW_H, b.w - 16.0, ROW_H, pick_style(mut v, p, i == sel)) { mut v =>
+                let p = if i == sel { on_lit(p) } else { p }
+                v.on_click(.Pick(i))
+                let (title, hint): (str, str) = match rows[i] { .Act(a) => (u.title_of(a), u.keys.hint(a)), .Setting(r) => (r.name.clone(), "Settings > ${page_name(r.page)}") }
+                v.describe(if i == sel { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title)
+                v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
+                    txt(mut v, "t", title, TEXT_PT, ui.FACE_REGULAR, p.text)
+                    v.spacer("s", .Fill, .Fixed { pt: 1.0 })
+                    txt(mut v, "k", hint, SMALL_PT, ui.FACE_REGULAR, if i == sel { p.text_2 } else { p.text_3 })
+                }
+            }
+        }
+    }
+}
+
+const DIALOG_W: f32 = 400.0
+
+/// In the middle of Settings if that is what it is over, else higher up.
+fn dialog_place(u: Ui, w: f32, h: f32) -> (f32, f32) { (std.f32.round((u.w - w) / 2.0), std.f32.round(std.f32.max(12.0, (u.h - h) * (if u.on_settings { 0.5 } else { 0.32 })))) }
+
+fn dialog_title(u: Ui, mut v: ui.View<Msg>, w: f32, s: str) {
+    at(mut v, "title", 20.0, 18.0, w - 40.0, 22.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", s, "", w - 40.0, 14.5, ui.FACE_SEMIBOLD, u.pal.text, u.pal.text_2, u.pal.sheet) }
+}
+
+fn dialog_buttons(u: Ui, mut v: ui.View<Msg>, w: f32, h: f32, yes: str, danger: bool) {
+    let base = on_sheet(u.pal)
+    let p = if danger { Palette { accent: base.danger, on_accent: ink_on(base.danger), ..base } } else { base }
+    at(mut v, "btns", 20.0, h - 50.0, w - 42.0, 32.0, ui.StyleId.none()) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0, justify: .End }) { mut v =>
+            push_button(mut v, "no", "Cancel", p, false, .Dismiss)
+            push_button(mut v, "yes", yes, p, true, .Go)
+        }
+    }
+}
+
+fn draw_rename(u: Ui, mut v: ui.View<Msg>, what: Target, text: str) {
+    let w = std.f32.min(DIALOG_W, u.w - 24.0)
+    let h: f32 = 178.0
+    let (x, y) = dialog_place(u, w, h)
+    let title: str = match what { .Session { .. } => "Rename Session", .Tab { .. } => "Rename Tab", .Pane { .. } => "Rename Pane", _ => "" }
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
+        dialog_title(u, mut v, w, title)
+        field_box(u, mut v, 20.0, 52.0, w - 42.0, 34.0, "Name", text, TEXT_PT, true)
+        at(mut v, "note", 20.0, 94.0, w - 42.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "t", "Leave it empty for the automatic name.", SMALL_PT, ui.FACE_REGULAR, u.pal.text_2) }
+        dialog_buttons(u, mut v, w, h, "Rename", false)
+    }
+}
+
+fn draw_confirm(u: Ui, mut v: ui.View<Msg>, what: Target, running: u64, name: str) {
+    let w = std.f32.min(DIALOG_W, u.w - 24.0)
+    let h: f32 = 152.0
+    let (x, y) = dialog_place(u, w, h)
+    let (title, yes): (str, str) = match what { .Session { .. } => ("Close this session?", "Close Session"), .Tab { .. } => ("Close this tab?", "Close Tab"), .Pane { .. } => ("Close this pane?", "Close Pane"), .OtherTabs { .. } => ("Close the other tabs?", "Close Other Tabs"), .OtherPanes { .. } => ("Close the other panes?", "Close Other Panes"), .Host(_) => ("Remove this host?", "Remove"), .Window => ("Close the window?", "Close") }
+    let line: str = if what is .Host(_) { "Its sessions keep running there. You can add it again." } else if running == 0 { if what is .OtherTabs { .. } | .OtherPanes { .. } { "Nothing is running in them." } else { "Nothing is running in it." } } else if running == 1 { "$name is still running. Closing stops it." } else { "$running programs are still running. Closing stops them." }
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
+        dialog_title(u, mut v, w, title)
+        at(mut v, "line", 20.0, 48.0, w - 42.0, 40.0, ui.StyleId.none()) { mut v => para(mut v, "t", line, TEXT_PT, u.pal.text_2) }
+        dialog_buttons(u, mut v, w, h, yes, true)
+    }
+}
+
+/// Asks whether a machine's key is the right one. The person compares it, so it is shown whole.
+fn draw_trust(u: Ui, mut v: ui.View<Msg>, name: str, key_type: str, print: str) {
+    let p = on_sheet(u.pal)
+    let w = std.f32.min(500.0, u.w - 24.0)
+    let h: f32 = 206.0
+    let (x, y) = dialog_place(u, w, h)
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
+        dialog_title(u, mut v, w, "Trust this computer?")
+        at(mut v, "line", 20.0, 46.0, w - 42.0, 40.0, ui.StyleId.none()) { mut v => para(mut v, "t", "$name shows an SSH key this computer has not seen before. Check that it is the one the machine reports.", TEXT_PT, p.text_2) }
+        let bg = if p.dark { ui.Color.over_srgb(p.sheet, p.ground, 0.55) } else { p.ground }
+        at(mut v, "key", 20.0, 96.0, w - 42.0, 46.0, v.style(ui.Style { bg: .Some(bg), radius: 7.0, clip_children: true })) { mut v =>
+            at(mut v, "k", 11.0, 5.0, w - 64.0, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "t", key_type, SMALL_PT, ui.FACE_MEDIUM, p.text_2) }
+            at(mut v, "f", 11.0, 23.0, w - 64.0, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "t", print, SMALL_PT, ui.FACE_REGULAR, p.text) }
+        }
+        dialog_buttons(u, mut v, w, h, "Trust and Connect", false)
+    }
+}
+
+fn draw_paste(u: Ui, mut v: ui.View<Msg>, text: str, lines: u64, odd: bool) {
+    let p = on_sheet(u.pal)
+    let w = std.f32.min(480.0, u.w - 24.0)
+    let shown = std.num.min<u64>(lines, 6)
+    let h: f32 = 160.0 + shown.to_f32() * 18.0
+    let (x, y) = dialog_place(u, w, h)
+    let line: str = if odd { "It contains control characters, which can run commands or hide text." } else { "Each line runs as a command as soon as it is pasted." }
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
+        dialog_title(u, mut v, w, if lines == 1 { "Paste this text?" } else { "Paste $lines lines?" })
+        at(mut v, "line", 20.0, 46.0, w - 42.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "t", line, TEXT_PT, ui.FACE_REGULAR, p.text_2) }
+        let bg = if p.dark { ui.Color.over_srgb(p.sheet, p.ground, 0.55) } else { p.ground }
+        at(mut v, "text", 20.0, 76.0, w - 42.0, shown.to_f32() * 18.0 + 16.0, v.style(ui.Style { bg: .Some(bg), radius: 7.0, clip_children: true })) { mut v =>
+            let all = text.lines()
+            for i in 0..shown {
+                if i >= all.len() { break }
+                let more = i + 1 == shown && lines > shown
+                let s: str = if more { "and ${lines - shown + 1} more lines" } else { visible(all[i]) }
+                at(mut v, "l$i", 12.0, 8.0 + i.to_f32() * 18.0, w - 66.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", s, "", w - 66.0, 12.0, u.fonts.mono, if more { p.text_3 } else { p.text }, p.text_2, bg) }
+            }
+        }
+        dialog_buttons(u, mut v, w, h, "Paste", false)
+    }
+}
+
+/// Text with control characters written out, so nothing in a paste is invisible.
+fn visible(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        if out.len() > 400 { break }
+        if c == '\t' { out.push("  ") } else if c == 27 { out.push("␛") } else if c < 32 || (c >= 127 && c < 160) { out.push("�") } else { out.push_char(c) }
+    }
+    out
+}
+
+fn draw_add_host(u: Ui, mut v: ui.View<Msg>, url: str, problem: str) {
+    let p = on_sheet(u.pal)
+    let w = std.f32.min(520.0, u.w - 24.0)
+    let row_h: f32 = 46.0
+    let fit = std.num.max<u64>(1, (std.f32.max(0.0, u.h - 290.0) / row_h).to_u64())
+    let shown = std.num.min<u64>(u.machines.len(), std.num.min<u64>(fit, 7))
+    let list_h: f32 = if shown == 0 { 34.0 } else { shown.to_f32() * row_h }
+    let h: f32 = 156.0 + list_h + 14.0
+    let (x, y) = (std.f32.round((u.w - w) / 2.0), std.f32.max(12.0, std.f32.round(std.f32.min(96.0, u.h * 0.11))))
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
+        dialog_title(u, mut v, w, "Add Host")
+        field_box(u, mut v, 20.0, 50.0, w - 42.0 - 64.0, 34.0, "SSH name, address or URL", url, TEXT_PT, true)
+        at(mut v, "add", w - 23.0 - line_width(mut v, "Add", TEXT_PT, ui.FACE_MEDIUM) - 28.0, 51.0, 66.0, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", "Add", p, true, .Accept) }
+        at(mut v, "note", 20.0, 91.0, w - 42.0, 20.0, ui.StyleId.none()) { mut v =>
+            if u.checking { txt(mut v, "t", "Looking for Rex there.", SMALL_PT, ui.FACE_REGULAR, p.text_2) } else if problem.is_empty() && !u.hosts_note.is_empty() { txt(mut v, "t", u.hosts_note, SMALL_PT, ui.FACE_REGULAR, p.danger) } else if problem.is_empty() { txt(mut v, "t", "For example: build-1, mira@build-1 or https://rex.example.com", SMALL_PT, ui.FACE_REGULAR, p.text_3) } else { txt(mut v, "t", problem, SMALL_PT, ui.FACE_REGULAR, p.danger) }
+        }
+        hline(mut v, "hl", 0.0, 120.0, w - 2.0, p.line)
+        at(mut v, "lh", 20.0, 130.0, w - 42.0, 22.0, ui.StyleId.none()) { mut v =>
+            v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                txt(mut v, "t", "On your tailnet", SMALL_PT, ui.FACE_MEDIUM, p.text_2)
+                v.spacer("s", .Fill, .Fixed { pt: 1.0 })
+                let look = IconLook { size: 14.0, box: 22.0, ..quiet(p) }
+                if u.scanning {
+                    let faint = p.text_3.with_alpha(0.5)
+                    let none = p.hover.with_alpha(0.0)
+                    look = IconLook { ink: faint, ink_hover: faint, hover: none, press: none, ..look }
+                }
+                icon_button(mut v, "again", .Retry, if u.scanning { "Looking for machines" } else { "Look Again" }, look, .Rescan)
+            }
+        }
+        if shown == 0 {
+            at(mut v, "none", 20.0, 160.0, w - 42.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "t", if u.scan_note.is_empty() { "Looking for machines." } else { u.scan_note.clone() }, TEXT_PT, ui.FACE_REGULAR, p.text_2) }
+        }
+        for i in 0..shown {
+            let m = u.machines.get_view(i)
+            let .Some(m) = m else { break }
+            at(mut v, "m$i", 7.0, 154.0 + i.to_f32() * row_h, w - 16.0, row_h, ui.StyleId.none()) { mut v => machine_row(u, mut v, m, w - 16.0) }
+        }
+    }
+}
+
+/// A machine, what is known about it, and what can be done with it.
+fn machine_row(u: Ui, mut v: ui.View<Msg>, m: Machine, w: f32) {
+    let p = on_sheet(u.pal)
+    at(mut v, "ic", 13.0, 14.5, 17.0, 17.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Server, 17.0, if m.probe is .Found { p.text } else { p.text_3 }, 1.15) }
+    let can = !m.added && (m.probe is .Found | .NoRex)
+    let word: str = if m.added { "Added" } else { match m.probe { .Checking => "Checking", .Found => "", .NoRex => "", .Failed => "Offline" } }
+    let label: str = if m.probe is .Found { "Add" } else { "Add over SSH" }
+    let right = if can { line_width(mut v, label, TEXT_PT, ui.FACE_MEDIUM) + 28.0 } else { line_width(mut v, word, SMALL_PT, ui.FACE_REGULAR) }
+    let room = std.f32.max(20.0, w - 44.0 - right - 26.0)
+    at(mut v, "n", 44.0, 4.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", m.name, "", room, TEXT_PT, ui.FACE_MEDIUM, if can || m.added { p.text } else { p.text_2 }, p.text_2, p.sheet) }
+    at(mut v, "d", 44.0, 22.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", m.detail, "", room, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.sheet) }
+    at(mut v, "r", w - right - 12.0, 7.0, right, 32.0, ui.StyleId.none()) { mut v =>
+        if can { push_button(mut v, "b", label, p, m.probe is .Found, .Connect { url: m.url.clone(), name: m.name.clone() }) } else {
+            center(mut v, "c") { mut v => txt(mut v, "t", word, SMALL_PT, ui.FACE_REGULAR, p.text_3) }
+        }
+    }
+}
+
+/// The host on screen while it is away.
+fn Ui.away_host(u: Ui) -> Option<u64> {
+    let h = u.m.host_ix(u.m.host)?
+    if u.m.hosts[h].conn is .Online || u.m.current_tab() is .None { .None } else { .Some(h) }
+}
+
+/// A strip over the panes while the host is away. The last screen stays readable behind it. Gives back where it ends.
+fn draw_offline(u: Ui, mut v: ui.View<Msg>) -> f32 {
+    let .Some(h) = u.away_host() else { return 0.0 }
+    let p = on_sheet(u.pal)
+    let line = conn_line(u.m.hosts[h], u.now_ns)
+    let g = u.geo().panes
+    let busy = u.m.hosts[h].conn is .Connecting
+    let bw = if busy { 0.0 } else { line_width(mut v, "Try Now", TEXT_PT, ui.FACE_MEDIUM) + 28.0 }
+    let w = std.f32.min(g.w - 24.0, line_width(mut v, line, TEXT_PT, ui.FACE_REGULAR) + bw + (if busy { 34.0 } else { 40.0 }))
+    if w < 40.0 { return 0.0 }
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.sheet), radius: 11.0, border: .Some(p.sheet_edge), border_w: 1.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if p.dark { 0.4 } else { 0.14 } })
+    at(mut v, "offline", std.f32.round(g.x + (g.w - w) / 2.0), g.y + g.h - 62.0, w, 46.0, st) { mut v =>
+        v.on_click(.Nothing)
+        at(mut v, "t", 16.0, 12.0, w - bw - (if busy { 32.0 } else { 40.0 }) + 8.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", line, "", w - bw - 32.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.sheet) }
+        if !busy { at(mut v, "b", w - bw - 9.0, 6.0, bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "go", "Try Now", p, false, .Do(.Reconnect)) } }
+    }
+    std.f32.round(g.x + (g.w + w) / 2.0)
+}

@@ -1,0 +1,9 @@
+/// `updates`: whether there is a newer Rex Blood, and installing it with the package manager that installed this one.
+Package {
+    name: "updates"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    test_caps: [.Stdio]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

@@ -1,0 +1,150 @@
+/// Direct tests for the entry points that build a `Terminal` from decoded state.
+namespace vt
+
+priv fn link(id: str, uri: str) -> Hyperlink { Hyperlink { id: id.clone(), uri: uri.clone() } }
+
+priv fn cell(ch: u32, style_id: u16) -> u64 { Cell.codepoint_styled(ch, .Narrow, style_id, false).raw() }
+
+test "restored rows keep text, styles, links, graphemes and wrap flags" {
+    let s: Screen = Screen.new(2, 4, 1_048_576, true, 1)
+    let r: RowRestorer = RowRestorer.new()
+    let t: RestoreTables = RestoreTables.new()
+    t.styles.push(Style { attrs: ATTR_BOLD })
+    t.links.push(link("a", "https://example.com"))
+    for x in [101u32, 0x301] { t.scalars.push(x) }
+    t.spans.push(RestoreSpan { offset: 0, len: 2 })
+    s.restore_row(mut r, [cell('a', 1), Cell.grapheme_styled(0, .Narrow, 0, false).raw(), cell('b', 0)], [0u16, 0, 1], true, t)
+    s.restore_row(mut r, [Cell.codepoint_styled(0x4f60, .Wide, 1, false).raw(), Cell.codepoint_styled(0, .WideTail, 1, false).raw()], [], false, t)
+    let term: Terminal = Terminal.new(2, 4)
+    term.primary = move s
+    term.restore_done()
+    assert term.row_text(0) == "ae\u{301}b"
+    assert term.row_text(1) == "你"
+    assert term.style_at(0, 0).has_attr(ATTR_BOLD) && term.style_at(0, 2).is_default()
+    assert term.hyperlink_at(0, 2) == .Some(link("a", "https://example.com"))
+    assert term.hyperlink_at(0, 0) == .None
+    assert term.row_wrapped(0) && !term.row_wrapped(1)
+    assert term.cell(1, 0).width() == .Wide && term.cell(1, 1).width() == .WideTail
+    assert term.is_dirty(0) && term.is_dirty(1)
+}
+
+test "indexes that point outside the tables cost the attribute, not the row" {
+    let s: Screen = Screen.new(1, 4, 0, false, 1)
+    let r: RowRestorer = RowRestorer.new()
+    let t: RestoreTables = RestoreTables.new()
+    t.spans.push(RestoreSpan { offset: 0, len: 5 })
+    t.spans.push(RestoreSpan { offset: 0xFFFF_FFFF_FFFF_FFFF, len: 0xFFFF_FFFF_FFFF_FFFF })
+    s.restore_row(mut r, [
+        cell('a', 9),
+        Cell.grapheme_styled(0, .Narrow, 0, false).raw(),
+        Cell.grapheme_styled(1, .Narrow, 0, false).raw(),
+        Cell.grapheme_styled(77, .Narrow, 0, true).raw(),
+        cell('x', 0),
+    ], [500u16, 0, 0, 0, 0], false, t)
+    let term: Terminal = Terminal.new(1, 4)
+    term.primary = move s
+    term.restore_done()
+    assert term.row_text(0) == "a\u{FFFD}\u{FFFD}\u{FFFD}"
+    assert term.style_at(0, 0).is_default()
+    for c in 0u64..4 { assert term.hyperlink_at(0, c) == .None }
+}
+
+test "rows past the viewport become scrollback and the oldest are evicted" {
+    let s: Screen = Screen.new(2, 8, 1, true, 1)
+    let r: RowRestorer = RowRestorer.new()
+    let first: RestoreTables = RestoreTables.new()
+    first.styles.push(Style { attrs: ATTR_BOLD })
+    let second: RestoreTables = RestoreTables.new()
+    second.styles.push(Style { attrs: ATTR_ITALIC })
+    let n: u64 = 3000
+    for i in 0..n {
+        if i == n - 1 { r.next_tables() }
+        s.restore_row(mut r, [cell((48u64 + i % 10).to_u32(), 1)], [], false, if i == n - 1 { second } else { first })
+    }
+    assert r.written == n
+    assert r.evicted > 0
+    assert s.evicted_rows == r.evicted
+    assert s.pages.total_rows == n - r.evicted
+    assert s.restored_row(r, r.evicted - 1) is .None
+    assert s.restored_row(r, n) is .None
+    assert s.restored_row(r, r.evicted) is .Some((0, _))
+    let term: Terminal = Terminal.new(2, 8)
+    term.primary = move s
+    term.restore_done()
+    assert term.row_text(1) == "9" && term.style_at(1, 0).has_attr(ATTR_ITALIC)
+    assert term.row_text(0) == "8" && term.style_at(0, 0).has_attr(ATTR_BOLD)
+    term.feed("\x1b[2;1H\r\nnew"[..])
+    assert term.row_text(1) == "new" && term.row_text(0) == "9"
+}
+
+test "base colors past 15 come from the host when it has its own" {
+    let p: Palette = Palette.default_dark()
+    let cube: Rgb = p.get(.Palette(200))
+    for i in 16u64..256 { p.base_extended.push(Rgb { r: i.to_u8(), g: 1, b: 2 }) }
+    assert p.get(.Palette(200)) == Rgb { r: 200, g: 1, b: 2 }
+    p.set(.Palette(200), Rgb { r: 9, g: 9, b: 9 })
+    assert p.get(.Palette(200)) == Rgb { r: 9, g: 9, b: 9 }
+    p.reset(.Palette(200))
+    assert p.get(.Palette(200)) == Rgb { r: 200, g: 1, b: 2 }
+    assert p.get(.Palette(1)) == p.base_ansi[1]
+    p.base_extended.truncate(10)
+    assert p.get(.Palette(200)) == cube
+}
+
+priv fn restore_img(id: u32, w: u32, h: u32, bytes: u64) -> KittyImage {
+    KittyImage {
+        id, number: 0, width: w, height: h, root: .Rgb(std.bytes.Bytes.from_vec(Vec.filled<u8>(bytes, 7u8))), root_gen: 0, root_gap_ms: 0, frames: [],
+        anim_state: .Stopped, anim_gen: 0, loops: 0, current_frame: 9, byte_size: 0,
+    }
+}
+
+test "restored images are checked, counted and placed" {
+    let t: Terminal = Terminal.new(4, 10)
+    assert t.sink.kitty.restore_image(restore_img(5, 2, 2, 12), 0)
+    assert !t.sink.kitty.restore_image(restore_img(5, 2, 2, 12), 0)
+    assert !t.sink.kitty.restore_image(restore_img(0, 2, 2, 12), 0)
+    assert !t.sink.kitty.restore_image(restore_img(6, 2, 2, 11), 0)
+    assert !t.sink.kitty.restore_image(restore_img(6, 0, 2, 0), 0)
+    assert !t.sink.kitty.restore_image(restore_img(6, 0xFFFF_FFFF, 0xFFFF_FFFF, 3), 0)
+    assert t.kitty_image_count() == 1 && t.kitty_used_bytes() == 12
+    assert t.sink.kitty.images[0].current_frame == 1
+
+    let cmd: KittyCommand = KittyCommand.restore_default()
+    cmd.image_id = 5
+    cmd.placement_id = 2
+    cmd.cols = 3
+    cmd.rows = 2
+    let size: GridSize = t.size()
+    assert t.sink.kitty.restore_placement(cmd, 1, t.row_id(1), 4, false, size, .Some(PixelSize.new(100, 80)))
+    cmd.image_id = 6
+    assert !t.sink.kitty.restore_placement(cmd, 1, t.row_id(1), 4, false, size, .None)
+    let placed: Vec<KittyPlacement> = t.kitty_placements_sorted(false)
+    assert placed.len() == 1
+    assert placed[0].anchor is .Absolute { abs_row: 1, col: 4, .. }
+
+    t.sink.kitty.restore_next_id(0)
+    let before: u32 = t.sink.kitty.next_id
+    t.sink.kitty.restore_next_id(before + 7)
+    assert t.sink.kitty.next_id == before + 7
+}
+
+test "a restored transmission finishes with the next chunk" {
+    let t: Terminal = Terminal.new(4, 10)
+    let cmd: KittyCommand = KittyCommand.restore_default()
+    cmd.action = .Transmit
+    cmd.format = .Rgb24
+    cmd.image_id = 3
+    cmd.width = 1
+    cmd.height = 2
+    assert !t.sink.kitty.restore_pending(cmd.clone(), [1u8, 2])
+    assert !t.kitty_has_pending()
+    assert t.sink.kitty.restore_pending(cmd.clone(), [1u8, 2, 3])
+    assert t.kitty_has_pending()
+    t.feed("\x1b_Gm=0;BAUG\x1b\\"[..])
+    assert !t.kitty_has_pending() && t.kitty_image_count() == 1
+    let same: bool = match t.sink.kitty.images[0].root {
+        .Rgb(b) => std.bytes.eq(b.view_of(), [1u8, 2, 3, 4, 5, 6]),
+        _ => false,
+    }
+    assert same
+}

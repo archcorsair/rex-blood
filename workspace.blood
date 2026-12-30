@@ -1,0 +1,8 @@
+/// Rex Blood workspace. `vendor/blood` holds patched copies of Blood packages (see vendor/blood/PATCHES.md).
+Workspace {
+    toolchain: "0.0.25"
+    members: ["app", "pkg/*", "pkg/link/probe", "tools/apigen", "vendor/blood/ui", "vendor/blood/ui/*", "vendor/blood/vt"]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+    ]
+}

@@ -1,0 +1,274 @@
+/// TERMINAL and SCREEN payloads.
+namespace snap
+
+/// A default color and the color a program replaced it with.
+@derive(Copy, Eq, Show)
+priv struct DynColor {
+    base: Option<vt.Rgb>,
+    override_: Option<vt.Rgb>,
+}
+
+priv struct TermState {
+    cols: u64,
+    rows: u64,
+    width_px: u32,
+    height_px: u32,
+    top: u64,
+    bottom: u64,
+    left: u64,
+    right: u64,
+    active_alt: bool,
+    screens: u64,
+    last_cp: u32,
+    modify_other_keys: bool,
+    mouse_event: u8,
+    mouse_format: u8,
+    mouse_shape: u8,
+    password_input: bool,
+    modes: u64,
+    background: DynColor,
+    foreground: DynColor,
+    cursor: DynColor,
+    max_bytes: u64,
+    max_rows: u64,
+    tabs: Vec<bool>,
+    palette: Vec<vt.Rgb>,
+    overrides: Vec<Option<vt.Rgb>>,
+    cwd: str,
+    title: str,
+}
+
+priv fn rd_rgb(b: [u8], mut at: u64) -> vt.Rgb fails { Error } {
+    need(b, at, 3)?
+    let c: vt.Rgb = vt.Rgb.new(b[at], b[at + 1], b[at + 2])
+    at += 3
+    c
+}
+
+priv fn rd_dyn_color(b: [u8], mut at: u64) -> DynColor fails { Error } {
+    let has_base: bool = rd_u8(b, mut at)? == 1
+    let base: vt.Rgb = rd_rgb(b, mut at)?
+    let has_override: bool = rd_u8(b, mut at)? == 1
+    let over: vt.Rgb = rd_rgb(b, mut at)?
+    DynColor { base: if has_base { .Some(base) } else { .None }, override_: if has_override { .Some(over) } else { .None } }
+}
+
+priv fn parse_terminal(b: [u8], limits: Limits) -> TermState fails { Error } {
+    let at: u64 = 0
+    let cols: u64 = rd_u16(b, mut at)?.to_u64()
+    let rows: u64 = rd_u16(b, mut at)?.to_u64()
+    let width_px: u32 = rd_u32(b, mut at)?
+    let height_px: u32 = rd_u32(b, mut at)?
+    let top: u64 = rd_u16(b, mut at)?.to_u64()
+    let bottom: u64 = rd_u16(b, mut at)?.to_u64()
+    let left: u64 = rd_u16(b, mut at)?.to_u64()
+    let right: u64 = rd_u16(b, mut at)?.to_u64()
+    // Status display: `vt` has no status line.
+    skip(b, mut at, 1)?
+    let active: u16 = rd_u16(b, mut at)?
+    let screens: u64 = rd_u16(b, mut at)?.to_u64()
+    let previous: u32 = rd_u32(b, mut at)?
+    // Default cursor (is-default, style, blink) and the shell's redraw hint.
+    skip(b, mut at, 4)?
+    let modify_other_keys: bool = rd_u8(b, mut at)? == 1
+    let mouse_event: u8 = rd_u8(b, mut at)?
+    let mouse_format: u8 = rd_u8(b, mut at)?
+    // Shift-capture preference of the program.
+    skip(b, mut at, 1)?
+    let mouse_shape: u8 = rd_u8(b, mut at)?
+    let password_input: bool = rd_u8(b, mut at)? == 1
+    let modes: u64 = rd_u64(b, mut at)?
+    // Saved modes and reset defaults.
+    skip(b, mut at, 16)?
+    let background: DynColor = rd_dyn_color(b, mut at)?
+    let foreground: DynColor = rd_dyn_color(b, mut at)?
+    let cursor: DynColor = rd_dyn_color(b, mut at)?
+    let max_bytes: u64 = rd_u64(b, mut at)?
+    let max_rows: u64 = rd_u64(b, mut at)?
+    if cols == 0 || rows == 0 { fail .InvalidDimensions }
+    if screens != 1 && screens != 2 { fail .InvalidScreenCount }
+    if cols > limits.max_cols || rows > limits.max_rows || cols > vt.MAX_COLS || rows > vt.MAX_ROWS { fail .LimitExceeded }
+
+    let tab_bytes: u64 = (cols + 7) / 8
+    need(b, at, tab_bytes)?
+    let tabs: Vec<bool> = Vec.with_capacity<bool>(cols)
+    for c in 0..cols {
+        tabs.push((b[at + c / 8] >> (c % 8).to_u8()) & 1 != 0)
+    }
+    at += tab_bytes
+    let palette: Vec<vt.Rgb> = Vec.with_capacity<vt.Rgb>(256)
+    for _ in 0u64..256 { palette.push(rd_rgb(b, mut at)?) }
+    need(b, at, 32)?
+    let mask_at: u64 = at
+    at += 32
+    let overrides: Vec<Option<vt.Rgb>> = []
+    for i in 0u64..256 {
+        if (b[mask_at + i / 8] >> (i % 8).to_u8()) & 1 != 0 {
+            if overrides.len() == 0 { overrides = Vec.filled<Option<vt.Rgb>>(256, .None) }
+            overrides[i] = .Some(rd_rgb(b, mut at)?)
+        }
+    }
+    let cwd: str = rd_text(b, mut at)?
+    let title: str = rd_text(b, mut at)?
+    if at != b.len() { fail .TrailingPayload }
+
+    let rows_ok: bool = top <= bottom && bottom < rows
+    let cols_ok: bool = left <= right && right < cols
+    TermState {
+        cols, rows, width_px, height_px,
+        top: if rows_ok { top } else { 0 },
+        bottom: if rows_ok { bottom } else { rows - 1 },
+        left: if cols_ok { left } else { 0 },
+        right: if cols_ok { right } else { cols - 1 },
+        active_alt: active == 1 && screens == 2,
+        screens,
+        last_cp: if is_scalar(previous) { previous } else { 0 },
+        modify_other_keys,
+        mouse_event: if mouse_event > 4 { 0 } else { mouse_event },
+        mouse_format: if mouse_format > 4 { 0 } else { mouse_format },
+        mouse_shape: if mouse_shape > 33 { 8 } else { mouse_shape },
+        password_input, modes, background, foreground, cursor, max_bytes, max_rows, tabs, palette, overrides, cwd, title,
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv struct CharsetState {
+    g: [vt.Charset; 4],
+    gl: u64,
+    single: Option<vt.SingleShift>,
+}
+
+/// `vt` knows ASCII and DEC line drawing. UTF-8 and British are read as ASCII, and GR is not kept.
+priv fn charset_state(raw: u16) -> CharsetState {
+    let g: [vt.Charset; 4] = [.Ascii; 4]
+    for i in 0u64..4 {
+        if (raw >> (i * 2).to_u16()) & 3 == 3 { g[i] = .DecSpecial }
+    }
+    let single: Option<vt.SingleShift> = match (raw >> 12) & 7 { 3 => .Some(.G2), 4 => .Some(.G3), _ => .None }
+    CharsetState { g, gl: ((raw >> 8) & 3).to_u64(), single }
+}
+
+/// `vt` can shift only G0 or G1 into GL. A lock on G2 or G3 is shown by loading that set into G0.
+priv fn charset_slot(mut c: CharsetState) -> vt.CharsetSlot {
+    if c.gl == 1 { return .G1 }
+    if c.gl >= 2 { c.g[0] = c.g[c.gl] }
+    .G0
+}
+
+priv struct ScreenState {
+    alt: bool,
+    pages_left: u64,
+    cursor_x: u64,
+    cursor_y: u64,
+    shape: vt.CursorShape,
+    pending_wrap: bool,
+    protected: bool,
+    semantic: vt.SemanticKind,
+    pen: vt.Style,
+    charset: CharsetState,
+    keyboard: vt.KittyStack,
+    saved: Option<vt.SavedCursor>,
+    link: Option<vt.Hyperlink>,
+    /// SCREEN pages, oldest first, and the rows they hold.
+    pages: Vec<PageRec>,
+    rows: u64,
+    /// HISTORY pages, newest first, and the rows they hold.
+    history: Vec<PageRec>,
+    history_rows: u64,
+    history_seen: bool,
+    /// Set once older history no longer fits.
+    history_full: bool,
+    images: ImageSet,
+}
+
+priv const CURSOR_LINK_EMPTY: LinkSpan = LinkSpan {}
+
+/// The cursor's hyperlink ends the payload. A malformed one costs the link, not the snapshot.
+priv fn rd_cursor_link(b: [u8], mut at: u64) -> Option<vt.Hyperlink> fails { Error } {
+    need(b, at, 1)?
+    if b[at] == 0 {
+        at += 1
+        return .None
+    }
+    let end: u64 = at
+    let span: LinkSpan = (try rd_link(b, mut end)).ok() ?? CURSOR_LINK_EMPTY
+    if span == CURSOR_LINK_EMPTY || span.uri_len == 0 {
+        at = b.len()
+        return .None
+    }
+    at = end
+    link_text(b, span)
+}
+
+/// Ghostty keeps eight slots and an index; the slots after it, in ring order, are the older entries.
+priv fn keyboard_stack(b: [u8], at: u64) -> vt.KittyStack {
+    let index: u64 = if b[at] < 8 { b[at].to_u64() } else { 0 }
+    let stack: vt.KittyStack = vt.KittyStack.new()
+    let started: bool = false
+    for k in 0u64..8 {
+        let flags: vt.KittyFlags = vt.KittyFlags.from_bits(b[at + 1 + (index + 1 + k) % 8])
+        if !flags.is_empty() { started = true }
+        if started { stack.push(flags) }
+    }
+    stack
+}
+
+priv fn parse_screen(b: [u8], term: TermState) -> ScreenState fails { Error } {
+    let at: u64 = 0
+    let key: u16 = rd_u16(b, mut at)?
+    if key > 1 || key.to_u64() >= term.screens { fail .InvalidKey }
+    let page_count: u64 = rd_u16(b, mut at)?.to_u64()
+    if page_count == 0 { fail .InvalidPageCount }
+    // The total history size, sent early for progress display.
+    skip(b, mut at, 8)?
+    let x: u64 = rd_u16(b, mut at)?.to_u64()
+    let y: u64 = rd_u16(b, mut at)?.to_u64()
+    let shape: vt.CursorShape = match rd_u8(b, mut at)? { 0 => .Bar, 2 => .Underline, _ => .Block }
+    let flags: u8 = rd_u8(b, mut at)?
+    let pen: vt.Style = rd_style(b, mut at)?
+    skip(b, mut at, 4)?
+    let charset: CharsetState = charset_state(rd_u16(b, mut at)?)
+    // Protection mode (ISO or DEC): `vt` implements the DEC form.
+    skip(b, mut at, 1)?
+    need(b, at, 9)?
+    let keyboard: vt.KittyStack = keyboard_stack(b, at)
+    at += 9
+    // How the shell wants prompt clicks reported.
+    skip(b, mut at, 2)?
+    let saved: Option<vt.SavedCursor> = if rd_u8(b, mut at)? != 0 { .Some(rd_saved_cursor(b, mut at, term)?) } else { .None }
+    let link: Option<vt.Hyperlink> = rd_cursor_link(b, mut at)?
+    if at != b.len() { fail .TrailingPayload }
+    ScreenState {
+        alt: key == 1,
+        pages_left: page_count,
+        cursor_x: x,
+        cursor_y: std.num.min(y, term.rows - 1),
+        shape,
+        pending_wrap: flags & 1 != 0,
+        protected: flags & 2 != 0,
+        semantic: match (flags >> 2) & 3 { 1 => .Input, 2 => .Prompt, _ => .None },
+        pen, charset, keyboard, saved, link,
+        pages: [], rows: 0, history: [], history_rows: 0, history_seen: false, history_full: false,
+        images: image_set(),
+    }
+}
+
+priv fn rd_saved_cursor(b: [u8], mut at: u64, term: TermState) -> vt.SavedCursor fails { Error } {
+    let x: u64 = rd_u16(b, mut at)?.to_u64()
+    let y: u64 = rd_u16(b, mut at)?.to_u64()
+    let style: vt.Style = rd_style(b, mut at)?
+    let flags: u8 = rd_u8(b, mut at)?
+    let c: CharsetState = charset_state(rd_u16(b, mut at)?)
+    let slot: vt.CharsetSlot = charset_slot(mut c)
+    vt.SavedCursor {
+        row: std.num.min(y, term.rows - 1),
+        col: std.num.min(x, term.cols - 1),
+        style,
+        protected: flags & 1 != 0,
+        pending_wrap: flags & 2 != 0,
+        origin: flags & 4 != 0,
+        g0: c.g[0], g1: c.g[1], g2: c.g[2], g3: c.g[3],
+        active_charset: slot,
+        single_shift: c.single,
+    }
+}

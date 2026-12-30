@@ -1,0 +1,29 @@
+namespace hosts
+
+priv fn context_of(vars: Vec<(str, str)>) -> Context {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(vars) ?? std.sys.EnvMap.empty()) } { Context.from_env() }
+}
+
+test "the own server's socket is looked for where Rex puts it" {
+    let usual = context_of([("HOME", "/h"), ("XDG_RUNTIME_DIR", "/run/user/7")])
+    assert usual.local_sockets == ["/run/user/7/rex/server.sock", "/h/.local/state/rex/run/server.sock", "/run/rex/server.sock"]
+    assert usual.config_dir == "/h/.config/rex-blood" && usual.bin_dir == "/h/.local/bin"
+    let told = context_of([("HOME", "/h"), ("XDG_RUNTIME_DIR", "/run/user/7"), ("REX_RUNTIME_DIR", "/x"), ("XDG_CONFIG_HOME", "/c")])
+    assert told.local_sockets == ["/x/server.sock", "/run/rex/server.sock"] && told.config_dir == "/c/rex-blood"
+    // The specification says to ignore a relative path.
+    assert context_of([("HOME", "/h"), ("XDG_CONFIG_HOME", "c")]).config_dir == "/h/.config/rex-blood"
+}
+
+test "the first socket that is there wins, else the own server's place" {
+    provide { std.sys.Host } {
+        let t = temp_ctx()
+        t.ctx.local_sockets = ["${t.dir}/own.sock", "${t.dir}/shared.sock"]
+        assert t.ctx.local_endpoint() == .Unix("${t.dir}/own.sock")
+        std.sys.Fs.write("${t.dir}/own.sock", std.bytes.of_str("not a socket"))?
+        let fd = std.sys.Unix.listen("${t.dir}/shared.sock", 4)?
+        let found = t.ctx.local_endpoint()
+        std.sys.Net.close_quiet(move fd)
+        assert found == .Unix("${t.dir}/shared.sock")
+        std.sys.Fs.remove_tree(t.dir)?
+    }
+}

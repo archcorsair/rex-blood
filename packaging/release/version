@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Prints the version of a release: packaging/release/version TAG|RUN
+# TAG is a tag such as v0.0.2 and must be what packaging/VERSION says. RUN is a number that becomes the fourth one of the
+# version people have now. Such a release has no news of its own: it follows new Rex builds.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+fail() { echo "version: $*" >&2; exit 1; }
+[ $# = 1 ] || fail "which tag, or which run?"
+git merge-base --is-ancestor HEAD origin/master || fail "this commit is not on master"
+now=$(git show origin/master:packaging/nix/release.json | jq -r '.version // empty')
+if [[ $1 == v* ]]; then
+    version=${1#v}
+    [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$1 is not a tag like v0.0.2"
+    [[ $version == "$(cat packaging/VERSION)" ]] || fail "the tag is $1, but packaging/VERSION says $(cat packaging/VERSION)"
+else
+    [[ -n $now ]] || fail "nothing is released yet, and the first release needs a tag"
+    version=$(cut -d. -f1-3 <<<"$now").$1
+fi
+# Package managers only go up.
+[[ $version != "$now" && $(printf '%s\n' "$now" "$version" | sort -V | tail -n 1) == "$version" ]] || fail "$version is not newer than $now"
+echo "$version"

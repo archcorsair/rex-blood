@@ -1,0 +1,58 @@
+/// What the generated and the fixture tests share.
+namespace rexapi
+
+/// Decodes `text` as a `T` and encodes it again. The answer is empty if both texts mean the same,
+/// and says what went wrong if not.
+priv fn round_trip<T: std.Json>(text: str) -> str {
+    let value = std.json.decode<T>(text) catch { e => return "can't decode: ${e.format()}" }
+    let again = std.json.encode(value)
+    let want = std.json.Value.parse(text) catch { e => return "not JSON: ${e.format()}" }
+    let got = std.json.Value.parse(again) catch { e => return "encoded as bad JSON: ${e.format()}" }
+    difference("", want, got)
+}
+
+/// Where two values differ, or an empty text. Fields may be in any order, `1` equals `1.0`, and a
+/// field that is null equals one that is missing.
+priv fn difference(path: str, a: std.json.Value, b: std.json.Value) -> str {
+    match (a, b) {
+        (.Object { keys, values }, .Object { keys: other, .. }) => {
+            for i in 0..keys.len() {
+                let at = "$path.${keys.get(i)}"
+                let mine = values.get(i)
+                if b.get_view(keys.get(i)) is .Some(theirs) {
+                    let inner = difference(at, mine, theirs)
+                    if !inner.is_empty() { return inner }
+                } else if !mine.is_null() { return "$at is lost" }
+            }
+            for i in 0..other.len() {
+                if a.get_view(other.get(i)) is .None {
+                    if b.get_view(other.get(i)) is .Some(extra) {
+                        if !extra.is_null() { return "$path.${other.get(i)} is new" }
+                    }
+                }
+            }
+            ""
+        }
+        (.List(xs), .List(ys)) => {
+            if xs.len() != ys.len() { return "$path has another length" }
+            for i in 0..xs.len() {
+                let inner = difference("$path[$i]", xs.get(i), ys.get(i))
+                if !inner.is_empty() { return inner }
+            }
+            ""
+        }
+        _ => {
+            let same = if a.is_number() && b.is_number() { a.as_f64() == b.as_f64() } else { a.encode() == b.encode() }
+            if same { "" } else { "$path is ${b.encode()}, not ${a.encode()}" }
+        }
+    }
+}
+
+test "round_trip notices what goes wrong" {
+    assert round_trip<SessionListResponse>(r#"{"sessions":[{"session_id":"s","label":"l"}]}"#) == ""
+    assert round_trip<SessionListResponse>(r#"{"sessions":[{"session_id":"s","label":"l","x":1}]}"#) == ".sessions[0].x is lost"
+    assert round_trip<SessionListResponse>(r#"{"sessions":[{"session_id":5,"label":"l"}]}"#).starts_with("can't decode")
+    assert difference("", std.json.Value.parse(r#"{"a":1,"b":null}"#)?, std.json.Value.parse(r#"{"a":1.0}"#)?) == ""
+    assert difference("", std.json.Value.parse(r#"{"a":[1,2]}"#)?, std.json.Value.parse(r#"{"a":[1,3]}"#)?) == ".a[1] is 3, not 2"
+    assert difference("", std.json.Value.parse("{}")?, std.json.Value.parse(r#"{"a":1}"#)?) == ".a is new"
+}

@@ -1,0 +1,8 @@
+/// Drives `pkg/hosts` from a script, the way the UI does. Built in a workspace of its own by `../run`.
+Package {
+    name: "driver"
+    entry: "driver.main"
+    deps: [
+        Dep { name: "hosts", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

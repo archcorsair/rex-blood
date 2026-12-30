@@ -1,0 +1,58 @@
+#!/bin/bash
+# Looks at the app without a desktop. Run inside the dev container, from the repository.
+#
+#   app/dev/try shots DIR [SCENE:THEME:SCALE...]   Draw demo scenes to DIR. Without a list: every scene,
+#                                                  dark and light, at 1, 1.5 and 2.
+#   app/dev/try film DIR [EVERY]                   Draw the film of the demo to DIR, a PNG file for every frame at 60 a
+#                                                  second. EVERY 45 is a rough look in a few seconds.
+#   app/dev/try demo SCALE 'STEPS'                 The demo in a headless KWin. STEPS is bash with kwinctl.
+#   app/dev/try live CHANNEL SCALE 'STEPS'         The app on a private Rex server of its own.
+#   app/dev/try accept CHANNEL DIR                 Types, splits, opens and closes against a real server,
+#                                                  restarts it, measures idle CPU, and says what failed.
+#   app/dev/try more CHANNEL DIR                   Images, two windows sharing the hosts, a lost session bus.
+#
+# APP is the program (default: build it to /tmp/app). SIZE is KWin's screen in physical pixels.
+# BACKDROP, a color such as ffffff, puts a plain window behind the app. APP_ARGS adds arguments. The servers are found as tools/dev/rex-server describes.
+set -euo pipefail
+usage() { sed -n '2,/^set/{/^set/d;s/^# \{0,1\}//;p;}' "$0"; exit 2; }
+[ $# -gt 0 ] || usage
+cd "$(dirname "$0")/../.."
+if [ -z "${APP:-}" ]; then blood build app -o /tmp/app; export APP=/tmp/app; fi
+SCENES="tabs sidebar buttons-left desktop-title-bar commands commands-search switcher switcher-blocks switcher-search activity activity-sidebar go-to-tab card
+  main-menu pane-menu tab-menu host-menu marks disconnected rename confirm paste add-host edit-host offline sized uploads zoom find no-hosts codex nvim
+  settings settings-themes settings-terminal settings-behavior settings-notifications settings-shortcuts settings-record settings-hosts settings-about settings-search"
+
+in_kwin() { # SCALE STEPS -- COMMAND
+  local scale=$1 steps=$2; shift 3
+  STEPS="$steps" tools/dev/kwin/run --scale "$scale" --size "${SIZE:-2100x1320}" --log /tmp/kwin.log -- \
+    bash -c '[ -z "${BACKDROP:-}" ] || { backdrop "$BACKDROP" & sleep 1; }; "$@" 2>/tmp/app.err & P=$!; sleep 2.5; eval "$STEPS"; kill $(jobs -p) 2>/dev/null; wait' run "$@"
+  cat /tmp/app.err
+}
+
+case $1 in
+  shots)
+    [ $# -ge 2 ] || usage
+    dir=$2; shift 2; mkdir -p "$dir"; bad=0
+    if [ $# = 0 ]; then for s in $SCENES; do for t in dark light; do for k in 1 1.5 2; do set -- "$@" "$s:$t:$k"; done; done; done; fi
+    for a in "$@"; do
+      IFS=: read -r s t k <<<"$a"
+      "$APP" --screenshot "$dir/$s-$t-$k.png" --scene "$s" --theme "$t" --scale "$k" || { echo "no picture of $a"; bad=1; }
+    done
+    exit $bad ;;
+  film)
+    [ $# -ge 2 ] || usage
+    dir=$2; mkdir -p "$dir"; n=$(nproc); bad=0
+    for k in $(seq 0 $((n - 1))); do "$APP" --film "$dir" --part "$k/$n" --every "${3:-1}" 2>"/tmp/film$k" & done
+    for p in $(jobs -p); do wait "$p" || bad=1; done
+    cat /tmp/film0; [ $bad = 0 ] || sort -u /tmp/film* | grep '^rex-blood:'
+    exit $bad ;;
+  demo) [ $# = 3 ] || usage; in_kwin "$2" "$3" -- "$APP" --demo ${APP_ARGS:-} ;;
+  live) [ $# = 4 ] || usage; exec tools/dev/rex-server "$2" "app/dev/try .live '$3' $(printf %q "$4")" ;;
+  accept) [ $# = 3 ] || usage; mkdir -p "$3"; exec tools/dev/rex-server "$2" "app/dev/accept '$3'" ;;
+  more) [ $# = 3 ] || usage; mkdir -p "$3"; exec tools/dev/rex-server "$2" "app/dev/more '$3'" ;;
+  .live)
+    home=$(dirname "${REX_URL#unix://}"); export HOME=$home XDG_CONFIG_HOME=$home/config XDG_STATE_HOME=$home/xstate
+    "$home/rex" -S "$REX_URL" --autostart=false new harbor --window web >/dev/null
+    in_kwin "$2" "$3" -- "$APP" --host "$REX_URL" ${APP_ARGS:-} ;;
+  *) usage ;;
+esac

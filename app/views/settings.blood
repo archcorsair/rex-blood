@@ -1,0 +1,644 @@
+/// The settings sheet. The panes behind it show each change. Every control writes one line of the config file and applies at once.
+namespace app
+
+pub const SETTINGS_W: f32 = 840.0
+pub const SETTINGS_H: f32 = 640.0
+/// From a card's edge to what is in it.
+const CARD_PAD: f32 = 12.0
+const CARD_R: f32 = 10.0
+
+fn page_name(p: SettingsPage) -> str { match p { .Look => "Appearance", .Themes => "Themes", .Terminal => "Terminal", .Behavior => "Behavior", .Notifications => "Notifications", .Shortcuts => "Shortcuts", .Hosts => "Hosts", .About => "About" } }
+
+/// The picture of a page and the color of its tile.
+priv fn page_tile(p: SettingsPage) -> (Icon, u32) {
+    match p {
+        .Look => (.Drop, 0x5B63C7), .Themes => (.Colors, 0xC2478A), .Terminal => (.Prompt, 0x23262E), .Behavior => (.Gear, 0x737985)
+        .Shortcuts => (.Keys, 0x2B8A86), .Notifications => (.Bell, 0xD64A44), .Hosts => (.Server, 0x7A54C4), .About => (.Info, 0x2F78C8)
+    }
+}
+
+/// Where the open Settings are in the window.
+fn settings_rect(u: Ui) -> model.Rect {
+    let (w, h) = (std.f32.min(SETTINGS_W, u.w - 24.0), std.f32.min(SETTINGS_H, u.h - 24.0))
+    model.Rect.new(std.f32.round((u.w - w) / 2.0), std.f32.round((u.h - h) / 2.0), w, h)
+}
+
+/// How wide the list of pages is, and how far the cards are from the page's edges. Both give way in a small window.
+fn nav_width(u: Ui) -> f32 { if settings_rect(u).w < 640.0 { 156.0 } else { 200.0 } }
+fn page_pad(u: Ui) -> f32 { if settings_rect(u).w < 640.0 { 10.0 } else { 24.0 } }
+
+/// How wide the cards of a page are.
+fn settings_width(u: Ui) -> f32 { settings_rect(u).w - nav_width(u) - GAP - page_pad(u) * 2.0 - 2.0 }
+
+/// The colors of Settings. What is on takes the theme's own blue, and the desktop's accent when the theme is the default one.
+fn Ui.settings_pal(u: Ui) -> Palette {
+    let name = if u.pal.dark { u.cfg.dark_theme.clone() } else { u.cfg.light_theme.clone() }
+    let accent = if name == settings.DEFAULT_THEME { u.pal.accent } else { ui.terminal.srgb_to_ui(terminal_theme(u.pal.dark, name).ansi[4], 1.0) }
+    Palette { sheet: u.pal.pane, accent, on_accent: ink_on(accent), ..u.pal }
+}
+
+/// The palette for what is on a card. Its `pane` is the card.
+fn on_card(p: Palette) -> Palette {
+    let card = ui.Color.over_srgb(p.pane, p.text, if p.dark { 0.045 } else { 0.035 })
+    on_sheet(Palette { sheet: card, pane: card, ..p })
+}
+
+pub fn draw_settings(u: Ui, mut v: ui.View<Msg>) {
+    let p = u.settings_pal()
+    let q = on_card(p)
+    let model.Rect { x, y, w, h } = settings_rect(u)
+    let (nav, pad) = (nav_width(u), page_pad(u))
+    backdrop(u, mut v, false)
+    let base = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(p.ground), radius: 13.0, border: .Some(p.sheet_edge), border_w: 1.0, clip_children: true
+        shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: if p.dark { 0.45 } else { 0.16 }
+    })
+    at(mut v, "sheet", x, y, w, h, base) { mut v =>
+        v.on_click(.Nothing)
+        draw_seek(u, mut v, nav - 18.0, on_sheet(p))
+        draw_nav(u, mut v, nav - 18.0, h, p)
+        let cw = w - nav - GAP
+        let st = v.style(ui.Style { bg: .Some(p.pane), radius: PANE_R, border: .Some(p.pane_edge), border_w: 1.0, clip_children: true })
+        at(mut v, "page", nav, GAP, cw, h - GAP * 2.0, st) { mut v =>
+            let iw = settings_width(u)
+            at(mut v, "title", pad + CARD_PAD, 13.0, iw - 50.0, 23.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", if u.seeks() { "Search" } else { page_name(u.settings_page) }, "", iw - 50.0, 15.0, ui.FACE_SEMIBOLD, p.text, p.text_2, p.pane) }
+            let bh = h - GAP * 2.0 - 48.0
+            at(mut v, "body", 0.0, 46.0, cw - 2.0, bh, ui.StyleId.none()) { mut v =>
+                v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad, top: 12.0, right: pad, bottom: 24.0 } }) { mut v =>
+                    for i in 0..u.problems.len() { v.stack("bad$i", ui.Box.fixed(iw, 24.0)) { mut v => title_line(mut v, "t", u.problems[i], "", iw, SMALL_PT, ui.FACE_REGULAR, p.danger, p.text_2, p.pane) } }
+                    if !u.seeks() { draw_page(u, mut v, u.settings_page, q, iw); return }
+                    let found = u.found_pages()
+                    if found.is_empty() { v.stack("none", ui.Box.fixed(iw, 30.0)) { mut v => at(mut v, "in", CARD_PAD, 0.0, iw - CARD_PAD, 30.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "No setting matches.", "", iw - CARD_PAD, TEXT_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) } } }
+                    for i in 0..found.len() {
+                        group_title(mut v, "in:${page_name(found[i])}", page_name(found[i]), i == 0, iw, q)
+                        draw_page(u, mut v, found[i], q, iw)
+                    }
+                }
+            }
+            // What scrolls away goes under the title softly.
+            at(mut v, "edge", 1.0, 46.0, cw - 4.0, 12.0, v.style(ui.Style { gradient: .Some(ui.Gradient { from: p.pane, to: p.pane.with_alpha(0.0), vertical: true }) })) { mut v => v.decorative() }
+            at(mut v, "x", cw - 41.0, 10.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Close, "Close Settings", IconLook { size: 13.0, ..quiet(q) }, .Dismiss) }
+        }
+    }
+}
+
+/// The pages at the left, in groups.
+priv fn draw_nav(u: Ui, mut v: ui.View<Msg>, w: f32, h: f32, p: Palette) {
+    // Each with the space before it.
+    let pages: [(SettingsPage, f32); 8] = [(.Look, 0.0), (.Themes, 0.0), (.Terminal, 12.0), (.Behavior, 0.0), (.Shortcuts, 0.0), (.Notifications, 0.0), (.Hosts, 12.0), (.About, 12.0)]
+    let y: f32 = 56.0
+    // They move together in a low window.
+    let low = h < 356.0
+    let row: f32 = if low { std.f32.max(20.0, std.f32.floor((h - 66.0) / pages.len().to_f32()) - 2.0) } else { 30.0 }
+    for i in 0..pages.len() {
+        let (page, gap) = pages[i]
+        if !low { y += gap }
+        let on = page == u.settings_page && !u.seeks()
+        let bg = ui.Color.over_srgb(p.ground, p.text, if p.dark { 0.10 } else { 0.08 })
+        at(mut v, "nav$i", 10.0, y, w, row, v.style(ui.Style { bg: .Some(if on { bg } else { p.ground }), hover_bg: .Some(if on { bg } else { ui.Color.over_srgb(p.ground, p.text, 0.05) }), radius: 8.0 })) { mut v =>
+            v.on_click(.Page(page))
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, page_name(page))
+            let (ic, tone) = page_tile(page)
+            at(mut v, "ic", 8.0, (row - 20.0) / 2.0, 20.0, 20.0, ui.StyleId.none()) { mut v => tone_tile(mut v, ic, tone, 20.0, 5.5) }
+            at(mut v, "t", 37.0, (row - 20.0) / 2.0, w - 41.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", page_name(page), "", w - 41.0, TEXT_PT, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, p.text, p.text_2, if on { bg } else { p.ground }) }
+        }
+        y += row + 2.0
+    }
+}
+
+/// An icon in white on a ground of its own color, which is a little lighter at the top.
+priv fn tone_tile(mut v: ui.View<Msg>, what: Icon, tone: u32, size: f32, radius: f32) {
+    let c = solid(tone)
+    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ui.Color.mix_srgb(c, solid(0xFFFFFF), 0.18), to: c, vertical: true }), radius })
+    at(mut v, "tile", 0.0, 0.0, size, size, st) { mut v =>
+        v.decorative()
+        let is = std.f32.round(size * 0.65)
+        at(mut v, "i", (size - is) / 2.0, (size - is) / 2.0, is, is, ui.StyleId.none()) { mut v => icon(mut v, "g", what, is, solid(0xFFFFFF), 1.5) }
+    }
+}
+
+/// The rows of a page, or those of them that a search finds.
+priv fn draw_page(u: Ui, mut v: ui.View<Msg>, page: SettingsPage, p: Palette, w: f32) {
+    match page {
+        .Look => page_look(u, mut v, p, w)
+        .Themes => page_themes(u, mut v, p, w)
+        .Terminal => page_terminal(u, mut v, p, w)
+        .Behavior => page_behavior(u, mut v, p, w)
+        .Notifications => page_notifications(u, mut v, p, w)
+        .Shortcuts => page_shortcuts(u, mut v, p, w)
+        .Hosts => page_hosts(u, mut v, p, w)
+        .About => page_about(u, mut v, p, w)
+    }
+}
+
+/// The title over a card. The first one of a page is close to the page's own.
+fn group_title(mut v: ui.View<Msg>, key: str, name: str, top: bool, w: f32, p: Palette) {
+    let y: f32 = if top { 2.0 } else { 24.0 }
+    v.stack(key, ui.Box.fixed(w, y + 27.0)) { mut v => at(mut v, "n", CARD_PAD, y, w - CARD_PAD * 2.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, "", w - CARD_PAD * 2.0, TEXT_PT, ui.FACE_SEMIBOLD, p.text, p.text_2, p.pane) } }
+}
+
+/// Whether a row is the first or the last one of its card.
+@derive(Copy)
+struct RowEnds { first: bool, last: bool }
+
+/// A row in a card: its part of the card, and a line to the row before it.
+fn card_row(mut v: ui.View<Msg>, key: str, w: f32, h: f32, ends: RowEnds, p: Palette, body: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box.fixed(w, h)) { mut v =>
+        let (a, b): (f32, f32) = (if ends.first { CARD_R } else { 0.0 }, if ends.last { CARD_R } else { 0.0 })
+        // It reaches under the next row. Otherwise a gap shows between them at some scales.
+        at(mut v, "card", 0.0, 0.0, w, if ends.last { h } else { h + 1.0 }, v.style(ui.Style { bg: .Some(p.pane), radii: .Some(ui.CornerRadii.new(a, a, b, b)) })) { mut v => v.decorative() }
+        if !ends.first { hline(mut v, "hl", CARD_PAD, 0.0, w - CARD_PAD * 2.0, p.line) }
+        body(mut v)
+    }
+}
+
+/// A row without a note under its name, and one with it.
+const ROW_LOW: f32 = 40.0
+const ROW_HIGH: f32 = 50.0
+/// What a control has for itself.
+const CONTROL_H: f32 = 26.0
+
+/// The name of a row and its note, `x` from the card's edge.
+priv fn setting_text(u: Ui, mut v: ui.View<Msg>, r: SettingRow, note: str, x: f32, h: f32, room: f32, p: Palette) {
+    let y: f32 = std.f32.round((h - (if note.is_empty() { 20.0 } else { 37.0 })) / 2.0)
+    let lit = u.lit_setting == r.key
+    if lit || u.seeks() {
+        mark_found(u, mut v, r.name, x, y, room, ui.Font.sized(TEXT_PT, ui.FACE_REGULAR), lit, p)
+        if !lit { v.stack("in_note", ui.Box { w: .Fill, h: .Fill }) { mut v => mark_found(u, mut v, note, x, y + 19.0, room, ui.Font.sized(SMALL_PT, ui.FACE_REGULAR), false, p) } }
+    }
+    at(mut v, "n", x, y, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", r.name, "", room, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.pane) }
+    if !note.is_empty() { at(mut v, "d", x, y + 19.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", note, "", room, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) } }
+}
+
+/// A row of `SETTING_ROWS` with its control at the right, under the title of its card if it is the first one there. A search
+/// leaves out the rows it doesn't find.
+fn setting(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, p: Palette, control_w: f32, control: |mut ui.View<Msg>| -> ()) {
+    setting_now(u, mut v, key, setting_row(key).note, w, p, control_w) { mut v => control(mut v) }
+}
+
+/// The same with a note that depends on how things are.
+fn setting_now(u: Ui, mut v: ui.View<Msg>, key: str, note: str, w: f32, p: Palette, control_w: f32, control: |mut ui.View<Msg>| -> ()) {
+    setting_box(u, mut v, key, note, w, if note.is_empty() { ROW_LOW } else { ROW_HIGH }, p, control_w, CONTROL_H) { mut v => control(mut v) }
+}
+
+/// The same with a height of its own.
+fn setting_box(u: Ui, mut v: ui.View<Msg>, key: str, note: str, w: f32, h: f32, p: Palette, control_w: f32, control_h: f32, control: |mut ui.View<Msg>| -> ()) {
+    let r = setting_row(key)
+    if !u.has_row(r, u.sought(), true) { return }
+    let ends = card_top(u, mut v, r, w, p)
+    // In a small window a wide control goes under the name.
+    let under = w - control_w < 150.0 && control_w > 100.0
+    let text_h = if under { if note.is_empty() { ROW_LOW } else { ROW_HIGH } } else { h }
+    card_row(mut v, key, w, if under { text_h + control_h + 8.0 } else { h }, ends, p) { mut v =>
+        let x = CARD_PAD + row_lead(u, mut v, key, text_h)
+        setting_text(u, mut v, r, note, x, text_h, if under { w - CARD_PAD * 2.0 } else { w - control_w - 12.0 - CARD_PAD - x }, p)
+        at(mut v, "c", if under { CARD_PAD } else { w - control_w - CARD_PAD }, if under { text_h } else { (h - control_h) / 2.0 }, control_w, control_h, ui.StyleId.none()) { mut v => control(mut v) }
+    }
+}
+
+/// Where a row is in its card. Before the first one goes the card's title, or a gap.
+priv fn card_top(u: Ui, mut v: ui.View<Msg>, r: SettingRow, w: f32, p: Palette) -> RowEnds {
+    let (ends, top) = u.ends_of(r)
+    if ends.first && !u.seeks() {
+        if !r.group.is_empty() { group_title(mut v, "g:${r.group}", r.group, top, w, p) } else if !top { v.spacer("g:${r.key}", .Fill, .Fixed { pt: 16.0 }) }
+    }
+    ends
+}
+
+/// What is before the name of a row, and how much room it takes.
+priv fn row_lead(u: Ui, mut v: ui.View<Msg>, key: str, h: f32) -> f32 {
+    if key == "app_version" {
+        at(mut v, "lead", CARD_PAD - 3.0, (h - 48.0) / 2.0, 48.0, 48.0, ui.StyleId.none()) { mut v => app_picture(u, mut v, u.cfg.app_icon, 48.0) }
+        return 52.0
+    }
+    let (ic, tone): (Icon, u32) = match key { "notify_waiting" => (.Mark, 0xE08A1E), "notify_failed" => (.Close, 0xD64A44), "notify_finished" => (.Check, 0x3C9A52), "notify_messages" => (.Lines, 0x3B7DD0), _ => { return 0.0 } }
+    at(mut v, "lead", CARD_PAD, (h - 20.0) / 2.0, 20.0, 20.0, ui.StyleId.none()) { mut v => tone_tile(mut v, ic, tone, 20.0, 10.0) }
+    30.0
+}
+
+/// A setting that is on or off.
+fn on_off(u: Ui, mut v: ui.View<Msg>, key: str, on: bool, w: f32, p: Palette) {
+    setting(u, mut v, key, w, p, SWITCH_W) { mut v => switch(u, mut v, key, setting_row(key).name, on, p) }
+}
+
+fn row_button_w(mut v: ui.View<Msg>, label: str) -> f32 { line_width(mut v, label, SMALL_PT + 0.5, ui.FACE_MEDIUM) + 24.0 }
+
+/// A button in a row. `main` is one that the person came for.
+fn row_button(mut v: ui.View<Msg>, key: str, label: str, p: Palette, main: bool, move msg: Msg) {
+    v.button_box(key, label, .Fixed { pt: row_button_w(mut v, label) }, .Fixed { pt: CONTROL_H }, v.style(ui.Style {
+        font: ui.Font.aligned(SMALL_PT + 0.5, ui.FACE_MEDIUM, .Center), color: .Some(if main { p.on_accent } else { p.text }), text_trim: .Cap, corners: .Capsule, pad: ui.Insets.zero()
+        bg: .Some(if main { p.accent } else { p.hover }), hover_bg: .Some(if main { ui.Color.mix_srgb(p.accent, p.text, 0.12) } else { p.press }), pressed_bg: .Some(if main { ui.Color.mix_srgb(p.accent, p.ground, 0.15) } else { p.press })
+        focus_for: v.scope_id().child(key)
+    }), move msg)
+}
+
+/// A setting whose choices are in a menu. The one in use is on its button.
+fn choice(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, p: Palette) {
+    let word = u.choice_word(key)
+    let bw = line_width(mut v, word, TEXT_PT, ui.FACE_REGULAR) + 42.0
+    // The arrows are flush with the switches, and the button's ground shows around them under the pointer.
+    setting(u, mut v, key, w, p, bw) { mut v =>
+        at(mut v, "pick", 5.0, 0.0, bw, CONTROL_H, ui.StyleId.none()) { mut v =>
+            let open = u.overlay is .Menu { of: .Choice(k), .. } && k == key
+            v.button_box("b", "${setting_row(key).name}: $word", .Fill, .Fill, v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0), bg: .Some(if open { p.hover } else { p.pane }), hover_bg: .Some(p.hover), pressed_bg: .Some(p.press), corners: .Capsule, pad: ui.Insets.zero(), focus_for: v.scope_id().child("b")
+            }), .Open(.Menu { of: .Choice(key.clone()), x: 0.0, y: 0.0 }))
+            at(mut v, "t", 10.0, 0.0, bw - 40.0, 26.0, ui.StyleId.none()) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => txt(mut v, "l", word, TEXT_PT, ui.FACE_REGULAR, p.text) } }
+            at(mut v, "i", bw - 23.0, 4.0, 18.0, 18.0, v.style(ui.Style { bg: .Some(p.hover), corners: .Circle })) { mut v => v.decorative(); center(mut v, "c") { mut v => icon(mut v, "g", .UpDown, 14.0, p.text, 1.4) } }
+        }
+    }
+}
+
+/// What a setting is set to, in the words of its menu.
+fn Ui.choice_word(u: Ui, key: str) -> str {
+    let (now, all) = u.setting_choices(key)
+    for c in all { if c.1 == now { return c.0.clone() } }
+    now
+}
+
+/// What a setting is set to, and its choices by name and value.
+fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
+    match key {
+        "confirm_close" => (match u.cfg.confirm_close { .Auto => "auto", .Always => "always", .Never => "never" }, [("Auto", "auto"), ("Always", "always"), ("Never", "never")])
+        "closing_last_tab" => (match u.cfg.closing_last_tab { .CloseSession => "close_session", .KeepSession => "keep_session" }, [("Close session", "close_session"), ("Keep session", "keep_session")])
+        "undo_close" => (settings.secs_text(u.cfg.undo_close), [("Off", "off"), ("30 s", "30s"), ("1 min", "1m"), ("5 min", "5m")])
+        "check_updates" => (match u.cfg.check_updates { .Daily => "daily", .Weekly => "weekly", .Never => "never" }, [("Daily", "daily"), ("Weekly", "weekly"), ("Never", "never")])
+        _ => (u.with_tilde(u.cfg.ssh_agent), if u.agent.list.is_empty() { [("Desktop", "")] } else { u.agent.list.clone() })
+    }
+}
+
+/// A switch or a choice whose knob is on its way from another position.
+pub struct Slide { key: str, from: f32, from_ns: u64 }
+
+const SLIDE_NS: u64 = 300_000_000
+
+fn Ui.tick_slide(mut u: Ui, now: u64) {
+    let .Some(s) = u.slide.clone() else { return }
+    if now >= s.from_ns + SLIDE_NS { u.slide = .None }
+    u.dirty = true
+}
+
+/// Where the knob of a setting is now, if it belongs `at` a position. It moves like the panes do.
+fn Ui.knob(u: Ui, key: str, at: f32) -> f32 {
+    let .Some(s) = u.slide else { return at }
+    if s.key != key { return at }
+    let t = (u.now_ns - std.num.min(u.now_ns, s.from_ns)).to_f32() / 1_000_000_000.0 * PANE_PACE
+    at + (s.from - at) * (1.0 + t) * std.f32.exp(-t)
+}
+
+/// Choices side by side, for the few that say more than a word. `marks` puts a cursor before each word, and `icons` an icon.
+fn segments(u: Ui, mut v: ui.View<Msg>, key: str, val: str, choices: [(str, str)], w: f32, p: Palette, marks: [vt.CursorShape] = [], icons: [Icon] = []) {
+    let n = choices.len().to_f32()
+    let sw = (w - 4.0) / n
+    let bg = ui.Color.over_srgb(p.pane, p.text, if p.dark { 0.05 } else { 0.06 })
+    let now: f32 = 0.0
+    // The config file can have a value that is none of these.
+    let known = choices.find_index({ c => c.1 == val })
+    if known is .Some(i) { now = i.to_f32() }
+    at(mut v, "seg", 0.0, 0.0, w, CONTROL_H, v.style(ui.Style { bg: .Some(bg), corners: .Capsule })) { mut v =>
+        let lit = if p.dark { ui.Color.over_srgb(p.pane, p.text, 0.17) } else { p.raised }
+        if known is .Some(_) { at(mut v, "knob", 2.0 + u.knob(key, now) * sw, 2.0, sw, CONTROL_H - 4.0, v.style(ui.Style { bg: .Some(lit), corners: .Capsule, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: if p.dark { 0.0 } else { 0.12 } })) { mut v => v.decorative() } }
+        for i in 0..choices.len() {
+            let on = choices[i].1 == val
+            at(mut v, "s$i", 2.0 + i.to_f32() * sw, 2.0, sw, CONTROL_H - 4.0, v.style(ui.Style { bg: .Some(bg.with_alpha(0.0)), corners: .Capsule })) { mut v =>
+                v.on_click(.Turn { key: key.clone(), val: choices[i].1.clone(), text: true, from: now })
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, choices[i].0)
+                let ink = if on { p.text } else { p.text_2 }
+                v.row("c", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+                    if i < marks.len() { v.stack("m", ui.Box.fixed(if marks[i] is .Bar { 2.0 } else { 7.0 }, 14.0)) { mut v => cursor_mark(mut v, 0.0, 0.0, 7.0, 14.0, marks[i], ink) } }
+                    if i < icons.len() { icon(mut v, "i", icons[i], 14.0, ink) }
+                    txt(mut v, "t", choices[i].0, SMALL_PT + 0.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, ink)
+                }
+            }
+        }
+    }
+}
+
+/// The cursor in a cell of `cw` by `ch`, as thick as the terminal draws it.
+fn cursor_mark(mut v: ui.View<Msg>, x: f32, y: f32, cw: f32, ch: f32, shape: vt.CursorShape, ink: ui.Color) {
+    let (top, w, h): (f32, f32, f32) = match shape { .Block => (0.0, cw, ch), .Bar => (0.0, 2.0, ch), .Underline => (ch - 2.0, cw, 2.0) }
+    at(mut v, "cursor", x, y + top, w, h, v.style(ui.Style { bg: .Some(ink) })) { mut v => v.decorative() }
+}
+
+/// The blinking of the cursor in the preview: it is `off` every other time since `from_ns`.
+@derive(Copy)
+pub struct Blink { off: bool = false, from_ns: u64 = 0 }
+
+/// As long as in a terminal.
+const BLINK_NS: u64 = 530_000_000
+
+fn Ui.previews(u: Ui) -> bool { u.overlay is .Settings && u.settings_page is .Terminal && !u.seeks() && u.cfg.cursor_blink }
+
+fn Ui.tick_blink(mut u: Ui, now: u64) {
+    let off = u.previews() && (now - std.num.min(now, u.blink.from_ns)) / BLINK_NS % 2 == 1
+    if off != u.blink.off { u.blink.off = off; u.dirty = true }
+}
+
+/// When the cursor in the preview changes next, if it blinks.
+fn Ui.blink_wake(u: Ui, now: u64) -> Option<u64> {
+    if !u.previews() { return .None }
+    .Some(now + BLINK_NS - (now - std.num.min(now, u.blink.from_ns)) % BLINK_NS)
+}
+
+/// Lines of a terminal in its own font, size and colors: each part with its color, and whether it is bold.
+priv fn preview(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, lines: [Vec<(str, ui.terminal.Srgb, bool)>], cursor: bool, p: Palette) {
+    let t = terminal_theme(p.dark, if p.dark { u.cfg.dark_theme } else { u.cfg.light_theme })
+    let (cw, ch) = (u.fonts.cell.cell_w, u.fonts.cell.cell_h)
+    let h = std.f32.ceil(ch * lines.len().to_f32()) + 20.0
+    let none = RowEnds { first: false, last: false }
+    card_row(mut v, key, w, h + 18.0, none, p) { mut v =>
+        let bw = w - 20.0
+        at(mut v, "screen", 10.0, 9.0, bw, h, v.style(ui.Style { bg: .Some(ink(t.bg)), radius: 7.0, border: .Some(p.sheet_edge), border_w: 1.0, clip_children: true })) { mut v =>
+            v.decorative()
+            for i in 0..lines.len() {
+                let y = 10.0 + i.to_f32() * ch
+                let cell: u64 = 0
+                for part in lines[i] {
+                    let x = 12.0 + cell.to_f32() * cw
+                    let font = ui.Font { line_height: ch, ..ui.Font.sized(u.cfg.font_size, if part.2 { u.fonts.bold } else { u.fonts.mono }) }
+                    at(mut v, "p$i:$cell", x, y, std.f32.max(1.0, bw - x), ch, ui.StyleId.none()) { mut v => v.text_box("t", part.0, .Fill, .Fill, v.style(ui.Style { font, color: .Some(ink(part.1)) })) }
+                    cell += part.0.len() + 1
+                }
+                if cursor && !u.blink.off { cursor_mark(mut v, 12.0 + cell.to_f32() * cw, y, cw, ch, u.cfg.cursor_shape, ink(t.cursor)) }
+            }
+        }
+    }
+}
+
+/// What a build prints, to see the font by.
+priv fn font_preview(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
+    let t = terminal_theme(p.dark, if p.dark { u.cfg.dark_theme } else { u.cfg.light_theme })
+    preview(u, mut v, "font_preview", w, [
+        [("~/code", t.ansi[4], false), ("main", t.ansi[5], false), ("$", t.fg, false), ("make test", t.fg, false)]
+        [("tide.c:42:", t.fg, false), ("warning:", t.ansi[3], true), ("0 != O, 1 != l", t.fg, false)]
+        [("All tests passed", t.ansi[2], true), ("(1.24 s)", t.fg, false)]
+    ], false, p)
+}
+
+/// A prompt with the cursor as it is set.
+priv fn cursor_preview(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
+    let t = terminal_theme(p.dark, if p.dark { u.cfg.dark_theme } else { u.cfg.light_theme })
+    preview(u, mut v, "preview", w, [[("~/code", t.ansi[4], false), ("$", t.fg, false)]], true, p)
+}
+
+const SWITCH_W: f32 = 38.0
+
+fn switch(u: Ui, mut v: ui.View<Msg>, key: str, label: str, on: bool, p: Palette) {
+    let now: f32 = if on { 1.0 } else { 0.0 }
+    let k = u.knob(key, now)
+    let off = ui.Color.over_srgb(p.pane, p.text, if p.dark { 0.20 } else { 0.18 })
+    at(mut v, "sw", 0.0, (CONTROL_H - 20.0) / 2.0, SWITCH_W, 20.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(off, p.accent, k)), corners: .Capsule })) { mut v =>
+        v.on_click(.Turn { key: key.clone(), val: if on { "false" } else { "true" }, text: false, from: now })
+        v.describe_switch(on)
+        v.describe_click_label(label)
+        at(mut v, "k", 2.0 + (SWITCH_W - 26.0) * k, 2.0, 22.0, 16.0, v.style(ui.Style { bg: .Some(solid(0xFFFFFF)), corners: .Capsule, shadow_blur: 2.0, shadow_dy: 0.5, shadow_alpha: 0.25 })) { mut v => v.decorative() }
+    }
+}
+
+/// A number with buttons to change it by `by`.
+fn stepper(mut v: ui.View<Msg>, key: str, label: str, val: f32, by: f32, lo: f32, hi: f32, unit: str, p: Palette) {
+    let look = IconLook { size: 12.0, box: 22.0, ..quiet(p) }
+    at(mut v, "st", 0.0, 0.0, STEPPER_W, CONTROL_H, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.pane, p.text, if p.dark { 0.05 } else { 0.06 })), corners: .Capsule })) { mut v =>
+        let less = std.f32.max(lo, val - by)
+        let more = std.f32.min(hi, val + by)
+        at(mut v, "less", 2.0, 2.0, 22.0, 22.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Minus, "Decrease $label", look, .Set { key: key.clone(), val: num_text(less), text: false }) }
+        at(mut v, "v", 25.0, 0.0, STEPPER_W - 50.0, CONTROL_H, ui.StyleId.none()) { mut v => center(mut v, "c") { mut v => txt(mut v, "t", "${num_text(val)}$unit", TEXT_PT, ui.FACE_REGULAR, p.text) } }
+        at(mut v, "more", STEPPER_W - 24.0, 2.0, 22.0, 22.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Plus, "Increase $label", look, .Set { key: key.clone(), val: num_text(more), text: false }) }
+    }
+}
+
+const STEPPER_W: f32 = 118.0
+
+/// A setting that is typed.
+fn words(mut v: ui.View<Msg>, key: str, hint: str, val: str, w: f32, p: Palette) {
+    at(mut v, "input", 0.0, 0.0, w, CONTROL_H, v.style(ui.Style { bg: .Some(if p.dark { ui.Color.over_srgb(p.pane, p.ground, 0.6) } else { p.raised }), radius: 7.0, border: .Some(p.sheet_edge), border_w: 1.0 })) { mut v =>
+        let f = v.style(ui.Style { font: ui.Font.sized(TEXT_PT, ui.FACE_REGULAR), color: .Some(if val.is_empty() { p.text_3 } else { p.text }), caret_ink: .Some(p.accent), pad: ui.Insets.xy(10.0, 0.0), bg: .Some(p.pane.with_alpha(0.0)) })
+        v.field("field", hint, val, ui.FieldSpec { w: .Fill, h: .Fill, style: f }) { move s => .Set { key: key.clone(), val: move s, text: true } }
+    }
+}
+
+/// How big a picture to choose is, without the ring around the chosen one.
+const PICTURE_W: f32 = 84.0
+const PICTURE_H: f32 = 54.0
+
+/// A setting that is chosen by a picture. `paint` draws the one with a value.
+priv fn pictures(u: Ui, mut v: ui.View<Msg>, key: str, val: str, choices: [(str, str)], w: f32, p: Palette, pw: f32, ph: f32, paint: |mut ui.View<Msg>, str| -> ()) {
+    let step = pw + 20.0
+    let cw = step * choices.len().to_f32() - 12.0
+    let ch = ph + 28.0
+    setting_box(u, mut v, key, setting_row(key).note, w, ch + 22.0, p, cw, ch) { mut v =>
+        for i in 0..choices.len() {
+            let on = choices[i].1 == val
+            at(mut v, "p$i", i.to_f32() * step, 0.0, pw + 8.0, ch, ui.StyleId.none()) { mut v =>
+                v.on_click(.Set { key: key.clone(), val: choices[i].1.clone(), text: true })
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, choices[i].0)
+                ring_box(mut v, pw + 8.0, ph + 8.0, 11.0, on, p) { mut v => paint(mut v, choices[i].1) }
+                under_picture(mut v, choices[i].0, ph + 10.0, pw + 8.0, on, p)
+            }
+        }
+    }
+}
+
+/// A picture with a ring around it while it is the chosen one.
+priv fn ring_box(mut v: ui.View<Msg>, w: f32, h: f32, radius: f32, on: bool, p: Palette, body: |mut ui.View<Msg>| -> ()) {
+    let hot = v.is_hovered(v.scope_id())
+    let ring = if on { p.accent } else if hot { ui.Color.over_srgb(p.pane, p.text, 0.22) } else { p.pane }
+    at(mut v, "ring", 0.0, 0.0, w, h, v.style(ui.Style { bg: .Some(p.pane), radius, border: .Some(ring), border_w: 2.0 })) { mut v =>
+        v.decorative()
+        at(mut v, "in", 4.0, 4.0, w - 8.0, h - 8.0, ui.StyleId.none()) { mut v => body(mut v) }
+    }
+}
+
+/// The name of a picture, in the middle under it.
+priv fn under_picture(mut v: ui.View<Msg>, name: str, y: f32, w: f32, on: bool, p: Palette) {
+    let face = if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+    let lw = std.f32.min(w, line_width(mut v, name, SMALL_PT, face))
+    at(mut v, "l", std.f32.round((w - lw) / 2.0), y, lw, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", lw, SMALL_PT, face, if on { p.text } else { p.text_2 }, p.text_2, p.pane) }
+}
+
+/// The app's window in the colors that a color scheme gives it. Auto is half of each.
+priv fn scheme_picture(u: Ui, mut v: ui.View<Msg>, scheme: str, w: f32, p: Palette) {
+    let (light, dark) = (u.pal_for(false), u.pal_for(true))
+    half_window(mut v, "a", true, w / 2.0, if scheme == "dark" { dark } else { light }, p)
+    half_window(mut v, "b", false, w / 2.0, if scheme == "light" { light } else { dark }, p)
+    at(mut v, "frame", 0.0, 0.0, w, PICTURE_H, v.style(ui.Style { radius: 7.0, border: .Some(ui.Color.over_srgb(p.pane, p.text, 0.14)), border_w: 1.0 })) { mut v => v.decorative() }
+}
+
+/// A line of text, too small to read.
+priv fn text_bar(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, ink: ui.Color) { at(mut v, key, x, y, w, 3.0, v.style(ui.Style { bg: .Some(ink), corners: .Capsule })) { mut v => v.decorative() } }
+
+/// The left or right half of a small window: a tab, and a pane with some text.
+priv fn half_window(mut v: ui.View<Msg>, key: str, left: bool, w: f32, q: Palette, p: Palette) {
+    let radii = if left { ui.CornerRadii.new(7.0, 0.0, 0.0, 7.0) } else { ui.CornerRadii.new(0.0, 7.0, 7.0, 0.0) }
+    at(mut v, key, if left { 0.0 } else { w }, 0.0, w, PICTURE_H, v.style(ui.Style { bg: .Some(q.ground), radii: .Some(radii), clip_children: true })) { mut v =>
+        at(mut v, "tab", if left { 5.0 } else { 0.0 }, 5.0, w * 0.62, 7.0, v.style(ui.Style { bg: .Some(if left { q.raised } else { q.strip }), radius: 3.5 })) { mut v => v.decorative() }
+        at(mut v, "pane", if left { 4.0 } else { 2.0 }, 15.0, w - 6.0, PICTURE_H - 19.0, v.style(ui.Style { bg: .Some(q.pane), radius: 4.0, border: .Some(q.pane_edge), border_w: 1.0 })) { mut v => v.decorative() }
+        let x: f32 = if left { 9.0 } else { 7.0 }
+        // As long as the pane is wide.
+        let part = (w - 16.0) / 26.0
+        text_bar(mut v, "l1", x, 21.0, 9.0 * part, p.accent)
+        text_bar(mut v, "l2", x + 11.0 * part, 21.0, 12.0 * part, q.text_2)
+        text_bar(mut v, "l3", x, 28.0, (if left { 20.0 } else { 14.0 }) * part, q.text_3)
+        text_bar(mut v, "l4", x, 35.0, (if left { 13.0 } else { 22.0 }) * part, q.text_3)
+    }
+}
+
+/// The app's own icon.
+fn app_picture(u: Ui, mut v: ui.View<Msg>, which: settings.AppIcon, size: f32) {
+    let id = match which { .Sunset => u.app_icons.sunset, .Crimson => u.app_icons.crimson }
+    if !id.is_none() { v.image("icon", ui.Size { w: size, h: size }, id) }
+    v.decorative()
+}
+
+fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    let c = u.cfg.clone()
+    let pw = std.f32.min(PICTURE_W, std.f32.floor((w - 12.0) / 3.0) - 20.0)
+    pictures(u, mut v, "appearance", match c.scheme { .Auto => "auto", .Light => "light", .Dark => "dark" }, [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")], w, p, pw, PICTURE_H) { mut v, val => scheme_picture(u, mut v, val, pw, p) }
+    pictures(u, mut v, "app_icon", match c.app_icon { .Sunset => "sunset", .Crimson => "crimson" }, [("Sunset", "sunset"), ("Crimson", "crimson")], w, p, 56.0, 56.0) { mut v, val => app_picture(u, mut v, if val == "sunset" { .Sunset } else { .Crimson }, 56.0) }
+    let tw = std.f32.min(268.0, w - CARD_PAD * 2.0)
+    setting(u, mut v, "tabs", w, p, tw) { mut v => segments(u, mut v, "tabs", if c.tabs is .Top { "top" } else { "sidebar" }, [("Across the top", "top"), ("In a sidebar", "sidebar")], tw, p, [], [.TopBar, .Sidebar]) }
+    on_off(u, mut v, "desktop_title_bar", c.desktop_title_bar, w, p)
+    on_off(u, mut v, "pane_headers", c.pane_headers, w, p)
+    on_off(u, mut v, "animation", c.animation, w, p)
+}
+
+fn page_themes(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    theme_grid(u, mut v, "dark_theme", u.cfg.dark_theme, true, w, p)
+    theme_grid(u, mut v, "light_theme", u.cfg.light_theme, false, w, p)
+}
+
+/// The terminal palettes for one appearance, each on a card in its own colors.
+fn theme_grid(u: Ui, mut v: ui.View<Msg>, key: str, now: str, dark: bool, w: f32, p: Palette) {
+    let names = themes_found(dark, u.sought())
+    if names.is_empty() { return }
+    let r = setting_row(key)
+    let cols: u64 = if w < 480.0 { 3 } else { 4 }
+    let (gap, side): (f32, f32) = (6.0, 8.0)
+    let cw = std.f32.floor((w - side * 2.0 - gap * (cols - 1).to_f32()) / cols.to_f32())
+    let (card_h, each): (f32, f32) = (72.0, 98.0)
+    let rows = (names.len() + cols - 1) / cols
+    // A search shows these beside other settings, so the row says what it is.
+    let head: f32 = if u.seeks() || u.lit_setting == key { 32.0 } else { 10.0 }
+    let ends = card_top(u, mut v, r, w, p)
+    card_row(mut v, key, w, head + rows.to_f32() * each + 2.0, ends, p) { mut v =>
+        if head > 20.0 {
+            mark_found(u, mut v, r.name, CARD_PAD, 8.0, w, ui.Font.sized(TEXT_PT, ui.FACE_REGULAR), u.lit_setting == key, p)
+            at(mut v, "n", CARD_PAD, 8.0, w - CARD_PAD * 2.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", r.name, "", w - CARD_PAD * 2.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.pane) }
+        }
+        for i in 0..names.len() {
+            let on = names[i] == now
+            at(mut v, "t$i", side + (i % cols).to_f32() * (cw + gap), head + (i / cols).to_f32() * each, cw, each - 6.0, ui.StyleId.none()) { mut v =>
+                v.on_click(.Set { key: key.clone(), val: names[i].clone(), text: true })
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, names[i])
+                ring_box(mut v, cw, card_h, 12.0, on, p) { mut v => theme_picture(mut v, terminal_theme(dark, names[i]), cw - 8.0, card_h - 8.0, p) }
+                under_picture(mut v, names[i], card_h + 1.0, cw, on, p)
+            }
+        }
+    }
+}
+
+priv fn ink(c: ui.terminal.Srgb) -> ui.Color { ui.terminal.srgb_to_ui(c, 1.0) }
+
+/// A theme on a card: its text, a prompt, the cursor, and its colors.
+priv fn theme_picture(mut v: ui.View<Msg>, t: ui.terminal.Theme, w: f32, h: f32, p: Palette) {
+    let bg = ink(t.bg)
+    at(mut v, "card", 0.0, 0.0, w, h, v.style(ui.Style { bg: .Some(bg), radius: 8.0, border: .Some(ui.Color.over_srgb(p.pane, p.text, 0.14)), border_w: 1.0 })) { mut v =>
+        at(mut v, "aa", 11.0, 9.0, 34.0, 24.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Aa", "", 34.0, 16.0, ui.FACE_MEDIUM, ink(t.fg), ink(t.fg), bg) }
+        at(mut v, "cursor", w - 20.0, 11.0, 9.0, 19.0, v.style(ui.Style { bg: .Some(ink(t.cursor)), radius: 2.0 })) { mut v => v.decorative() }
+        at(mut v, "prompt", w - 56.0, 11.0, 31.0, 19.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(bg, ink(t.ansi[4]), 0.24)), radius: 5.0 })) { mut v => center(mut v, "c") { mut v => txt(mut v, "t", "~ $", SMALL_PT, ui.FACE_MONO, ink(t.ansi[4])) } }
+        // Red, yellow, green, cyan, blue and magenta, then the text's own.
+        let tones: [u64; 6] = [1, 3, 2, 6, 4, 5]
+        let step = (w - 22.0 - 11.0) / 6.0
+        for i in 0..7 { at(mut v, "d$i", 11.0 + i.to_f32() * step, h - 21.0, 11.0, 11.0, v.style(ui.Style { bg: .Some(if i < 6 { ink(t.ansi[tones[i]]) } else { ink(t.fg) }), corners: .Circle })) { mut v => v.decorative() } }
+    }
+}
+
+fn page_terminal(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    let c = u.cfg.clone()
+    let (words_w, cursor_w) = (std.f32.min(230.0, w - CARD_PAD * 2.0), std.f32.min(270.0, w - CARD_PAD * 2.0))
+    setting_now(u, mut v, "font", if u.font_missing { "Not installed. Using the desktop's font" } else { setting_row("font").note }, w, p, words_w) { mut v => words(mut v, "font", "Desktop font", c.font, words_w, p) }
+    setting(u, mut v, "font_size", w, p, STEPPER_W) { mut v => stepper(mut v, "font_size", "font size", c.font_size, 1.0, settings.FONT_MIN, settings.FONT_MAX, " pt", p) }
+    setting(u, mut v, "line_height", w, p, STEPPER_W) { mut v => stepper(mut v, "line_height", "line height", c.line_height, 0.1, 0.8, 2.0, "", p) }
+    if !u.seeks() { font_preview(u, mut v, w, p) }
+    setting(u, mut v, "padding", w, p, STEPPER_W) { mut v => stepper(mut v, "padding", "padding", c.padding, 2.0, 0.0, 64.0, " pt", p) }
+    on_off(u, mut v, "improve_contrast", c.improve_contrast, w, p)
+    setting(u, mut v, "cursor_shape", w, p, cursor_w) { mut v =>
+        segments(u, mut v, "cursor_shape", match c.cursor_shape { .Block => "block", .Bar => "bar", .Underline => "underline" }, [("Block", "block"), ("Bar", "bar"), ("Underline", "underline")], cursor_w, p, [.Block, .Bar, .Underline])
+    }
+    if !u.seeks() { cursor_preview(u, mut v, w, p) }
+    on_off(u, mut v, "force_cursor_shape", c.force_cursor_shape, w, p)
+    on_off(u, mut v, "cursor_blink", c.cursor_blink, w, p)
+    on_off(u, mut v, "copy_on_select", c.copy_on_select, w, p)
+    on_off(u, mut v, "programs_may_copy", c.programs_may_copy, w, p)
+    setting(u, mut v, "session_folder", w, p, words_w) { mut v => words(mut v, "session_folder", "Home folder", c.session_folder, words_w, p) }
+}
+
+fn page_behavior(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    choice(u, mut v, "confirm_close", w, p)
+    choice(u, mut v, "closing_last_tab", w, p)
+    choice(u, mut v, "undo_close", w, p)
+    on_off(u, mut v, "focus_follows_mouse", u.cfg.focus_follows_mouse, w, p)
+    let bw = row_button_w(mut v, "Open")
+    setting_now(u, mut v, "config_file", u.config_path, w, p, bw) { mut v => row_button(mut v, "b", "Open", p, false, .OpenConfig) }
+}
+
+fn page_notifications(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    let c = u.cfg.clone()
+    on_off(u, mut v, "notifications", c.notifications, w, p)
+    on_off(u, mut v, "notify_waiting", c.notify_waiting, w, p)
+    on_off(u, mut v, "notify_failed", c.notify_failed, w, p)
+    on_off(u, mut v, "notify_finished", c.notify_finished, w, p)
+    on_off(u, mut v, "notify_messages", c.notify_messages, w, p)
+    on_off(u, mut v, "idle_in_activity", c.idle_in_activity, w, p)
+}
+
+/// The shortcuts, on a card for each kind of action.
+fn page_shortcuts(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    if u.seeks() { shortcut_card(u, mut v, "", p, w); return }
+    v.stack("how", ui.Box.fixed(w, 24.0)) { mut v => at(mut v, "in", CARD_PAD, 0.0, w - CARD_PAD * 2.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Click a shortcut to record another one. Backspace removes it, Escape cancels.", "", w - CARD_PAD * 2.0, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) } }
+    for i in 0..ACTION_GROUPS.len() {
+        group_title(mut v, "g:${ACTION_GROUPS[i]}", ACTION_GROUPS[i], i == 0, w, p)
+        shortcut_card(u, mut v, ACTION_GROUPS[i], p, w)
+    }
+}
+
+/// The actions of a group that the search finds, or those of all groups.
+priv fn shortcut_card(u: Ui, mut v: ui.View<Msg>, group: str, p: Palette, w: f32) {
+    let rows: Vec<u64> = []
+    for i in 0..settings.ACTIONS.len() { if (group.is_empty() || action_group(settings.ACTIONS[i].act) == group) && u.finds_action(settings.ACTIONS[i]) { rows.push(i) } }
+    for k in 0..rows.len() {
+        card_row(mut v, "a${rows[k]}", w, KEYS_H, RowEnds { first: k == 0, last: k + 1 == rows.len() }, p) { mut v => shortcut_row(u, mut v, settings.ACTIONS[rows[k]], w, p) }
+    }
+}
+
+const KEYS_H: f32 = 38.0
+/// How wide the button with the keys is, unless they need more.
+const KEYS_W: f32 = 160.0
+
+/// An action with its keys on a button that records others.
+priv fn shortcut_row(u: Ui, mut v: ui.View<Msg>, a: settings.ActionInfo, w: f32, p: Palette) {
+    let keys = u.keys.hints(a.act)
+    let rec: Option<Recording> = if u.recording is .Some(r) && r.act == a.act { u.recording } else { .None }
+    let line: str = if rec is .Some(r) { if r.refused { "Add Ctrl, Alt or Meta" } else { "Press the keys" } } else if keys.is_empty() { "Record Shortcut" } else { keys.clone() }
+    let pt = SMALL_PT + 0.5
+    // In a small window the first of several has to do.
+    if line_width(mut v, line, pt, ui.FACE_REGULAR) > w - 170.0 { line = line.split(" or ")[0].clone() }
+    let (font, lw) = (ui.Font.sized(pt, ui.FACE_REGULAR), line_width(mut v, line, pt, ui.FACE_REGULAR))
+    let bw = std.f32.max(std.f32.min(KEYS_W, w * 0.45), lw + 24.0)
+    let bx = w - bw - CARD_PAD
+    if u.seeks() { mark_found(u, mut v, a.title, CARD_PAD, 9.0, bx - CARD_PAD, ui.Font.sized(TEXT_PT, ui.FACE_REGULAR), false, p) }
+    at(mut v, "t", CARD_PAD, 9.0, bx - CARD_PAD - 8.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", a.title, "", bx - CARD_PAD - 8.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.pane) }
+    if u.own_keys(a.key) is .Some(_) && rec is .None {
+        at(mut v, "reset", bx - ICON_BTN - 6.0, (KEYS_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Retry, "Reset Shortcut", IconLook { size: 13.0, ..quiet(p) }, .ResetKeys(a.act)) }
+    }
+    at(mut v, "k", bx, 7.0, bw, KEYS_H - 14.0, ui.StyleId.none()) { mut v =>
+        let none = keys.is_empty() && rec is .None
+        let bg = ui.Color.over_srgb(p.pane, p.text, if none { 0.03 } else { 0.10 })
+        v.button_box("b", "${a.title}: $line", .Fill, .Fill, v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0), bg: .Some(bg), hover_bg: .Some(p.hover), pressed_bg: .Some(p.press), radius: 6.0, pad: ui.Insets.zero()
+            border: .Some(if rec is .Some(_) { p.accent } else { bg }), border_w: 1.0, focus_for: v.scope_id().child("b")
+        }), .Record(a.act))
+        if u.seeks() && rec is .None { mark_found(u, mut v, line, (bw - lw) / 2.0, 3.0, lw, font, false, p) }
+        center(mut v, "c") { mut v => txt(mut v, "l", line, pt, ui.FACE_REGULAR, if rec is .Some(_) { p.text } else if none { p.text_3 } else { p.text }) }
+    }
+}

@@ -1,0 +1,107 @@
+/// Fictional hosts and programs for `--demo`, tests and screenshots. Nothing here talks to a server.
+namespace app
+
+priv struct DemoBlock { id: str, program: str, cwd: str, title: str = "", act: model.Activity = .Idle, msg: str = "", mins: u64 = 0 }
+
+/// The time in the demo, in seconds since 1970.
+pub const DEMO_NOW: u64 = 1_790_000_000
+
+priv fn put(mut h: model.Host, move d: DemoBlock) {
+    let b = model.Block {
+        id: d.id.clone(), creator: model.TERMINAL.clone(), flavor: model.SHELL_FLAVOR.clone(), terminal: true, title: d.title, cwd: d.cwd, process: d.program.clone(), user: "mira"
+        seen: false
+    }
+    if !(d.act is .Idle) { b.records.push(model.StatusRecord { state: d.act, app: d.program.clone(), msg: d.msg, since: DEMO_NOW - d.mins * 60 }) }
+    h.blocks.insert(d.id, move b)
+}
+
+priv fn leaf(b: str) -> model.Node { model.Node.Leaf { block: b.clone() } }
+
+priv fn single(id: str, b: str) -> model.Tab {
+    model.Tab { id: id.clone(), focused: b.clone(), layers: [model.Layer { id: "$id-l", nodes: [leaf(b)], root: .Some(0) }] }
+}
+
+pub fn demo_state() -> model.State {
+    let home = "/home/mira/code/harbor"
+    let a = model.Host.new("1", "workstation", .Local, "unix:///run/user/1000/rex/server.sock")
+    a.conn = .Online
+    a.version = "1.1.0"
+    put(mut a, DemoBlock { id: "a1", program: "claude", cwd: home.clone(), title: "Email tide alerts", act: .Working, mins: 1 })
+    put(mut a, DemoBlock { id: "a2", program: "vite", cwd: home.clone() })
+    put(mut a, DemoBlock { id: "a3", program: "bash", cwd: home.clone() })
+    put(mut a, DemoBlock { id: "a4", program: "codex", cwd: home.clone(), act: .Blocked, msg: "Run pnpm db:migrate?", mins: 4 })
+    put(mut a, DemoBlock { id: "a5", program: "psql", cwd: home.clone() })
+    put(mut a, DemoBlock { id: "a6", program: "lazygit", cwd: home.clone() })
+    put(mut a, DemoBlock { id: "a7", program: "nvim", cwd: home.clone() })
+    put(mut a, DemoBlock { id: "a8", program: "claude", cwd: "/home/mira/code/tide", title: "Station time zones", act: .Done, mins: 52 })
+    put(mut a, DemoBlock { id: "a9", program: "cargo", cwd: "/home/mira/code/tide" })
+    let main = model.Tab {
+        id: "t1", focused: "a1", layers: [model.Layer {
+            id: "l1", root: .Some(0)
+            nodes: [
+                model.Node.Split { id: "s1", axis: .Horizontal, ratio: 0.5, before: 1, after: 2 }, leaf("a1")
+                model.Node.Split { id: "s2", axis: .Vertical, ratio: 0.5, before: 3, after: 4 }, leaf("a2"), leaf("a3")
+            ]
+        }]
+    }
+    let codex = model.Tab {
+        id: "t2", focused: "a4", layers: [model.Layer {
+            id: "l2", root: .Some(0), nodes: [model.Node.Split { id: "s3", axis: .Horizontal, ratio: 0.6, before: 1, after: 2 }, leaf("a4"), leaf("a5")]
+        }]
+    }
+    a.sessions.push(model.Session { id: "harbor", label: "harbor", loaded: true, active_tab: "t1", tabs: [move main, move codex, single("t3", "a6"), single("t4", "a7")] })
+    a.sessions.push(model.Session { id: "tide", label: "tide", loaded: true, active_tab: "t5", tabs: [single("t5", "a8"), single("t6", "a9")] })
+    let b = model.Host.new("2", "build-1", .Ssh, "ssh://mira@build-1")
+    b.conn = .Online
+    b.version = "1.1.0"
+    put(mut b, DemoBlock { id: "b1", program: "docker", cwd: "/srv/api" })
+    put(mut b, DemoBlock { id: "b2", program: "btop", cwd: "/srv/api" })
+    b.sessions.push(model.Session { id: "api", label: "api", loaded: true, active_tab: "t7", tabs: [single("t7", "b1"), single("t8", "b2")] })
+    let c = model.Host.new("3", "homelab", .Tailscale, "https://homelab.example.ts.net")
+    c.conn = .Online
+    c.version = "1.0.1"
+    put(mut c, DemoBlock { id: "c1", program: "k9s", cwd: "/home/mira/infra" })
+    put(mut c, DemoBlock { id: "c2", program: "bash", cwd: "/home/mira" })
+    c.sessions.push(model.Session { id: "infra", label: "infra", loaded: true, active_tab: "t9", tabs: [single("t9", "c1"), single("t10", "c2")] })
+    model.State { hosts: [move a, move b, move c], host: "1", session: "harbor" }
+}
+
+/// For the website's pictures of the themes: the editor's tab with a shell beside it, which shows more of their colors.
+fn themes_state() -> model.State {
+    let m = demo_state()
+    put(mut m.hosts[0], DemoBlock { id: "s1", program: "bash", cwd: "/home/mira/code/harbor" })
+    m.hosts[0].sessions[0].tabs[3].layers[0].nodes = [model.Node.Split { id: "s4", axis: .Horizontal, ratio: 0.54, before: 1, after: 2 }, leaf("a7"), leaf("s1")]
+    m.hosts[0].sessions[0].active_tab = "t4"
+    m
+}
+
+/// What a demo program has printed so far.
+pub fn demo_screen(block: str, dark: bool) -> str {
+    let add: str = if dark { "48;2;27;48;38" } else { "48;2;221;242;226" }
+    let del: str = if dark { "48;2;62;32;38" } else { "48;2;252;226;226" }
+    let prompt = "\x1b[1;36m~/code/harbor\x1b[0m \x1b[35mfeat/tide-alerts\x1b[0m \x1b[32m❯\x1b[0m "
+    match block {
+        "a1" => "\x1b[90m> Email people when a tide warning covers their berth.\r\n  Keep the push message as it is, and test both.\x1b[0m\r\n\r\n\x1b[97m●\x1b[0m I'll start with how push messages are sent today.\r\n\r\n\x1b[32m●\x1b[0m \x1b[1mRead\x1b[0m(src/alerts/notify.ts)\r\n  \x1b[90m└  Read 96 lines\x1b[0m\r\n\r\n\x1b[32m●\x1b[0m \x1b[1mGrep\x1b[0m(\"berthsInZone\")\r\n  \x1b[90m└  Found 3 files\x1b[0m\r\n\r\n\x1b[97m●\x1b[0m Email goes out beside push, to people with a\r\n  confirmed address.\r\n\r\n\x1b[32m●\x1b[0m \x1b[1mWrite\x1b[0m(src/alerts/email.ts)\r\n  \x1b[90m└  Wrote 58 lines\x1b[0m\r\n\r\n\x1b[32m●\x1b[0m \x1b[1mUpdate\x1b[0m(src/alerts/notify.ts)\r\n  \x1b[90m└\x1b[0m  Updated with \x1b[1m6\x1b[0m additions and \x1b[1m1\x1b[0m removal\r\n     \x1b[90m41\x1b[0m    \x1b[35mfor\x1b[0m (\x1b[35mconst\x1b[0m berth \x1b[35mof\x1b[0m berths) {\r\n\x1b[${del}m     \x1b[90m42\x1b[39m \x1b[31m-\x1b[39m    \x1b[35mawait\x1b[39m push(berth.owner, warning)\x1b[K\x1b[0m\r\n\x1b[${add}m     \x1b[90m42\x1b[39m \x1b[32m+\x1b[39m    \x1b[35mawait\x1b[39m Promise.all([\x1b[K\x1b[0m\r\n\x1b[${add}m     \x1b[90m43\x1b[39m \x1b[32m+\x1b[39m      push(berth.owner, warning),\x1b[K\x1b[0m\r\n\x1b[${add}m     \x1b[90m44\x1b[39m \x1b[32m+\x1b[39m      email(berth.owner, warning),\x1b[K\x1b[0m\r\n\x1b[${add}m     \x1b[90m45\x1b[39m \x1b[32m+\x1b[39m    ])\x1b[K\x1b[0m\r\n     \x1b[90m46\x1b[0m    }\r\n\r\n\x1b[32m●\x1b[0m \x1b[1mBash\x1b[0m(pnpm vitest run alerts)\r\n  \x1b[90m└\x1b[0m  \x1b[32m✓ 14 passed\x1b[0m \x1b[90m(1.21s)\x1b[0m\r\n\r\n\x1b[38;5;173m✳ Adding the unsubscribe link…\x1b[0m \x1b[90m(48s · esc to interrupt)\x1b[0m\r\n\r\n\x1b[90m──────────────────────────────────────────────────────\x1b[0m\r\n> "
+        "a2" => "${prompt}pnpm dev\r\n\r\n\x1b[90m> harbor@1.8.0 dev\r\n> vite\x1b[0m\r\n\r\n  \x1b[1;32mVITE\x1b[0m \x1b[32mv7.1.4\x1b[0m  \x1b[90mready in\x1b[0m \x1b[1m286\x1b[0m \x1b[90mms\x1b[0m\r\n\r\n  \x1b[32m➜\x1b[0m  \x1b[1mLocal\x1b[0m:   \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[0m\r\n  \x1b[32m➜\x1b[0m  \x1b[90mNetwork: use --host to expose\x1b[0m\r\n\r\n\x1b[90m14:02:11\x1b[0m \x1b[1;36m[vite]\x1b[0m \x1b[32mhmr update\x1b[0m \x1b[90m/src/map/TideLayer.tsx\x1b[0m\r\n\x1b[90m14:02:48\x1b[0m \x1b[1;36m[vite]\x1b[0m \x1b[32mhmr update\x1b[0m \x1b[90m/src/map/BerthPin.tsx\x1b[0m\r\n\x1b[90m14:03:20\x1b[0m \x1b[1;36m[vite]\x1b[0m \x1b[32mhmr update\x1b[0m \x1b[90m/src/map/BerthPin.css\x1b[0m\r\n\x1b[90m14:05:02\x1b[0m \x1b[1;36m[vite]\x1b[0m \x1b[32mhmr update\x1b[0m \x1b[90m/src/alerts/settings.tsx\x1b[0m\r\n"
+        "a3" => "${prompt}git status --short\r\n \x1b[31mM\x1b[0m src/alerts/notify.ts\r\n \x1b[31mM\x1b[0m src/alerts/settings.tsx\r\n\x1b[31m??\x1b[0m src/alerts/email.ts\r\n\x1b[31m??\x1b[0m src/alerts/email.test.ts\r\n${prompt}ls\r\n\x1b[1;34mmigrations\x1b[0m  \x1b[1;34mpublic\x1b[0m  \x1b[1;34msrc\x1b[0m  package.json  vite.config.ts\r\n$prompt"
+        "a4" => "\x1b[1m>_ Codex\x1b[0m \x1b[90m~/code/harbor\x1b[0m\r\n\r\n\x1b[90m›\x1b[0m Add a table for email opt-outs.\r\n\r\n\x1b[90m•\x1b[0m Wrote \x1b[36mmigrations/0031_email_opt_out.sql\x1b[0m\r\n    \x1b[32m+ create table email_opt_out (\x1b[0m\r\n    \x1b[32m+   person_id bigint primary key references person,\x1b[0m\r\n    \x1b[32m+   at timestamptz not null default now()\x1b[0m\r\n    \x1b[32m+ );\x1b[0m\r\n\r\n\x1b[1mRun this command?\x1b[0m\r\n\r\n    \x1b[36m$\x1b[0m pnpm db:migrate\r\n\r\n\x1b[1;36m› 1. Yes, run it\x1b[0m\r\n  2. Yes, and don't ask again for this command\r\n  3. No, and say what to do instead\r\n"
+        "a5" => "psql (17.4)\r\nType \"help\" for help.\r\n\r\nharbor=# select name, zone, boats from marina limit 5;\r\n    name     | zone | boats\r\n-------------+------+-------\r\n North Quay  | A    |    42\r\n Salt Steps  | A    |    18\r\n Old Basin   | B    |    67\r\n Ferry Wall  | C    |     9\r\n Pilot Point | C    |    31\r\n(5 rows)\r\n\r\nharbor=# "
+        "a8" => "\x1b[90m> The parser reads every station as UTC. Keep the zone each\r\n  station gives.\x1b[0m\r\n\r\n\x1b[97m●\x1b[0m The feed has the zone in its header, and the parser drops it.\r\n  I'll carry it into Reading.\r\n\r\n\x1b[32m●\x1b[0m \x1b[1mRead\x1b[0m(src/feed/header.rs)\r\n  \x1b[90m└  Read 141 lines\x1b[0m\r\n\r\n\x1b[32m●\x1b[0m \x1b[1mUpdate\x1b[0m(src/feed/parse.rs)\r\n  \x1b[90m└\x1b[0m  Updated with \x1b[1m3\x1b[0m additions and \x1b[1m1\x1b[0m removal\r\n     \x1b[90m77\x1b[0m    \x1b[35mlet\x1b[0m header = Header::read(input)?;\r\n\x1b[${del}m     \x1b[90m78\x1b[39m \x1b[31m-\x1b[39m  \x1b[35mlet\x1b[39m at = Utc.timestamp(row.at);\x1b[K\x1b[0m\r\n\x1b[${add}m     \x1b[90m78\x1b[39m \x1b[32m+\x1b[39m  \x1b[35mlet\x1b[39m zone = header.zone.unwrap_or(Tz::UTC);\x1b[K\x1b[0m\r\n\x1b[${add}m     \x1b[90m79\x1b[39m \x1b[32m+\x1b[39m  \x1b[35mlet\x1b[39m at = zone.timestamp(row.at);\x1b[K\x1b[0m\r\n\x1b[${add}m     \x1b[90m80\x1b[39m \x1b[32m+\x1b[39m  \x1b[35mlet\x1b[39m reading = Reading { at, zone, height };\x1b[K\x1b[0m\r\n\r\n\x1b[32m●\x1b[0m \x1b[1mBash\x1b[0m(cargo test)\r\n  \x1b[90m└\x1b[0m  \x1b[32m✓ 16 passed\x1b[0m \x1b[90m(3.18s)\x1b[0m\r\n\r\n\x1b[97m●\x1b[0m Done. The parser now keeps the station's time zone.\r\n\r\n\x1b[90m──────────────────────────────────────────────────────\x1b[0m\r\n> "
+        "a9" => "\x1b[1;32m   Compiling\x1b[0m tide v0.4.2\r\n\x1b[1;32m    Finished\x1b[0m `test` profile in 3.18s\r\n\x1b[1;32m     Running\x1b[0m unittests src/lib.rs\r\n\r\nrunning 16 tests\r\ntest feed::header::reads_a_zone ... \x1b[32mok\x1b[0m\r\ntest feed::header::zone_is_optional ... \x1b[32mok\x1b[0m\r\ntest feed::header::refuses_an_unknown_zone ... \x1b[32mok\x1b[0m\r\ntest feed::parse::empty_feed ... \x1b[32mok\x1b[0m\r\ntest feed::parse::keeps_the_zone ... \x1b[32mok\x1b[0m\r\ntest feed::parse::skips_a_torn_row ... \x1b[32mok\x1b[0m\r\ntest feed::parse::two_stations ... \x1b[32mok\x1b[0m\r\ntest height::between_two_readings ... \x1b[32mok\x1b[0m\r\ntest height::rounds_to_centimetres ... \x1b[32mok\x1b[0m\r\ntest stations::by_distance ... \x1b[32mok\x1b[0m\r\ntest stations::by_name ... \x1b[32mok\x1b[0m\r\ntest stations::ignores_accents ... \x1b[32mok\x1b[0m\r\ntest warn::crosses_midnight ... \x1b[32mok\x1b[0m\r\ntest warn::high_water_in_a_zone ... \x1b[32mok\x1b[0m\r\ntest warn::no_warning_when_calm ... \x1b[32mok\x1b[0m\r\ntest warn::two_zones_at_once ... \x1b[32mok\x1b[0m\r\ntest result: \x1b[32mok\x1b[0m. 16 passed; 0 failed\r\n\r\n\x1b[1;36m~/code/tide\x1b[0m \x1b[32m❯\x1b[0m "
+        "b1" => "\x1b[1;36m/srv/api\x1b[0m \x1b[32m❯\x1b[0m docker compose logs -f\r\n\x1b[32mapi    |\x1b[0m 14:05:02 GET  /tides/north-quay        200  12 ms\r\n\x1b[32mapi    |\x1b[0m 14:05:02 GET  /berths?zone=A          200   9 ms\r\n\x1b[35mworker |\x1b[0m 14:05:04 forecast: 212 stations read\r\n\x1b[35mworker |\x1b[0m 14:05:04 warnings: 1 new, zone A, 14:40 to 17:10\r\n\x1b[32mapi    |\x1b[0m 14:05:05 POST /alerts                  202  31 ms\r\n\x1b[36mredis  |\x1b[0m 14:05:06 * 100 changes in 300 seconds. Saving...\r\n\x1b[36mredis  |\x1b[0m 14:05:06 * DB saved on disk\r\n\x1b[32mapi    |\x1b[0m 14:05:09 GET  /tides/salt-steps         200  11 ms\r\n\x1b[35mworker |\x1b[0m 14:05:10 push: 38 sent, 0 failed\r\n\x1b[32mapi    |\x1b[0m 14:05:12 GET  /health                  200   1 ms\r\n"
+        "c2" => "\x1b[1;36m~\x1b[0m \x1b[32m❯\x1b[0m "
+        "s1" => "${prompt}git log --oneline --graph -4\r\n\x1b[31m*\x1b[0m \x1b[33m8c1f0e2 (\x1b[1;36mHEAD -> \x1b[32mfeat/tide-alerts\x1b[0;33m)\x1b[0m Send email beside push\r\n\x1b[31m*\x1b[0m \x1b[33m51d7a9b\x1b[0m Settings: pick what to hear about\r\n\x1b[31m*\x1b[0m \x1b[33mf03c6d4\x1b[0m Tide layer keeps its place\r\n\x1b[31m*\x1b[0m \x1b[33m2ab9e17 (\x1b[1;31morigin/master\x1b[0;33m)\x1b[0m Berth pins show the zone\r\n${prompt}pnpm vitest run alerts\r\n\r\n\x1b[1;30;46m RUN \x1b[0m \x1b[36mv3.2.4\x1b[0m \x1b[90m~/code/harbor\x1b[0m\r\n\r\n \x1b[32m✓\x1b[0m src/alerts/notify.test.ts \x1b[90m(6 tests)\x1b[0m \x1b[32m14ms\x1b[0m\r\n \x1b[32m✓\x1b[0m src/alerts/email.test.ts \x1b[90m(8 tests)\x1b[0m \x1b[32m21ms\x1b[0m\r\n\r\n\x1b[90m Test Files \x1b[0m \x1b[1;32m2 passed\x1b[0m \x1b[90m(2)\x1b[0m\r\n\x1b[90m      Tests \x1b[0m \x1b[1;32m14 passed\x1b[0m \x1b[90m(14)\x1b[0m\r\n\x1b[90m   Duration \x1b[0m 1.21s\r\n\r\n${prompt}git diff --stat\r\n src/alerts/notify.ts    |  7 \x1b[32m++++++\x1b[31m-\x1b[0m\r\n src/alerts/settings.tsx | 12 \x1b[32m++++++++\x1b[31m----\x1b[0m\r\n 2 files changed, 14 insertions(+), 5 deletions(-)\r\n${prompt}ls\r\n\x1b[1;34mmigrations\x1b[0m  \x1b[1;34mpublic\x1b[0m  \x1b[1;34msrc\x1b[0m  \x1b[1;32mseed.sh\x1b[0m  package.json  vite.config.ts\r\n$prompt"
+        _ => full_screen(block, settings.terminal_theme(dark, settings.DEFAULT_THEME), 80, 24) ?? "$prompt"
+    }
+}
+
+/// Machines the Add host panel would find.
+pub fn demo_machines() -> Vec<Machine> {
+    [
+        Machine { name: "studio", url: "https://studio.example.ts.net", detail: "Rex at https://studio.example.ts.net, Linux", probe: .Found }
+        Machine { name: "homelab", url: "https://homelab.example.ts.net", detail: "Rex at https://homelab.example.ts.net, Linux", probe: .Found, added: true }
+        Machine { name: "build-2", url: "ssh://build-2", detail: "No Rex on its web ports, Linux", probe: .NoRex }
+        Machine { name: "gallery", url: "ssh://gallery", detail: "Looking for Rex, Linux", probe: .Checking }
+        Machine { name: "laptop", url: "ssh://laptop", detail: "macOS", probe: .Failed }
+    ]
+}

@@ -1,0 +1,13 @@
+/// A headless client that checks the connection worker against real servers.
+Package {
+    name: "link.probe"
+    entry: "link.probe.main"
+    // For `std.os.Libc`, which the worker needs to connect to a Unix socket without waiting.
+    ffi: .Some { value: Ffi {} }
+    deps: [
+        Dep { name: "link", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "wire" }
+        Dep { name: "vt" }
+        Dep { name: "rexapi" }
+    ]
+}

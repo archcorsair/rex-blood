@@ -1,0 +1,374 @@
+/// The lists to go somewhere from: sessions, panes and programs at work on one sheet with three pages, and the list of tabs.
+/// One more names the sessions a tab can move to.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum PickList { Sessions, Blocks, Activity, Tabs, Send }
+
+priv const PAGES: [(PickList, str); 3] = [(.Sessions, "Sessions"), (.Blocks, "Blocks"), (.Activity, "Activity")]
+
+/// `Host` and `Group` are headings. `Under` is a session over its panes, and `New` makes a session.
+@derive(Copy, Eq, Show)
+enum RowKind { Host, Group, Session, Under, Block, Tab, New }
+
+struct PickRow {
+    kind: RowKind
+    name: str
+    note: str = ""
+    host: str = ""
+    session: str = ""
+    tab: str = ""
+    block: str = ""
+    programs: Vec<str> = []
+    act: model.Activity = .Idle
+    /// What a program reported last, and when, in seconds since 1970.
+    status: Option<(model.Activity, u64)> = .None
+    progress: Option<u64> = .None
+    /// What the program says about it, if that is more than its name.
+    msg: str = ""
+    here: bool = false
+}
+
+fn PickRow.can_pick(r: PickRow) -> bool { !(r.kind is .Host | .Group) }
+
+/// The rows for a search. What was typed can also name a new session.
+fn pick_rows(u: Ui, list: PickList, q: str) -> Vec<PickRow> {
+    let name = model.clean_line(q)
+    let want = std.text.ascii_lower_str(name)
+    let m = u.m
+    let out = match list { .Tabs => return tab_rows(m, want), .Send => return send_rows(m, want), .Activity => activity_rows(u, want), .Sessions => host_rows(m, false, want), .Blocks => host_rows(m, true, want) }
+    if !name.is_empty() && m.host_ix(m.host) is .Some(h) && m.hosts[h].conn is .Online {
+        out.push(PickRow { kind: .New, name: "New Session \"$name\"", note: if m.hosts.len() > 1 { "on ${m.hosts[h].name}" } else { "" }, host: m.host.clone() })
+    }
+    out
+}
+
+/// Every host with its sessions, or with each session's panes.
+fn host_rows(m: model.State, blocks: bool, want: str) -> Vec<PickRow> {
+    let out: Vec<PickRow> = []
+    for h in m.hosts {
+        let found: Vec<PickRow> = []
+        for s in h.sessions {
+            let name = session_name(s)
+            let on = h.id == m.host && s.id == m.session
+            if !blocks {
+                if has_words(std.text.ascii_lower_str("$name ${h.name}"), want) { found.push(PickRow { kind: .Session, name, host: h.id.clone(), session: s.id.clone(), status: session_status(h, s), here: on }) }
+                continue
+            }
+            let inside: Vec<PickRow> = []
+            for t in s.tabs {
+                let ids = t.blocks()
+                for id in ids {
+                    let .Some(b) = h.blocks.get_cloned(id) else { continue }
+                    let title = pane_title(t, b)
+                    // A folder tells shells apart. Other programs have a name of their own.
+                    let note = if title == model.program_name(b.program()) { b.folder() } else { "" }
+                    if !has_words(std.text.ascii_lower_str("$title $note ${model.program_name(b.program())} $name ${h.name}"), want) { continue }
+                    inside.push(PickRow {
+                        kind: .Block, name: title, note, host: h.id.clone(), session: s.id.clone(), tab: t.id.clone(), block: id.clone()
+                        programs: [b.program()], act: b.activity(), status: block_status(b), here: on && id == m.focused_block()
+                    })
+                }
+            }
+            if inside.is_empty() && !want.is_empty() { continue }
+            found.push(PickRow { kind: .Under, name, host: h.id.clone(), session: s.id.clone() })
+            found.append_move(move inside)
+        }
+        if found.is_empty() && !want.is_empty() { continue }
+        out.push(PickRow { kind: .Host, name: h.name.clone(), note: conn_note(h), host: h.id.clone() })
+        if h.sessions.is_empty() && h.conn is .Online { out.push(PickRow { kind: .New, name: "New Session", host: h.id.clone() }) }
+        out.append_move(move found)
+    }
+    out
+}
+
+/// The other sessions of the host on screen.
+fn send_rows(m: model.State, want: str) -> Vec<PickRow> {
+    let out: Vec<PickRow> = []
+    let .Some(h) = m.host_ix(m.host) else { return out }
+    for s in m.hosts[h].sessions {
+        let name = session_name(s)
+        if s.id != m.session && has_words(std.text.ascii_lower_str(name), want) { out.push(PickRow { kind: .Session, name, host: m.host.clone(), session: s.id.clone(), status: session_status(m.hosts[h], s) }) }
+    }
+    out
+}
+
+/// Where a pane is in Activity.
+priv fn group_of(b: model.Block, st: model.Activity) -> str {
+    match st {
+        .Blocked => "Blocked", .Error => "Error"
+        // A program at rest has finished what it did.
+        a => if b.marked { "Unread" } else if a is .Working { "Working" } else { "Done" }
+    }
+}
+
+/// Programs that report what they do and panes marked as unread, the ones that need the person first, and the latest first
+/// among equals.
+fn activity_rows(u: Ui, want: str) -> Vec<PickRow> {
+    let m = u.m
+    let out: Vec<PickRow> = []
+    for g in ["Blocked", "Error", "Unread", "Working", "Done"] {
+        let rows: Vec<PickRow> = []
+        for h in m.hosts {
+            for s in h.sessions {
+                for t in s.tabs {
+                    for id in t.blocks() {
+                        let .Some(b) = h.blocks.get_cloned(id) else { continue }
+                        let said = block_status(b)
+                        if said is .None && !b.marked { continue }
+                        let st = said ?? (.Idle, 0)
+                        if group_of(b, st.0) != g || (st.0 is .Idle && !b.marked && !u.cfg.idle_in_activity) { continue }
+                        let title = pane_title(t, b)
+                        let (says, progress) = b.report()
+                        let msg = if says == title || says == b.name() { "" } else { says }
+                        let name = session_name(s)
+                        if !has_words(std.text.ascii_lower_str("$title $msg ${model.program_name(b.program())} $name ${h.name}"), want) { continue }
+                        rows.push(PickRow {
+                            kind: .Block, name: title, note: name, host: h.id.clone(), session: s.id.clone(), tab: t.id.clone(), block: id.clone()
+                            programs: [b.program()], act: b.activity(), status: .Some(st), progress, msg, here: h.id == m.host && id == m.focused_block()
+                        })
+                    }
+                }
+            }
+        }
+        if rows.is_empty() { continue }
+        rows.sort_by_key({ r => 0 - (if r.status is .Some(x) { x.1.to_i64() } else { 0 }) })
+        out.push(PickRow { kind: .Group, name: g.clone() })
+        out.append_move(move rows)
+    }
+    out
+}
+
+/// All tabs, wherever they are.
+fn tab_rows(m: model.State, want: str) -> Vec<PickRow> {
+    let out: Vec<PickRow> = []
+    let (hosts, sessions): (u64, u64) = (0, 0)
+    for h in m.hosts { if !h.sessions.is_empty() { hosts += 1; sessions += h.sessions.len() } }
+    for h in m.hosts {
+        for s in h.sessions {
+            let name = session_name(s)
+            for i in 0..s.tabs.len() {
+                let t = s.tabs[i].clone()
+                let title = h.tab_title(t)
+                let place = "Tab ${i + 1}"
+                let folder = if h.blocks.get_view(t.focused) is .Some(b) { b.folder() } else { "" }
+                if !has_words(std.text.ascii_lower_str("${title.main} $folder $name ${h.name} $place"), want) { continue }
+                out.push(PickRow {
+                    kind: .Tab, name: title.text()
+                    note: if hosts > 1 { "$place in $name on ${h.name}" } else if sessions > 1 { "$place in $name" } else { place }
+                    host: h.id.clone(), session: s.id.clone(), tab: t.id.clone(), programs: tab_programs(h, t), act: h.tab_activity(t), here: h.id == m.host && s.id == m.session && t.id == s.active_tab
+                })
+            }
+        }
+    }
+    out
+}
+
+/// A pane alone in its tab goes by the tab's name.
+priv fn pane_title(t: model.Tab, b: model.Block) -> str { if t.blocks().len() == 1 && !t.label.is_empty() && t.label != "shell" { t.label.clone() } else { b.name() } }
+
+/// The message behind `block_status`, and how far the program is while it works.
+priv fn model.Block.report(b: model.Block) -> (str, Option<u64>) {
+    if b.lead_record() is .Some(r) && r.state is .Blocked { return (r.msg.clone(), .None) }
+    let i = b.records.find_index({ r => r.id.is_empty() }) ?? 0
+    if i >= b.records.len() { return ("", .None) }
+    (b.records[i].msg.clone(), if b.records[i].state is .Working { b.records[i].progress } else { .None })
+}
+
+/// What a pane's program reported last. The record without an ID speaks for the whole program.
+fn block_status(b: model.Block) -> Option<(model.Activity, u64)> {
+    if b.lead_record() is .Some(r) && r.state is .Blocked { return .Some((r.state, r.since)) }
+    let i = b.records.find_index({ r => r.id.is_empty() }) ?? 0
+    if i < b.records.len() { .Some((b.records[i].state, b.records[i].since)) } else { .None }
+}
+
+/// The most urgent report among a session's panes, the latest among equals.
+fn session_status(h: model.Host, s: model.Session) -> Option<(model.Activity, u64)> {
+    let best: Option<(model.Activity, u64)> = .None
+    for t in s.tabs {
+        for id in t.blocks() {
+            let .Some(b) = h.blocks.get_view(id) else { continue }
+            let .Some(st) = block_status(b) else { continue }
+            let better = if best is .Some(x) { urgency(st.0) > urgency(x.0) || (st.0 == x.0 && st.1 > x.1) } else { true }
+            if better { best = .Some(st) }
+        }
+    }
+    best
+}
+
+fn urgency(a: model.Activity) -> u64 { match a { .Idle => 0, .Done => 1, .Working => 2, .Error => 3, .Blocked => 4 } }
+
+/// How long ago, in the largest unit that fits.
+fn ago(since: u64, now: u64) -> str {
+    if since == 0 || now == 0 { return "" }
+    let s = if now > since { now - since } else { 0 }
+    if s < 60 { "now" } else if s < 3600 { "${s / 60}m" } else if s < 86400 { "${s / 3600}h" } else { "${s / 86400}d" }
+}
+
+/// The open list with its first choice: where the person is, or the best match of a search.
+fn Ui.pick(u: Ui, list: PickList, query: str) -> Overlay {
+    let rows = pick_rows(u, list, query)
+    let at: Option<u64> = .None
+    if !query.trim().is_empty() {
+        at = rows.find_index({ r => r.can_pick() && !(r.kind is .Under) })
+    } else if list is .Tabs {
+        // On a tab that Enter would change something for.
+        at = .Some(if rows.len() > 1 && rows[0].here { 1 } else { 0 })
+    } else { at = rows.find_index({ r => r.here }) }
+    if at is .None { at = rows.find_index({ r => r.can_pick() }) }
+    .Switcher { query: query.clone(), sel: at ?? 0, list }
+}
+
+/// The next row to choose, past the headings.
+fn step_pick(rows: Vec<PickRow>, sel: u64, down: bool) -> u64 {
+    let n = rows.len()
+    let to = sel
+    for _ in 0..n {
+        to = if down { (to + 1) % n } else if to == 0 { n - 1 } else { to - 1 }
+        if rows[to].can_pick() { return to }
+    }
+    sel
+}
+
+fn Ui.accept_pick(mut u: Ui, list: PickList, query: str, sel: u64) {
+    let rows = pick_rows(u, list, query)
+    if sel >= rows.len() || !rows[sel].can_pick() { return }
+    let r = rows[sel].host.clone()
+    let (kind, session, tab, block) = (rows[sel].kind, rows[sel].session.clone(), rows[sel].tab.clone(), rows[sel].block.clone())
+    let name = u.typed_name()
+    u.close_overlay()
+    if list is .Send { if u.here() is .Some(at) { u.send_tab(at, session) }; return }
+    match kind {
+        .Session | .Under => u.show_session(r, session)
+        .Tab => u.show_tab(r, session, tab)
+        .Block => u.go_to(r, block)
+        .New => u.new_session(r, name)
+        _ => {}
+    }
+}
+
+/// What was typed into the picker, to name a session made from it.
+fn Ui.typed_name(u: Ui) -> str { if u.overlay is .Switcher { query, list, .. } && !(list is .Tabs | .Send) { model.clean_line(query) } else { "" } }
+
+const PICK_ROW: f32 = 30.0
+const PICK_PAD: f32 = 6.0
+const PAGES_H: f32 = 34.0
+
+/// Takes the time of day. Ages on screen follow it, a minute at a time.
+fn Ui.set_wall(mut u: Ui, now: u64) {
+    if now / 60 != u.wall / 60 && (u.overlay is .Switcher { .. } || u.watch_shown()) { u.dirty = true }
+    u.wall = now
+}
+
+/// Scrolls the list so that the choice shows, with the heading over it.
+fn pick_tick(mut u: Ui, mut scene: ui.Scene<Msg>) {
+    if !u.reveal { return }
+    if u.overlay is .Settings { u.reveal = false; settings_tick(mut u, mut scene); return }
+    let (first, sel): (u64, u64) = match u.overlay {
+        .Switcher { query, sel, list } => {
+            let rows = pick_rows(u, list, query)
+            let from = sel
+            while from > 0 && from <= rows.len() && !rows[from - 1].can_pick() { from -= 1 }
+            (from, sel)
+        }
+        .Paths { sel, .. } => (sel, sel)
+        _ => { u.reveal = false; return }
+    }
+    let .Some(r) = scene.rect_of(pick_list_id()) else { return }
+    u.reveal = false
+    let top = scene.scroll_of(pick_list_id())
+    let (from, to) = (first.to_f32() * PICK_ROW, (sel + 1).to_f32() * PICK_ROW + PICK_PAD * 2.0)
+    let dy = if from < top { from - top } else if to > top + r.h { to - top - r.h } else { return }
+    scene.input_with(mut u, .Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dy }, draw, on_msg)
+    u.dirty = true
+}
+
+fn draw_picker(u: Ui, mut v: ui.View<Msg>, query: str, sel: u64, list: PickList) {
+    let p = on_sheet(u.pal)
+    let rows = pick_rows(u, list, query)
+    // One question without pages.
+    let alone: Option<(str, str)> = match list { .Tabs => .Some(("Go to tab", "No tab matches.")), .Send => .Some(("Move tab to session", "No other session on this host.")), _ => .None }
+    let head = PALETTE_HEAD + (if alone is .Some(_) { 0.0 } else { PAGES_H })
+    let b = palette_box(u, 1)
+    let room = std.f32.max(PICK_ROW, std.f32.min(PICK_ROW * 14.0, u.h - b.y - head - 24.0))
+    let list_h = std.f32.min(room, std.num.max<u64>(1, rows.len()).to_f32() * PICK_ROW)
+    backdrop(u, mut v, true)
+    sheet(u, mut v, b.x, b.y, b.w, head + list_h + PICK_PAD * 2.0 + 3.0, 14.0) { mut v =>
+        palette_head(u, mut v, b, if alone is .Some(a) { a.0 } else { "Filter or create…" }, query)
+        if alone is .None { draw_pages(mut v, p, list, b.w) }
+        hline(mut v, "hl", 0.0, head, b.w - 2.0, p.line)
+        if rows.is_empty() { no_rows(mut v, p, b.w, head, if alone is .Some(a) { a.1 } else if list is .Activity { "No program has reported anything." } else { "No hosts yet." }) }
+        at(mut v, "body", 0.0, head + 1.0, b.w - 2.0, list_h + PICK_PAD * 2.0, ui.StyleId.none()) { mut v =>
+            v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: PICK_PAD, right: 6.0, bottom: PICK_PAD } }) { mut v =>
+                for i in 0..rows.len() { if rows.get_view(i) is .Some(r) { draw_pick(u, mut v, p, r, i, i == sel, list, b.w - 14.0) } }
+            }
+        }
+    }
+}
+
+fn draw_pages(mut v: ui.View<Msg>, p: Palette, list: PickList, w: f32) {
+    at(mut v, "pages", 6.0, PALETTE_HEAD - 1.0, w - 14.0, 28.0, ui.StyleId.none()) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+            for x in PAGES {
+                let on = x.0 == list
+                let lit = ui.Color.over_srgb(p.sheet, p.text, 0.13)
+                let pw = line_width(mut v, x.1, TEXT_PT, ui.FACE_MEDIUM) + 22.0
+                v.stack(x.1, ui.Box { w: .Fixed { pt: pw }, h: .Fixed { pt: 26.0 }, style: v.style(ui.Style { bg: .Some(if on { lit } else { p.sheet }), hover_bg: .Some(if on { lit } else { p.hover }), corners: .Capsule }) }) { mut v =>
+                    v.on_click(.List(x.0))
+                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, x.1)
+                    center(mut v, "c") { mut v => txt(mut v, "t", x.1, TEXT_PT, ui.FACE_MEDIUM, if on { p.text } else { p.text_2 }) }
+                }
+            }
+        }
+    }
+}
+
+fn draw_pick(u: Ui, mut v: ui.View<Msg>, sheet: Palette, r: PickRow, i: u64, on: bool, list: PickList, w: f32) {
+    let p = if on { on_lit(sheet) } else { sheet }
+    let head = !r.can_pick()
+    let st = if head { ui.StyleId.none() } else { pick_style(mut v, sheet, on) }
+    v.stack("row$i", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PICK_ROW }, style: st }) { mut v =>
+        if !head {
+            v.on_click(.Pick(i))
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if r.note.is_empty() { r.name.clone() } else { "${r.name}, ${r.note}" })
+        }
+        let from: f32 = 11.0
+        if r.kind is .Host {
+            at(mut v, "ic", 11.0, 6.5, 17.0, 17.0, ui.StyleId.none()) { mut v => if u.m.host_ix(r.host) is .Some(h) { host_mark(mut v, u.m.hosts[h], p) } }
+            from = 37.0
+            if r.note.is_empty() {
+                let look = IconLook { box: 24.0, ..quiet(p) }
+                at(mut v, "new", w - 32.0, 3.0, 24.0, 24.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .AddSession, "New Session", look, .NewSessionOn(r.host.clone())) }
+            }
+        }
+        if !r.programs.is_empty() {
+            at(mut v, "tl", 10.0, 1.5, tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", [r.programs[0].clone()], r.act, p, p.sheet) }
+            from = 43.0
+        }
+        // The check mark has its own column, so the times line up.
+        let right = w - 38.0
+        let badge = if list is .Tabs && r.here { line_width(mut v, "Current", SMALL_PT, ui.FACE_REGULAR) + 14.0 } else { 0.0 }
+        if badge > 0.0 {
+            right = w - 10.0 - badge
+            at(mut v, "now", right, 5.0, badge, 20.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.08)), radius: 5.0, border: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.2)), border_w: 1.0 })) { mut v => at(mut v, "t", 6.0, 0.5, badge - 14.0, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "l", "Current", SMALL_PT, ui.FACE_REGULAR, p.text_2) } }
+        } else if r.here { at(mut v, "ck", w - 27.0, 7.0, 16.0, 16.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Check, 16.0, p.text, 1.6) } }
+        if r.status is .Some(s) {
+            if s.0 is .Working {
+                right -= DOTS_W
+                at(mut v, "busy", right, 13.5, DOTS_W, DOTS_H, ui.StyleId.none()) { mut v => working_dots(mut v, "d", u.stilled(), p) }
+            } else {
+                let time = ago(s.1, u.wall)
+                let word: str = match s.0 { .Blocked => "Blocked", .Error => "Error", .Done => "Done", _ => "Idle" }
+                let line = if list is .Activity { time } else if time.is_empty() { word } else { "$word $time" }
+                let lw = line_width(mut v, line, SMALL_PT, ui.FACE_REGULAR)
+                right -= lw
+                if !line.is_empty() { at(mut v, "st", right, 6.0, lw, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "t", line, SMALL_PT, ui.FACE_REGULAR, if s.0 is .Error { p.danger } else { p.text_2 }) } }
+            }
+        }
+        let room = std.f32.max(8.0, right - 12.0 - from)
+        // What a program asks says more than its name.
+        let name: str = if r.status is .Some(s) && s.0 is .Blocked && !r.msg.is_empty() { r.msg.clone() } else { r.name.clone() }
+        let dim = head || r.kind is .Under
+        at(mut v, "t", from, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, r.note, room, TEXT_PT, if dim { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if dim { p.text_2 } else { p.text }, p.text_2, p.sheet) }
+    }
+}

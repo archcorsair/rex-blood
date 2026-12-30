@@ -1,0 +1,210 @@
+/// Every row of Settings by name, for the pages, the search over them and the command palette.
+namespace app
+
+pub struct SettingRow {
+    page: SettingsPage
+    /// The title of the card it is on. The rows of a card follow each other here as they do on the page.
+    group: str = ""
+    /// Its name in the config file, if it is in there.
+    key: str
+    name: str
+    note: str = ""
+    /// Other words to find it by, such as its choices.
+    more: str = ""
+}
+
+const SETTING_ROWS: [SettingRow; 41] = [
+    SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
+    SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
+    SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
+    SettingRow { page: .Look, group: "Window", key: "desktop_title_bar", name: "Desktop title bar", note: "Show the desktop's own title bar above the toolbar", more: "window decorations" }
+    SettingRow { page: .Look, group: "Panes", key: "pane_headers", name: "Pane headers", note: "Show each pane's program and folder" }
+    SettingRow { page: .Look, group: "Panes", key: "animation", name: "Animations", note: "Panes move to their place, and pop in and out", more: "motion" }
+    SettingRow { page: .Themes, group: "Dark Mode", key: "dark_theme", name: "Dark theme", more: "colors" }
+    SettingRow { page: .Themes, group: "Light Mode", key: "light_theme", name: "Light theme", more: "colors" }
+    SettingRow { page: .Terminal, group: "Text", key: "font", name: "Font", note: "Empty uses the desktop's fixed-width font" }
+    SettingRow { page: .Terminal, group: "Text", key: "font_size", name: "Font size", more: "text" }
+    SettingRow { page: .Terminal, group: "Text", key: "line_height", name: "Line height", more: "spacing" }
+    SettingRow { page: .Terminal, group: "Text", key: "padding", name: "Padding", more: "margin" }
+    SettingRow { page: .Terminal, group: "Text", key: "improve_contrast", name: "Improve text contrast", note: "Text that is hard to tell from its background gets lighter or darker", more: "colors" }
+    SettingRow { page: .Terminal, group: "Cursor", key: "cursor_shape", name: "Cursor", more: "block bar underline shape" }
+    SettingRow { page: .Terminal, group: "Cursor", key: "force_cursor_shape", name: "Always this cursor shape", note: "Programs can't change it" }
+    SettingRow { page: .Terminal, group: "Cursor", key: "cursor_blink", name: "Blinking cursor" }
+    SettingRow { page: .Terminal, group: "Clipboard", key: "copy_on_select", name: "Copy when selecting", note: "Selected text goes to the clipboard at once" }
+    SettingRow { page: .Terminal, group: "Clipboard", key: "programs_may_copy", name: "Programs may copy", note: "The focused pane's program can put text on the clipboard", more: "osc 52" }
+    SettingRow { page: .Terminal, group: "New Sessions", key: "session_folder", name: "Folder for new sessions", note: "A full path. On this computer ~ works too", more: "directory" }
+    SettingRow { page: .Behavior, group: "Closing", key: "confirm_close", name: "Ask before closing", note: "Auto asks when a program is running", more: "always never" }
+    SettingRow { page: .Behavior, group: "Closing", key: "closing_last_tab", name: "Closing last tab", note: "Close the session with it, or keep it with no tabs", more: "empty exit" }
+    SettingRow { page: .Behavior, group: "Closing", key: "undo_close", name: "Undo Close", note: "How long something you closed can come back", more: "reopen" }
+    SettingRow { page: .Behavior, group: "Panes", key: "focus_follows_mouse", name: "Focus follows mouse", note: "Focus a pane by moving the pointer over it, without clicking", more: "hover" }
+    SettingRow { page: .Behavior, key: "config_file", name: "Config file", more: "config.toml" }
+    SettingRow { page: .Notifications, key: "notifications", name: "Desktop notifications", note: "About panes you aren't looking at" }
+    SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_waiting", name: "A program needs you", more: "blocked" }
+    SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_failed", name: "A program failed", more: "error" }
+    SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_finished", name: "A program finished", more: "done" }
+    SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_messages", name: "Messages from programs", note: "Notifications a program sends itself" }
+    SettingRow { page: .Notifications, group: "Activity", key: "idle_in_activity", name: "Idle programs in Activity", note: "Keep programs there that say they are idle" }
+    SettingRow { page: .Hosts, group: "Other Computers", key: "import_hosts", name: "Import from Rex", note: "Adds the hosts saved in Rex on this computer" }
+    SettingRow { page: .Hosts, group: "Other Computers", key: "new_server", name: "Set up a new server", note: "How to install Rex on another computer", more: "installation guide" }
+    SettingRow { page: .Hosts, group: "SSH", key: "ssh_agent", name: "SSH agent", note: "Where ssh finds keys for ssh:// hosts" }
+    SettingRow { page: .About, key: "app_version", name: "Rex Blood", note: "An unofficial client for Rex servers", more: "version commit" }
+    SettingRow { page: .About, key: "updates", name: "Updates", more: "version install restart" }
+    SettingRow { page: .About, key: "check_updates", name: "Check for updates", note: "Asks GitHub for the newest version", more: "daily weekly never automatic" }
+    SettingRow { page: .About, group: "Help", key: "version_info", name: "Version", note: "Copy client and server versions to clipboard", more: "info" }
+    SettingRow { page: .About, group: "Help", key: "debug_info", name: "Debug info", note: "Copy debug info to clipboard for filing a bug report", more: "diagnostics" }
+    SettingRow { page: .About, group: "Help", key: "report_problem", name: "Report a problem", note: "Opens a form on GitHub", more: "bug issue feedback request" }
+    SettingRow { page: .About, group: "Project", key: "website", name: "Website", note: "archcorsair.com/rex-blood" }
+    SettingRow { page: .About, group: "Project", key: "license", name: "License", note: "MIT", more: "open source" }
+]
+
+/// The pages in the order a search shows them. The shortcuts are many, so they come last.
+const FOUND_PAGES: [SettingsPage; 8] = [.Look, .Themes, .Terminal, .Behavior, .Notifications, .Hosts, .About, .Shortcuts]
+
+fn setting_row(key: str) -> SettingRow {
+    for r in SETTING_ROWS { if r.key == key { return r.clone() } }
+    SettingRow { page: .Look, key: key.clone(), name: key.clone() }
+}
+
+fn SettingRow.words(r: SettingRow) -> str { "Settings ${page_name(r.page)} ${r.group} ${r.name} ${r.more} ${r.key}" }
+
+fn Ui.sought(u: Ui) -> str { std.text.ascii_lower_str(u.settings_query.trim()) }
+
+/// Settings show what a search found instead of a page.
+fn Ui.seeks(u: Ui) -> bool { !u.settings_query.trim().is_empty() }
+
+/// Whether the search finds something by these words. Without a search it finds everything.
+fn Ui.finds(u: Ui, words: str) -> bool { has_words(std.text.ascii_lower_str(words), u.sought()) }
+
+/// Whether a row is there and has the words of a search.
+fn Ui.has_row(u: Ui, r: SettingRow, want: str, notes: bool) -> bool {
+    if r.key.starts_with("notify_") && !u.cfg.notifications { return false }
+    if r.key == "check_updates" && !u.update.own { return false }
+    if r.key == "dark_theme" || r.key == "light_theme" { return !themes_found(r.key == "dark_theme", want).is_empty() }
+    has_words(std.text.ascii_lower_str(if notes { "${r.words()} ${r.note}" } else { r.words() }), want)
+}
+
+/// Whether a row is the first and the last one that shows on its card, and whether its page has nothing before it. A search
+/// puts all it finds of a page on one card.
+fn Ui.ends_of(u: Ui, r: SettingRow) -> (RowEnds, bool) {
+    let want = u.sought()
+    let ends = RowEnds { first: true, last: true }
+    let (top, past) = (true, false)
+    for o in SETTING_ROWS {
+        if o.page != r.page { continue }
+        if o.key == r.key { past = true; continue }
+        if !u.has_row(o, want, true) { continue }
+        if !past { top = false }
+        if want.is_empty() && o.group != r.group { continue }
+        if past { ends.last = false } else { ends.first = false }
+    }
+    // What the agent said comes after it.
+    if r.key == "ssh_agent" { ends.last = false }
+    // The hosts are not in the list of rows.
+    (ends, top && !(r.page is .Hosts))
+}
+
+/// What the shortcuts are grouped by, in the order of the page.
+const ACTION_GROUPS: [str; 8] = ["Tabs", "Panes", "Sessions", "Hosts", "Terminal", "Folders", "Window", "App"]
+
+fn action_group(a: settings.Action) -> str {
+    match a {
+        .NewTab | .CloseTab | .CloseOtherTabs | .RenameTab | .NextTab | .PreviousTab | .MoveTabLeft | .MoveTabRight | .MoveTabToSession | .MoveTabToNextSession | .MoveTabToPreviousSession => "Tabs"
+        .MarkUnread | .MuteTab | .GoToTab | .Tab1 | .Tab2 | .Tab3 | .Tab4 | .Tab5 | .Tab6 | .Tab7 | .Tab8 | .LastTab => "Tabs"
+        .SplitRight | .SplitDown | .SplitBest | .ClosePane | .CloseOtherPanes | .UndoClose | .ZoomPane | .FloatPane | .RenamePane | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane => "Panes"
+        .MovePaneLeft | .MovePaneRight | .MovePaneUp | .MovePaneDown | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .BalanceSplits => "Panes"
+        .NewSession | .RenameSession | .CloseSession | .NextSession | .PreviousSession | .SwitchSession => "Sessions"
+        .AddHost | .Reconnect | .Disconnect => "Hosts"
+        .Find | .FindNext | .FindPrevious | .Copy | .Paste | .PastePrimary | .SelectAll | .ClearScrollback | .CopyMode | .ResetTerminal | .SendNextKey | .RawInput => "Terminal"
+        .PageUp | .PageDown | .ScrollTop | .ScrollBottom | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .ResetText => "Terminal"
+        .InsertPath | .GoToFolder | .GoToFavorite | .ToggleFavorite => "Folders"
+        .ToggleSidebar | .ToggleTabLayout | .FullScreen | .NewWindow | .CloseWindow => "Window"
+        _ => "App"
+    }
+}
+
+fn themes_found(dark: bool, want: str) -> Vec<str> {
+    let words = setting_row(if dark { "dark_theme" } else { "light_theme" }).words()
+    let out: Vec<str> = []
+    for name in settings.theme_names(dark) { if has_words(std.text.ascii_lower_str("$words $name"), want) { out.push(name.clone()) } }
+    out
+}
+
+fn Ui.finds_host(u: Ui, h: model.Host) -> bool { u.finds("Settings Hosts ${h.name} ${h.endpoint}") }
+fn Ui.finds_action(u: Ui, a: settings.ActionInfo) -> bool { !a.key.is_empty() && u.finds("Settings Shortcuts ${a.title} ${u.keys.hints(a.act)} ${a.key}") }
+/// What the button to add a host is found by.
+const ADD_HOST: str = "Settings Hosts Add Host"
+
+fn Ui.found_pages(u: Ui) -> Vec<SettingsPage> {
+    let want = u.sought()
+    let out: Vec<SettingsPage> = []
+    for p in FOUND_PAGES {
+        let found = SETTING_ROWS.any({ r => r.page == p && u.has_row(r, want, true) })
+        if p is .Hosts && !found { found = u.finds(ADD_HOST) || u.m.hosts.any({ h => u.finds_host(h) }) }
+        if p is .Shortcuts { found = settings.ACTIONS.any({ a => u.finds_action(a) }) }
+        if found { out.push(p) }
+    }
+    out
+}
+
+/// Whether the choice of an SSH agent is on screen, which needs to know what the agents say.
+fn Ui.shows_agent(u: Ui) -> bool { (u.overlay is .Settings || u.on_settings) && (if u.seeks() { u.has_row(setting_row("ssh_agent"), u.sought(), true) } else { u.settings_page is .Hosts }) }
+
+/// Searches Settings, or goes back to the page with an empty search.
+fn Ui.seek(mut u: Ui, q: str) {
+    let had = u.shows_agent()
+    u.settings_query = q.clone()
+    u.lit_setting = ""
+    u.reveal = true
+    u.dirty = true
+    if !had && u.shows_agent() { u.out.push(.CheckAgent) }
+}
+
+/// Opens Settings at a row, whose name is marked until something else is looked at.
+fn Ui.show_setting(mut u: Ui, key: str) {
+    u.settings_page = setting_row(key).page
+    u.open(.Settings)
+    u.settings_query = ""
+    u.lit_setting = key.clone()
+}
+
+/// The search over the pages of Settings.
+fn draw_seek(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
+    let (q, bg) = (u.settings_query.clone(), ui.Color.over_srgb(p.ground, p.text, 0.08))
+    at(mut v, "seek", 10.0, 12.0, w, 32.0, v.style(ui.Style { bg: .Some(bg), radius: 8.0 })) { mut v =>
+        at(mut v, "glass", 10.0, 9.0, 14.0, 14.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Search, 14.0, p.text_2) }
+        let clear = !q.is_empty()
+        at(mut v, "text", 31.0, 0.0, w - (if clear { 57.0 } else { 37.0 }), 32.0, ui.StyleId.none()) { mut v =>
+            let f = v.style(ui.Style { font: ui.Font.sized(TEXT_PT, ui.FACE_REGULAR), color: .Some(if clear { p.text } else { p.text_2 }), caret_ink: .Some(p.accent), bg: .Some(bg.with_alpha(0.0)), border_w: 0.0, pad: ui.Insets.xy(0.0, std.f32.round((32.0 - TEXT_PT * 1.45) / 2.0)) })
+            v.field("field", "Search Settings", q, ui.FieldSpec { w: .Fill, h: .Fill, style: f }) { move s => .Seek(move s) }
+        }
+        if clear { at(mut v, "x", w - 26.0, 5.0, 22.0, 22.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Close, "Clear", IconLook { size: 10.0, box: 22.0, ..quiet(p) }, .Seek("")) } }
+    }
+}
+
+/// Marks the words of the search in a line that is drawn after this, or all of it for the row that was asked for.
+fn mark_found(u: Ui, mut v: ui.View<Msg>, line: str, x: f32, y: f32, room: f32, font: ui.Font, all: bool, p: Palette) {
+    let low = std.text.ascii_lower_str(line)
+    let words: Vec<str> = if all { [low.clone()] } else { u.sought().split(" ").map({ w => w.clone() }) }
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.pane, p.accent, if p.dark { 0.42 } else { 0.28 })), radius: 3.0 })
+    for i in 0..words.len() {
+        if words[i].is_empty() { continue }
+        let from = low.find(words[i]) ?? continue
+        let left = v.measure_text(line[..from], font)
+        let wide = v.measure_text(line[from..from + words[i].len()], font)
+        if left < room { at(mut v, "m$i", x + left, y, std.f32.min(wide, room - left), std.f32.round(font.size_pt * 1.45), st) { mut v => v.decorative() } }
+    }
+}
+
+/// Scrolls the page to its top, or so that the row that was asked for shows.
+fn settings_tick(mut u: Ui, mut scene: ui.Scene<Msg>) {
+    let id = settings_page()
+    let .Some(page) = scene.rect_of(id) else { return }
+    let dy = 0.0 - scene.scroll_of(id)
+    if !u.lit_setting.is_empty() && scene.rect_of(id.child(u.lit_setting)) is .Some(row) {
+        // In the middle, so that the rows around it show too.
+        dy = std.f32.max(dy, row.y + ROW_HIGH / 2.0 - page.y - page.h / 2.0)
+    }
+    if dy == 0.0 { return }
+    scene.input_with(mut u, .Wheel { x: page.x + page.w / 2.0, y: page.y + page.h / 2.0, dy }, draw, on_msg)
+    u.dirty = true
+}

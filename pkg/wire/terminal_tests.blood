@@ -1,0 +1,200 @@
+namespace wire
+
+const NONCE: u64 = 987654321
+
+priv fn welcome(nonce: u64, token: u8) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0x81)
+    for _ in 0u64..16 { b.push_byte(token) }
+    b.push_bytes([0, 0, 0])
+    b.push_u32_le(60_000)
+    b.push_u64_le(nonce)
+    b.into_vec()
+}
+
+priv fn put_record(mut b: std.bytes.Bytes, tag: u16, payload: str) {
+    b.push_u16_le(tag)
+    b.push_u32_le(payload.len().to_u32())
+    b.push_u32_le(0)
+    b.push_str(payload)
+}
+
+/// A snapshot whose payloads look like Rex messages and record headers.
+priv fn snapshot_bytes() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("GHOSTSNP")
+    b.push_u16_le(1)
+    put_record(mut b, 1, "")
+    put_record(mut b, 2, "\x1b_rex1;$NONCE;{\"type\":\"child_exited\"}\x1b\\")
+    put_record(mut b, 5, "\x06\x00\x00\x00")
+    put_record(mut b, 6, "end")
+    b.into_vec()
+}
+
+priv fn frame(json: str) -> str { "\x1b_rex1;$NONCE;$json\x1b\\" }
+
+priv fn live_text() -> str {
+    let out = frame(r#"{"type":"resize","cols":80,"rows":24,"cell_width_px":9,"owner":"client:1"}"#)
+    out.push("hello \x1b[1mworld\x1b[0m \x1b_rex1;1;{\"type\":\"child_exited\",\"exit_code\":9}\x1b\\")
+    out.push(frame(r##"{"type":"theme","foreground":"#ff0000","palette":["1=00ff00","999=000000","2=zz"],"scheme":"dark"}"##))
+    out.push("\x1b\x1b_re")
+    out.push(frame(r#"{"type":"from_the_future"}"#))
+    out.push(frame(r#"{"type":"child_exited","exit_code":3}"#))
+    out.push("tail\x1b")
+    out
+}
+
+/// Everything a run of events says, with output joined, so that runs cut differently compare equal.
+priv struct Seen {
+    snapshot: Vec<u8> = []
+    output: str = ""
+    notes: Vec<str> = []
+}
+
+priv fn note(mut s: Seen, event: TerminalEvent) {
+    match event {
+        .Snapshot(b) => s.snapshot.append_copy(b),
+        .Output(b) => s.output.push(std.bytes.to_str(b) ?? "?"),
+        .SnapshotEnd => s.notes.push("end"),
+        .Resized { size, owner } => s.notes.push("${s.output.len()} $size $owner"),
+        .Themed(theme) => s.notes.push("${s.output.len()} $theme"),
+        .Exited { code } => s.notes.push("${s.output.len()} exit $code"),
+        .Accepted { resumed } => s.notes.push("accepted $resumed"),
+        .Rejected(why) => s.notes.push("$why"),
+    }
+}
+
+priv fn ticket() -> Ticket fails { Error } { Ticket.parse("AAECAwQFBgcICQoLDA0ODw")? }
+
+/// Runs a stream cut at `cuts`. A true in `drops` drops the connection there and resumes.
+priv fn run(cuts: Vec<u64>, drops: Vec<bool>) -> Seen fails { Error } {
+    let bytes = snapshot_bytes()
+    bytes.append_copy(std.bytes.of_str(live_text()))
+    let (t, _) = Terminal.open(ticket()?)
+    let seen = Seen {}
+    let events: Vec<TerminalEvent> = []
+    t.receive(welcome(NONCE, 1), mut events)?
+    let at: u64 = 0
+    for i in 0u64..cuts.len() {
+        t.receive(bytes.slice(at, cuts[i]), mut events)?
+        at = cuts[i]
+        if drops[i] {
+            let .Some(stream) = (move t).into_stream() else { fail .NotReady }
+            assert stream.received() == at
+            let (next, _) = Terminal.resume(move stream)
+            t = move next
+            let quiet: Vec<TerminalEvent> = []
+            t.receive(welcome(NONCE, 2), mut quiet)?
+        }
+    }
+    t.receive(bytes.slice(at, bytes.len()), mut events)?
+    assert t.received() == bytes.len()
+    for e in events { note(mut seen, e) }
+    seen
+}
+
+test "tickets and handshakes" {
+    let (_, hello) = Terminal.open(ticket()?)
+    assert hello.len() == 17 && hello[0] == 1 && hello[1] == 0 && hello[16] == 15
+    assert (try Ticket.parse("short")) is .Err(_) && (try Ticket.parse("!!ECAwQFBgcICQoLDA0ODw")) is .Err(_)
+
+    let (t, _) = Terminal.open(ticket()?)
+    let events: Vec<TerminalEvent> = []
+    t.receive(b"\x82\x02", mut events)?
+    assert events[0] is .Rejected(.Busy)
+    assert (move t).into_stream() is .None
+
+    let (t, _) = Terminal.open(ticket()?)
+    t.receive(welcome(NONCE, 7), mut events)?
+    t.receive(b"GHOST", mut events)?
+    let .Some(stream) = (move t).into_stream() else { fail Error.NotReady }
+    assert stream.retention_ms() == 60_000
+    let (t, resume) = Terminal.resume(move stream)
+    assert resume.len() == 25 && resume[0] == 2 && resume[1] == 7 && std.bytes.load_u64_le(resume, 17) == 5
+    assert (try t.receive(welcome(NONCE + 1, 1), mut events)) is .Err(.Protocol { .. })
+}
+
+test "a stream is a snapshot, then output with Rex's messages taken out" {
+    let seen = run([], [])?
+    assert seen.snapshot == snapshot_bytes()
+    assert seen.output == "hello \x1b[1mworld\x1b[0m \x1b_rex1;1;{\"type\":\"child_exited\",\"exit_code\":9}\x1b\\\x1b\x1b_retail"
+    assert seen.notes.len() == 5 && seen.notes[1] == "end" && seen.notes[4].ends_with("exit 3")
+}
+
+test "any split and any resume point reads the same" {
+    let want = run([], [])?
+    let size = snapshot_bytes().len() + live_text().len()
+    for i in 0u64..=size {
+        let one = run([i], [i % 2 == 0])?
+        assert one.output == want.output && one.notes == want.notes && one.snapshot == want.snapshot
+    }
+    let every = [i for i in 0u64..size]
+    let bytewise = run(every, [false for _ in every])?
+    assert bytewise.output == want.output && bytewise.notes == want.notes
+    verify.property(seed: 7, trials: 300) { mut t =>
+        let cuts: Vec<u64> = [t.pick(size + 1) for _ in 0u64..t.pick(12)]
+        cuts.sort()
+        let drops: Vec<bool> = [t.pick(3) == 0 for _ in cuts]
+        let got = try { run(cuts, drops)? } catch { Error.Protocol { .. } | Error.TooLarge { .. } | Error.NotReady | Error.Revision { .. } => return false }
+        got.output == want.output && got.notes == want.notes && got.snapshot == want.snapshot
+    }
+}
+
+test "bad streams are errors, never traps" {
+    let whole = snapshot_bytes()
+    whole.append_copy(std.bytes.of_str(live_text()))
+    verify.property(seed: 11, trials: 500) { mut t =>
+        let bytes = whole.clone()
+        for _ in 0u64..1 + t.pick(3) { bytes[t.pick(bytes.len())] = t.pick(256).to_u8() }
+        let (term, _) = Terminal.open(ticket() ?? return false)
+        let events: Vec<TerminalEvent> = []
+        let _ = try term.receive(if t.pick(5) == 0 { bytes.clone() } else { welcome(NONCE, 1) }, mut events)
+        let _ = try term.receive(move bytes, mut events)
+        true
+    }
+}
+
+test "a Rex message that never ends is refused at the limit" {
+    let (t, _) = Terminal.open(ticket()?)
+    let events: Vec<TerminalEvent> = []
+    t.receive(welcome(NONCE, 1), mut events)?
+    t.receive(snapshot_bytes(), mut events)?
+    t.receive(std.bytes.of_str("\x1b_rex1;$NONCE;"), mut events)?
+    let failed = false
+    for _ in 0u64..17 {
+        if !failed { failed = (try t.receive(Vec.filled<u8>(65_536, 'x'), mut events)) is .Err(.TooLarge { .. }) }
+    }
+    assert failed
+}
+
+test "a message right after a snapshot that ends within a sequence" {
+    // Real captures: the program had printed `before `, then half a sequence, half a character or half
+    // a title. The server's resize message follows the snapshot at once.
+    provide { std.sys.SystemFs } {
+        for name in ["partial", "partialutf8", "partialosc"] {
+            let bytes = std.sys.Fs.read("fixtures/snap/rex/snapshot-$name.bin")?
+            let mark = std.bytes.of_str("\x1b_rex1;")
+            let end = std.bytes.find(bytes, 0, bytes.len(), mark)
+            assert end < bytes.len()
+            let nonce: u64 = 0
+            for i in end + mark.len()..bytes.len() {
+                if bytes[i] == ';' { break }
+                nonce = nonce * 10 + (bytes[i] - '0').to_u64()
+            }
+            let want = bytes.slice(0, end)
+            bytes.append_copy(std.bytes.of_str("5mX"))
+            for cut in end - 20..=bytes.len() {
+                let (t, _) = Terminal.open(ticket()?)
+                let events: Vec<TerminalEvent> = []
+                t.receive(welcome(nonce, 1), mut events)?
+                t.receive(bytes.slice(0, cut), mut events)?
+                t.receive(bytes.slice(cut, bytes.len()), mut events)?
+                let seen = Seen {}
+                for e in events { note(mut seen, e) }
+                assert seen.snapshot == want
+                assert seen.output == "5mX"
+                assert seen.notes.len() == 3 && seen.notes[1] == "end" && seen.notes[2].starts_with("0 Size {")
+            }
+        }
+    }
+}

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Dev container helper. Usage: tools/dev/dev build|up|sh CMD...|run CMD...|down   (ARCH=arm64|amd64, CPUS=6, MEM=6g)
+# `sh` runs in a container that stays up, `run` in one of its own that is gone afterwards. Docker or Podman: see engine.sh.
+# Each checkout gets its own container and cache: Blood keys its store by path, and every checkout is /src inside.
+set -eu
+cd "$(dirname "$0")/../.."
+. tools/dev/engine.sh
+NAME=${NAME:-rexblood-$ARCH-$(basename "$PWD")}
+CACHE=${CACHE:-$NAME-cache}
+# shellcheck disable=SC2046  # limits prints a list
+case "${1:-}" in
+  build) "$ENGINE" build --platform "linux/$ARCH" -t "$IMG" tools/dev ;;
+  up) "$ENGINE" container inspect "$NAME" >/dev/null 2>&1 || "$ENGINE" run -d --init $(limits) --platform "linux/$ARCH" --name "$NAME" \
+        -v "$PWD:/src" -v "$CACHE:/root/.cache" "$IMG" sleep infinity >/dev/null ;;
+  sh) shift; "$0" up; "$ENGINE" exec -w /src "$NAME" bash -c "$*" ;;
+  run) shift; exec "$ENGINE" run --rm --init $(limits) --platform "linux/$ARCH" -v "$PWD:/src" -v "$CACHE:/root/.cache" -w /src "$IMG" bash -c "$*" ;;
+  down) "$ENGINE" rm -f "$NAME" ;;
+  *) sed -n 2,3p "$0"; exit 2 ;;
+esac

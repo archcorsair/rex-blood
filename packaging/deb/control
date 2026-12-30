@@ -1,0 +1,14 @@
+Package: rex-blood
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: archcorsair <rexblood@archcorsair.com>
+Installed-Size: @SIZE@
+Section: utils
+Priority: optional
+Homepage: https://github.com/archcorsair/rex-blood
+Depends: libc6 (>= 2.34), libgcc-s1, libwayland-client0, libxkbcommon0, libxcb1, libxcb-randr0, libharfbuzz0b, libfontconfig1, libfreetype6, libvulkan1, xdg-utils, hicolor-icon-theme
+Recommends: mesa-vulkan-drivers | vulkan-icd, default-dbus-session-bus | dbus-session-bus
+Suggests: openssh-client, pkexec | policykit-1, fonts-noto-cjk, fonts-noto-color-emoji
+Description: Unofficial native client for Rex terminal servers
+ Opens the sessions, tabs and panes of Rex terminal servers in a window drawn
+ on the GPU. Needs a Vulkan driver and, on a PC, a CPU with x86-64-v3.

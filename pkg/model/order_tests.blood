@@ -1,0 +1,116 @@
+/// Any mix of events, views and lists, in any order, leaves a state that views can draw.
+namespace model
+
+priv fn ident(mut t: std.Tape, prefix: str, n: u64) -> str {
+    let k = t.pick(n)
+    // Sometimes a wrong shape: missing, a number, or an object.
+    match t.pick(12) {
+        0 => "null"
+        1 => "7"
+        2 => "{}"
+        3 => "\"\""
+        _ => "\"$prefix$k\""
+    }
+}
+
+/// An id in a typed reply: often null or empty, but always decodable, so the reducer sees it.
+priv fn vid(mut t: std.Tape, prefix: str, n: u64) -> str {
+    let k = t.pick(n)
+    match t.pick(12) { 0 => "null", 1 => "\"\"", _ => "\"$prefix$k\"" }
+}
+
+priv fn layout(mut t: std.Tape, depth: u64) -> str {
+    if depth > 5 || t.pick(3) == 0 { return "{\"rect\":[0,0,1,1],\"block_id\":${vid(mut t, "b", 8)}}" }
+    let dir = if t.pick(2) == 0 { "horizontal" } else { "sideways" }
+    let ratio = ["0.5", "0", "-3", "1e300", "1", "0.99"][t.pick(6)].clone()
+    let a = layout(mut t, depth + 1)
+    let b = layout(mut t, depth + 1)
+    if t.pick(9) == 0 { return "{\"rect\":[],\"split\":{\"split_id\":\"p\",\"direction\":\"vertical\",\"ratio\":0.5,\"before\":null,\"after\":$b}}" }
+    "{\"rect\":[],\"split\":{\"split_id\":${vid(mut t, "p", 6)},\"direction\":\"$dir\",\"ratio\":$ratio,\"before\":$a,\"after\":$b}}"
+}
+
+priv fn view_doc(mut t: std.Tape) -> str {
+    let tabs: str = ""
+    for i in 0..t.pick(5) {
+        if i > 0 { tabs.push(",") }
+        let kind = ["tiled", "floating", "orbit"][t.pick(3)].clone()
+        let bounds = ["[0,0,1,1]", "[0.2,0.1,0.5,0.5]", "[9,-4,1e99,0]", "[0.5]", "[]"][t.pick(5)].clone()
+        tabs.push("{\"window_id\":${vid(mut t, "w", 5)},\"focused_block_id\":${vid(mut t, "b", 8)},\"zoomed_block_id\":${vid(mut t, "b", 8)},\"tiled_zoomed_block_id\":${vid(mut t, "b", 8)},\"layers\":[{\"layer_id\":\"l\",\"kind\":\"$kind\",\"bounds\":$bounds,\"layout\":${layout(mut t, 0)},\"blocks\":[{\"block_id\":${vid(mut t, "b", 8)}}]}]}")
+    }
+    "{\"revision\":${t.pick(20)},\"session_id\":${vid(mut t, "s", 3)},\"active_window_id\":${vid(mut t, "w", 5)},\"windows\":[$tabs]}"
+}
+
+priv fn event_doc(mut t: std.Tape) -> str {
+    let ses = ident(mut t, "s", 3)
+    let blk = ident(mut t, "b", 8)
+    let win = ident(mut t, "w", 5)
+    let top = ["session_created", "session_destroyed", "hosts_changed", "made_up"]
+    if t.pick(4) == 0 {
+        let name = top[t.pick(4)].clone()
+        return "{\"type\":\"$name\",\"payload\":{\"session_id\":$ses,\"session\":{\"session_id\":$ses,\"label\":\"x\"}}}"
+    }
+    if t.pick(2) == 0 {
+        let names = ["window_created", "window_closed", "active_window_changed", "window_label_changed", "session_view_changed", "session_label_changed", "block_closed", "block_created", "odd"]
+        let name = names[t.pick(9)].clone()
+        return "{\"type\":\"session_event\",\"payload\":{\"session_id\":$ses,\"event\":{\"type\":\"$name\",\"payload\":{\"window_id\":$win,\"block_id\":$blk,\"revision\":${t.pick(30)},\"label\":\"q\"}}}}"
+    }
+    let names = ["process_changed", "pwd_changed", "title_changed", "child_exited", "bell", "desktop_notification", "program_status_changed", "program_status_removed"]
+    let name = names[t.pick(8)].clone()
+    let state = ["idle", "working", "blocked", "done", "error", "??"][t.pick(6)].clone()
+    "{\"type\":\"session_event\",\"payload\":{\"session_id\":$ses,\"event\":{\"type\":\"block_event\",\"payload\":{\"block_id\":$blk,\"creator_name\":\"com.superlogical.terminal\",\"name\":\"$name\",\"payload\":{\"foreground\":{\"pid\":1,\"user_id\":1,\"name\":\"-zsh\",\"cwd\":\"/home/é/x\"},\"pwd\":\"file://h/%zz%4\",\"title\":\"\\u202e\",\"exit_code\":-1,\"record\":{\"id\":$blk,\"state\":\"$state\",\"updated_at\":\"x\",\"progress\":255},\"ids\":[$blk]}}}}}"
+}
+
+priv fn drive(mut t: std.Tape, steps: u64) -> bool {
+    let s = one_host()
+    for _ in 0..steps {
+        match t.pick(8) {
+            0 | 1 => { let _ = s.apply_view("h", as_view(view_doc(mut t))) }
+            2 => { let _ = s.apply_sessions("h", as_list("{\"sessions\":[{\"session_id\":\"s${t.pick(3)}\",\"label\":\"\"},{\"session_id\":\"s${t.pick(3)}\",\"label\":\"q\"}]}")) }
+            3 => {
+                let v = view_doc(mut t)
+                for ses in mut s.hosts[0].sessions { ses.loaded = false }
+                let _ = s.apply_view("h", as_view(v))
+            }
+            4 => {
+                let _ = s.focus_block("b${t.pick(8)}")
+                let _ = s.focus_tab("w${t.pick(5)}")
+                if t.pick(2) == 0 { s.steer("h", "s${t.pick(3)}") } else { let _ = s.steered("h", "s${t.pick(3)}") }
+                let _ = s.set_ratio("p${t.pick(6)}", 7.0)
+                let _ = s.mark_seen("h", "b${t.pick(8)}")
+            }
+            _ => { let _ = s.apply_event("h", as_event(event_doc(mut t))) }
+        }
+        if !sound(s) { return false }
+    }
+    true
+}
+
+test "any order of events and views leaves a drawable state, seeds 1" { verify.property(seed: 1, trials: 150) { mut t => drive(mut t, 30) } }
+test "any order of events and views leaves a drawable state, seeds 2" { verify.property(seed: 90210, trials: 150) { mut t => drive(mut t, 30) } }
+test "a long run of events leaves a drawable state" { verify.property(seed: 7, trials: 8) { mut t => drive(mut t, 400) } }
+
+test "the generated views decode, so the runs above exercise the reducer" {
+    verify.property(seed: 5, trials: 100) { mut t => (try std.json.decode<rexapi.SessionViewResponse>(view_doc(mut t))).is_ok() }
+}
+
+test "real events in any order and any subset never trap" {
+    provide { std.sys.SystemFs } {
+        let docs: Vec<rexapi.Event> = []
+        for c in CHANNELS {
+            for line in fixture(c, "events.jsonl")?.lines() {
+                if !line.trim().is_empty() { docs.push(rexapi.Event.parse(line)?) }
+            }
+        }
+        let v = std.json.decode<rexapi.SessionViewResponse>(fixture("snapshot", "session.view.json")?)?
+        verify.property(seed: 11, trials: 60) { mut t =>
+            let s = one_host()
+            let ok = true
+            for _ in 0..80 {
+                let i = t.pick(docs.len() + 4)
+                if i < docs.len() { let _ = s.apply_event("h", docs[i]) } else { let _ = s.apply_view("h", v) }
+                if !sound(s) { ok = false }
+            }
+            ok
+        }
+    }
+}

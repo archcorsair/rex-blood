@@ -1,0 +1,390 @@
+/// Pane cards: a quiet header over a terminal.
+namespace app
+
+fn draw_panes(u: Ui, mut v: ui.View<Msg>) {
+    let .Some((h, _, _)) = u.m.current_tab() else { draw_empty(u, mut v); return }
+    let focus = u.m.focused_block()
+    for g in u.motion.gone {
+        let r = g.spring.at
+        if u.m.hosts[h].blocks.get_view(g.block) is .Some(b) { draw_pane(u, mut v, b, model.PaneRect { block: g.block.clone(), rect: r }, false) } else { draw_gone(u, mut v, g) }
+    }
+    // Panes at rest are behind those that move, and those behind new ones. Floating ones are in front.
+    let place = u.placement()
+    for layer in 0u64..4 {
+        for pr in place.panes {
+            let r = pr.rect
+            let over: u64 = if pr.floating { 3 } else { 0 }
+            if u.motion.panes.find_index({ x => x.block == pr.block }) is .Some(i) {
+                let s = u.motion.panes[i].spring
+                r = s.at
+                if !pr.floating && !s.rests() { over = if u.motion.panes[i].new { 2 } else { 1 } }
+            }
+            if over != layer { continue }
+            if u.m.hosts[h].blocks.get_view(pr.block) is .Some(b) { draw_pane(u, mut v, b, model.PaneRect { rect: r, ..pr.clone() }, pr.block == focus) }
+        }
+    }
+}
+
+fn draw_pane(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on: bool) {
+    let p = u.pal
+    let r = pr.rect
+    if r.w < 8.0 || r.h < 8.0 { return }
+    let lit = on && u.active
+    let bg = if on { p.pane } else { p.pane_idle }
+    let st = v.style(ui.Style {
+        bg: .Some(bg), radius: PANE_R, border: .Some(if lit { p.pane_edge } else { p.pane_edge_idle }), border_w: 1.0, clip_children: true
+        shadow_blur: if pr.floating { 28.0 } else { 0.0 }, shadow_dy: 8.0, shadow_alpha: if pr.floating { if p.dark { 0.5 } else { 0.18 } } else { 0.0 }
+    })
+    at(mut v, "pane:${b.id}", r.x, r.y, r.w, r.h, st) { mut v =>
+        let hh = u.head_h()
+        let k = u.head_shown(b.id)
+        if hh > 0.0 { draw_head(u, mut v, b, r, k, bg) }
+        // Inside the card's 1 pt border.
+        at(mut v, "body", 0.0, hh, r.w - 2.0, std.f32.max(0.0, r.h - 2.0 - hh), v.style(ui.Style { clip_children: true })) { mut v =>
+            if u.pane_ix(u.m.host, b.id) is .Some(i) {
+                edge_fills(u.panes[i].term, mut v, r.w - 2.0, r.h - 2.0 - hh)
+                ui.terminal.view_pane(u.panes[i].term, mut v)
+                if u.glow is .Some(g) && g.host == u.m.host && g.block == b.id { draw_glow(u, mut v, i, g, r.w - 2.0, r.h - 2.0 - hh, bg) }
+                if u.panes[i].copying is .Some(m) { draw_copy_mode(u, mut v, i, m, r.w - 2.0) }
+                if u.panes[i].term.overlay is .Find(fb) { draw_find(u, mut v, b.id, fb, r) }
+            } else if !b.unavailable.is_empty() {
+                v.col("why", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v => para(mut v, "t", b.unavailable, TEXT_PT, p.text_2) }
+            } else if !b.creator.is_empty() && !b.terminal {
+                v.col("why", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v => para(mut v, "t", "Rex Blood can't show this kind of pane.", TEXT_PT, p.text_2) }
+            }
+        }
+        if u.pane_ix(u.m.host, b.id) is .Some(i) && u.panes[i].ended is .Failed {
+            at(mut v, "ended", 0.0, r.h - 52.0, r.w - 2.0, 50.0, v.style(ui.Style { bg: .Some(bg) })) { mut v =>
+                hline(mut v, "hl", 0.0, 0.0, r.w - 2.0, p.line)
+                v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    txt(mut v, "t", "The connection to this pane failed.", TEXT_PT, ui.FACE_REGULAR, p.text_2)
+                    v.spacer("s", .Fill, .Fixed { pt: 1.0 })
+                    push_button(mut v, "again", "Try Again", p, false, .Reopen(b.id.clone()))
+                }
+            }
+        }
+        if !on {
+            at(mut v, "veil", 0.0, 0.0, r.w - 2.0, r.h - 2.0, v.style(ui.Style { bg: .Some(bg.with_alpha(p.fade)) })) { mut v => v.decorative() }
+        }
+        if hh > 0.0 && k > 0.0 { draw_head_actions(u, mut v, b, pr, on, k) }
+        if u.pane_ix(u.m.host, b.id) is .Some(i) && u.other_size(i) is .Some(size) { draw_sized(u, mut v, size, sized_rect(r.w - 2.0, size, u.panes[i].term.overlay is .Find(_)), hh) }
+    }
+}
+
+/// The color a row's cell at `col` has behind it, if a program set one.
+fn cell_ground(t: ui.terminal.PaneState, row: vt.RowSnapshot, col: u64) -> Option<ui.Color> {
+    for r in row.runs {
+        if col >= r.start_col && col < r.end_col && r.style.has_attr(vt.ATTR_REVERSE) && r.style.fg() is .Default {
+            return .Some(ui.terminal.srgb_to_ui(t.snap_theme.fg, 1.0))
+        }
+    }
+    for s in row.bg_spans {
+        if col < s.start_col || col >= s.end_col { continue }
+        return match s.color {
+            .Default => .None
+            .Indexed(i) => { let c = t.snap_palette.get(.Palette(i)); .Some(rgb_color(c.r, c.g, c.b)) }
+            .Rgb { r, g, b } => .Some(rgb_color(r, g, b))
+        }
+    }
+    .None
+}
+
+fn rgb_color(r: u8, g: u8, b: u8) -> ui.Color { ui.Color.from_rgb((r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32(), 1.0) }
+
+/// The colors behind a row, each with its first column and the one after its last, or none if a cell
+/// anywhere in it has the pane's own.
+fn row_grounds(t: ui.terminal.PaneState, row: vt.RowSnapshot, cols: u64) -> Vec<(u64, u64, ui.Color)> {
+    let out: Vec<(u64, u64, ui.Color)> = []
+    let col: u64 = 0
+    while col < cols {
+        let .Some(c) = cell_ground(t, row, col) else { return [] }
+        let end = cols
+        for r in row.runs { for b in [r.start_col, r.end_col] { if b > col { end = std.num.min(end, b) } } }
+        for s in row.bg_spans { for b in [s.start_col, s.end_col] { if b > col { end = std.num.min(end, b) } } }
+        out.push((col, end, c))
+        col = end
+    }
+    out
+}
+
+/// Continues the background of cells at the edge of the grid through the padding to the card's
+/// border, so a diff line or a full-screen program doesn't end in a stripe of the pane's own color.
+fn edge_fills(t: ui.terminal.PaneState, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let m = t.metrics
+    let cols = t.snap.size.cols
+    let rows = t.snap.rows.len()
+    if cols == 0 || rows == 0 { return }
+    let grid_w = cols.to_f32() * m.cell_w
+    let right = m.pad_x + grid_w
+    let full = t.snap.screen is .Alternate
+    for i in 0..rows {
+        let row = t.snap.rows.get_view(i)
+        let .Some(row) = row else { continue }
+        if row.bg_spans.is_empty() && !full { continue }
+        // The first and last rows of a full-screen program also reach the card's top and bottom if they are
+        // colored from end to end, as a status bar is. A highlight on a few words stays in its row.
+        let grounds = if full && (i == 0 || i + 1 == rows) { row_grounds(t, row, cols) } else { [] }
+        let tall = !grounds.is_empty()
+        let up: f32 = if tall && i == 0 { m.pad_y } else { 0.0 }
+        let top = m.pad_y + i.to_f32() * m.cell_h - t.lift()
+        let y = std.f32.max(m.pad_y, top) - up
+        let ch = if tall && i + 1 == rows { std.f32.max(m.cell_h, h - y) } else { top + m.cell_h - y }
+        if cell_ground(t, row, 0) is .Some(c) { at(mut v, "el$i", 0.0, y, m.pad_x + 1.0, ch, v.style(ui.Style { bg: .Some(c) })) { mut v => v.decorative() } }
+        if cell_ground(t, row, cols - 1) is .Some(c) { at(mut v, "er$i", right - 1.0, y, std.f32.max(0.0, w - right + 1.0), ch, v.style(ui.Style { bg: .Some(c) })) { mut v => v.decorative() } }
+        for g in grounds { at(mut v, "ev$i:${g.0}", m.pad_x + g.0.to_f32() * m.cell_w, y, (g.1 - g.0).to_f32() * m.cell_w, ch, v.style(ui.Style { bg: .Some(g.2) })) { mut v => v.decorative() } }
+    }
+}
+
+/// What a header has room for: its buttons, `w` wide from `x` on, and maybe the title before them.
+struct HeadPlan { uploads: bool, acts: Vec<settings.Action>, x: f32, w: f32, gap: f32, title: bool }
+
+const HEAD_BTN: f32 = 24.0
+/// The line between the uploads button and the others.
+const HEAD_LINE: f32 = 6.0
+/// Where a title that is only an icon ends.
+const HEAD_ICON: f32 = 32.0
+
+fn Ui.head_plan(u: Ui, block: str, r: model.Rect) -> HeadPlan {
+    let lead = u.header_lead(r)
+    let room = r.w - 2.0 - u.header_cut(r) - lead
+    let (gap, edge): (f32, f32) = if room < 188.0 { (1.5, 5.0) } else { (3.0, 8.0) }
+    let acts: Vec<settings.Action> = []
+    for a in settings.PANE_BUTTONS { if u.cfg.has_button(a) { acts.push(a) } }
+    let uploads = u.has_uploads(block)
+    let w = head_w(acts.len(), uploads, gap)
+    let title = HEAD_ICON + w + edge <= room
+    let x = std.f32.max(edge, room - edge - w)
+    // Without the room for all, the first ones stay.
+    while !acts.is_empty() && w + edge * 2.0 > room { acts.truncate(acts.len() - 1); w = head_w(acts.len(), uploads, gap); x = edge }
+    HeadPlan { uploads, acts, x: lead + x, w, gap, title }
+}
+
+fn head_w(n: u64, uploads: bool, gap: f32) -> f32 {
+    std.f32.max(0.0, n.to_f32() * (HEAD_BTN + gap) + (if uploads { HEAD_BTN + HEAD_LINE + gap * 2.0 } else { 0.0 }) - gap)
+}
+
+/// A header whose buttons come or go.
+pub struct Head { block: str, from: f32, to: f32, from_ns: u64 }
+
+const HEAD_NS: u64 = 80_000_000
+
+/// The focused pane and the one under the pointer show their buttons.
+fn Ui.tick_heads(mut u: Ui, now: u64) {
+    let want: Vec<str> = [u.m.focused_block(), u.over.clone()]
+    if want != u.acting {
+        if !u.calm && u.cfg.animation {
+            for b in want { if !u.acting.contains(b) { u.turn_head(b, 1.0, now) } }
+            for b in u.acting.clone() { if !want.contains(b) { u.turn_head(b, 0.0, now) } }
+        }
+        u.acting = want
+        u.dirty = true
+    }
+    if u.heads.is_empty() { return }
+    u.heads.retain({ h => now < h.from_ns + HEAD_NS })
+    u.dirty = true
+}
+
+fn Ui.turn_head(mut u: Ui, block: str, to: f32, now: u64) {
+    let from = if u.heads.find_index({ h => h.block == block }) is .Some(i) { u.heads[i].at(now) } else { 1.0 - to }
+    u.heads.retain({ h => h.block != block })
+    if !block.is_empty() { u.heads.push(Head { block: block.clone(), from, to, from_ns: now }) }
+}
+
+fn Head.at(h: Head, now: u64) -> f32 { h.from + (h.to - h.from) * std.f32.min(1.0, (now - std.num.min(now, h.from_ns)).to_f32() / HEAD_NS.to_f32()) }
+
+/// How much of a header's buttons shows.
+fn Ui.head_shown(u: Ui, block: str) -> f32 {
+    if u.heads.find_index({ h => h.block == block }) is .Some(i) { return u.heads[i].at(u.now_ns) }
+    if u.m.focused_block() == block || u.over == block { 1.0 } else { 0.0 }
+}
+
+/// A pane's title. The buttons, of which `k` shows, take room from it, or its place if there is no room for both.
+fn draw_head(u: Ui, mut v: ui.View<Msg>, b: model.Block, r: model.Rect, k: f32, bg: ui.Color) {
+    let p = u.pal
+    let glyph = badge(b.program()).icon
+    // The window buttons may leave no room for a title.
+    let lead = u.header_lead(r)
+    if r.w - u.header_cut(r) - lead < 50.0 { return }
+    let plan = u.head_plan(b.id, r)
+    let seen = if plan.title { 1.0 } else { 1.0 - k }
+    if seen <= 0.0 { return }
+    at(mut v, "head", 0.0, 0.0, r.w - 2.0, HEAD_H, ui.StyleId.none()) { mut v =>
+        let from: f32 = if glyph == .Letter { 12.0 } else { 31.0 }
+        let end = r.w - 2.0 - u.header_cut(r) - 12.0
+        if plan.title { end += (plan.x - 7.0 - end) * k }
+        let room = std.f32.max(8.0, end - lead - from)
+        let name = b.name()
+        let note: str = match b.exit_code { .None => b.note(), .Some(0) => "Finished", .Some(n) => if n < 0 { "Stopped" } else { "Ended with code $n" } }
+        let text = line_width(mut v, name, TEXT_PT, ui.FACE_MEDIUM) + (if note.is_empty() { 0.0 } else { line_width(mut v, note, TEXT_PT, ui.FACE_REGULAR) + 6.0 })
+        // A letter or two of a name say nothing: then the icon stands for it.
+        let shown = if room < 20.0 && glyph != .Letter { 0.0 } else { std.f32.min(text, room) }
+        // Under the pointer or in hand, it looks like something to drag.
+        let hot = plan.title && ((u.carry is .Some(c) && c.on && c.load == .Pane(b.id.clone())) || v.hover_within(v.scope_id().child("title").child("box")))
+        let ground = if hot { ui.Color.over_srgb(bg, p.text, if p.dark { 0.1 } else { 0.07 }) } else { bg }
+        let (ink, ink_2) = (p.text.with_alpha(seen), p.text_2.with_alpha(seen))
+        at(mut v, "title", 6.0 + lead, 6.0, if shown > 0.0 { from + shown + 2.0 } else { HEAD_ICON - 6.0 }, 22.0, v.style(ui.Style { bg: .Some(ground), corners: .Capsule })) { mut v =>
+            v.on_click(.Nothing)
+            if glyph != .Letter { at(mut v, "ic", 5.0, 3.5, 15.0, 15.0, ui.StyleId.none()) { mut v => icon(mut v, "g", if hot { .Move } else { glyph }, 15.0, ink, 1.35) } }
+            if shown > 0.0 { at(mut v, "t", from - 6.0, 1.0, shown, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, note, shown, TEXT_PT, ui.FACE_MEDIUM, ink, ink_2, ground) } }
+        }
+    }
+}
+
+/// A header's buttons, of which `k` shows. Those of a pane without focus are fainter.
+fn draw_head_actions(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on: bool, k: f32) {
+    let p = u.pal
+    let plan = u.head_plan(b.id, pr.rect)
+    if plan.w <= 0.0 { return }
+    let faint = if on { k } else { k * 0.65 }
+    let look = IconLook { size: 15.0, box: HEAD_BTN, stroke: 1.15, ink: p.text_3.with_alpha(faint), ..quiet(p) }
+    let zoomed = if u.m.current_tab() is .Some((h, s, t)) { u.m.hosts[h].sessions[s].tabs[t].tiled_zoomed == b.id || u.m.hosts[h].sessions[s].tabs[t].zoomed == b.id } else { false }
+    at(mut v, "acts", plan.x, 5.0, plan.w, HEAD_BTN, ui.StyleId.none()) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, gap: plan.gap }) { mut v =>
+            if plan.uploads {
+                icon_button(mut v, "up", .Transfers, "Uploads", IconLook { ink: p.text_2.with_alpha(faint), ..look }, .Open(.Uploads(b.id.clone())))
+                v.stack("line", ui.Box.fixed(HEAD_LINE, HEAD_BTN)) { mut v => at(mut v, "l", 3.0, 5.0, 1.0, 14.0, v.style(ui.Style { bg: .Some(p.line.with_alpha(p.line.a * k)) })) { mut v => v.decorative() } }
+            }
+            for a in plan.acts {
+                let (key, what, label): (str, Icon, str) = match a {
+                    .SplitRight => ("sr", .SplitRight, "Split Pane Right")
+                    .SplitDown => ("sd", .SplitDown, "Split Pane Down")
+                    .FloatPane => ("fl", .Float, if pr.floating { "Dock Pane" } else { "Float Pane" })
+                    .ZoomPane => ("zm", if zoomed { .Unzoom } else { .Zoom }, if zoomed { "Restore Layout" } else { "Zoom Pane" })
+                    _ => ("cl", .Close, "Close Pane")
+                }
+                icon_button(mut v, key, what, label, look, .On { block: b.id.clone(), act: a })
+            }
+        }
+    }
+}
+
+/// Where the find bar sits inside the terminal area `w` wide.
+fn find_rect(w: f32) -> model.Rect {
+    let fw = std.f32.min(440.0, w - 16.0)
+    model.Rect.new(w - fw - 8.0, 8.0, fw, 38.0)
+}
+
+fn sized_text(size: str) -> str { "Sized by another client · $size · Take over" }
+
+/// Where the note about another client's size sits inside the terminal area `w` wide: at the top
+/// right, below the find bar. Pointer presses need it too, where no text can be measured, so this goes by
+/// the number of characters, and the note may take less of it.
+fn sized_rect(w: f32, size: str, find: bool) -> model.Rect {
+    let n: f32 = 0.0
+    for _ in sized_text(size).chars() { n += 1.0 }
+    let sw = std.f32.max(0.0, std.f32.min(w - 16.0, n * 6.2 + 26.0))
+    model.Rect.new(w - sw - 8.0, if find { 54.0 } else { 8.0 }, sw, 28.0)
+}
+
+/// Says that another client sized a pane. A press takes the size back.
+fn draw_sized(u: Ui, mut v: ui.View<Msg>, size: str, s: model.Rect, top: f32) {
+    let p = u.pal
+    let text = sized_text(size)
+    let room = std.f32.max(0.0, std.f32.min(line_width(mut v, text, SMALL_PT, ui.FACE_MEDIUM), s.w - 20.0))
+    let w = std.f32.min(s.w, room + 22.0)
+    // A light pane is as white as the note.
+    let edge = if p.dark { 0.0 } else { 1.0 }
+    at(mut v, "sized", s.x + s.w - w, top + s.y, w, s.h, v.style(ui.Style { bg: .Some(p.raised), corners: .Capsule, border: .Some(p.raised_edge), border_w: edge })) { mut v =>
+        let id = v.scope_id().child("hit")
+        let ink = if v.is_hovered(id) { p.text } else { p.text_2 }
+        v.button_box("hit", text, .Fill, .Fill, v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0), bg: .Some(p.hover.with_alpha(0.0)), hover_bg: .Some(p.hover), pressed_bg: .Some(p.press), corners: .Capsule, pad: ui.Insets.zero(), focus_for: id
+        }), .TakeOver)
+        center(mut v, "c") { mut v => title_line(mut v, "t", text, "", room, SMALL_PT, ui.FACE_MEDIUM, ink, ink, p.raised) }
+    }
+}
+
+/// The find bar's caret, or where its text starts while all of it is selected. Input methods put
+/// their list of candidates there.
+fn find_caret(scene: ui.Scene<Msg>, block: str) -> Option<ui.Rect> {
+    let q = find_field(block)
+    if scene.rect_of(q.child("caret").child("box")) is .Some(r) { return .Some(r) }
+    let .Some(r) = scene.rect_of(q) else { return .None }
+    .Some(ui.Rect.new(r.x, r.y, 1.5, r.h))
+}
+
+fn draw_find(u: Ui, mut v: ui.View<Msg>, block: str, fb: ui.terminal.FindBar, r: model.Rect) {
+    let p = on_sheet(u.pal)
+    let f = find_rect(r.w - 2.0)
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.sheet), radius: 9.0, border: .Some(p.sheet_edge), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: if p.dark { 0.35 } else { 0.12 } })
+    at(mut v, "find", f.x, f.y, f.w, f.h, st) { mut v =>
+        let small = IconLook { size: 14.0, box: 26.0, ..quiet(p) }
+        at(mut v, "ic", 11.0, 11.0, 14.0, 14.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Search, 14.0, p.text_3) }
+        let count: str = if fb.query.is_empty() { "" } else if fb.matches.is_empty() { "No matches" } else { "${fb.active + 1} of ${fb.matches.len()}" }
+        let cw = line_width(mut v, count, SMALL_PT, ui.FACE_REGULAR)
+        let tools: f32 = 26.0 * 4.0 + 8.0
+        let room = std.f32.max(20.0, f.w - 34.0 - cw - tools - 14.0)
+        at(mut v, "q", 34.0, 9.0, room, 20.0, ui.StyleId.none()) { mut v =>
+            let comp: str = if block == u.m.focused_block() { u.compose.clone() } else { "" }
+            // Composed text replaces a selected search, as typed text does.
+            let kept: str = if fb.all_selected && !comp.is_empty() { "" } else { fb.query.clone() }
+            let shown: str = "$kept$comp"
+            let from = line_width(mut v, kept, TEXT_PT, ui.FACE_REGULAR)
+            let qw = std.f32.min(room - 3.0, line_width(mut v, shown, TEXT_PT, ui.FACE_REGULAR))
+            if !comp.is_empty() && from < qw { hline(mut v, "under", from, 18.0, qw - from, p.text_2) }
+            let marked = fb.all_selected && comp.is_empty()
+            if marked && qw > 0.0 { at(mut v, "sel", 0.0, 0.0, qw + 1.0, 19.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.sheet, p.accent, 0.35)), radius: 3.0 })) { mut v => v.decorative() } }
+            title_line(mut v, "l", if shown.is_empty() { "Find" } else { shown.clone() }, "", room, TEXT_PT, ui.FACE_REGULAR, if shown.is_empty() { p.text_3 } else { p.text }, p.text_2, p.sheet)
+            if !marked { at(mut v, "caret", std.f32.max(0.0, qw - 0.5), 2.0, 1.5, 16.0, v.style(ui.Style { bg: .Some(p.accent) })) { mut v => v.decorative() } }
+        }
+        at(mut v, "n", f.w - tools - cw - 8.0, 10.0, cw, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", count, "", cw, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.sheet) }
+        at(mut v, "tools", f.w - tools - 2.0, 5.0, tools, 26.0, ui.StyleId.none()) { mut v =>
+            v.row("r", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                icon_button(mut v, "case", .Case, if fb.case_sensitive { "Ignore Case" } else { "Match Case" }, IconLook { ink: if fb.case_sensitive { p.accent } else { p.text_3 }, ..small }, .FindCase(block.clone()))
+                icon_button(mut v, "prev", .ChevronUp, "Previous Match", small, .On { block: block.clone(), act: .FindPrevious })
+                icon_button(mut v, "next", .ChevronDown, "Next Match", small, .On { block: block.clone(), act: .FindNext })
+                icon_button(mut v, "close", .Close, "Close Find", small, .FindClose(block.clone()))
+            }
+        }
+    }
+}
+
+/// What the pane area says when there is no tab to show.
+fn draw_empty(u: Ui, mut v: ui.View<Msg>) {
+    let p = u.pal
+    let g = u.geo().panes
+    let host = u.m.host_ix(u.m.host)
+    let (line, note, act, label): (str, str, settings.Action, str) = if u.m.hosts.is_empty() {
+        ("No hosts yet.", "Add this computer, a machine you reach over SSH, or one on your tailnet.", .AddHost, "Add Host")
+    } else if host is .Some(h) && u.m.hosts[h].conn is .Off {
+        (conn_line(u.m.hosts[h], u.now_ns), "", .Reconnect, "Connect")
+    } else if host is .Some(h) && !(u.m.hosts[h].conn is .Online) {
+        (conn_line(u.m.hosts[h], u.now_ns), "Its sessions appear here once it answers.", .Reconnect, "Try Now")
+    } else { ("No tabs open.", "", .NewTab, "New Tab") }
+    at(mut v, "empty", g.x, g.y, g.w, g.h, v.style(ui.Style { bg: .Some(p.pane_idle), radius: PANE_R, border: .Some(p.pane_edge_idle), border_w: 1.0 })) { mut v =>
+        center(mut v, "c") { mut v =>
+            v.col("in", ui.Box { w: .Fixed { pt: std.f32.min(320.0, std.f32.max(80.0, g.w - 40.0)) }, gap: 8.0 }) { mut v =>
+                txt(mut v, "l", line, 15.0, ui.FACE_MEDIUM, p.text)
+                if !note.is_empty() { para(mut v, "n", note, TEXT_PT, p.text_2) }
+                v.spacer("s", .Fill, .Fixed { pt: 6.0 })
+                push_button(mut v, "go", label, p, true, .Do(act))
+            }
+        }
+    }
+}
+
+/// One plain sentence about a host's connection.
+fn conn_line(h: model.Host, now_ns: u64) -> str {
+    match h.conn {
+        .Off => "${h.name} is not connected."
+        .Connecting => "Connecting to ${h.name}."
+        .Online => "${h.name} is connected."
+        .Waiting { retry_at_ns, why } => {
+            let left = if retry_at_ns > now_ns { (retry_at_ns - now_ns + 999_999_999) / 1_000_000_000 } else { 0u64 }
+            let what: str = if why.is_empty() { "${h.name} is not answering." } else { "${h.name}: $why" }
+            if left == 0 { "$what Trying again now." } else { "$what Trying again in $left s." }
+        }
+        .Failed { why } => if why.is_empty() { "Can't connect to ${h.name}." } else { "Can't connect to ${h.name}. $why" }
+    }
+}
+
+/// A labeled button: filled with the accent when it is the main action.
+fn push_button(mut v: ui.View<Msg>, key: str, label: str, p: Palette, main: bool, move msg: Msg) {
+    let w = line_width(mut v, label, TEXT_PT, ui.FACE_MEDIUM) + 28.0
+    let bg = if main { p.accent } else { p.hover }
+    v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: 32.0 }, v.style(ui.Style {
+        font: ui.Font.aligned(TEXT_PT, ui.FACE_MEDIUM, .Center), color: .Some(if main { p.on_accent } else { p.text }), text_trim: .Cap
+        bg: .Some(bg), hover_bg: .Some(if main { ui.Color.mix_srgb(p.accent, p.text, 0.12) } else { p.press }), pressed_bg: .Some(if main { ui.Color.mix_srgb(p.accent, p.ground, 0.15) } else { p.press }), radius: 7.0
+        focus_for: v.scope_id().child(key)
+    }), move msg)
+}

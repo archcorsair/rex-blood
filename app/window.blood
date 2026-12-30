@@ -1,0 +1,385 @@
+/// The main window: takes its events, and draws only when something changed.
+namespace app
+
+const EVENTS: u64 = 128
+const FRAME_NS: u64 = 8_000_000
+const TOAST_NS: u64 = 5_000_000_000
+
+struct Win {
+    sh: ui.Window
+    scene: ui.Scene<Msg>
+    events: buf<ui.engine.HostEvent>
+    scale: f32 = 1.0
+    first: bool = true
+    drawn_ns: u64 = 0
+    second: u64 = 0
+    /// The control under the pointer, and when its name is due.
+    hover: ui.Id = ui.Id.none()
+    tip_ns: Option<u64> = .None
+    /// An overlay's text field gets the caret once it has been drawn.
+    focus_field: bool = false
+    state: ui.WindowState = ui.WindowState {}
+    bar_press_ns: u64 = 0
+    edge: Option<ui.WindowEdge> = .None
+    ime: ui.ImeCursor
+    ime_block: str = ""
+    look: WinLook
+}
+
+/// What the window was set up with: the fonts from the config and the desktop, and whose title bar.
+@derive(Eq)
+struct WinLook { font: str = "", desk: str = "", size: f32 = 0.0, line: f32 = 0.0, title_bar: bool = false }
+
+fn WinLook.of(u: Ui) -> WinLook {
+    WinLook { font: u.cfg.font.clone(), desk: u.desk_mono.clone(), size: u.cfg.font_size, line: u.cfg.line_height, title_bar: u.cfg.desktop_title_bar }
+}
+
+/// Goes around the panes' own corners at the gap's distance.
+const WINDOW_R: f32 = 12.0
+
+fn decorations_for(u: Ui) -> ui.WindowDecorations { if u.cfg.desktop_title_bar { .Server } else { .Client } }
+
+/// The name of the `.desktop` file, by which Plasma finds the icon.
+pub const APP_ID: str = "io.github.archcorsair.RexBlood"
+
+fn Win.open(mut u: Ui, title: str) -> Win needs { ui.WindowHost, ui.LinuxHost } {
+    ui.set_window_defaults(ui.WindowDefaults { app_id: APP_ID, decorations: decorations_for(u), corner_radius: WINDOW_R, shadow: true, quit_chord: false, fullscreen_keys: false })
+    let sh = ui.Window.open(u.w, u.h, title, if u.dark() { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, .Standard {})
+    let _ = sh.set_min_size(420.0, 260.0)
+    let w = Win.on(move sh, u)
+    w.scale = if w.sh.window_display() is .Some(d) { d.scale } else { 1.0 }
+    // Without a GPU every frame costs several cores.
+    if ui.draws_in_software() { u.drift_ns = 200_000_000 }
+    w.load_fonts(mut u)
+    w.read_state(mut u)
+    w
+}
+
+/// The state for a window that is open, on a screen or off it.
+fn Win.on(move sh: ui.Window, u: Ui) -> Win {
+    let scene: ui.Scene<Msg> = ui.Scene.open<Msg>(4096, u.w, u.h)
+    scene.prefer(.Instant)
+    Win {
+        sh, scene, ime: ui.ImeCursor.inactive(), look: WinLook {}
+        events: std.buf.filled<ui.engine.HostEvent>(EVENTS, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    }
+}
+
+/// Binds the configured font and measures a cell. Needed again when the font, its size or the
+/// screen's scale changes.
+fn Win.load_fonts(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
+    w.look = WinLook.of(u)
+    if u.app_icons.sunset.is_none() { u.app_icons = load_app_icons(mut w.sh) }
+    u.fonts = bind_fonts(mut w.sh, u.cfg.font, u.desk_mono)
+    u.font_missing = !u.cfg.font.trim().is_empty() && u.fonts.fallback
+    u.scale = w.scale
+    u.fonts.cell = measure_cell(w.sh, u.cfg, u.fonts.mono, w.scale)
+    u.repaint()
+}
+
+/// Takes up settings that changed: the font, and whose title bar to show.
+fn Win.follow(mut w: Win, mut u: Ui) needs { ui.WindowHost, ui.LinuxHost } {
+    let now = WinLook.of(u)
+    if w.look == now { return }
+    if w.look.title_bar != now.title_bar { let _ = w.sh.set_decorations(decorations_for(u)); w.read_state(mut u) }
+    w.load_fonts(mut u)
+}
+
+/// Waits up to `wait_ms` for events and handles them. False once the window should close.
+fn Win.turn(mut w: Win, mut u: Ui, wait_ms: u64) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    let n = {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut w.events, 0, EVENTS)
+        w.sh.poll(wait_ms, mut into)
+    }
+    for i in 0..n {
+        let ev = w.events.get(i)
+        if ev.kind == ui.engine.EV_QUIT { return false }
+        // Reading committed text takes it, so only the one who uses it may ask. A field reads its own.
+        let ime: str = if !(u.overlay is .None) { "" } else if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT { ui.field_ime_text(w.sh.core.host_handle(), ev) } else { "" }
+        if !w.handle(mut u, ev, ime) { return false }
+        if ev.kind == ui.engine.EV_RESIZE {
+            w.read_state(mut u)
+            let scale = if w.sh.window_display() is .Some(d) { d.scale } else { w.scale }
+            if scale != w.scale { w.scale = scale; w.load_fonts(mut u) }
+        }
+        u.pump()
+    }
+    if n > 0 {
+        let _ = w.sh.set_cursor(u.cursor())
+        let edge: Option<ui.WindowEdge> = if u.grab is .None && u.overlay is .None { edge_at(u.w, u.h, w.state, u.px, u.py) } else { .None }
+        if edge is .None { edge = u.held_edge() }
+        if edge != w.edge { let _ = w.sh.set_edge_cursor(edge); w.edge = edge }
+    }
+    true
+}
+
+/// Where an event of the pointer was, in points. The engine counts in sixteenths of one.
+fn point_of(ev: ui.engine.HostEvent) -> (f32, f32) { (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0) }
+
+/// Handles one event. `ime` is the text of an input method. False once the window should close.
+fn Win.handle(mut w: Win, mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool needs { ui.WindowHost, ui.LinuxHost } {
+    let (x, y) = point_of(ev)
+    let down = ev.kind == ui.engine.EV_DOWN
+    if down || ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT {
+        w.tip_ns = .None
+        if u.tip is .Some(_) { u.tip = .None; u.dirty = true }
+        if u.card is .Some(_) && !(down && u.on_card(x, y)) { u.card = .None; u.dirty = true }
+    }
+    if down && ui.engine.button_from_mods(ev.mods) is .Right { u.right_on = menu_under(w.scene, u, x, y) }
+    if down && w.press_chrome(mut u, ev) { return true }
+    if ui.drag_of(ev) is .Some(d) { w.on_drag(mut u, d); return true }
+    if !carry_event(mut u, mut w.scene, ev) || !u.on_event(ev, ime) { return true }
+    if !w.sh.route_event_with(ev, mut w.scene, mut u, draw, on_msg) { return false }
+    // Only Tab moves the keyboard to a button. A clicked one behind the overlay may keep focus.
+    if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_TAB {
+        let at = w.scene.focused()
+        u.on_button = !(u.overlay is .None) && at != ui.Id.none() && at != field_id() && at != host_field("url") && at != host_field("name")
+    }
+    true
+}
+
+/// Another program drags something over the window, or drops it.
+fn Win.on_drag(w: Win, mut u: Ui, d: ui.DragOver) needs { ui.LinuxHost } {
+    let to: str = if d.step is .Left { "" } else { u.taker_at(d.x, d.y) }
+    if d.step is .Over { w.sh.take_drag(!to.is_empty()) }
+    let mark: str = if d.step is .Over { to.clone() } else { "" }
+    if mark != u.drop_on { u.drop_on = mark; u.dirty = true }
+    if !(d.step is .Dropped) { return }
+    if to.is_empty() { w.sh.drag_done(); return }
+    u.focus_pane(to)
+    u.out.push(.TakeDrop { host: u.m.host.clone(), session: u.m.session.clone(), block: to })
+}
+
+/// Something in the sidebar or the tab bar that a press can be about.
+enum Spot { Host(str), Session { host: str, id: str }, Tab { host: str, session: str, id: str }, Empty }
+
+/// What is at a point of the sidebar or the tab bar, and its place.
+fn spot_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<(Spot, model.Rect)> {
+    if u.watch_shown() {
+        let all = hit(scene, watch_list(), x, y)?
+        for h in u.m.hosts { for s in h.sessions { for t in s.tabs { for b in t.blocks() {
+            if hit(scene, watch_item(h.id, b), x, y) is .Some(r) { return .Some((.Tab { host: h.id.clone(), session: s.id.clone(), id: t.id.clone() }, r)) }
+        } } } }
+        return .Some((.Empty, all))
+    }
+    if u.side_shown() {
+        // Rows scrolled under the bar or the buttons below are not there to press.
+        let all = hit(scene, side_list(), x, y)?
+        for h in u.m.hosts {
+            if hit(scene, host_row(h.id), x, y) is .Some(r) { return .Some((.Host(h.id.clone()), r)) }
+            for s in h.sessions {
+                if hit(scene, session_row(h.id, s.id), x, y) is .Some(r) { return .Some((.Session { host: h.id.clone(), id: s.id.clone() }, r)) }
+                for t in s.tabs { if hit(scene, tab_row(h.id, t.id), x, y) is .Some(r) { return .Some((.Tab { host: h.id.clone(), session: s.id.clone(), id: t.id.clone() }, r)) } }
+            }
+        }
+        return .Some((.Empty, all))
+    }
+    let (h, s) = u.m.current()?
+    if hit(scene, bar_part("place"), x, y) is .Some(r) { return .Some((.Session { host: u.m.host.clone(), id: u.m.session.clone() }, r)) }
+    for i in 0..u.m.hosts[h].sessions[s].tabs.len() {
+        if hit(scene, strip_tab(i), x, y) is .Some(r) { return .Some((.Tab { host: u.m.host.clone(), session: u.m.session.clone(), id: u.m.hosts[h].sessions[s].tabs[i].id.clone() }, r)) }
+    }
+    .None
+}
+
+/// What a right press at a point opens a menu for.
+fn menu_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<MenuFor> {
+    let (spot, _) = spot_under(scene, u, x, y)?
+    .Some(match spot { .Host(id) => .Host(id.clone()), .Session { host, id } => .Session { host: host.clone(), id: id.clone() }, .Tab { id, .. } => .Tab(id.clone()), .Empty => .Sidebar })
+}
+
+/// The place of a drawn thing, if the point is on it.
+fn hit(scene: ui.Scene<Msg>, id: ui.Id, x: f32, y: f32) -> Option<model.Rect> {
+    let r = scene.rect_of(id)?
+    if inside(scene, id, x, y) { .Some(model.Rect.new(r.x, r.y, r.w, r.h)) } else { .None }
+}
+
+fn inside(scene: ui.Scene<Msg>, id: ui.Id, x: f32, y: f32) -> bool {
+    scene.rect_of(id) is .Some(r) && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+/// Work that needs the window. Gives back what it is not for.
+fn Win.local(mut w: Win, mut u: Ui, move o: Out) -> Option<Out> needs { ui.WindowHost, ui.LinuxHost } {
+    match move o {
+        .Copy(s) => { let _ = w.sh.clipboard_write(s) }
+        .Select(s) => { let _ = w.sh.primary_write(s) }
+        .AskPaste { host, session, block, primary: true } => if w.sh.primary_read() is .Some(s) { u.paste(FocusAt { host, session, block }, s) }
+        .AskPaste { host, session, block, .. } => {
+            // Copied files come with their names or addresses as text too.
+            let finding = if u.pane_ix(host, block) is .Some(i) { u.panes[i].term.overlay is .Find(_) } else { false }
+            if !finding && u.takes_files(block) && w.sh.offered_files(.Clipboard) is .Some(list) && !file_urls(list).is_empty() { return .Some(.GiveFiles { host, session, block, list }) }
+            if w.sh.clipboard_read() is .Some(s) { u.paste(FocusAt { host, session, block }, s) } else { return .Some(.AskImage { host, session, block }) }
+        }
+        .FocusField => { w.focus_field = true; u.dirty = true }
+        .FullScreen => { ui.engine.Backend.fullscreen(mut w.sh); u.dirty = true }
+        .Raise(token) => { let _ = w.sh.activate(token) }
+        .Win(.Minimize) => { let _ = w.sh.minimize() }
+        .Win(.Maximize) => { let _ = w.sh.set_maximized(!w.state.maximized) }
+        other => return .Some(other)
+    }
+    .None
+}
+
+/// The panes of the tab on screen.
+fn Ui.shown(u: Ui) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let host = u.m.host.clone()
+    for p in u.placement().panes { if u.pane_ix(host, p.block) is .Some(i) { out.push(i) } }
+    out
+}
+
+/// Whether what moves all the time keeps still: the desktop asks for less motion, or another window has the keyboard.
+fn Ui.stilled(u: Ui) -> bool { u.calm || !u.active }
+
+fn Ui.counting_down(u: Ui) -> bool {
+    let .Some(h) = u.m.host_ix(u.m.host) else { return false }
+    u.m.hosts[h].conn is .Waiting { .. }
+}
+
+/// Gives every new toast its full time, also one that takes the place of another.
+fn Ui.age_toast(mut u: Ui, now: u64) {
+    if u.toast != u.toast_seen { u.toast_seen = u.toast.clone(); u.toast_end_ns = now + TOAST_NS; u.dirty = true }
+    if !u.toast.is_empty() && now >= u.toast_end_ns { u.toast = ""; u.toast_seen = ""; u.dirty = true }
+}
+
+/// Moves time on: blinking, held output, dots, countdowns and the toast.
+fn Win.tick(mut w: Win, mut u: Ui, now: u64) {
+    u.now_ns = now
+    for i in u.shown() {
+        let acts: Vec<ui.terminal.PaneAction> = []
+        u.panes[i].term.tick(now, mut acts)
+        // New text may have put another link under the pointer.
+        u.check_link(i)
+        u.tick_copy_mode(i)
+    }
+    if u.counting_down() && now / 1_000_000_000 != w.second { w.second = now / 1_000_000_000; u.dirty = true }
+    u.age_toast(now)
+    u.age_update(now)
+    u.tick_toasts(now)
+    carry_tick(mut u, mut w.scene, now)
+    menu_tick(mut u, w.scene, now)
+    u.tick_motion(now)
+    u.tick_glide(now)
+    u.tick_lift(w.scene, now)
+    u.tick_folds(now)
+    u.tick_glow(now)
+    u.tick_slide(now)
+    u.tick_heads(now)
+    u.tick_blink(now)
+    u.tick_watch(w.scene, now)
+    // The list has its new rows once they were drawn.
+    if !u.dirty { pick_tick(mut u, mut w.scene) }
+    let hover = w.scene.hovered()
+    if hover != w.hover {
+        w.hover = hover
+        w.tip_ns = if hover.is_none() { .None } else { .Some(now + TIP_NS) }
+        if u.tip is .Some(_) { u.tip = .None; u.dirty = true }
+    } else if w.tip_ns is .Some(at) && now >= at {
+        w.tip_ns = .None
+        u.tip = tip_for(w.scene, u, hover)
+        if u.tip is .None && u.card is .None { u.card = card_under(w.scene, u, hover); if u.card is .Some(_) { u.dirty = true } }
+        if u.tip is .Some(_) { u.dirty = true }
+    }
+    card_tick(mut u, w.scene, hover, now)
+}
+
+/// How long the pointer rests on a button before its name shows.
+const TIP_NS: u64 = 500_000_000
+
+fn Win.stale(w: Win, u: Ui) -> bool {
+    if w.first || u.dirty || w.sh.has_pending_submit() { return true }
+    for i in u.shown() { if u.panes[i].term.dirty || u.panes[i].term.has_pending_snapshot() || u.panes[i].term.has_pending_media_sync() { return true } }
+    false
+}
+
+/// Draws if anything changed since the last frame.
+fn Win.paint(mut w: Win, mut u: Ui, now: u64) needs { ui.WindowHost } {
+    let stale = w.stale(u)
+    if !stale && (!w.scene.wants_frame() || (w.scene.only_drifts() && now - w.drawn_ns < u.drift())) { return }
+    // Output that floods in is drawn once a frame.
+    if !w.first && !u.dirty && !w.sh.has_pending_submit() && now - w.drawn_ns < FRAME_NS { return }
+    let kind = w.compose(mut u, stale)
+    if !(kind is .Idle) || w.sh.has_pending_submit() {
+        let _ = w.sh.present(mut w.scene, kind, w.scene.wants_frame())
+        w.drawn_ns = now
+        w.first = false
+        if !w.sh.has_pending_submit() { for i in u.shown() { u.panes[i].term.mark_presented() } }
+        w.give_caret(mut u)
+        if w.sh.has_cap(ui.CAP_A11Y) { let _ = w.sh.flush_a11y() }
+    }
+    w.sync_ime(mut u)
+}
+
+/// Lays out the next frame, for whoever shows it. `all` draws everything again, not only what moves.
+fn Win.compose(mut w: Win, mut u: Ui, all: bool) -> ui.engine.FrameKind needs { ui.WindowHost } {
+    for i in u.shown() {
+        u.panes[i].term.flush_snapshot()
+        if u.panes[i].term.has_pending_media_sync() { u.panes[i].term.sync_gpu_media(mut w.sh) }
+        u.panes[i].term.dirty = false
+    }
+    if all { w.scene.invalidate() }
+    u.dirty = false
+    w.scene.step_host_with(u, mut w.sh, draw)
+}
+
+/// Puts the caret in an overlay's text field that was just drawn for the first time.
+fn Win.give_caret(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
+    if !w.focus_field { return }
+    w.focus_field = false
+    if u.overlay is .None { return }
+    w.scene.input_with(mut u, .Focus { id: match u.overlay { .EditHost { .. } => host_field("name"), .Settings => seek_field(), _ => field_id() } }, draw, on_msg)
+    // Typing replaces a name rather than adding to it.
+    if u.overlay is .Rename { .. } | .EditHost { .. } | .Settings { w.scene.input_with(mut u, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, draw, on_msg) }
+    u.dirty = true
+}
+
+/// Tells the input method where the cursor is.
+fn Win.sync_ime(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
+    let block: str = if u.active && u.overlay is .None { u.m.focused_block() } else { "" }
+    let want = ui.ImeCursor.inactive()
+    if block != w.ime_block {
+        // Ends a composition in the pane that lost the keyboard.
+        if !w.ime_block.is_empty() { let _ = w.sh.set_ime_cursor(want); w.ime = want }
+        w.ime_block = block.clone()
+        u.compose = ""
+    }
+    if block.is_empty() { return }
+    let host = u.m.host.clone()
+    let .Some(i) = u.pane_ix(host, block) else { return }
+    for p in u.placement().panes {
+        if p.block != block { continue }
+        let b = u.body_of(p.rect)
+        if u.panes[i].copying is .None { want = u.panes[i].term.ime_cursor(b.x, b.y) }
+        if u.panes[i].term.overlay is .Find(_) && find_caret(w.scene, block) is .Some(r) { want = ui.ImeCursor.at(r, 0u32, 0u32) }
+    }
+    if want != w.ime { let _ = w.sh.set_ime_cursor(want); w.ime = want }
+}
+
+/// How long nothing will change by itself, in milliseconds.
+fn Win.rest(w: Win, u: Ui, now: u64) -> u64 {
+    if w.sh.has_pending_submit() { return 1 }
+    let until = now + 60_000_000_000
+    if w.stale(u) { until = std.num.max(now, w.drawn_ns + FRAME_NS) }
+    if w.scene.only_drifts() { until = std.num.min(until, w.drawn_ns + u.drift()) } else if w.scene.wants_frame() { until = std.num.min(until, now + 16_000_000) }
+    for i in u.shown() {
+        for t in [u.panes[i].term.next_tick_deadline_ns(now), u.panes[i].term.next_animation_deadline_ns()] { if t is .Some(at) { until = std.num.min(until, at) } }
+    }
+    if w.scene.hovered() != w.hover { until = now } else if w.tip_ns is .Some(at) { until = std.num.min(until, at) }
+    if u.card is .Some(c) && c.end_ns > 0 { until = std.num.min(until, c.end_ns) }
+    if u.carry_wake() is .Some(at) { until = std.num.min(until, at) }
+    if u.lift_wake(now) is .Some(at) { until = std.num.min(until, at) }
+    if u.blink_wake(now) is .Some(at) { until = std.num.min(until, at) }
+    if u.news_ns is .Some(at) { until = std.num.min(until, at) }
+    if u.motion.on || !u.folds.is_empty() || u.gliding() || u.glow is .Some(_) || u.slide is .Some(_) || u.popping() { until = std.num.min(until, now + FRAME_NS) }
+    if u.update_wake() is .Some(at) { until = std.num.min(until, at) }
+    if u.reveal { until = std.num.min(until, now + FRAME_NS) }
+    if u.menu_due > 0 { until = std.num.min(until, u.menu_due) }
+    if u.counting_down() { until = std.num.min(until, (now / 1_000_000_000 + 1) * 1_000_000_000) }
+    if u.toast != u.toast_seen { until = now } else if !u.toast.is_empty() { until = std.num.min(until, u.toast_end_ns) }
+    if until <= now { 0 } else { (until - now + 999_999) / 1_000_000 }
+}
+
+fn Win.close(move w: Win) needs { ui.WindowHost } {
+    w.scene.close()
+    w.sh.close()
+}

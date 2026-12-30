@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Rex Blood
+GenericName=Terminal
+Comment=Client for Rex terminal servers
+Exec=rex-blood
+Icon=io.github.archcorsair.RexBlood
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;multiplexer;ssh;rex;
+StartupWMClass=io.github.archcorsair.RexBlood
+StartupNotify=true

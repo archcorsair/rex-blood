@@ -1,0 +1,278 @@
+/// The API description as a tree of types, read from a `help.json`.
+namespace apigen
+
+/// Every method a server describes, sorted by its name on the wire.
+pub struct Api {
+    pub methods: Vec<Method>
+}
+
+/// One control method, or one method of a block type.
+pub struct Method {
+    /// The name on the wire, such as `session.view` or `com.superlogical.terminal.resize`.
+    pub wire: str
+    /// The first part of the generated names, such as `session` or `terminal`.
+    pub module: str
+    /// The stem of the generated type names, such as `SessionView`.
+    pub type_name: str
+    /// Whether a block answers it. Its input is then the call's `args`.
+    pub block: bool
+    pub doc: str
+    pub notes: Vec<str>
+    /// What it takes. Without a description, that is nothing.
+    pub input: Node
+    /// What it answers. Without a description, that can be anything.
+    pub output: Node
+    pub request_example: str
+    pub response_example: str
+}
+
+/// One place in a schema.
+pub struct Node {
+    pub doc: str = ""
+    pub nullable: bool = false
+    pub anchor: str = ""
+    pub kind: Kind
+}
+
+/// What a place holds. A list or a map has one node, for its elements.
+pub enum Kind {
+    Raw
+    Str
+    Bool
+    U64
+    I64
+    F64
+    Enum(Vec<str>)
+    Object(Vec<Prop>)
+    List(Vec<Node>)
+    Dict(Vec<Node>)
+    Ref(str)
+}
+
+/// A field of an object.
+pub struct Prop {
+    pub name: str
+    pub required: bool
+    pub node: Node
+}
+
+/// Why a description can't be used.
+pub struct BadHelp {
+    pub message: str
+}
+
+/// Reads a `help.json`.
+pub fn Api.parse(text: str) -> Api fails { BadHelp } {
+    let root = std.json.Value.parse(text) catch { e => fail BadHelp { message: "not JSON: ${e.format()}" } }
+    let methods: Vec<Method> = []
+    for m in elems(root, "methods") {
+        let wire = text_at(m, "name")
+        if wire.is_empty() { fail BadHelp { message: "a method has no name" } }
+        methods.push(Method {
+            module: wire.split(".")[0].clone()
+            type_name: pascal(wire)
+            block: false
+            doc: text_at(m, "description")
+            notes: texts_at(m, "validation_notes")
+            input: schema_at(m, "input_schema", .Object([]))
+            output: schema_at(m, "output_schema", .Raw)
+            request_example: text_at(m, "request_example")
+            response_example: text_at(m, "response_example")
+            wire
+        })
+    }
+    for b in elems(root, "block_types") {
+        let creator = text_at(b, "creator")
+        let parts = creator.split(".")
+        let module = parts[parts.len() - 1].clone()
+        for m in elems(b, "methods") {
+            let name = text_at(m, "name")
+            if name.is_empty() || creator.is_empty() { fail BadHelp { message: "a block method has no name" } }
+            methods.push(Method {
+                wire: "$creator.$name"
+                type_name: pascal("$module.$name")
+                module: module.clone()
+                block: true
+                doc: text_at(m, "description")
+                notes: texts_at(m, "validation_notes")
+                input: schema_at(m, "args_schema", .Object([]))
+                output: schema_at(m, "output_schema", .Raw)
+                request_example: text_at(m, "request_example")
+                response_example: text_at(m, "response_example")
+            })
+        }
+    }
+    for m in methods {
+        if !is_name(m.wire, true) { fail BadHelp { message: "a method has an odd name" } }
+        check_names(m.input, m.wire)?
+        check_names(m.output, m.wire)?
+    }
+    if methods.is_empty() { fail BadHelp { message: "it describes no methods" } }
+    methods.sort_by { a, b => a.wire.cmp(b.wire) }
+    for i in 1..methods.len() {
+        if methods[i].wire == methods[i - 1].wire {
+            fail BadHelp { message: "${methods[i].wire} is described twice" }
+        }
+    }
+    Api { methods }
+}
+
+/// Whether a name is only letters, digits, `_` and, in a method's name, dots. Names end up in Blood
+/// source and in reports, and the server's text isn't trusted to be harmless there.
+priv fn is_name(name: str, dots: bool) -> bool {
+    if name.is_empty() || name.len() > 128 || name.byte(0) >= '0' && name.byte(0) <= '9' { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let ok = c == '_' || dots && c == '.' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn check_names(n: Node, method: str) fails { BadHelp } {
+    match n.kind {
+        .Object(props) => for p in props {
+            if !is_name(p.name, false) { fail BadHelp { message: "$method has a field with an odd name" } }
+            check_names(p.node, method)?
+        },
+        .List(of) | .Dict(of) => check_names(of[0], method)?,
+        .Enum(values) => for v in values {
+            let printable = !v.is_empty() && v.len() <= 128
+            for i in 0..v.len() {
+                let c = v.byte(i)
+                if c < ' ' || c > '~' || c == '"' || c == '\\' || c == '$' { printable = false }
+            }
+            if !printable { fail BadHelp { message: "$method has an odd enum value" } }
+        },
+        _ => {}
+    }
+}
+
+/// The elements of the list `key` holds, or none.
+priv fn elems(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    if v.get_view(key) is .Some(list) {
+        if list is std.json.Value.List(items) { return [items.get(i).clone() for i in 0..items.len()] }
+    }
+    []
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+}
+
+priv fn texts_at(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in elems(v, key) {
+        if x.as_str() is .Some(s) { out.push(s) }
+    }
+    out
+}
+
+priv fn schema_at(v: std.json.Value, key: str, move missing: Kind) -> Node {
+    if v.get_view(key) is .Some(x) { node_of(x) } else { Node { kind: missing } }
+}
+
+/// The type a JSON Schema describes. Anything this program has no type for is `Raw`.
+priv fn node_of(v: std.json.Value) -> Node {
+    let doc = text_at(v, "description")
+    let anchor = text_at(v, "$$anchor")
+    let target = text_at(v, "$$ref")
+    if !target.is_empty() { return Node { doc, kind: .Ref(target.replace("#", "")) } }
+    let types = texts_at(v, "type")
+    let nullable = types.contains("null")
+    types.retain { t => t != "null" }
+    let one = text_at(v, "type")
+    if !one.is_empty() { types.push(one) }
+    if types.len() != 1 || v.get_view("anyOf") is .Some(_) || v.get_view("oneOf") is .Some(_) {
+        return Node { doc, nullable, kind: .Raw }
+    }
+    let least = if v.get_view("minimum") is .Some(m) { m.as_f64() ?? -1.0 } else { -1.0 }
+    let kind: Kind = match types[0] {
+        "string" => string_kind(v),
+        "boolean" => .Bool,
+        "number" => .F64,
+        "integer" => if least >= 0.0 { .U64 } else { .I64 },
+        "array" => if v.get_view("items") is .Some(x) { .List([node_of(x)]) } else { .Raw },
+        "object" => object_kind(v),
+        _ => .Raw,
+    }
+    Node { doc, nullable, anchor, kind }
+}
+
+priv fn string_kind(v: std.json.Value) -> Kind {
+    let values = texts_at(v, "enum")
+    if values.is_empty() { .Str } else { .Enum(values) }
+}
+
+priv fn object_kind(v: std.json.Value) -> Kind {
+    let required = texts_at(v, "required")
+    let props: Vec<Prop> = []
+    if v.get_view("properties") is .Some(all) {
+        if all is std.json.Value.Object { keys, values } {
+            for i in 0..keys.len() {
+                props.push(Prop { name: keys[i].clone(), required: required.contains(keys[i]), node: node_of(values[i]) })
+            }
+        }
+    }
+    if !props.is_empty() { return .Object(props) }
+    if v.get_view("additionalProperties") is .Some(x) {
+        if x.is_object() { return .Dict([node_of(x)]) }
+        if x.as_bool() is .Some(open) {
+            if !open { return .Object([]) }
+        }
+    }
+    .Raw
+}
+
+/// `block_ids` as `BlockIds`.
+pub fn pascal(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let up = true
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let lower = c >= 'a' && c <= 'z'
+        if lower && up { out.push_byte(c - 32) } else if lower || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' { out.push_byte(c) }
+        up = !(lower || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')
+    }
+    out.to_str() ?? ""
+}
+
+/// `entries` as `entry`, for the name of a list's element.
+pub fn singular(name: str) -> str {
+    let n = name.len()
+    if name.ends_with("ies") { return "${name[0..n - 3]}y" }
+    if name.ends_with("sses") || name.ends_with("xes") { return name[0..n - 2] }
+    if name.ends_with("s") && !name.ends_with("ss") && !name.ends_with("us") { return name[0..n - 1] }
+    name.clone()
+}
+
+/// A text that is equal for two nodes of the same shape. Descriptions and the order of fields
+/// don't count, and neither does whether the node itself may be null.
+pub fn Node.shape(n: Node) -> str {
+    match n.kind {
+        .Raw => "raw",
+        .Str => "string",
+        .Bool => "boolean",
+        .U64 => "unsigned integer",
+        .I64 => "integer",
+        .F64 => "number",
+        .Enum(values) => {
+            let sorted = values.clone()
+            sorted.sort()
+            "enum(${std.text.join(sorted, "|")})"
+        }
+        .Ref(anchor) => "ref($anchor)",
+        .List(of) => "[${of[0].shape_or_null()}]",
+        .Dict(of) => "map(${of[0].shape_or_null()})",
+        .Object(props) => {
+            let parts = ["${p.name}${if p.required { "!" } else { "" }}:${p.node.shape_or_null()}" for p in props]
+            parts.sort()
+            "{${std.text.join(parts, ",")}}"
+        }
+    }
+}
+
+/// [[Node.shape]] with a `?` after it if the node may be null.
+pub fn Node.shape_or_null(n: Node) -> str {
+    if n.nullable { "${n.shape()}?" } else { n.shape() }
+}

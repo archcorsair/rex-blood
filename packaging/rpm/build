@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Builds the Fedora, RHEL and openSUSE package from dist/*.tar.gz. Run in the dev image: tools/dev/dev run 'packaging/rpm/build'
+# Output: dist/rpm/rex-blood-VERSION-1.ARCH.rpm, for the architecture of the image
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+version=${VERSION:-$(cat packaging/VERSION)}; arch=$(uname -m); pkg=rex-blood-$version-1.$arch.rpm
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-0}
+sed "s/@VERSION@/$version/" packaging/rpm/rex-blood.spec > "$work/rex-blood.spec"
+# The same tarball gives the same package. RHEL 9's rpm reads zstd.
+rpmbuild -bb --quiet --target "$arch" --define "_topdir $work" --define "_sourcedir $PWD/dist" --define "_buildhost rex-blood" \
+  --define "use_source_date_epoch_as_buildtime 1" --define "build_mtime_policy clamp_to_source_date_epoch" \
+  --define "_binary_payload w19.zstdio" "$work/rex-blood.spec"
+mkdir -p dist/rpm
+cp "$work/RPMS/$arch/$pkg" dist/rpm/
+echo "built dist/rpm/$pkg"

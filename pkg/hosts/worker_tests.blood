@@ -1,0 +1,70 @@
+namespace hosts
+
+/// The next event of any job, waiting for it. Gives up after ten seconds.
+priv fn await_event(mut w: Worker) -> Option<Event> needs { std.sys.Clock, std.sys.Net } {
+    let until = std.sys.Clock.now() + 10 * SECOND_NS
+    while std.sys.Clock.now() < until {
+        if w.next() is .Some(e) { return .Some(e) }
+        std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+    }
+    .None
+}
+
+test "each request answers with its own number, and a dropped one stays silent" {
+    provide { std.sys.Host, std.sys.Threads.Live, NamedMachines } {
+        let w = Worker.open(Context.from_env())?
+        let look = w.discover()
+        let check = w.check(expand_address("served.example.ts.net") ?? [])
+        let answered = false
+        let machines = false
+        for _ in 0..30 {
+            if await_event(mut w) is .Some(e) {
+                if e.job == check { answered = e.what is .Checked(.Rex(_)) }
+                if e.job == look && e.what is .Discovery(.Machines(_)) { machines = true }
+            }
+            if answered && machines { break }
+        }
+        w.cancel(look)
+        // The dropped look around has a check under way, which ends once it hears of it.
+        let spoke = false
+        while !w.jobs.is_empty() { if w.next() is .Some(_) { spoke = true } }
+        w.close()
+        assert answered && machines && !spoke
+    }
+}
+
+
+test "a tunnel lives as long as its job" {
+    provide { std.sys.Host, std.sys.Threads.Live, Tools.Live, Prober.Live } {
+        let f = fake_ssh()
+        let w = Worker.open(f.t.ctx)?
+        let good = w.connect(SshTarget { host: "good" })
+        let ready = await_event(mut w)
+        let path = if ready is .Some(e) && e.what is .TunnelReady { path, .. } { path.clone() } else { "" }
+        let there = is_socket(path)
+        w.cancel(good)
+        let bad = w.connect(SshTarget { host: "auth" })
+        let ended = await_event(mut w)
+        let second = w.connect(SshTarget { host: "good" })
+        let _ = await_event(mut w)
+        w.close()
+        assert there && !is_socket(path) && folders(f.t.ctx) == 0
+        assert ended is .Some(e) && e.job == bad && e.what is .TunnelEnded(why) && why.problem == .AuthRefused
+        assert second == 3
+        std.sys.Fs.remove_tree(f.t.dir)?
+    }
+}
+
+test "a request made after every other one ended is answered too" {
+    provide { std.sys.Host, std.sys.Threads.Live, NamedMachines } {
+        let w = Worker.open(Context.from_env())?
+        let answers: u64 = 0
+        for _ in 0..3 {
+            let job = w.check(expand_address("none.example.ts.net") ?? [])
+            if await_event(mut w) is .Some(e) && e.job == job && e.what is .Checked(.Nothing) { answers += 1 }
+            while !w.jobs.is_empty() { let _ = w.next() }
+        }
+        w.close()
+        assert answers == 3
+    }
+}

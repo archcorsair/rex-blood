@@ -1,0 +1,53 @@
+/// Shortcuts recorded in Settings.
+namespace app
+
+/// `refused` once keys came that can't be a shortcut.
+@derive(Copy)
+pub struct Recording { act: settings.Action, refused: bool = false }
+
+fn action_key(a: settings.Action) -> str {
+    for x in settings.ACTIONS { if x.act == a && !x.key.is_empty() { return x.key.clone() } }
+    ""
+}
+
+/// The shortcuts of an action that the config file sets, if it does.
+fn Ui.own_keys(u: Ui, key: str) -> Option<str> {
+    let got: Option<str> = .None
+    for k in u.cfg.keys { if k.0 == key { got = .Some(k.1.clone()) } }
+    got
+}
+
+/// Puts shortcuts in force and in the config file.
+fn Ui.set_keys(mut u: Ui, all: Vec<(str, Option<str>)>) {
+    for k in all {
+        u.cfg.keys.retain({ x => x.0 != k.0 })
+        if k.1 is .Some(v) { u.cfg.keys.push((k.0.clone(), v.clone())) }
+    }
+    u.keys = settings.Keymap.build(u.cfg.keys)
+    u.recording = .None
+    u.dirty = true
+    u.out.push(.SaveKeys(all.clone()))
+}
+
+/// Takes the keys for the action, unless they are Escape, Backspace or Delete alone.
+fn Ui.record_key(mut u: Ui, act: settings.Action, ev: ui.engine.HostEvent) {
+    if is_repeat(ev) { return }
+    let .Some(c) = chord_of(ev) else { return }
+    let key = action_key(act)
+    let alone = !(c.ctrl || c.shift || c.alt || c.super_key) && ev.kind == ui.engine.EV_KEY
+    if alone && ev.a == ui.engine.HOST_KEY_ESCAPE { u.recording = .None; u.dirty = true; return }
+    if alone && (ev.a == ui.engine.HOST_KEY_BACKSPACE || ev.a == ui.engine.HOST_KEY_DELETE) { u.set_keys([(key, .Some(""))]); return }
+    if !c.usable() { u.recording = .Some(Recording { act, refused: true }); u.dirty = true; return }
+    let all: Vec<(str, Option<str>)> = []
+    // An action the config file gives these keys would keep them. One that has them by default loses them by itself.
+    if u.keys.find(c) is .Some(had) && had != act {
+        if u.own_keys(action_key(had)) is .Some(own) {
+            let rest = own.split(" ").map({ x => x.clone() })
+            rest.retain({ x => settings.Chord.parse(x) != .Some(c) })
+            all.push((action_key(had), .Some(std.text.join(rest, " "))))
+        }
+        u.toast = "${settings.action_title(act)} replaced ${settings.action_title(had)} on ${c.show()}."
+    }
+    all.push((key, .Some(c.spell())))
+    u.set_keys(all)
+}

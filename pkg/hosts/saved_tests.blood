@@ -1,0 +1,193 @@
+namespace hosts
+
+priv struct TempCtx { ctx: Context, dir: str }
+
+priv fn temp_ctx() -> TempCtx needs { std.sys.Fs, std.sys.Random } {
+    let name = std.enc.hex_str(std.sys.Random.bytes(8) ?? [])
+    let dir = "/tmp/hosts-test-$name"
+    let ctx = Context {
+        home: dir.clone(), user: "me", uid: 0, config_dir: "$dir/config/rex-blood", runtime_dir: "$dir/run",
+        bin_dir: "$dir/bin", local_sockets: ["$dir/run/rex/server.sock"],
+    }
+    std.sys.Fs.make_dir_all("$dir/run") ?? ()
+    TempCtx { ctx, dir }
+}
+
+test "a host is added once, however its endpoint is spelled" {
+    let l = HostList {}
+    let .New(id) = l.add("", "ssh://me@Box.example:22")? else {
+        assert false
+        return
+    }
+    assert l.hosts[0].label == "box" && l.hosts[0].endpoint == "ssh://me@Box.example:22"
+    assert l.add("Again", " SSH://me@box.EXAMPLE ")? == .Already(id.clone())
+    assert l.add("Other login", "ssh://you@box.example")? is .New(other) && other != id
+    assert l.hosts.len() == 2
+    assert (try l.add("", "ssh://-oProxyCommand=x")) is .Err(_)
+    assert (try l.add("", "box")) is .Err(e) && e.message.contains("ssh://")
+}
+
+test "hosts move, change and go, and an endpoint stays with one host" {
+    let l = HostList {}
+    let ids: Vec<str> = []
+    for name in ["a", "b", "c"] {
+        if l.add("", "https://$name.example")? is .New(id) { ids.push(id) }
+    }
+    assert l.move_to(ids[2], 0) && l.hosts[0].id == ids[2] && l.hosts[1].id == ids[0]
+    assert l.move_to(ids[2], 99) && l.hosts[2].id == ids[2]
+    assert l.rename(ids[0], "  Work\u{7}  ") && l.hosts[0].label == "Work"
+    assert l.rename(ids[0], "") && l.hosts[0].label == "a"
+    assert (try l.set_endpoint(ids[0], "https://B.example:443")) is .Err(e) && e.message == "b has that address already"
+    l.set_endpoint(ids[0], "ssh://a.example")?
+    assert l.hosts[0].id == ids[0] && !l.hosts[0].retries_paused()
+    l.hosts[0].pause_retries = true
+    assert l.hosts[0].retries_paused()
+    // The endpoint is free again, and its new owner is another host.
+    assert l.add("", "https://a.example")? is .New(id) && id != ids[0]
+    assert l.remove(ids[1]) && !l.remove(ids[1]) && l.hosts.len() == 3
+}
+
+test "an edit changes all of a host but its id, or nothing when the address is refused" {
+    let l = HostList {}
+    let ids: Vec<str> = []
+    for name in ["a", "b"] { if l.add("", "https://$name.example")? is .New(id) { ids.push(id) } }
+    l.edit(ids[0], Details { endpoint: "ssh://me@rack.example", label: "Rack", icon: "tower" })?
+    assert l.hosts[0].id == ids[0] && l.hosts[0].label == "Rack" && l.hosts[0].endpoint == "ssh://me@rack.example" && l.hosts[0].icon == "tower"
+    for bad in ["https://b.example", "nonsense", ""] {
+        assert (try l.edit(ids[0], Details { endpoint: bad.clone(), label: "Other", icon: "cloud" })) is .Err(_)
+        assert l.hosts[0].label == "Rack" && l.hosts[0].icon == "tower"
+    }
+}
+
+test "the list comes back as it was, with what this version does not know" {
+    provide { std.sys.Host } {
+        let t = temp_ctx()
+        assert HostList.load(t.ctx).hosts.is_empty()
+        std.sys.Fs.make_dir_all(t.ctx.config_dir)?
+        let path = saved_path(t.ctx)
+        std.sys.Fs.write(path, std.bytes.of_str(r#"{"version":3,"theme":{"x":[1,2]},"hosts":[
+          {"id":"one","label":"One","endpoint":"ssh://me@one","pause_retries":true,"color":"red","icon":"spaceship"},
+          {"id":"one","label":"","endpoint":"https://two.example","icon":"cloud"},
+          {"label":"Twice","endpoint":"https://TWO.example/"},
+          {"label":"Later kind","endpoint":"quic://three"}, 7]}"#))?
+        let l = HostList.load(t.ctx)
+        assert l.note.is_empty() && l.hosts.len() == 2
+        assert l.hosts[0].id == "one" && l.hosts[0].retries_paused()
+        assert l.hosts[1].id != "one" && l.hosts[1].label == "two"
+        assert l.hosts[0].icon == "spaceship" && l.hosts[1].icon == "cloud"
+        l.save(t.ctx)?
+        let text = std.sys.Fs.read_text(path)?
+        for kept in ["\"theme\"", "\"color\"", "spaceship", "quic://three", "Later kind"] { assert text.contains(kept) }
+        let again = HostList.load(t.ctx)
+        assert saved_text(again) == text && again.hosts[1].id == l.hosts[1].id
+        std.sys.Fs.remove_tree(t.dir)?
+    }
+}
+
+test "a file that is not JSON is set aside, and a linked file stays linked" {
+    provide { std.sys.Host } {
+        let t = temp_ctx()
+        std.sys.Fs.make_dir_all(t.ctx.config_dir)?
+        let path = saved_path(t.ctx)
+        std.sys.Fs.write(path, std.bytes.of_str("{\"hosts\": ["))?
+        let l = HostList.load(t.ctx)
+        assert l.hosts.is_empty() && l.note.contains("$path.broken")
+        assert std.sys.Fs.read_text("$path.broken")? == "{\"hosts\": ["
+        std.sys.Fs.write("${t.dir}/real.json", std.bytes.of_str("{\"hosts\": []}"))?
+        std.sys.Fs.symlink("${t.dir}/real.json", path)?
+        let linked = HostList.load(t.ctx)
+        let _ = linked.add("", "https://box.example")?
+        linked.save(t.ctx)?
+        assert std.sys.Fs.stat(path)?.mode & 61440 == 40960
+        assert std.sys.Fs.read_text("${t.dir}/real.json")?.contains("https://box.example")
+        std.sys.Fs.remove_tree(t.dir)?
+    }
+}
+
+test "a file that cannot be read is never written over" {
+    provide { std.sys.Host } {
+        let t = temp_ctx()
+        let path = saved_path(t.ctx)
+        // Opening a folder as a file fails for everyone, root included.
+        std.sys.Fs.make_dir_all(path)?
+        let l = HostList.load(t.ctx)
+        assert l.hosts.is_empty() && l.read_only && l.note.contains("Changes won't be saved")
+        let _ = l.add("", "https://box.example")?
+        assert (try l.save(t.ctx)) is .Err(e) && e.kind is .Denied
+        std.sys.Fs.remove_tree(path)?
+        assert !HostList.load(t.ctx).read_only
+        std.sys.Fs.remove_tree(t.dir)?
+    }
+}
+
+test "any list survives a save and a load" {
+    verify.property(seed: 7, trials: 60) { mut t =>
+        let l = HostList {}
+        for _ in 0..t.pick(8) {
+            let label = ""
+            for _ in 0..t.pick(12) { std.text.push_scalar(mut label, [34u32, 92, 97, 32, 0x1f600, 10, 0xe9][t.pick(7)]) }
+            let _ = l.add(label, "ssh://u${t.pick(4)}@h${t.pick(4)}") ?? continue
+            let last = l.hosts.len() - 1
+            l.hosts[last].pause_retries = t.pick(2) == 0
+        }
+        let back = parse_saved(saved_text(l)) ?? HostList {}
+        assert back.hosts.len() == l.hosts.len()
+        for i in 0..l.hosts.len() {
+            assert back.hosts[i].id == l.hosts[i].id && back.hosts[i].label == l.hosts[i].label
+            assert back.hosts[i].endpoint == l.hosts[i].endpoint && back.hosts[i].pause_retries == l.hosts[i].pause_retries
+        }
+        true
+    }
+}
+
+test "both shapes of rex's host list are read" {
+    let wrapped = r#"{"home":{"host":{"id":"home"}},"hosts":[
+      {"host":{"id":"host:1","label":"Studio","endpoints":["ssh://me@studio","studio.example"]},"from":"home","held":false},
+      {"host":{"id":"host:2","label":"Odd","endpoints":["pipe://x",7]}},
+      {"host":{"id":"host:3","label":"","endpoints":["box.example"]}}],"warnings":[]}"#
+    let hosts = parse_rex_hosts(wrapped)?
+    assert hosts.len() == 2 && hosts[0].label == "Studio" && hosts[1].label == "box"
+    assert hosts[0].endpoints == ["ssh://me@studio", "https://studio.example", "https://studio.example:7297", "http://studio.example:7297"]
+    let direct = parse_rex_hosts(r#"{"hosts":[{"id":"host:1","label":"A","endpoints":["https://a.example"]}],"hash":"x"}"#)?
+    assert direct == [RexHost { label: "A", endpoints: ["https://a.example"] }]
+    assert parse_rex_hosts(r#"{"hosts":null}"#)?.is_empty()
+    let l = HostList {}
+    let _ = l.add("Mine", "http://studio.example:7297")?
+    assert l.import(hosts) == 1 && l.hosts.len() == 2 && l.hosts[1].endpoint == "https://box.example"
+    assert l.import(hosts) == 0
+}
+
+// A `rex` that is only in the person's own bin folder.
+priv layer FakeRex: Tools {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        if !cmd.program.starts_with("/") || cmd.program.starts_with("/none/") { fail std.sys.io(.NotFound, cmd.program) }
+        assert cmd.args == ["hosts", "list", "--json", "--autostart=false"]
+        if cmd.program.starts_with("/down/") {
+            return fake_out(4, "", "Error: home this machine is unreachable: no Rex server is running at /x\n")
+        }
+        fake_out(0, r#"{"hosts":[{"id":"1","label":"A","endpoints":["https://a.example"]}]}"#, "")
+    }
+}
+
+test "rex is asked without starting it, and every failure is a sentence" {
+    provide { std.sys.Env.Empty, FakeRex } {
+        let stop = std.tasks.CancelSource.new()
+        let ctx = Context.from_env()
+        ctx.bin_dir = "/up/bin"
+        assert (read_rex_hosts(ctx, stop) ?? []).len() == 1
+        ctx.bin_dir = "/down/bin"
+        assert (try read_rex_hosts(ctx, stop)) is .Err(e) && e.message.contains("isn't running")
+        ctx.bin_dir = "/none/bin"
+        assert (try read_rex_hosts(ctx, stop)) is .Err(e) && e.message.contains("isn't installed")
+        stop.close()
+    }
+}
+
+test "a machine knows which saved hosts reach it" {
+    let l = HostList {}
+    for e in ["ssh://me@box", "https://box.example.ts.net", "http://100.64.0.3:7297", "https://boxer.example.ts.net", "unix:///x.sock"] {
+        let _ = l.add("", e)?
+    }
+    let m = Machine { name: "box", address: "box.example.ts.net", ip: "100.64.0.3", host_name: "", os: "Linux", online: true, tailscale_ssh: false }
+    assert l.reaching(m) == [0, 1, 2]
+}

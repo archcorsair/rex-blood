@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Installs dist/rpm's package with its real dependencies in a clean Fedora, RHEL-like or openSUSE container and starts it.
+set -euo pipefail
+if command -v dnf >/dev/null; then
+    install() { dnf install -y -q --setopt=install_weak_deps=False "$@" >/dev/null; }; driver=mesa-vulkan-drivers
+else
+    install() { zypper -nq install --no-recommends --allow-unsigned-rpm "$@" >/dev/null; }; driver=libvulkan_lvp
+fi
+install /src/dist/rpm/rex-blood-*."$(uname -m)".rpm
+if ldd /usr/bin/rex-blood | grep 'not found'; then exit 1; fi
+rex-blood --version
+[[ $(fc-match -f '%{spacing}' monospace) == 100 ]] || { echo "no fixed-width font"; exit 1; }
+# Draws the demo with a software Vulkan driver, which loads the bundled wgpu-native and the fonts.
+install "$driver"
+rex-blood --screenshot /tmp/demo.png --scene tabs --size 1240x780
+[[ $(head -c 4 /tmp/demo.png | tail -c 3) == PNG && $(stat -c %s /tmp/demo.png) -gt 20000 ]]
+if [[ -d /out ]]; then cp /tmp/demo.png /out/; fi
+rpm -ql rex-blood
+echo "package check passed"

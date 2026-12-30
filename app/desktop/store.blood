@@ -1,0 +1,189 @@
+/// Files: the config, which is read again whenever it changes, and where the window was.
+namespace app
+
+/// The config as last read, to notice changes from an editor.
+struct ConfigFile { path: str, stamp: i64 = -1, looked_ns: u64 = 0 }
+
+const CONFIG_LOOK_NS: u64 = 1_000_000_000
+
+/// A small text file, or nothing when it can't be read.
+fn read_file(path: str) -> str needs { std.sys.Fs } {
+    match try std.sys.Fs.read_regular_bounded(path, 1024 * 1024) { .Ok(b) => std.text.from_utf8_lossy(b.view_of()), .Err(_) => "" }
+}
+
+/// The config's text, empty when there is no file yet, or why it can't be read. A file we can't read
+/// may hold everything the person ever set, so it must not look like an empty one.
+fn read_config(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    match try std.sys.Fs.read_regular_bounded(path, CONFIG_MAX) {
+        .Ok(b) => .Ok(std.text.from_utf8_lossy(b.view_of()))
+        .Err(e) => if e.kind is .NotFound { .Ok("") } else { .Err("Can't read $path: ${e.kind.message()}. Settings won't be saved.") }
+    }
+}
+
+const CONFIG_MAX: u64 = 1024 * 1024
+
+/// When the file last changed, or 0 when there is none.
+fn file_stamp(path: str) -> i64 needs { std.sys.Fs } {
+    match try std.sys.Fs.stat(std.sys.Fs.resolve(path) ?? path) { .Ok(s) => s.modified.ns ^ s.len.to_i64(), .Err(_) => 0 }
+}
+
+fn write_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let dir = std.path.parent(path) ?? ""
+    if !dir.is_empty() && (try std.sys.Fs.make_dir_all(dir)) is .Err(_) { return false }
+    // A link in place of the file is followed, for config folders kept elsewhere.
+    let real = std.sys.Fs.resolve(path) ?? path
+    (try std.sys.Fs.write_atomic(real, std.bytes.of_str(text).view_of())) is .Ok(_)
+}
+
+/// Reads the config again if the file changed. True when the look or the font may have.
+fn ConfigFile.look(mut c: ConfigFile, mut u: Ui, now: u64) -> bool needs { std.sys.Fs } {
+    if c.looked_ns > 0 && now < c.looked_ns + CONFIG_LOOK_NS { return false }
+    c.looked_ns = now
+    let stamp = file_stamp(c.path)
+    if stamp == c.stamp { return false }
+    c.stamp = stamp
+    match read_config(c.path) {
+        .Ok(text) => u.take_config(text)
+        // What was set before stays in force.
+        .Err(why) => { u.problems = [why.clone()]; u.toast = why.clone() }
+    }
+    u.dirty = true
+    true
+}
+
+/// Writes one setting and leaves the rest of the file as the person wrote it.
+fn ConfigFile.save_key(mut c: ConfigFile, mut u: Ui, key: str, val: str, text: bool) needs { std.sys.Fs } { c.save(mut u) { was => settings.edit_key(was, key, val, text) } }
+
+fn ConfigFile.save_shortcuts(mut c: ConfigFile, mut u: Ui, all: Vec<(str, Option<str>)>) needs { std.sys.Fs } {
+    c.save(mut u) { was =>
+        let next = was.clone()
+        for k in all { next = settings.edit_shortcut(next, k.0, k.1.clone()) }
+        next
+    }
+}
+
+priv fn ConfigFile.save(mut c: ConfigFile, mut u: Ui, change: |str| -> str) needs { std.sys.Fs } {
+    match read_config(c.path) {
+        .Err(why) => { u.toast = why.clone(); u.dirty = true }
+        .Ok(now) => {
+            let next = change(if now.is_empty() { settings.FIRST_CONFIG.clone() } else { now.clone() })
+            // Reading it back drops complaints about a line that is right now.
+            if write_file(c.path, next) { c.stamp = file_stamp(c.path); u.take_config(next) } else { u.toast = "Can't write ${c.path}."; u.dirty = true }
+        }
+    }
+}
+
+/// Makes the file, so an editor has something to open.
+fn ConfigFile.start_file(c: ConfigFile) needs { std.sys.Fs } {
+    if read_config(c.path) is .Ok(now) && now.is_empty() { let _ = write_file(c.path, settings.FIRST_CONFIG) }
+}
+
+/// A file or folder on this computer that a link in a terminal names.
+struct FoundFile { path: str, runs: bool }
+
+/// Endings that start something when they are opened, also without the permission to run.
+const RUNS: [str; 13] = [".desktop", ".jar", ".appimage", ".run", ".exe", ".msi", ".com", ".scr", ".bat", ".cmd", ".ps1", ".vbs", ".lnk"]
+
+fn find_file(link: ui.terminal.LinkTarget, home: str) -> Option<FoundFile> needs { std.sys.Fs } {
+    let path = match link { .File { path, .. } => path.clone(), .Url(url) => path_in_url(url, read_file("/proc/sys/kernel/hostname").trim()) }
+    if path == "~" || path.starts_with("~/") { path = "$home${path[1..]}" }
+    if !path.starts_with("/") { return .None }
+    let real = std.sys.Fs.resolve(path) ?? return .None
+    let st = std.sys.Fs.stat(real) ?? return .None
+    let kind = st.mode & 0o170000
+    if kind == 0o040000 { return .Some(FoundFile { path: real, runs: false }) }
+    if kind != 0o100000 { return .None }
+    let low = std.text.ascii_lower_str(real)
+    let runs = (st.mode & 0o111) != 0
+    for end in RUNS { if low.ends_with(end) { runs = true } }
+    .Some(FoundFile { path: real, runs })
+}
+
+fn is_file_url(url: str) -> bool { std.text.ascii_lower_str(url).starts_with("file://") }
+
+/// The path in a `file://` link, empty when it names another computer: its files are not the ones here.
+fn path_in_url(url: str, me: str) -> str {
+    if !is_file_url(url) { return "" }
+    let slash = url.find_from("/", 7) ?? return ""
+    let host = std.text.ascii_lower_str(url[7..slash].clone())
+    if !host.is_empty() && host != "localhost" && host != std.text.ascii_lower_str(me) { return "" }
+    let end = std.num.min(url.find_from("#", slash) ?? url.len(), url.find_from("?", slash) ?? url.len())
+    ui.terminal.strip_file_uri_cwd(url[..end].clone())
+}
+
+/// A path as a `file://` address.
+fn url_of_path(path: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    out.push_str("file://")
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~' { out.push_byte(c); continue }
+        out.push_byte('%')
+        out.push_byte(hex.byte((c >> 4).to_u64()))
+        out.push_byte(hex.byte((c & 15).to_u64()))
+    }
+    out.to_str() ?? ""
+}
+
+/// Opens a file or a link with whatever the desktop uses for it.
+fn run_opener(what: str) -> bool needs { std.sys.Process } { run_beside("command -v xdg-open >/dev/null || exit 9; xdg-open \"$$1\" >/dev/null 2>&1 &", [what.clone()]) }
+
+/// Starts this program once more, for another window. An update may have moved the file it came from.
+fn start_window(host: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let me = (std.sys.Fs.resolve("/proc/self/exe") ?? "rex-blood").replace(" (deleted)", "")
+    let args: Vec<str> = [me]
+    if !host.is_empty() { args.push("--host"); args.push(host.clone()) }
+    run_beside("app=$$1; shift; [ -x \"$$app\" ] || app=rex-blood; command -v \"$$app\" >/dev/null || exit 9; \"$$app\" \"$$@\" >/dev/null 2>&1 &", args)
+}
+
+fn run_beside(script: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    // The shell ends at once, so nothing is left to wait for.
+    cmd.args = ["-c", script.clone(), "sh"]
+    cmd.args.append_move(args.clone())
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(cmd, how) ?? { return false }
+    let done: Result<std.sys.Exit, std.sys.IoError> = try child.close_exit()
+    match done { .Ok(e) => e is .Code(c) && c == 0, .Err(_) => false }
+}
+
+/// Where the window was when it closed.
+@derive(Eq, Show)
+struct Place { w: f32 = 1240.0, h: f32 = 780.0, maximized: bool = false, host: str = "", session: str = "", folded: Vec<(str, str)> = [], muted: Vec<(str, str)> = [] }
+
+/// How many folded sessions and hosts, and muted tabs, to remember. Those of a host that never came back would pile up.
+const FOLDED_MAX: u64 = 200
+
+fn Place.parse(text: str) -> Place {
+    let p = Place {}
+    for raw in text.lines() {
+        let eq = raw.find("=") ?? 0
+        if eq == 0 { continue }
+        let (key, val) = (raw[..eq].clone(), raw[eq + 1..].clone())
+        match key {
+            "width" => { let _ = settings.set_num(mut p.w, val, 420.0, 16000.0) }
+            "height" => { let _ = settings.set_num(mut p.h, val, 260.0, 16000.0) }
+            "maximized" => p.maximized = val == "true"
+            "host" => p.host = model.clean_line(val)
+            "session" => p.session = model.clean_line(val)
+            // The session comes first, as its id has no spaces. A folded host has none.
+            "folded" => add_pair(mut p.folded, val)
+            "muted" => add_pair(mut p.muted, val)
+            _ => {}
+        }
+    }
+    p
+}
+
+priv fn add_pair(mut to: Vec<(str, str)>, val: str) {
+    let at = val.find(" ") ?? val.len()
+    if at < val.len() && to.len() < FOLDED_MAX { to.push((model.clean_line(val[at + 1..]), model.clean_line(val[..at]))) }
+}
+
+fn Place.text(p: Place) -> str {
+    let out = "width=${std.f32.round(p.w).to_u64()}\nheight=${std.f32.round(p.h).to_u64()}\nmaximized=${p.maximized}\nhost=${model.clean_line(p.host)}\nsession=${model.clean_line(p.session)}\n"
+    for f in p.folded { out = "${out}folded=${model.clean_line(f.1)} ${model.clean_line(f.0)}\n" }
+    for m in p.muted { out = "${out}muted=${model.clean_line(m.1)} ${model.clean_line(m.0)}\n" }
+    out
+}

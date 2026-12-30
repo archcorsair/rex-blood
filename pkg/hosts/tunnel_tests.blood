@@ -1,0 +1,223 @@
+namespace hosts
+
+// These run a pretend `ssh`: a script that acts by the machine's name. The real one is tried against
+// real servers by tools/dev/hosts-e2e.
+priv const FAKE_SSH: str = r#"#!/bin/sh
+for last in "$@"; do :; done
+host=""; prev=""; forward=""; plain=no
+for arg in "$@"; do
+  [ "$prev" = "--" ] && host="$arg"
+  [ "$prev" = "-L" ] && forward="$arg"
+  [ "$arg" = "-N" ] && plain=yes
+  prev="$arg"
+done
+case "$last" in
+  "rex server status"*) printf '{"endpoint":"unix:///run/rex/server.sock"}\n'; exit 0 ;;
+esac
+printf '%s\n' "$@" > "$0.args.$host"
+[ -n "$forward" ] || exit 9
+sock="${forward%%:*}"
+bind() { python3 -c 'import socket,sys
+s=socket.socket(socket.AF_UNIX); s.bind(sys.argv[1])' "$sock"; }
+case "$host" in
+  good) bind; printf 'Welcome!\n'; exec cat ;;
+  odd) bind; exec sh -c 'cat() { held=$(command cat); printf "%s" "$held"; }; eval "$1"' login "$last" ;;
+  gateway) if [ $plain = no ]; then echo "exec request failed on channel 0" >&2; exit 255; fi; bind; exec sleep 60 ;;
+  auth) echo "auth: Permission denied (publickey)." >&2; exit 255 ;;
+  key) echo "No ED25519 host key is known for key and you have requested strict checking." >&2; exit 255 ;;
+  drops) bind; head -c 1; sleep 0.3; echo "Connection to drops closed by remote host." >&2; exit 255 ;;
+  refuses) bind; head -c 1; echo "channel 2: open failed: connect failed: No such file or directory" >&2; exec cat ;;
+  mute) bind; cat >/dev/null ;;
+esac
+"#
+
+priv struct FakeHost { t: TempCtx }
+
+priv fn chmod(mode: str, path: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("chmod")
+    cmd.args = [mode.clone(), path.clone()]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) ?? return
+    let _ = child.close_exit() ?? .Unknown
+}
+
+priv fn fake_ssh() -> FakeHost needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let t = temp_ctx()
+    let ssh = "${t.dir}/ssh"
+    std.sys.Fs.write(ssh, std.bytes.of_str(FAKE_SSH)) ?? ()
+    chmod("755", ssh)
+    t.ctx.ssh = ssh
+    FakeHost { t }
+}
+
+/// How many tunnel folders are there.
+priv fn folders(ctx: Context) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(tunnels_folder(ctx)) ?? []
+    for e in entries { if e.kind is .Dir { n += 1 } }
+    n
+}
+
+/// Opens a tunnel and gives why it failed, or closes it and gives nothing.
+priv fn open_problem(ctx: Context, host: str, stop: std.tasks.CancelSource) -> Option<Failure>
+    needs { Tools, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let got: Result<Tunnel, Failure> = try Tunnel.open(ctx, SshTarget { host: host.clone() }, stop)
+    match move got {
+        .Ok(t) => {
+            t.close()
+            .None
+        },
+        .Err(e) => .Some(e.clone()),
+    }
+}
+
+test "a tunnel is ready on the echo, private, and gone once closed" {
+    provide { std.sys.Host, Tools.Live } {
+        let f = fake_ssh()
+        let stop = std.tasks.CancelSource.new()
+        for host in ["good", "odd"] {
+            let got: Result<Tunnel, Failure> = try Tunnel.open(f.t.ctx, SshTarget { host: host.clone() }, stop)
+            let .Ok(t) = move got else {
+                stop.close()
+                assert false
+                return
+            }
+            let path = t.path.clone()
+            let remote = t.remote.clone()
+            let there = is_socket(path)
+            let standing = t.wait(1_000_000) is .None && t.refused() is .None
+            t.close()
+            assert there && standing && remote == "/run/rex/server.sock"
+            assert !is_socket(path) && folders(f.t.ctx) == 0
+        }
+        stop.close()
+        let mode = std.sys.Fs.stat(tunnels_folder(f.t.ctx))?.mode & 511
+        assert mode == 448
+        std.sys.Fs.remove_tree(f.t.dir)?
+    }
+}
+
+test "a machine that runs no commands is forwarded without one" {
+    provide { std.sys.Host, Tools.Live } {
+        let f = fake_ssh()
+        let stop = std.tasks.CancelSource.new()
+        let problem = open_problem(f.t.ctx, "gateway", stop)
+        stop.close()
+        assert problem is .None
+        let args = std.sys.Fs.read_text("${f.t.ctx.ssh}.args.gateway")?
+        assert args.contains("\n-N\n") && !args.contains("exec cat") && args.contains("SessionType=none")
+        std.sys.Fs.remove_tree(f.t.dir)?
+    }
+}
+
+test "why a tunnel did not open is told, and nothing is left behind" {
+    provide { std.sys.Host, Tools.Live } {
+        let f = fake_ssh()
+        let stop = std.tasks.CancelSource.new()
+        let auth = open_problem(f.t.ctx, "auth", stop)
+        let key = open_problem(f.t.ctx, "key", stop)
+        let ended = open_problem(f.t.ctx, "nothing", stop)
+        stop.cancel()
+        let stopped = open_problem(f.t.ctx, "mute", stop)
+        stop.close()
+        assert auth is .Some(a) && a.problem == .AuthRefused
+        assert key is .Some(k) && k.problem == .UnknownHostKey
+        assert ended is .Some(e) && e.message == "ssh nothing: closed the connection"
+        assert stopped is .Some(s) && s.problem == .Cancelled
+        assert folders(f.t.ctx) == 0
+        std.sys.Fs.remove_tree(f.t.dir)?
+    }
+}
+
+test "a forward that dies, or that the other end turns down, is reported" {
+    provide { std.sys.Host, Tools.Live } {
+        let f = fake_ssh()
+        let stop = std.tasks.CancelSource.new()
+        let dies: Result<Tunnel, Failure> = try Tunnel.open(f.t.ctx, SshTarget { host: "drops" }, stop)
+        let .Ok(t) = move dies else {
+            stop.close()
+            assert false
+            return
+        }
+        let why = t.wait(5 * SECOND_NS)
+        t.close()
+        let turns: Result<Tunnel, Failure> = try Tunnel.open(f.t.ctx, SshTarget { host: "refuses" }, stop)
+        let .Ok(u) = move turns else {
+            stop.close()
+            assert false
+            return
+        }
+        let _ = u.wait(200_000_000)
+        let first = u.refused()
+        let second = u.refused()
+        let still = u.wait(1_000_000)
+        u.close()
+        stop.close()
+        assert why is .Some(w) && w.problem == .Unreachable && w.message.contains("closed by remote host")
+        assert first is .Some(r) && r.problem == .ForwardRefused && r.message.contains("/run/rex/server.sock")
+        assert second is .None && still is .None
+        std.sys.Fs.remove_tree(f.t.dir)?
+    }
+}
+
+test "a crashed run's folder and ssh go, and one in use stays" {
+    provide { std.sys.Host, Tools.Live } {
+        let f = fake_ssh()
+        let base = tunnels_folder(f.t.ctx)
+        std.sys.Fs.create_dir_mode(base, 448)?
+        std.sys.Fs.create_dir_mode("$base/0123456789ab", 448)?
+        std.sys.Fs.create_dir_mode("$base/ba9876543210", 448)?
+        let left = std.sys.command("sh")
+        left.args = ["-c", "sleep 50; true", "$base/0123456789ab/s:/run/x"]
+        let child = std.sys.spawn_io(left, std.sys.SpawnOptions.piped())?
+        // A pid that now belongs to something else is left alone.
+        let other = std.sys.command("sleep")
+        other.args = ["50"]
+        let bystander = std.sys.spawn_io(other, std.sys.SpawnOptions.piped()) ?? {
+            child.abort()
+            assert false
+            return
+        }
+        std.sys.Fs.write("$base/0123456789ab/pid", std.bytes.of_str("${child.pid()}")) ?? ()
+        std.sys.Fs.create_dir_mode("$base/00000000000f", 448) ?? ()
+        std.sys.Fs.write("$base/00000000000f/pid", std.bytes.of_str("${bystander.pid()}")) ?? ()
+        let used = std.sys.Fs.try_lock_path("$base/ba9876543210/tunnel") ?? .None
+        let stop = std.tasks.CancelSource.new()
+        let problem = open_problem(f.t.ctx, "good", stop)
+        stop.close()
+        let ended = child.wait_within(2 * SECOND_NS) ?? .None
+        let spared = bystander.wait_within(1_000_000) ?? .None
+        child.abort()
+        bystander.abort()
+        if move used is .Some(lock) { lock.release() }
+        assert problem is .None && ended is .Some(_) && spared is .None
+        assert !(std.sys.Fs.exists("$base/0123456789ab")?) && !(std.sys.Fs.exists("$base/00000000000f")?)
+        assert std.sys.Fs.exists("$base/ba9876543210")?
+        std.sys.Fs.remove_tree(f.t.dir)?
+    }
+}
+
+test "a shared or linked tunnel folder is refused" {
+    provide { std.sys.Host, Tools.Live } {
+        let f = fake_ssh()
+        let base = tunnels_folder(f.t.ctx)
+        std.sys.Fs.create_dir_mode(base, 448)?
+        chmod("775", base)
+        let stop = std.tasks.CancelSource.new()
+        let open = open_problem(f.t.ctx, "good", stop)
+        chmod("700", base)
+        std.sys.Fs.rename(base, "$base.real") ?? ()
+        std.sys.Fs.symlink("$base.real", base) ?? ()
+        let linked = open_problem(f.t.ctx, "good", stop)
+        stop.close()
+        assert open is .Some(a) && a.message.contains("private folder")
+        assert linked is .Some(b) && b.message.contains("private folder")
+        std.sys.Fs.remove_tree(f.t.dir)?
+    }
+}
+
+test "a percent sign in a path survives ssh's own reading of it" {
+    provide { std.sys.Env.Empty } {
+        let cmd = forward_command(Context.from_env(), SshTarget { host: "box" }, "/run/a%b/s", "/srv/%h.sock", true)
+        assert cmd.args.contains("/run/a%%b/s:/srv/%%h.sock")
+    }
+}

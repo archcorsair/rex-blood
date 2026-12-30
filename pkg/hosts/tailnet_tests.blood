@@ -1,0 +1,122 @@
+namespace hosts
+
+// The shape and the odd cases come from rex-rune's tests (MIT).
+priv const STATUS: str = r#"{
+  "Version": "1.104.5", "BackendState": "Running",
+  "Self": {"HostName": "here", "DNSName": "here.tail1234.ts.net.", "OS": "linux", "Online": true, "TailscaleIPs": ["100.64.0.1"]},
+  "Peer": {
+    "n1": {"HostName": "Zed Mac", "DNSName": "zed.tail1234.ts.net.", "OS": "macOS", "Online": true, "TailscaleIPs": ["100.64.0.2", "fd7a::2"]},
+    "n2": {"HostName": "box", "DNSName": "Box.tail1234.ts.net.", "OS": "linux", "Online": true, "sshHostKeys": ["ssh-ed25519 AAAA"]},
+    "n3": {"HostName": "localhost", "DNSName": "phone.tail1234.ts.net.", "OS": "iOS", "Online": true},
+    "n4": {"HostName": "nameless", "DNSName": "", "OS": "linux", "Online": true, "TailscaleIPs": ["fd7a:115c:a1e0::1", "100.64.0.9"]},
+    "n5": {"HostName": "", "DNSName": "", "OS": "linux", "Online": false, "TailscaleIPs": ["fd7a:115c:a1e0::2"]},
+    "n6": {"HostName": "ghost", "DNSName": "", "OS": "linux", "Online": true},
+    "n7": {"HostName": "localhost", "DNSName": "droid.tail1234.ts.net.", "OS": "android", "Tags": null, "sshHostKeys": null},
+    "n8": {"DNSName": "relay.mullvad.ts.net.", "Online": true, "ExitNodeOption": true, "Tags": ["tag:other", "tag:mullvad-exit-node"]},
+    "n9": {"DNSName": "exit.tail1234.ts.net.", "Online": true, "ExitNodeOption": true, "Tags": ["tag:mullvad-exit-node-2"]}
+  }
+}"#
+
+test "the list leaves out this computer, iOS, Mullvad and machines with no address" {
+    let names: Vec<str> = []
+    for m in parse_tailnet(STATUS)? { names.push(m.name.clone()) }
+    assert names == ["Box", "droid", "exit", "fd7a:115c:a1e0::2", "nameless", "zed"]
+}
+
+test "a machine carries what its row and its endpoints need" {
+    let all = parse_tailnet(STATUS)?
+    let box = all[0]
+    assert box.address == "Box.tail1234.ts.net" && box.tailscale_ssh && box.online && box.os == "Linux" && box.host_name == ""
+    let zed = all[5]
+    assert zed.host_name == "Zed Mac" && zed.os == "macOS" && zed.ip == "100.64.0.2" && !zed.tailscale_ssh
+    let nameless = all[4]
+    assert nameless.address == "100.64.0.9" && nameless.host_name == ""
+    assert !all[1].online && all[1].host_name == "" && all[1].os == "Android"
+    let urls: Vec<str> = []
+    for t in all[3].rex_endpoints() { urls.push(t.text()) }
+    assert urls == ["https://[fd7a:115c:a1e0::2]", "https://[fd7a:115c:a1e0::2]:7297", "http://[fd7a:115c:a1e0::2]:7297"]
+}
+
+test "without MagicDNS a machine is reached by its IP and keeps its name" {
+    let all = parse_tailnet(r#"{"CurrentTailnet":{"MagicDNSEnabled":false},"Peer":{
+      "a":{"HostName":"box","DNSName":"box.tail1.ts.net.","Online":true,"TailscaleIPs":["100.64.0.7"]}}}"#)?
+    assert all.len() == 1 && all[0].name == "box" && all[0].address == "100.64.0.7"
+}
+
+test "hostile names never become an address" {
+    let all = parse_tailnet(r#"{"Peer":{
+      "a":{"HostName":"-oProxyCommand=id","DNSName":"-oProxyCommand=id.ts.net.","Online":true,"TailscaleIPs":["100.64.0.7"]},
+      "b":{"HostName":"x","DNSName":"a b;$(id).ts.net.","Online":true},
+      "c":{"HostName":"\u001b]0;gotcha\u0007name","DNSName":"","Online":true,"TailscaleIPs":["not an ip","100.64.0.8"]},
+      "d":"a string","e":null,"f":{"HostName":7,"DNSName":["x"],"OS":{},"TailscaleIPs":"100.64.0.9","Online":"yes"}}}"#)?
+    assert all.len() == 2
+    assert all[0].address == "100.64.0.7" && all[1].address == "100.64.0.8"
+    assert all[1].name == "]0;gotchaname"
+}
+
+priv fn refusal(s: str) -> str {
+    match try parse_tailnet(s) {
+        .Ok(_) => "",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "a Tailscale that is off, signed out or unreadable says so" {
+    assert refusal(r#"{"BackendState":"Stopped","Peer":null}"#).contains("turned off")
+    assert refusal(r#"{"BackendState":"NeedsLogin"}"#).contains("isn't signed in")
+    assert refusal("not json").contains("can't read")
+    assert refusal("[]").contains("can't read")
+    assert refusal("{}") == ""
+}
+
+priv layer FakeTailscale: Tools {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.args == ["status", "--json"]
+        match cmd.program {
+            "ok" => fake_out(0, STATUS, "Warning: client and server versions differ\n"),
+            "alone" => fake_out(0, "{}", ""),
+            "down" => fake_out(1, "", "Warning: x\nfailed to connect to local tailscaled\n"),
+            "quiet" => fake_out(1, "", ""),
+            "slow" => fail std.sys.io(.TimedOut, "tailscale"),
+            _ => fail std.sys.io(.NotFound, "tailscale"),
+        }
+    }
+}
+
+priv fn listed(program: str) -> str needs { Tools, std.sys.Env } {
+    let ctx = Context.from_env()
+    ctx.tailscale = program.clone()
+    let stop = std.tasks.CancelSource.new()
+    let got: Result<Vec<Machine>, NoTailnet> = try list_tailnet(ctx, stop)
+    stop.close()
+    match got {
+        .Ok(all) => "${all.len()} machines",
+        .Err(e) => e.message.clone(),
+    }
+}
+
+test "each way tailscale can fail has its own words" {
+    provide { std.sys.Env.Empty, FakeTailscale } {
+        assert listed("ok") == "6 machines"
+        assert listed("alone").contains("no other machines")
+        assert listed("down") == "Tailscale: failed to connect to local tailscaled"
+        assert listed("quiet").contains("running and signed in")
+        assert listed("slow").contains("didn't answer")
+        assert listed("absent").contains("isn't installed")
+    }
+}
+
+test "any bytes at all give machines with safe addresses, or a refusal" {
+    let pieces = [
+        "{", "}", "[", "]", ",", ":", "\"Peer\"", "\"DNSName\"", "\"box.ts.net.\"", "\"-x\"", "\"TailscaleIPs\"", "[\"100.64.0.1\"]",
+        "null", "true", "1e999", "\"\\ud800\"", "\"n\"", "{\"Peer\":{\"n\":{\"DNSName\":", "}}}", " ", "\u{0}",
+    ]
+    verify.property(seed: 5, trials: 3000) { mut t =>
+        let s = if t.pick(2) == 0 { "{\"Peer\":{\"n\":{\"DNSName\":" } else { "" }
+        for _ in 0..t.pick(12) { s.push(pieces[t.pick(pieces.len())]) }
+        let all = parse_tailnet(s) ?? []
+        let fine = true
+        for m in all { if !is_host_name(m.address) && !is_ipv6(m.address, false) { fine = false } }
+        fine
+    }
+}

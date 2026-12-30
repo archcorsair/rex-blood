@@ -1,0 +1,284 @@
+/// Stands in for a server in `--demo` and in tests: it answers the calls the app makes by changing
+/// the made-up state, and its shells echo what is typed.
+namespace app
+
+/// While `busy`, a program runs in its shells: Enter shows no new prompt.
+pub struct Demo { pub busy: bool = false, pub closed: Option<model.State> = .None, pub made: u64 = 0, pub calls: Vec<str> = [] }
+
+/// Answers everything the app asked for. Gives back what needs a window.
+pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
+    let left: Vec<Out> = []
+    let rounds: u64 = 0
+    u.pump()
+    while !u.out.is_empty() && rounds < 32 {
+        rounds += 1
+        for o in move std.mem.replace(mut u.out, []) {
+            match move o {
+                .Call { host, method, payload } => { d.calls.push(method.clone()); d.call(mut u, host, method, payload) }
+                .CallIn { host, method, payload, .. } => { d.calls.push("session.attach"); d.calls.push(method.clone()); d.call(mut u, host, method, payload) }
+                .Calls { host, calls } => for i in 0..calls.len() {
+                    d.calls.push(calls[i].0.clone())
+                    d.call(mut u, host, calls[i].0, calls[i].1)
+                    if calls[i].0 == "session.new_window" { calls = fill_made(calls, "w${d.made}", "x${d.made}") }
+                }
+                .CloseLast(t) => { d.calls.push("session.list_blocks"); u.close_last(t, true) }
+                .Type { host, block, input, .. } => echo(mut u, host, block, if d.busy { .Text("\n") } else { input })
+                .ListDir { host, session, dir, prefix, open, .. } => {
+                    let at: str = if dir.is_empty() { "/home/mira/code/harbor" } else { dir.clone() }
+                    let some: Vec<rexapi.TerminalListDirResponseEntry> = []
+                    for e in DEMO_FILES { some.push(rexapi.TerminalListDirResponseEntry { name: e.0.clone(), file: .Some(e.1) }) }
+                    let r = rexapi.TerminalListDirResponse { path: at, home: "/home/mira", status: "ok", entries: .Some(some), truncated: false }
+                    if open { u.found_folder(host, session, dir, .Ok(r)) } else { u.took_listing(dir, prefix, .Ok(r)) }
+                }
+                .Rescan => u.machines = demo_machines()
+                .AddHost { name, url } => {
+                    d.made += 1
+                    let h = model.Host.new("n${d.made}", if name.is_empty() { host_name(url) } else { name }, .Web, url)
+                    h.conn = .Failed { why: "The demo contacts no servers." }
+                    u.m.add_host(move h)
+                    u.close_overlay()
+                }
+                .DropHost(id) => u.m.drop_host(id)
+                .Disconnect(id) => u.m.switch_off(id)
+                .PlaceHost { host, at } => {
+                    let ids = u.m.hosts.map({ h => h.id.clone() })
+                    if ids.find_index({ x => x == at }) is .Some(k) { ids.retain({ x => x != host }); ids.insert(k, host) ?? () }
+                    u.m.order_hosts(ids)
+                }
+                .SaveHost { host, to } => {
+                    let bad = bad_address(to.endpoint)
+                    if u.m.hosts.any({ h => h.id != host && hosts.same_endpoint(h.endpoint, typed_address(to.endpoint)) }) { bad = "Another host has that address already." }
+                    if !bad.is_empty() { u.refuse_host(bad); continue }
+                    u.set_host(host, hosts.Details { endpoint: typed_address(to.endpoint), ..to })
+                    u.step_back()
+                }
+                .FindUpdate => u.take_update(.Newest { version: VERSION, way: .Page })
+                .CheckAgent => u.took_agent(demo_agent(u.cfg.ssh_agent))
+                .Reconnect(id) => { let _ = u.m.set_conn(id, .Online) }
+                o => left.push(move o)
+            }
+            u.dirty = true
+        }
+        u.pump()
+    }
+    left
+}
+
+const DEMO_AGENT: str = "~/.1password/agent.sock"
+
+/// The desktop's own agent, and one more.
+fn demo_agent(chosen: str) -> hosts.AgentLook {
+    hosts.AgentLook { agents: [hosts.Agent { name: "1Password", path: DEMO_AGENT }], says: .Keys(if chosen.is_empty() { 2 } else { 6 }) }
+}
+
+fn Demo.new_block(mut d: Demo, mut u: Ui, h: u64, cwd: str) -> str {
+    d.made += 1
+    let id = "x${d.made}"
+    put(mut u.m.hosts[h], DemoBlock { id: id.clone(), program: "bash", cwd: cwd.clone() })
+    let term = ui.terminal.PaneState.new(24, 80, if u.dark() { .Dark } else { .Light })
+    let theme = u.term_theme()
+    let dark = u.dark()
+    style_pane(mut term, theme, dark, u.cfg, u.fonts)
+    let acts: Vec<ui.terminal.PaneAction> = []
+    term.feed(std.bytes.of_str(prompt_in(cwd)).view_of(), u.now_ns, mut acts)
+    u.panes.push(Pane { host: u.m.hosts[h].id.clone(), block: id.clone(), term: move term, tracker: ui.terminal.InputTracker.new() })
+    id
+}
+
+/// What is in every folder of the demo, and whether it is a file.
+const DEMO_FILES: [(str, bool); 9] = [("apps", false), ("docs", false), ("packages", false), ("scripts", false), ("CHANGELOG.md", true), ("package.json", true), ("README.md", true), ("release notes.md", true), (".env.example", true)]
+
+const PROMPT: str = "\x1b[1;36m~/code/harbor\x1b[0m \x1b[35mfeat/tide-alerts\x1b[0m \x1b[32m❯\x1b[0m "
+
+priv fn prompt_in(cwd: str) -> str { if cwd == "/home/mira/code/harbor" { PROMPT } else { "\x1b[1;36m${cwd.replace("/home/mira", "~")}\x1b[0m \x1b[32m❯\x1b[0m " } }
+
+fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
+    let .Some(h) = u.m.host_ix(host) else { return }
+    let sid = text_field(payload, "session_id")
+    let s = u.m.hosts[h].session_ix(sid) ?? 0
+    let wid = text_field(payload, "window_id")
+    let bid = text_field(payload, "block_id")
+    let label = text_field(payload, "label")
+    if method == "session.close_window" || method == "block.close" || method == "session.destroy" { d.closed = .Some(u.m.clone()) }
+    match method {
+        "session.new_window" => {
+            let b = d.new_block(mut u, h, "/home/mira/code/harbor")
+            let t = "w${d.made}"
+            u.m.hosts[h].sessions[s].tabs.push(single(t, b))
+            u.m.hosts[h].sessions[s].active_tab = t
+        }
+        "session.create" => {
+            let b = d.new_block(mut u, h, "/home/mira")
+            let id = "s${d.made}"
+            u.m.hosts[h].sessions.push(model.Session { id: id.clone(), label: "session ${d.made}", loaded: true, active_tab: "w${d.made}", tabs: [single("w${d.made}", b)] })
+        }
+        "session.destroy" => { u.m.hosts[h].sessions.retain({ x => x.id != sid }); u.m.settle_session() }
+        "session.close_window" => {
+            u.m.hosts[h].sessions[s].tabs.retain({ t => t.id != wid })
+            keep_active(mut u.m.hosts[h].sessions[s])
+        }
+        "session.set_label" => u.m.hosts[h].sessions[s].label = label
+        "session.set_window_label" => if u.m.hosts[h].sessions[s].tab_ix(wid) is .Some(t) { u.m.hosts[h].sessions[s].tabs[t].label = label }
+        "session.set_block_label" => if u.m.hosts[h].blocks.get_cloned(bid) is .Some(b) { b.label = label; u.m.hosts[h].blocks.insert(bid, move b) }
+        "session.new_split" => {
+            let from = text_field(payload, "anchor_id")
+            let cwd = if u.m.hosts[h].blocks.get_cloned(from) is .Some(x) { x.cwd } else { "/home/mira" }
+            let b = d.new_block(mut u, h, cwd)
+            let axis: model.Axis = if text_field(payload, "direction") == "vertical" { .Vertical } else { .Horizontal }
+            for t in mut u.m.hosts[h].sessions[s].tabs { split_in(mut t, from, b, axis, "p${d.made}") }
+        }
+        "block.close" => {
+            for t in mut u.m.hosts[h].sessions[s].tabs { take_out(mut t, bid) }
+            u.m.hosts[h].sessions[s].tabs.retain({ t => !t.layers.is_empty() })
+            keep_active(mut u.m.hosts[h].sessions[s])
+        }
+        "session.zoom_block" => for t in mut u.m.hosts[h].sessions[s].tabs {
+            zoom(mut t, bid)
+        }
+        "session.float_block" => for t in mut u.m.hosts[h].sessions[s].tabs {
+            if t.blocks().len() < 2 || !t.blocks().contains(bid) { continue }
+            take_out(mut t, bid)
+            t.layers.push(model.Layer { id: "f-$bid", floating: true, bounds: model.Rect.new(0.2, 0.15, 0.6, 0.7), nodes: [leaf(bid)], root: .Some(0) })
+            t.focused = bid.clone()
+        }
+        "session.move_block" => {
+            let near = text_field(payload, "anchor_block_id")
+            let axis: model.Axis = if text_field(payload, "direction") == "vertical" { .Vertical } else { .Horizontal }
+            for t in mut u.m.hosts[h].sessions[s].tabs { take_out(mut t, bid) }
+            for t in mut u.m.hosts[h].sessions[s].tabs { split_in(mut t, near, bid, axis, "m-$bid", text_field(payload, "side") == "before") }
+            u.m.hosts[h].sessions[s].tabs.retain({ t => !t.layers.is_empty() })
+            for t in u.m.hosts[h].sessions[s].tabs { if t.blocks().contains(bid) { u.m.hosts[h].sessions[s].active_tab = t.id.clone() } }
+        }
+        "session.swap_blocks" => {
+            let other = text_field(payload, "other_block_id")
+            for t in mut u.m.hosts[h].sessions[s].tabs { for l in mut t.layers {
+                let (a, b) = (leaf_at(l, bid), leaf_at(l, other))
+                if a is .Some(i) { l.nodes[i] = .Leaf { block: other.clone() } }
+                if b is .Some(i) { l.nodes[i] = .Leaf { block: bid.clone() } }
+            } }
+        }
+        "session.move_window" => {
+            let before = text_field(payload, "before_window_id")
+            let .Some(from) = u.m.hosts[h].sessions[s].tab_ix(wid) else { return }
+            let t = u.m.hosts[h].sessions[s].tabs[from].clone()
+            drop_at(mut u.m.hosts[h].sessions[s].tabs, from)
+            let end = u.m.hosts[h].sessions[s].tabs.len()
+            let to: u64 = u.m.hosts[h].sessions[s].tab_ix(before) ?? end
+            u.m.hosts[h].sessions[s].tabs.insert(to, move t) ?? ()
+        }
+        "session.transfer_window" => {
+            let to = u.m.hosts[h].session_ix(text_field(payload, "to_session_id")) ?? return
+            let from = u.m.hosts[h].sessions[s].tab_ix(wid) ?? return
+            let t = u.m.hosts[h].sessions[s].tabs[from].clone()
+            drop_at(mut u.m.hosts[h].sessions[s].tabs, from)
+            keep_active(mut u.m.hosts[h].sessions[s])
+            let end = u.m.hosts[h].sessions[to].tabs.len()
+            let place: u64 = u.m.hosts[h].sessions[to].tab_ix(text_field(payload, "before_window_id")) ?? end
+            u.m.hosts[h].sessions[to].tabs.insert(place, move t) ?? ()
+            if payload.contains("\"focus\":true") { u.m.hosts[h].sessions[to].active_tab = wid }
+        }
+        "session.move" => {
+            let before = text_field(payload, "before_session_id")
+            let _ = u.m.apply_event(host, .SessionMoved(rexapi.SessionMoved { session_id: sid, before_session_id: some_id(before) }))
+        }
+        "client.undo_close" => if std.mem.replace(mut d.closed, .None) is .Some(m) { u.m = m }
+        _ => {}
+    }
+}
+
+fn keep_active(mut s: model.Session) {
+    if s.tab_ix(s.active_tab) is .None { s.active_tab = if s.tabs.is_empty() { "" } else { s.tabs[s.tabs.len() - 1].id.clone() } }
+}
+
+fn split_in(mut t: model.Tab, at: str, add: str, axis: model.Axis, id: str, first: bool = false) {
+    let ix: Option<u64> = .None
+    for i in 0..t.layers.len() { if t.layers[i].blocks().contains(at) { ix = .Some(i) } }
+    let .Some(i) = ix else { return }
+    split_leaf(mut t.layers[i], at, add, axis, id, first)
+    t.focused = add.clone()
+    t.tiled_zoomed = ""
+    t.zoomed = ""
+}
+
+fn split_leaf(mut l: model.Layer, at: str, add: str, axis: model.Axis, id: str, first: bool) {
+    let i = leaf_at(l, at) ?? return
+    let n = l.nodes.len()
+    l.nodes.push(leaf(if first { add } else { at }))
+    l.nodes.push(leaf(if first { at } else { add }))
+    l.nodes[i] = .Split { id: id.clone(), axis, ratio: 0.5, before: n, after: n + 1 }
+}
+
+fn zoom(mut t: model.Tab, block: str) {
+    if !t.blocks().contains(block) { return }
+    let tiled = false
+    for l in t.layers { if !l.floating && l.blocks().contains(block) { tiled = true } }
+    let on = t.zoomed != block
+    t.zoomed = if on { block.clone() } else { "" }
+    t.tiled_zoomed = if on && tiled { block.clone() } else { "" }
+}
+
+/// Where a pane is in a layer. Nodes that moves left behind don't count.
+fn leaf_at(l: model.Layer, block: str) -> Option<u64> { if l.root is .Some(r) { seek(l, r, 0, block) } else { .None } }
+
+fn seek(l: model.Layer, ix: u64, depth: u64, block: str) -> Option<u64> {
+    if depth > 32 || ix >= l.nodes.len() { return .None }
+    match l.nodes[ix] {
+        .Leaf { block: b } => if b == block { .Some(ix) } else { .None }
+        .Split { before, after, .. } => { if seek(l, before, depth + 1, block) is .Some(k) { return .Some(k) }; seek(l, after, depth + 1, block) }
+    }
+}
+
+/// Removes a pane from a tab. Its neighbour takes the space, and an empty layer goes.
+fn take_out(mut t: model.Tab, block: str) {
+    let had = t.blocks().contains(block)
+    if !had { return }
+    for l in mut t.layers {
+        let k = leaf_at(l, block) ?? { continue }
+        if l.root == .Some(k) { l.root = .None; continue }
+        for i in 0..l.nodes.len() {
+            if l.nodes[i] is .Split { before, after, .. } && (before == k || after == k) {
+                l.nodes[i] = l.nodes[if before == k { after } else { before }].clone()
+            }
+        }
+    }
+    let left_layers = std.mem.replace(mut t.layers, [])
+    left_layers.retain({ l => l.root is .Some(_) })
+    t.layers = move left_layers
+    if t.zoomed == block { t.zoomed = "" }
+    if t.tiled_zoomed == block { t.tiled_zoomed = "" }
+    let left = t.blocks()
+    if !left.contains(t.focused) { t.focused = if left.is_empty() { "" } else { left[0].clone() } }
+}
+
+/// A shell of sorts: it shows what is typed and answers every line with a new prompt.
+fn echo(mut u: Ui, host: str, block: str, input: Typed) {
+    let .Some(i) = u.pane_ix(host, block) else { return }
+    let shown: str = match input {
+        .Key { key, mods, text, .. } => if key == "enter" { "\r\n$PROMPT" } else if key == "backspace" { "\x08 \x08" } else if mods == "ctrl" && key == "key_c" { "^C\r\n$PROMPT" } else { text.clone() }
+        .Text(s) | .Paste(s) => s.replace("\n", "\r\n")
+        _ => ""
+    }
+    if shown.is_empty() { return }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    u.panes[i].term.feed_deferred(std.bytes.of_str(shown).view_of(), u.now_ns, mut acts)
+}
+
+/// `--demo` with a window.
+pub fn run_demo(mut u: Ui, mut win: Win) needs { ui.WindowHost, ui.LinuxHost, std.sys.Clock } {
+    let d = Demo {}
+    load_demo(mut u, std.sys.Clock.now())
+    loop {
+        let now = std.sys.Clock.now()
+        win.tick(mut u, now)
+        for o in d.answer(mut u) {
+            if o is .Win(.Close) { return }
+            let _ = win.local(mut u, o.clone())
+        }
+        u.pump()
+        win.follow(mut u)
+        fit_panes(mut u, now)
+        win.paint(mut u, now)
+        let rest = win.rest(u, std.sys.Clock.now())
+        if !win.turn(mut u, rest) { return }
+    }
+}

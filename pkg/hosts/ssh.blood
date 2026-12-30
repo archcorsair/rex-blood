@@ -1,0 +1,333 @@
+/// Talking to another machine through the system's `ssh`: the options every run uses, finding the Rex
+/// socket there, and turning what `ssh` said into a reason a person can act on.
+///
+/// The rules, the lookup script and the message matching follow rex-rune's `src/ssh.rs` (MIT).
+namespace hosts
+
+/// What the lookup learned about a machine where no Rex server was found.
+@derive(Eq, Show)
+pub struct Facts {
+    pub user: str,
+    pub os: str,
+    pub uid: Option<u32>,
+    /// A `rex` program is there, so a server could be started.
+    pub has_rex: bool,
+}
+
+@derive(Eq, Show)
+pub enum Problem {
+    /// No key is known for the machine. `check_host_key` shows it, and `trust_host_key` accepts it.
+    UnknownHostKey,
+    /// The machine's key differs from the known one. Never offered for trust.
+    ChangedHostKey,
+    AuthRefused,
+    /// The login worked and Rex is not installed there.
+    NoRex(Facts),
+    /// The login worked, Rex is installed, and no server's socket was found.
+    NoServer(Facts),
+    /// The socket named in the endpoint is not there.
+    MissingSocket(str),
+    /// The machine's `sshd` or its Rex server turned the forwarded connection down.
+    ForwardRefused,
+    /// The name did not resolve, nothing answered on the SSH port, or the link dropped.
+    Unreachable,
+    TimedOut,
+    /// `ssh` is not installed on this computer.
+    SshMissing,
+    Cancelled,
+    Other,
+}
+
+/// Why a host could not be reached, with a sentence to show.
+@derive(Eq, Show)
+pub struct Failure {
+    pub problem: Problem,
+    pub message: str,
+}
+
+/// Runs on the other machine without a shell of its own choosing, as Rex's own client does, so a
+/// login that accepts only Rex commands answers too. Never starts a server.
+priv const STATUS_COMMAND: str = "rex server status --json --autostart=false"
+
+/// Finds the Rex socket: what `rex server status` names, then the login user's own server, then a
+/// shared one. Prints `sock <path>` for the first that is a socket, else
+/// `none <user> <os> <uid> <rex|norex>`. Goes inside `sh -c '...'`, so it has no single quote.
+priv const FIND_SCRIPT: str = r#"r=""; if command -v rex >/dev/null 2>&1; then r=rex; elif [ -x "$HOME/.local/bin/rex" ]; then r="$HOME/.local/bin/rex"; fi; s=""; if [ -n "$r" ]; then s=$("$r" server status --autostart=false 2>/dev/null </dev/null | grep -o "unix:///.*\.sock" | head -n 1 | sed "s#^unix://##"); fi; p=""; for c in "$s" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/rex/server.sock" "${XDG_STATE_HOME:-$HOME/.local/state}/rex/run/server.sock" "$HOME/Library/Application Support/rex/server.sock" /run/rex/server.sock /var/run/rex/server.sock; do if [ -n "$c" ] && [ -S "$c" ]; then p="$c"; break; fi; done; if [ -n "$p" ]; then printf "sock %s\n" "$p"; else if [ -n "$r" ]; then r=rex; else r=norex; fi; printf "none %s %s %s %s\n" "$(id -un)" "$(uname -s)" "$(id -u)" "$r"; fi"#
+
+/// Whether a socket named in the endpoint is there. `path` passed `is_socket_path`.
+priv fn check_script(path: str) -> str {
+    "if [ -S \"$path\" ]; then printf \"sock %s\\n\" \"$path\"; else printf \"missing %s\\n\" \"$path\"; fi"
+}
+
+/// Options for every run, whatever the person's own configuration says. `BatchMode` never prompts;
+/// a shared connection is not joined, since it would keep the forward after this client lets go;
+/// and a link that has died is noticed within a minute.
+priv fn config_options(t: SshTarget) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in [
+        "BatchMode=yes", "ControlMaster=no", "ControlPath=none", "ConnectTimeout=10",
+        "ServerAliveInterval=15", "ServerAliveCountMax=3", "RemoteCommand=none", "PermitLocalCommand=no",
+        "LogLevel=INFO",
+    ] {
+        out.push("-o")
+        out.push(o.clone())
+    }
+    // Neither the agent nor a display follows this login.
+    out.push("-a")
+    out.push("-x")
+    out.push("-T")
+    if t.port is .Some(port) {
+        out.push("-p")
+        out.push("$port")
+    }
+    out
+}
+
+/// `config_options`, and unknown or changed keys refused.
+priv fn connect_options(t: SshTarget) -> Vec<str> {
+    let out = config_options(t)
+    for o in ["StrictHostKeyChecking=yes", "UpdateHostKeys=no"] {
+        out.push("-o")
+        out.push(o.clone())
+    }
+    out
+}
+
+priv fn ssh_command(ctx: Context, move args: Vec<str>, seconds: u64) -> std.sys.Command {
+    let cmd = std.sys.command(ctx.ssh)
+    cmd.args = args
+    cmd.timeout_ns = seconds * SECOND_NS
+    use_agent(ctx, mut cmd)
+    cmd
+}
+
+/// The whole command line that runs `remote` on the machine.
+priv fn remote_command(ctx: Context, t: SshTarget, remote: str) -> std.sys.Command {
+    let args = connect_options(t)
+    // Forwards the person set up for their own logins have no place in a lookup.
+    args.push("-o")
+    args.push("ClearAllForwardings=yes")
+    args.push("--")
+    args.push(t.destination())
+    args.push(remote.clone())
+    ssh_command(ctx, move args, 30)
+}
+
+/// What `ssh` said about the machine's key, if that is why it stopped.
+priv fn key_problem(stderr: str) -> Option<Problem> {
+    for mark in ["REMOTE HOST IDENTIFICATION HAS CHANGED", "REVOKED HOST KEY DETECTED", "POSSIBLE DNS SPOOFING DETECTED"] {
+        if stderr.contains(mark) { return .Some(.ChangedHostKey) }
+    }
+    let certificate = false
+    let unknown = false
+    for raw in stderr.lines() {
+        let line: str = raw.trim()
+        if line.starts_with("Host key for ") && line.ends_with("has changed and you have requested strict checking.") {
+            return .Some(.ChangedHostKey)
+        }
+        if line.starts_with("Certificate invalid:") { certificate = true }
+        if line.starts_with("No ") && line.contains(" host key is known for ") && line.ends_with("and you have requested strict checking.") {
+            unknown = true
+        }
+    }
+    if unknown && !certificate { .Some(.UnknownHostKey) } else { .None }
+}
+
+priv fn is_auth_problem(stderr: str) -> bool {
+    for raw in stderr.lines() {
+        let line = lower(raw)
+        if line.contains("permission denied (") || line.contains("too many authentication failures")
+            || line.contains("no more authentication methods to try") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_unreachable(stderr: str) -> bool {
+    for raw in stderr.lines() {
+        let line = lower(raw)
+        // A link that died while it was in use.
+        if line.starts_with("timeout, server ") || line.starts_with("client_loop: ") { return true }
+        if !line.starts_with("ssh: ") && !line.starts_with("connection ") && !line.starts_with("kex_exchange") { continue }
+        for mark in [
+            "could not resolve hostname", "connection refused", "timed out", "no route to host",
+            "network is unreachable", "host is down", "connection reset", "closed by remote host",
+        ] {
+            if line.contains(mark) { return true }
+        }
+    }
+    false
+}
+
+/// The last line of `ssh`'s that explains something, without its `ssh: `. A server's parting words,
+/// such as Tailscale SSH refusing a user, win over the `Connection closed` that follows them.
+priv fn last_line(stderr: str) -> str {
+    let best = ""
+    let any = ""
+    for raw in stderr.lines() {
+        let line: str = raw.trim()
+        if line.is_empty() || line.starts_with("Warning: Permanently added") { continue }
+        any = line.clone()
+        if line.starts_with("Connection closed by") || line.starts_with("Connection to ")
+            || line.starts_with("Transferred:") || line.starts_with("Bytes per second:") {
+            continue
+        }
+        best = line.clone()
+    }
+    let picked = if best.is_empty() { any } else { best }
+    let from: u64 = if picked.starts_with("ssh: ") { 5 } else { 0 }
+    let rest: str = picked[from..].clone()
+    clean_text(rest, 300)
+}
+
+priv fn failure(problem: Problem, message: str) -> Failure { Failure { problem: problem.clone(), message: message.clone() } }
+
+priv const UNKNOWN_KEY_WORDS: str = "This machine's SSH host key isn't trusted yet. Check the key before connecting."
+priv const CHANGED_KEY_WORDS: str = "The SSH host key changed since it was trusted, so the connection was refused. Check with whoever runs the machine, then remove the old key yourself if the change is real."
+
+/// Why an `ssh` run ended, from what it printed. `ended` describes the exit when it printed nothing.
+priv fn ssh_failure(t: SshTarget, stderr: str, ended: str) -> Failure {
+    if key_problem(stderr) is .Some(problem) {
+        let words = if problem is .UnknownHostKey { UNKNOWN_KEY_WORDS } else { CHANGED_KEY_WORDS }
+        return failure(problem, words)
+    }
+    let said = last_line(stderr)
+    let message = "ssh ${t.destination()}: ${if said.is_empty() { ended.clone() } else { said }}"
+    let problem: Problem = if is_auth_problem(stderr) {
+        .AuthRefused
+    } else if is_unreachable(stderr) {
+        .Unreachable
+    } else {
+        .Other
+    }
+    Failure { problem, message }
+}
+
+/// Why a local program could not be run at all.
+priv fn run_failure(t: SshTarget, e: std.sys.IoError) -> Failure {
+    if is_cancel(e) { return failure(.Cancelled, "Stopped.") }
+    match e.kind {
+        .NotFound => failure(.SshMissing, "ssh isn't installed on this computer. Install OpenSSH to reach this host."),
+        .TimedOut => failure(.TimedOut, "ssh ${t.destination()} did not answer in time."),
+        _ => failure(.Other, "Couldn't run ssh: ${e.kind.message()}"),
+    }
+}
+
+priv fn exit_words(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code(code) => "ended with status $code",
+        .Signal(number) => "was ended by signal $number",
+        .Unknown => "ended",
+    }
+}
+
+priv fn is_success(exit: std.sys.Exit) -> bool { exit is .Code(code) && code == 0 }
+
+/// A remote path from a machine's own answer, if a forward can use it.
+priv fn usable_socket(path: str) -> Option<str> { if is_socket_path(path) { .Some(path.clone()) } else { .None } }
+
+/// The Unix socket a `rex server status --json` answer names: the primary Unix listener's first
+/// address, else a `unix://` endpoint. A banner may come before the JSON.
+priv fn socket_from_status(stdout: str) -> Option<str> {
+    let start = stdout.find("{") ?? return .None
+    let text: str = stdout[start..].clone()
+    let doc = std.json.Value.parse(text.trim()) ?? return .None
+    if doc.get_view("listeners") is .Some(listeners) {
+        for i in 0..listeners.len() {
+            let .Some(l) = listeners.at_view(i) else { break }
+            if !(json_bool(l, "primary")) || json_text(l, "transport") != "unix" { continue }
+            if l.get_view("addresses") is .Some(all) && all.at_view(0) is .Some(first) && first.as_str() is .Some(path) {
+                if usable_socket(path) is .Some(ok) { return .Some(ok) }
+            }
+        }
+    }
+    let endpoint = json_text(doc, "endpoint")
+    if !endpoint.starts_with("unix://") { return .None }
+    let path: str = endpoint[7..].clone()
+    usable_socket(path)
+}
+
+/// The string at `key`, or `""` when it is missing or something else.
+priv fn json_text(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) {
+        .Some(x) => x.as_str() ?? "",
+        .None => "",
+    }
+}
+
+priv fn json_bool(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(x) => x.as_bool() ?? false,
+        .None => false,
+    }
+}
+
+priv enum Lookup {
+    Socket(str),
+    None(Facts),
+    Missing(str),
+    Unclear,
+}
+
+/// Reads the scripts' answer: the last line that has one, since a login may print a banner.
+priv fn parse_lookup(stdout: str) -> Lookup {
+    let answer: Lookup = .Unclear
+    for line in stdout.lines() {
+        if line.starts_with("sock ") {
+            let path: str = line[5..].clone()
+            answer = match usable_socket(path) {
+                .Some(ok) => .Socket(ok),
+                .None => .Unclear,
+            }
+        } else if line.starts_with("missing ") {
+            let path: str = line[8..].clone()
+            answer = .Missing(clean_text(path, 200))
+        } else if line.starts_with("none ") {
+            let words = line.trim().split(" ")
+            if words.len() == 5 && (words[4] == "rex" || words[4] == "norex") {
+                let uid = std.num.parse_u64(words[3]) ?? std.u64.MAX
+                answer = .None(Facts {
+                    user: clean_text(words[1], 64),
+                    os: clean_text(words[2], 32),
+                    uid: if uid <= 4294967295 { .Some(uid.to_u32()) } else { .None },
+                    has_rex: words[4] == "rex",
+                })
+            }
+        }
+    }
+    answer
+}
+
+priv fn missing_server(t: SshTarget, move facts: Facts) -> Failure {
+    let host = t.host
+    if !facts.has_rex {
+        let message = "Rex isn't installed for ${facts.user} on $host. If a server runs there under another account, add its socket to the endpoint."
+        return Failure { problem: .NoRex(facts), message }
+    }
+    let message = "No Rex server is running for ${facts.user} on $host. Run rex server start there, or add the server's socket to the endpoint. This client never starts one."
+    Failure { problem: .NoServer(facts), message }
+}
+
+/// Where the Rex server listens on the machine: the socket the endpoint names, once it is known to
+/// be there, or the one the machine reports. Logs in once or twice, and changes nothing.
+fn find_socket(ctx: Context, t: SshTarget, stop: std.tasks.CancelSource) -> str needs { Tools } fails { Failure } {
+    if t.socket is .None {
+        let out = try { Tools.run(remote_command(ctx, t, STATUS_COMMAND), stop)? } catch { e => fail run_failure(t, e) }
+        // 255 is `ssh`'s own failure, which the next login would only repeat.
+        if out.status is .Code(code) && code == 255 { fail ssh_failure(t, out.stderr, exit_words(out.status)) }
+        if is_success(out.status) && socket_from_status(out.stdout) is .Some(path) { return path }
+    }
+    let script = match t.socket {
+        .Some(path) => check_script(path),
+        .None => FIND_SCRIPT.clone(),
+    }
+    let out = try { Tools.run(remote_command(ctx, t, "sh -c '$script'"), stop)? } catch { e => fail run_failure(t, e) }
+    if !is_success(out.status) { fail ssh_failure(t, out.stderr, exit_words(out.status)) }
+    match parse_lookup(out.stdout) {
+        .Socket(path) => path,
+        .None(facts) => fail missing_server(t, facts.clone()),
+        .Missing(path) => fail Failure { problem: .MissingSocket(path.clone()), message: "$path on ${t.host} is not a socket. Is Rex running there?" },
+        .Unclear => fail Failure { problem: .Other, message: "ssh ${t.destination()} logged in, but the machine did not say where Rex listens." },
+    }
+}

@@ -1,0 +1,46 @@
+/// Which release is the newest. Asks GitHub for the page of the latest one, whose address has the version in it, so no
+/// more than that is sent or read. A release that was taken back is not the latest anymore.
+namespace updates
+
+pub const PAGE: str = "https://github.com/archcorsair/rex-blood/releases"
+
+/// Why something did not work, as a sentence.
+@derive(Eq, Show)
+pub struct Trouble { pub why: str }
+
+/// Three or four numbers with dots between them, as releases have them.
+pub fn is_version(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() < 3 || parts.len() > 4 { return false }
+    for p in parts {
+        if p.is_empty() || p.len() > 6 { return false }
+        for i in 0..p.len() { if p.byte(i) < '0' || p.byte(i) > '9' { return false } }
+    }
+    true
+}
+
+/// Whether `a` came after `b`, as every release does after a build that has no version. A fourth number counts the builds of
+/// one version.
+pub fn is_newer(a: str, b: str) -> bool {
+    if !is_version(a) || !is_version(b) { return is_version(a) }
+    let (x, y) = (a.split("."), b.split("."))
+    for i in 0u64..4 {
+        let m: u64 = if i < x.len() { std.num.parse_u64(x[i]) ?? 0 } else { 0 }
+        let n: u64 = if i < y.len() { std.num.parse_u64(y[i]) ?? 0 } else { 0 }
+        if m != n { return m > n }
+    }
+    false
+}
+
+/// The version of the latest release.
+pub fn newest() -> str needs { http.Client } fails { Trouble } {
+    let got: Result<http.ClientResponse, http.ClientError> = try http.Client.head("$PAGE/latest")
+    let to: str = match got {
+        .Ok(r) => r.header("location") ?? ""
+        .Err(e) => { if e.status() is .Some(_) { fail Trouble { why: "GitHub has no release of Rex Blood." } }; fail Trouble { why: "Can't reach GitHub." } }
+    }
+    let at = to.find("/releases/tag/v") ?? fail Trouble { why: "GitHub has no release of Rex Blood." }
+    let v = to[at + 15..].clone()
+    if !is_version(v) { fail Trouble { why: "GitHub has no release of Rex Blood." } }
+    v
+}

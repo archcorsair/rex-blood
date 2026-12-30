@@ -1,0 +1,243 @@
+/// The demo's programs that fill their pane. They draw themselves again when it changes its size, as real ones do.
+namespace app
+
+/// What such a program shows in a pane of this size, or nothing for other programs.
+fn full_screen(block: str, theme: settings.TermPalette, cols: u64, rows: u64) -> Option<str> {
+    let page = match block {
+        "a6" => lazygit(cols, rows)
+        "a7" => neovim(theme, cols, rows)
+        "b2" => btop(cols, rows)
+        "c1" => k9s(cols, rows)
+        _ => return .None
+    }
+    // On the other screen, where what is too long for a line is cut.
+    .Some("\x1b[?1049h\x1b[?7l\x1b[0m\x1b[2J$page")
+}
+
+priv fn put_at(x: u64, y: u64, s: str) -> str { "\x1b[${y + 1};${x + 1}H$s" }
+
+/// A box with a title, and a note at its lower right. `marked` is the line that is highlighted, counted from 0.
+struct Boxed { x: u64, y: u64, w: u64, h: u64, ink: str = "\x1b[0m", title: str = "", note: str = "", marked: u64 = 1_000 }
+
+/// White on blue, whatever the theme.
+priv const MARKED: str = "\x1b[44;1;38;2;255;255;255m"
+
+/// Draws it over what is there. Boxes to the right come later and cover lines that are too long.
+priv fn boxed(b: Boxed, lines: [str]) -> str {
+    if b.w < 4 || b.h < 2 { return "" }
+    let o = ""
+    for i in 0..b.h - 2 {
+        let paint: str = if i == b.marked { MARKED } else { "\x1b[0m" }
+        o = "$o${put_at(b.x, b.y + 1 + i, "$paint${" ".repeat(b.w)}")}"
+        if i < lines.len() { o = "$o${put_at(b.x + 1, b.y + 1 + i, "$paint${lines[i]}")}" }
+        o = "$o${put_at(b.x + b.w - 1, b.y + 1 + i, "\x1b[0m${b.ink}│")}${put_at(b.x, b.y + 1 + i, "│")}"
+    }
+    let top = b.w - 3 - std.num.min(b.w - 3, b.title.len())
+    let low = b.w - 3 - std.num.min(b.w - 3, b.note.len())
+    "$o\x1b[0m${b.ink}${put_at(b.x, b.y, "╭─${b.title}${"─".repeat(top)}╮")}${put_at(b.x, b.y + b.h - 1, "╰${"─".repeat(low)}${b.note}─╯")}\x1b[0m"
+}
+
+priv fn lazygit(cols: u64, rows: u64) -> str {
+    let (y, g, r, d, c, m, e) = ("\x1b[33m", "\x1b[32m", "\x1b[31m", "\x1b[90m", "\x1b[36m", "\x1b[35m", "\x1b[39m")
+    let wide = cols >= 60
+    let w = if wide { std.num.max<u64>(31, cols / 3) } else { cols }
+    // The status and the stash take three rows each, and the keys the last one.
+    let room = std.num.max(rows, 22) - 7
+    let third = room / 3
+    let (h1, h2, h3) = (third, third - 1, room - third * 2 + 1)
+    let o = boxed(Boxed { x: 0, y: 0, w, h: 3, title: "[1]-Status" }, ["${y}↑1$e harbor → ${g}feat/tide-alerts$e"])
+    o = "$o${boxed(Boxed { x: 0, y: 3, w, h: h1, ink: "\x1b[1;32m", title: "[2]-Files", note: "2 of 5", marked: 1 }, [
+        "▼ src/alerts", "   M notify.ts", "  ${r} M$e settings.tsx", "  ${r}??$e email.ts", "  ${r}??$e email.test.ts"
+    ])}"
+    o = "$o${boxed(Boxed { x: 0, y: 3 + h1, w, h: h2, title: "[3]-Local branches", note: "1 of 4" }, [
+        "  ${g}* feat/tide-alerts$e ${y}↑1$e", "${c}2d$e fix/berth-pins ${g}✓$e", "${c}5d$e master ${g}✓$e", "${c}3w$e night-map ${g}✓$e"
+    ])}"
+    o = "$o${boxed(Boxed { x: 0, y: 3 + h1 + h2, w, h: h3, title: "[4]-Commits", note: "1 of 214" }, [
+        "${r}8c1f0e2$e ${m}Mi$e Send email beside push", "${y}51d7a9b$e ${m}Mi$e Settings: pick what to hear about", "${g}f03c6d4$e ${m}Mi$e Tide layer keeps its place", "${g}2ab9e17$e ${c}Jo$e Berth pins show the zone"
+        "${g}c90d112$e ${m}Mi$e Load tides for one zone", "${g}7be4410$e ${c}Jo$e A time zone for each station", "${g}1f6a2c8$e ${m}Mi$e Zoom to a berth", "${g}94d07b5$e ${c}Jo$e Check depth against the tide", "${g}e2c8f31$e ${m}Mi$e First map of the harbor"
+    ])}"
+    o = "$o${boxed(Boxed { x: 0, y: 3 + h1 + h2 + h3, w, h: 3, title: "[5]-Stash", note: "0 of 0" }, [])}"
+    if wide {
+        o = "$o${boxed(Boxed { x: w, y: 0, w: cols - w, h: 6 + h1 + h2 + h3, title: "Unstaged changes" }, [
+            "\x1b[1mdiff --git a/src/alerts/notify.ts b/src/alerts/notify.ts", "\x1b[1mindex 4c1a0b2..9e77d31 100644", "\x1b[1m--- a/src/alerts/notify.ts", "\x1b[1m+++ b/src/alerts/notify.ts"
+            "${c}@@ -38,7 +38,10 @@$e export async function warn(", "   const berths = await berthsInZone(warning.zone)", "   if (berths.length === 0) return", "", "   for (const berth of berths) {"
+            "${r}-    await push(berth.owner, warning)", "${g}+    await Promise.all([", "${g}+      push(berth.owner, warning),", "${g}+      email(berth.owner, warning),", "${g}+    ])", "   }", " }"
+        ])}"
+    }
+    "$o${put_at(0, 6 + h1 + h2 + h3, "\x1b[34mCommit: c | Stash: s | Discard: d | Keybindings: ?\x1b[0m")}\x1b[?25l"
+}
+
+/// The theme's ground with this much of its text color in it, as the numbers after `48;2;`.
+priv fn tinted(theme: settings.TermPalette, part: f32) -> str {
+    let out = ""
+    for shift in [16u32, 8, 0] {
+        let (a, b) = ((theme.c[0] >> shift & 0xff).to_f32(), (theme.c[1] >> shift & 0xff).to_f32())
+        out = "$out;${std.f32.round(a + (b - a) * part).to_u64()}"
+    }
+    out
+}
+
+priv fn neovim(theme: settings.TermPalette, cols: u64, rows: u64) -> str {
+    let (k, s, t, f, g, e) = ("\x1b[35m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[90m", "\x1b[39m")
+    let (row, bar) = ("48;2${tinted(theme, 0.06)}", "48;2${tinted(theme, 0.1)}")
+    let text = [
+        "${k}import${e} { mail } ${k}from${e} ${s}\"../mail\"${e}"
+        "${k}import type${e} { ${t}Person${e}, ${t}Warning${e} } ${k}from${e} ${s}\"../types\"${e}"
+        ""
+        "$g/** Skips people without a confirmed address. */$e"
+        "${k}export${e} ${k}async${e} ${k}function${e} ${f}email${e}(to: ${t}Person${e}, warning: ${t}Warning${e}) {"
+        "  ${k}if${e} (!to.email?.confirmed) ${k}return${e}"
+        "  ${k}await${e} mail.${f}send${e}({"
+        "    to: to.email.address,"
+        "    subject: warning.title,"
+        "    text: ${f}body${e}(to, warning),"
+        "  })"
+        "}"
+        ""
+        "${k}function${e} ${f}body${e}(to: ${t}Person${e}, warning: ${t}Warning${e}) {"
+        "  ${k}const${e} berth = to.berths.${f}find${e}((b) => b.zone === warning.zone)"
+        "  ${k}return${e} ["
+        "    ${s}\"Hi \"${e} + to.name + ${s}\",\"${e},"
+        "    warning.title + ${s}\" covers berth \"${e} + berth?.name + ${s}\".\"${e},"
+        "    ${s}\"High water: \"${e} + ${f}height${e}(warning.peak) + ${s}\", \"${e} + ${f}time${e}(warning.at),"
+        "    ${s}\"Stop these emails: \"${e} + ${f}unsubscribe${e}(to),"
+        "  ].${f}join${e}(${s}\"\\n\\n\"${e})"
+        "}"
+        ""
+        "${k}function${e} ${f}height${e}(metres: ${t}number${e}) {"
+        "  ${k}return${e} metres.${f}toFixed${e}(1) + ${s}\" m\"${e}"
+        "}"
+        ""
+        "${k}function${e} ${f}time${e}(at: ${t}Date${e}) {"
+        "  ${k}return${e} at.${f}toLocaleTimeString${e}(${s}\"en\"${e}, {"
+        "    hour: ${s}\"2-digit\"${e},"
+        "    minute: ${s}\"2-digit\"${e},"
+        "  })"
+        "}"
+        ""
+        "$g/** One link for each person, so that a click is enough. */$e"
+        "${k}export${e} ${k}function${e} ${f}unsubscribe${e}(to: ${t}Person${e}) {"
+        "  ${k}const${e} url = ${k}new${e} ${t}URL${e}(${s}\"/alerts/email/off\"${e}, origin)"
+        "  url.searchParams.${f}set${e}(${s}\"key\"${e}, to.emailKey)"
+        "  ${k}return${e} url"
+        "}"
+        ""
+        "$g/** The address is confirmed once its link was opened. */$e"
+        "${k}export${e} ${k}async${e} ${k}function${e} ${f}confirm${e}(key: ${t}string${e}) {"
+        "  ${k}const${e} person = ${k}await${e} people.${f}byKey${e}(key)"
+        "  ${k}if${e} (!person) ${k}throw${e} ${k}new${e} ${t}Error${e}(${s}\"No such link\"${e})"
+        "  person.email.confirmed = ${k}true${e}"
+        "  ${k}await${e} people.${f}save${e}(person)"
+        "  ${k}return${e} person"
+        "}"
+    ]
+    let o = ""
+    for i in 0..std.num.max<u64>(rows, 3) - 2 {
+        let n = "${if i < 9 { " " } else { "" }}${i + 1}"
+        let line: str = if i >= text.len() { "$g~$e" } else if i == 5 { "\x1b[${row}m$t  $n$e ${text[i]}\x1b[K\x1b[0m" } else { "$g  $n$e ${text[i]}" }
+        o = "$o${put_at(0, i, line)}"
+    }
+    let foot = std.num.max<u64>(rows, 3) - 2
+    let place = " typescript   12%   6:3 "
+    o = "$o${put_at(0, foot, "\x1b[${bar}m\x1b[2K\x1b[1;44;38;2;255;255;255m NORMAL \x1b[0m\x1b[${bar}m $k feat/tide-alerts $e src/alerts/email.ts")}"
+    if cols > 72 { o = "$o${put_at(cols - place.len(), foot, place)}" }
+    "$o\x1b[0m${put_at(7, 5, "")}"
+}
+
+priv fn k9s(cols: u64, rows: u64) -> str {
+    let (y, c, e) = ("\x1b[33m", "\x1b[36m", "\x1b[39m")
+    let o = "${put_at(1, 0, "${y}Context:$e  homelab")}${put_at(1, 1, "${y}Cluster:$e  k3s")}${put_at(1, 2, "${y}CPU:$e      14%")}${put_at(1, 3, "${y}MEM:$e      38%")}"
+    if cols >= 60 { o = "$o${put_at(28, 0, "\x1b[34m<l>$e  Logs")}${put_at(28, 1, "\x1b[34m<s>$e  Shell")}${put_at(28, 2, "\x1b[34m<d>$e  Describe")}${put_at(46, 0, "\x1b[34m<ctrl-k>$e  Kill")}${put_at(46, 1, "\x1b[34m<?>$e       Help")}" }
+    let pods = [
+        "media       photos-0                  1/1    Running       0    12    318   9d", "media       music-0                   1/1    Running       0     4    142   9d", "media       video-7f6d9c              1/1    Running       1    88    911   3d"
+        "home        lights-0                  1/1    Running       0     2     64  21d", "home        doorbell-0                1/1    Running       0     6     97  21d", "home        heating-0                 1/1    Running       0     1     58  21d"
+        "backup      nightly-29                0/1    Pending       0     0      0   2m", "backup      nightly-28                0/1    Completed     0     0      0  24h"
+        "kube        dns-7c9f4                 1/1    Running       0     3     41  40d", "kube        ingress-4fd2b             1/1    Running       0     9    120  40d", "kube        metrics-5b8c6             1/1    Running       2     5     77  40d"
+    ]
+    let h = std.num.max<u64>(rows, 10) - 6
+    let lines: Vec<str> = ["\x1b[1mNAMESPACE   NAME                      READY  STATUS   RESTARTS   CPU    MEM  AGE"]
+    for p in pods { lines.push("${if p.contains("Pending") { y } else if p.contains("Completed") { "\x1b[90m" } else { c }}$p$e") }
+    o = "$o${boxed(Boxed { x: 0, y: 5, w: cols, h, ink: c.clone() }, lines)}"
+    let title = " Pods(all)[${pods.len()}] "
+    o = "$o${put_at((cols - std.num.min(cols, title.len())) / 2, 5, "\x1b[1;36m$title")}"
+    o = "$o${put_at(1, 7, "\x1b[0;30;46m${" ".repeat(cols - 2)}")}${put_at(1, 7, pods[0])}"
+    "$o\x1b[0m${put_at(cols - 1, 7, "${c}│")}${put_at(1, 5 + h, "\x1b[0;30;43m <pods> ")}\x1b[0m\x1b[?25l"
+}
+
+/// Two columns of up to four dots each, by how high the left one and the right one are.
+priv const DOTS: [str; 25] = [" ", "⢀", "⢠", "⢰", "⢸", "⡀", "⣀", "⣠", "⣰", "⣸", "⡄", "⣄", "⣤", "⣴", "⣼", "⡆", "⣆", "⣦", "⣶", "⣾", "⡇", "⣇", "⣧", "⣷", "⣿"]
+
+/// From green over yellow to red.
+priv fn heat(part: f32) -> str {
+    let (up, down) = (std.f32.min(part * 2.0, 1.0), std.f32.max(part * 2.0 - 1.0, 0.0))
+    "\x1b[38;2;${(104.0 + 114.0 * up - 4.0 * down).to_u64()};${(191.0 - 3.0 * up - 106.0 * down).to_u64()};${(108.0 - 32.0 * up + 2.0 * down).to_u64()}m"
+}
+
+/// How busy it was `i` steps ago, up to 1.
+priv fn load(i: u64, calm: f32) -> f32 {
+    let t = i.to_f32()
+    std.f32.clamp(calm + 0.22 * std.f32.sin(t * 0.21) + 0.13 * std.f32.sin(t * 0.83 + 1.0) + 0.07 * std.f32.sin(t * 2.3), 0.04, 1.0)
+}
+
+/// How many of a row's four dots are lit.
+priv fn dots(i: u64, calm: f32, h: u64, up: u64) -> u64 {
+    let d = (load(i, calm) * (h * 4).to_f32()).to_u64()
+    std.num.min<u64>(4, d - std.num.min(d, up * 4))
+}
+
+priv fn graph(x: u64, y: u64, w: u64, h: u64, calm: f32) -> str {
+    let o = ""
+    for r in 0..h {
+        let up = h - 1 - r
+        let line = ""
+        for c in 0..w {
+            line = "$line${DOTS[dots(c * 2, calm, h, up) * 5 + dots(c * 2 + 1, calm, h, up)]}"
+        }
+        o = "$o${put_at(x, y + r, "${heat((up + 1).to_f32() / h.to_f32())}$line")}"
+    }
+    "$o\x1b[0m"
+}
+
+priv fn meter(part: f32, w: u64) -> str {
+    let o = ""
+    for i in 0..w { o = "$o${if i.to_f32() < part * w.to_f32() { heat(i.to_f32() / w.to_f32()) } else { "\x1b[90m" }}■" }
+    "$o\x1b[39m"
+}
+
+priv fn btop(cols: u64, rows: u64) -> str {
+    let h = std.num.max<u64>(rows, 20)
+    let top = h / 3
+    let wide = cols >= 60
+    let cores = std.num.min<u64>(8, top - 2)
+    let side: u64 = if wide { 27 } else { 0 }
+    let o = boxed(Boxed { x: 0, y: 0, w: cols, h: top, ink: "\x1b[32m", title: "cpu", note: "up 12d 04:18" }, [])
+    o = "$o${graph(1, 1, cols - 2 - side, top - 2, 0.42)}"
+    if wide {
+        for i in 0..cores {
+            let busy = load(i * 7 + 3, 0.36)
+            o = "$o${put_at(cols - side, 1 + i, "\x1b[0m C$i ${meter(busy, 10)} ${padded((busy * 100.0).to_u64(), 3)}%  ${41 + i * 3 % 7}°C")}"
+        }
+    }
+    let (low, left): (u64, u64) = (h - top, if wide { cols * 2 / 5 } else { 0 })
+    if wide {
+        let mem = low / 2
+        let bar = left - 2
+        o = "$o${boxed(Boxed { x: 0, y: top, w: left, h: mem, ink: "\x1b[33m", title: "mem" }, ["Total:     31.2 GiB", "Used:      11.8 GiB  38%", meter(0.38, bar), "Available: 19.4 GiB  62%", meter(0.62, bar), "Cached:     8.1 GiB  26%", meter(0.26, bar)])}"
+        o = "$o${boxed(Boxed { x: 0, y: top + mem, w: left, h: low - mem, ink: "\x1b[34m", title: "net", note: "eth0" }, ["↓ 4.12 MiB/s"])}"
+        let tall = low - mem - 3
+        if low > mem + 4 { o = "$o${graph(1, top + mem + 2, left - 2, tall, 0.34)}" }
+    }
+    let procs: [(str, str, str, f32)] = [
+        (" 2184", "node     ", "server.js --port 8080   ", 0.23), (" 2191", "node     ", "worker.js               ", 0.17), ("  911", "redis-ser", "redis-server *:6379     ", 0.06), ("  604", "dockerd  ", "dockerd -H fd://        ", 0.04)
+        ("  588", "container", "containerd              ", 0.02), (" 4410", "sshd     ", "sshd: mira [priv]       ", 0.01), (" 4433", "btop     ", "btop                    ", 0.01), ("  402", "systemd-j", "systemd-journald        ", 0.0), ("    1", "systemd  ", "init                    ", 0.0), ("  655", "cron     ", "cron -f                 ", 0.0)
+        ("  671", "systemd-n", "systemd-networkd        ", 0.0), ("  688", "systemd-r", "systemd-resolved        ", 0.0), ("  702", "dbus-daem", "dbus-daemon --system    ", 0.0), ("  713", "sshd     ", "sshd -D                 ", 0.0), ("  740", "agetty   ", "agetty tty1             ", 0.0)
+        (" 2170", "container", "containerd-shim         ", 0.0), (" 2179", "container", "containerd-shim         ", 0.0), ("  904", "container", "containerd-shim         ", 0.0), (" 4411", "bash     ", "bash                    ", 0.0), ("   12", "ksoftirqd", "ksoftirqd/0             ", 0.0)
+        ("   31", "kworker  ", "kworker/2:1             ", 0.0), ("   44", "kworker  ", "kworker/5:0             ", 0.0), ("   58", "kcompactd", "kcompactd0              ", 0.0), ("  121", "jbd2     ", "jbd2/vda1-8             ", 0.0)
+    ]
+    let lines: Vec<str> = ["\x1b[1m  Pid Program    ${if cols - left > 56 { "Command                 " } else { "" }}  Cpu%"]
+    for p in procs { lines.push("${p.0} \x1b[36m${p.1}\x1b[39m  ${if cols - left > 56 { p.2 } else { "" }}  ${heat(p.3 * 3.0)}${padded((p.3 * 100.0).to_u64(), 3)}.${(p.3 * 7300.0).to_u64() % 10}") }
+    o = "$o${boxed(Boxed { x: left, y: top, w: cols - left, h: low, ink: "\x1b[31m", title: "proc", note: "1/143" }, lines)}"
+    "$o\x1b[?25l"
+}
+
+priv fn padded(n: u64, w: u64) -> str { let s = "$n"; "${" ".repeat(w - std.num.min(w, s.len()))}$s" }

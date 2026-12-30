@@ -1,0 +1,89 @@
+/// Rex's own messages inside a terminal stream: `ESC _ rex1;<nonce>;<json> ESC \`. Only a message
+/// with the channel's nonce is Rex's; anything else is program output and passes through unchanged.
+///
+/// Ported from `ApcParser` in rex-rune (MIT, see THIRD_PARTY.md).
+namespace wire
+
+/// The largest Rex message, terminator included.
+pub const FRAME_LIMIT: u64 = 1_048_576
+
+priv const ESC: u8 = 0x1b
+
+/// One piece of a stream, in order.
+priv enum Piece {
+    Output(Vec<u8>)
+    /// The JSON of one Rex message.
+    Frame(Vec<u8>)
+}
+
+/// Splits a stream into output and Rex messages, wherever its chunks were cut.
+priv struct FrameParser {
+    prefix: Vec<u8>
+    /// The start of a possible Rex message whose end has not arrived.
+    held: Vec<u8> = []
+}
+
+priv fn frame_parser(nonce: u64) -> FrameParser {
+    let prefix: std.bytes.Bytes = std.bytes.Bytes.new()
+    prefix.push_byte(ESC)
+    prefix.push_str("_rex1;")
+    prefix.push_u64(nonce)
+    prefix.push_byte(';')
+    FrameParser { prefix: prefix.into_vec() }
+}
+
+/// Appends the pieces of `chunk` to `out`. An ordinary chunk moves through without a copy.
+priv fn split_frames(mut p: FrameParser, move chunk: Vec<u8>, mut out: Vec<Piece>) fails { Error } {
+    let from: u64 = 0
+    let data = move chunk
+    if !p.held.is_empty() {
+        // Search again only from the last held byte, which may be the terminator's ESC.
+        from = p.held.len() - 1
+        let joined = std.mem.replace(mut p.held, [])
+        joined.append_copy(data)
+        data = move joined
+    }
+    let first = find_frame(p, data, 0)
+    if first is .None {
+        if !data.is_empty() { out.push(.Output(move data)) }
+        return
+    }
+    let done: u64 = 0
+    let next = first
+    while next is .Some(at) {
+        if at > done { out.push(.Output(data.slice(done, at))) }
+        let body = at + p.prefix.len()
+        let search = std.num.min(std.num.max(body, if at == 0 { from } else { 0 }), data.len())
+        let .Some(stop) = find_end(data, search) else {
+            if data.len() - at > FRAME_LIMIT { fail .TooLarge { size: data.len() - at, limit: FRAME_LIMIT } }
+            p.held = if at == 0 { move data } else { data.slice(at, data.len()) }
+            return
+        }
+        if stop - at > FRAME_LIMIT { fail .TooLarge { size: stop - at, limit: FRAME_LIMIT } }
+        out.push(.Frame(data.slice(body, stop - 2)))
+        done = stop
+        next = find_frame(p, data, done)
+    }
+    if done < data.len() { out.push(.Output(data.slice(done, data.len()))) }
+}
+
+/// The next place at or after `from` where a Rex message starts, or could start if more came.
+priv fn find_frame(p: FrameParser, data: [u8], from: u64) -> Option<u64> {
+    let at = std.bytes.find_byte(data, from, data.len, ESC)
+    while at < data.len {
+        let n = std.num.min(p.prefix.len(), data.len - at)
+        if std.bytes.eq(data[at..at + n], p.prefix.view_of()[0..n]) { return .Some(at) }
+        at = std.bytes.find_byte(data, at + 1, data.len, ESC)
+    }
+    .None
+}
+
+/// Just past the first `ESC \` at or after `from`.
+priv fn find_end(data: [u8], from: u64) -> Option<u64> {
+    let at = std.bytes.find_byte(data, from, data.len, ESC)
+    while at + 1 < data.len {
+        if data[at + 1] == '\\' { return .Some(at + 2) }
+        at = std.bytes.find_byte(data, at + 1, data.len, ESC)
+    }
+    .None
+}

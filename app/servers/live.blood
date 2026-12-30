@@ -1,0 +1,685 @@
+/// Real servers: what they say goes into `Ui`, and what the person does goes out to them.
+namespace app
+
+/// The two background workers. Neither ever makes the window wait.
+pub linear struct Wires { pub client: link.Client, pub worker: hosts.Worker }
+
+/// What a reply is for.
+@derive(Eq)
+enum Purpose {
+    /// Something the person asked for. A failure is shown.
+    Asked
+    /// Attaching to a session, for this call after it. The server works on calls side by side, so one
+    /// sent along with the attach can come first.
+    Then { method: str, payload: str }
+    /// The calls that come after it.
+    Next(Vec<(str, str)>)
+    /// It answers with a session to show, unless the person went elsewhere: `moves` then.
+    Show(u64)
+    /// Whether a program runs without a tab in the session whose last one closes.
+    Last(Target)
+    /// The same for a session whose last program ended.
+    Emptied(str)
+    /// A move of focus in this session.
+    Steer(str)
+    View(str)
+    Title(str)
+    Folder(str)
+    Process(str)
+    Status(str)
+    Version
+    Own
+    /// A file on its way.
+    Upload
+    /// What is in a folder, for the path lists.
+    Listing { dir: str, prefix: str }
+    /// Whether a folder is there, to open a tab in it.
+    OpenDir { session: str, dir: str }
+}
+
+struct Waiting { call: u64, host: str, why: Purpose }
+
+/// One host as the connection worker knows it.
+struct Wire {
+    id: str
+    num: u32
+    endpoint: str
+    client_id: str = ""
+    /// Events up to this one are part of the last bootstrap.
+    seq: u64 = 0
+    /// The SSH tunnel's job, and how often in a row it ended.
+    tunnel: Option<u64> = .None
+    tries: u64 = 0
+    retry_at_ns: Option<u64> = .None
+}
+
+struct Live {
+    ctx: hosts.Context
+    saved: hosts.HostList
+    wires: Vec<Wire> = []
+    next_num: u32 = 1
+    next_call: u64 = 1
+    waiting: Vec<Waiting> = []
+    /// Questions about panes, sent a few at a time.
+    later: Vec<Later> = []
+    /// Files for terminals on other machines.
+    to_send: Vec<ToSend> = []
+    /// Terminals whose block is gone, to close.
+    closed: Vec<(str, str)> = []
+    /// The session to show again once its host has answered.
+    want: Option<Want> = .None
+    /// Jobs of the host worker, and what they are for.
+    scan: Option<u64> = .None
+    check: Option<(u64, str, str)> = .None
+    import: Option<u64> = .None
+    agent: Option<u64> = .None
+    /// The SSH agent of the config that the host worker knows.
+    agent_path: str = ""
+    keys: Vec<KeyJob> = []
+    /// Host and session of every terminal opened here. Only these close when their last program ends.
+    opened: Vec<(str, str)> = []
+}
+
+/// A session to show once its host lists it.
+struct Want {
+    host: str, session: str
+    /// The state's `moves` for a session just made, or its `touches` for the one from last time,
+    /// which any key or click makes pointless.
+    since: u64, made: bool
+}
+
+/// A key being fetched, shown or accepted for one host.
+struct KeyJob { job: u64, host: str, offer: Option<hosts.KeyOffer> = .None }
+
+/// How many questions about panes are open at once for one host, so a slow one holds up only itself.
+const ASK_MAX: u64 = 24
+/// How many terminals stay open while off screen.
+const PANES_MAX: u64 = 32
+
+fn Live.wire(l: Live, id: str) -> Option<u64> { l.wires.find_index({ w => w.id == id }) }
+fn Live.wire_num(l: Live, num: u32) -> Option<u64> { l.wires.find_index({ w => w.num == num }) }
+
+fn host_kind(e: hosts.Endpoint) -> model.HostKind {
+    match e {
+        .Unix(_) => .Local, .Ssh(_) => .Ssh
+        .Web(t) => if t.host.ends_with(".ts.net") { .Tailscale } else { .Web }
+    }
+}
+
+fn kind_at(endpoint: str) -> model.HostKind { if (try hosts.Endpoint.parse(endpoint)) is .Ok(e) { host_kind(e) } else { .Web } }
+
+/// Puts a host in the list, and connects to it unless the person had it `off`.
+fn Live.add(mut l: Live, mut u: Ui, mut w: Wires, id: str, name: str, endpoint: str, off: bool = false, icon: str = "") needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let h = model.Host.new(id, name, kind_at(endpoint), endpoint)
+    h.icon = icon.clone()
+    u.m.add_host(move h)
+    l.wires.push(Wire { id: id.clone(), num: l.next_num, endpoint: endpoint.clone() })
+    l.next_num += 1
+    if !off { l.connect(mut u, mut w, id) }
+    u.dirty = true
+}
+
+fn Live.connect(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let .Some(i) = l.wire(id) else { return }
+    l.wires[i].retry_at_ns = .None
+    set_conn(mut u, id, .Connecting)
+    let e = hosts.Endpoint.parse(l.wires[i].endpoint) ?? {
+        set_conn(mut u, id, .Failed { why: "Its address can't be read." })
+        return
+    }
+    match e {
+        .Unix(path) => { let _ = w.client.send(.AddHost { host: l.wires[i].num, url: "unix://$path" }) }
+        .Web(t) => { let _ = w.client.send(.AddHost { host: l.wires[i].num, url: t.text() }) }
+        .Ssh(t) => l.wires[i].tunnel = .Some(w.worker.connect(t))
+    }
+}
+
+fn set_conn(mut u: Ui, id: str, move c: model.Conn) {
+    if u.m.set_conn(id, move c) { u.dirty = true }
+}
+
+/// Takes everything the servers sent since the last look. Returns true when there may be more.
+fn Live.drain(mut l: Live, mut u: Ui, mut w: Wires, now: u64) -> bool needs { std.sys.Net, hosts.Io } {
+    // A flood of output must not keep the window from drawing.
+    for _ in 0..256 {
+        let .Some(ev) = w.client.next() else { return false }
+        l.on_link(mut u, mut w, move ev, now)
+    }
+    true
+}
+
+fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: u64) {
+    let .Some(i) = l.wire_num(ev.host()) else { return }
+    let id = l.wires[i].id.clone()
+    match move ev {
+        .Connecting { .. } => {
+            // While waiting between tries the reason stays up.
+            if u.m.host_ix(id) is .Some(h) && !(u.m.hosts[h].conn is .Waiting { .. }) { set_conn(mut u, id, .Connecting) }
+        }
+        .Connected { welcome, .. } => l.set_client(mut u, i, welcome.client_id)
+        .Bootstrapped { seq, json, .. } => l.on_bootstrap(mut u, i, seq, json)
+        .Disconnected { fault, retry_ms, .. } => {
+            let why = fault_text(fault)
+            set_conn(mut u, id, if retry_ms is .Some(ms) { .Waiting { retry_at_ns: now + ms * 1_000_000, why } } else { .Failed { why } })
+            l.forget_calls(id)
+        }
+        .Server { seq, event, .. } => {
+            if seq <= l.wires[i].seq { return }
+            // The stream tells the owner only along with a new size.
+            if event is .Session { event: .BlockOwnerChanged(c), .. } && u.pane_ix(id, c.block_id) is .Some(k) { u.set_owner(k, c.owner.clone() ?? "") }
+            let fx = u.m.apply_event(id, event)
+            l.on_effects(mut u, mut w, move fx)
+            l.close_unplaced(mut u, mut w)
+            u.dirty = true
+        }
+        .Uploading { call, done, .. } => u.upload_moved(call, done)
+        .Reply { call, result, .. } => {
+            l.on_reply(mut u, call, move result)
+            // Before anything opens again: a tab that went to another session has the same blocks there.
+            for c in std.mem.replace(mut l.closed, []) {
+                if l.wire(c.0) is .Some(k) { let _ = w.client.send(.CloseTerminal { host: l.wires[k].num, block: c.1.clone() }) }
+            }
+            l.close_unplaced(mut u, mut w)
+        }
+        .Attached { json, .. } => {
+            if (try std.json.decode<rexapi.SessionAttachResponse>(json)) is .Ok(a) {
+                l.set_client(mut u, i, a.client_id)
+                let fx = u.m.apply_view(id, a.view)
+                l.on_effects(mut u, mut w, move fx)
+                l.close_unplaced(mut u, mut w)
+            }
+        }
+        .Restored { block, terminal, info, .. } => {
+            let .Some(k) = u.pane_ix(id, block) else { return }
+            u.panes[k].shape = info.mouse_shape.clone()
+            restore(mut u, k, move terminal, info.password_input)
+        }
+        .Output { block, bytes, .. } => u.take_output(id, block, bytes.view_of(), now)
+        .Resized { block, size, owner, .. } => {
+            let .Some(k) = u.pane_ix(id, block) else { return }
+            u.set_owner(k, owner ?? "")
+            resize_term(mut u.panes[k].term, size.rows.to_u64(), size.cols.to_u64())
+        }
+        .Themed { .. } => {}
+        .Exited { block, code, .. } => {
+            u.m.set_exit(id, block, code)
+            u.dirty = true
+        }
+        .Live { block, live, .. } => if u.pane_ix(id, block) is .Some(k) { u.panes[k].live = live; u.panes[k].term.dirty = true }
+        .TerminalClosed { block, reason, .. } => {
+            let .Some(k) = u.pane_ix(id, block) else { return }
+            // Its last screen stays until the tab does not show it any more.
+            u.panes[k].live = false
+            u.panes[k].ended = if reason is .Failed | .Unsupported { .Failed } else { .Gone }
+            u.dirty = true
+        }
+        .InputDropped { .. } => { u.toast = "Typing is not sent while the host is away."; u.dirty = true }
+    }
+}
+
+/// Shows what a program wrote. Only the one in front of the person gets to change the clipboard.
+fn Ui.take_output(mut u: Ui, host: str, block: str, bytes: [u8], now: u64) {
+    let .Some(k) = u.pane_ix(host, block) else { return }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    u.panes[k].term.feed_deferred(bytes, now, mut acts)
+    let front = u.active && u.cfg.programs_may_copy && host == u.m.host && block == u.m.focused_block()
+    if front { for a in move acts { if move a is .CopyText(s) { u.out.push(.Copy(s)) } } }
+}
+
+fn restore(mut u: Ui, k: u64, move t: vt.Terminal, password: bool) {
+    u.panes[k].term.term = move t
+    u.panes[k].term.select(.None, false)
+    u.panes[k].copying = .None
+    u.panes[k].term.set_password_input(password)
+    let theme = u.term_theme()
+    let dark = u.dark()
+    style_pane(mut u.panes[k].term, theme, dark, u.cfg, u.fonts)
+    u.panes[k].term.snap_dirty = true
+    u.panes[k].term.flush_snapshot()
+    u.panes[k].live = true
+    u.dirty = true
+}
+
+fn resize_term(mut t: ui.terminal.PaneState, rows: u64, cols: u64) {
+    if rows == 0 || cols == 0 || (t.term.rows() == rows && t.term.cols() == cols) { return }
+    t.term.resize(rows, cols)
+    t.snap_dirty = true
+    t.flush_snapshot()
+    t.dirty = true
+}
+
+fn Live.on_bootstrap(mut l: Live, mut u: Ui, i: u64, seq: u64, json: str) {
+    let id = l.wires[i].id.clone()
+    let boot = std.json.decode<rexapi.SessionBootstrapResponse>(json) ?? {
+        set_conn(mut u, id, .Failed { why: "It sent an answer this version can't read." })
+        return
+    }
+    l.wires[i].seq = seq
+    l.set_client(mut u, i, boot.client_id)
+    l.wires[i].tries = 0
+    for p in mut u.panes { if p.host == id { p.told = ""; if !(p.ended is .No) { p.forget() } } }
+    let fx = u.m.apply_bootstrap(id, boot)
+    l.on_boot_effects(mut u, id, move fx)
+    l.ask(id, "server.version", std.json.encode(rexapi.ServerVersionRequest {}), .Version)
+    u.claim = true
+    u.dirty = true
+}
+
+fn Live.set_client(mut l: Live, mut u: Ui, i: u64, client: str) {
+    l.wires[i].client_id = client.clone()
+    u.m.set_client(l.wires[i].id, client)
+}
+
+/// Shows the session asked for as soon as its host lists it.
+fn Live.show_wanted(mut l: Live, mut u: Ui) {
+    let .Some(at) = l.want.clone() else { return }
+    let .Some(h) = u.m.host_ix(at.host) else { l.want = .None; return }
+    if !at.holds(u) { l.want = .None; return }
+    if u.m.hosts[h].session_ix(at.session) is .None { return }
+    l.want = .None
+    u.show_session(at.host, at.session)
+}
+
+/// Whether the person has stayed where they were.
+fn Want.holds(w: Want, u: Ui) -> bool { w.since == (if w.made { u.moves } else { u.touches }) }
+
+/// Nothing will answer what was asked over a connection that is gone.
+fn Live.forget_calls(mut l: Live, id: str) {
+    l.waiting.retain({ x => x.host != id })
+    l.later.retain({ x => x.host != id })
+}
+
+/// Lets go of the streams of panes no tab shows. The server ends them when a tab closes, and Undo
+/// Close brings the pane back under the same id, which then needs a new one.
+fn Live.close_unplaced(mut l: Live, mut u: Ui, mut w: Wires) {
+    for i in 0..u.panes.len() {
+        if u.panes[i].sent is .None && u.panes[i].ended is .No { continue }
+        let .Some(h) = u.m.host_ix(u.panes[i].host) else { continue }
+        if model.block_placed(u.m.hosts[h], u.panes[i].block) { continue }
+        if l.wire(u.panes[i].host) is .Some(x) { let _ = w.client.send(.CloseTerminal { host: l.wires[x].num, block: u.panes[i].block.clone() }) }
+        u.panes[i].forget()
+    }
+}
+
+/// After a bootstrap: the layout of every session, and what runs in every pane.
+fn Live.on_boot_effects(mut l: Live, mut u: Ui, id: str, move fx: Vec<model.Effect>) {
+    for f in fx { if f is .Closed { host, block } { u.drop_pane(host, block) } }
+    let .Some(h) = u.m.host_ix(id) else { return }
+    for s in u.m.hosts[h].sessions {
+        if !s.loaded { l.ask(id, "session.view", std.json.encode(rexapi.SessionViewRequest { session_id: s.id.clone() }), .View(s.id.clone())) }
+        for t in s.tabs { for b in t.blocks() { l.ask_about(id, s.id, b, u.m.hosts[h]) } }
+    }
+}
+
+fn Live.ask(mut l: Live, host: str, method: str, payload: str, move why: Purpose) {
+    l.later.push(Later { host: host.clone(), method: method.clone(), payload: payload.clone(), why })
+}
+
+/// Asks what a pane runs. Events only tell of changes from now on.
+fn Live.ask_about(mut l: Live, host: str, session: str, block: str, h: model.Host) {
+    let .Some(b) = h.blocks.get_view(block) else { return }
+    if !b.terminal { return }
+    let asks: [(str, Purpose); 4] = [("process", .Process(block.clone())), ("title", .Title(block.clone())), ("pwd", .Folder(block.clone())), ("program_status", .Status(block.clone()))]
+    for (name, why) in asks {
+        let (session_id, block_id) = (session.clone(), block.clone())
+        // The long names are a terminal's own. Whatever else is drawn as one takes the short ones.
+        if b.creator == model.TERMINAL {
+            l.ask(host, "${model.TERMINAL}.$name", std.json.encode(rexapi.BlockCall { session_id, block_id, args: rexapi.TerminalTitleRequest {} }), why.clone())
+        } else {
+            l.ask(host, "block.method", std.json.encode(rexapi.BlockMethodRequest { session_id, block_id, method: name.clone() }), why.clone())
+        }
+    }
+}
+
+/// Asks for a session's layout, once.
+fn Live.ask_view(mut l: Live, host: str, session: str) {
+    let why = Purpose.View(session.clone())
+    if l.later.any({ x => x.host == host && x.why == why }) { return }
+    l.ask(host, "session.view", std.json.encode(rexapi.SessionViewRequest { session_id: session.clone() }), move why)
+}
+
+fn Live.on_effects(mut l: Live, mut u: Ui, mut w: Wires, move fx: Vec<model.Effect>) {
+    for f in move fx {
+        match move f {
+            .FetchView { host, session } => {
+                l.ask_view(host, session)
+            }
+            .Closed { host, block } => {
+                if l.wire(host) is .Some(i) { let _ = w.client.send(.CloseTerminal { host: l.wires[i].num, block: block.clone() }) }
+                u.drop_pane(host, block)
+            }
+            .Emptied { host, session } => if u.cfg.closing_last_tab is .CloseSession && l.opened.contains((host.clone(), session.clone())) {
+                l.ask(host, "session.list_blocks", std.json.encode(rexapi.SessionListBlocksRequest { session_id: session.clone() }), .Emptied(session.clone()))
+            }
+            .Attention { host, block, activity, msg } => {
+                let wanted = match activity { .Blocked => u.cfg.notify_waiting, .Error => u.cfg.notify_failed, _ => u.cfg.notify_finished }
+                if wanted { u.notes.push(Note.attention(u, host, block, activity, msg)) }
+            }
+            .Notify { host, block, title, body } => {
+                if !u.cfg.notify_messages { continue }
+                let (name, session, pane) = u.place_of(host, block)
+                let from = if session.is_empty() { name } else { "$name in $session" }
+                if title.is_empty() { u.notes.push(Note { host, block, title: from, body: two_lines(pane, body) }) } else {
+                    let place = if session.is_empty() { "" } else if pane.is_empty() { from } else { "$pane in $session" }
+                    u.notes.push(Note { host, block, title, body: two_lines(place, body) })
+                }
+            }
+        }
+    }
+}
+
+fn Note.attention(u: Ui, host: str, block: str, act: model.Activity, msg: str) -> Note {
+    let (name, session, pane) = u.place_of(host, block)
+    let what: str = match act { .Blocked => "$name needs you", .Error => "$name failed", .Idle | .Working => name, .Done => "$name finished" }
+    Note { host: host.clone(), block: block.clone(), title: if session.is_empty() { what } else { "$what in $session" }, body: two_lines(pane, msg) }
+}
+
+fn two_lines(a: str, b: str) -> str { if a.is_empty() || a == b { b.clone() } else if b.is_empty() { a.clone() } else { "$a\n$b" } }
+
+/// For a notification: the program in a pane, the session, and what tells the pane from others there.
+fn Ui.place_of(u: Ui, host: str, block: str) -> (str, str, str) {
+    let .Some(i) = u.m.host_ix(host) else { return ("A program", "", "") }
+    let h = u.m.hosts[i].clone()
+    let .Some(b) = h.blocks.get_cloned(block) else { return ("A program", "", "") }
+    let program = model.program_name(b.program())
+    for s in h.sessions {
+        for t in s.tabs {
+            if !t.blocks().contains(block) { continue }
+            let label = if t.label == "shell" || t.label == s.label { "" } else { t.label.clone() }
+            let task = b.name()
+            if task == program || task == label { task = if label.is_empty() { b.folder() } else { "" } }
+            let pane = if label.is_empty() { task } else if task.is_empty() { label } else { "$label: $task" }
+            if !pane.is_empty() && host != LOCAL_HOST && u.m.hosts.len() > 1 { pane = "$pane on ${h.name}" }
+            return (program, s.label.clone(), pane)
+        }
+    }
+    (program, "", "")
+}
+
+pub fn Ui.drop_pane(mut u: Ui, host: str, block: str) {
+    if u.pane_ix(host, block) is .Some(i) { drop_at(mut u.panes, i); u.dirty = true }
+}
+
+fn call_error(e: link.CallError) -> str {
+    match e {
+        .Api(why) => { let m = model.clean_line(why.message); if m.is_empty() { "The server refused." } else { m } }
+        .Offline => "The host is not connected."
+        .Lost => "The connection dropped before the server answered."
+        .Timeout => "The server did not answer in time."
+        .TooLarge => "That is too large to send."
+        .Busy => "Too much is waiting for the server."
+    }
+}
+
+fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, link.CallError>) {
+    let .Some(i) = l.waiting.find_index({ x => x.call == call }) else { return }
+    let host = l.waiting[i].host.clone()
+    let why = l.waiting[i].why.clone()
+    drop_at(mut l.waiting, i)
+    if why is .Steer(ses) { for f in u.m.steered(host, ses) { if f is .FetchView { session, .. } { l.ask_view(host, session) } } }
+    if why is .Upload { u.upload_over(call, result); return }
+    if why is .Listing { dir, prefix } { u.took_listing(dir, prefix, listing_of(result)); return }
+    if why is .OpenDir { session, dir } { u.found_folder(host, session, dir, listing_of(result)); return }
+    if why is .Last(t) { u.close_last(t, blocks_of(result) is .Some(b) && !b.any({ x => x.placement != "placed" })); return }
+    if why is .Emptied(session) {
+        // Another client may close it too, so a failure says nothing.
+        if blocks_of(result) is .Some(b) && b.is_empty() { l.ask(host, "session.destroy", std.json.encode(rexapi.SessionDestroyRequest { session_id: session.clone() }), .Own) }
+        return
+    }
+    if why is .Then { method, payload } && (result is .Ok(_) || result is .Err(.Api(_))) {
+        l.later.insert(0, Later { host, method: method.clone(), payload: payload.clone(), why: .Asked }) ?? ()
+        return
+    }
+    if why is .Next(rest) {
+        let left: Vec<(str, str)> = match result {
+            .Ok(text) => if rest.is_empty() { [] } else { made_by(text, rest) }
+            // The tab made for a pane that could not go into it must not stay.
+            .Err(e) => { u.toast = call_error(e); u.dirty = true; rest.filter({ c => c.0 == "block.close" && !c.1.contains(MADE_BLOCK) }) }
+        }
+        if !left.is_empty() { l.later.insert(0, Later { host, method: left[0].0.clone(), payload: left[0].1.clone(), why: .Next(left.slice(1, left.len())) }) ?? () }
+        return
+    }
+    let text = match result {
+        .Ok(t) => t.clone()
+        .Err(e) => {
+            if why is .Asked | .Show(_) | .Then { .. } { u.toast = call_error(e); u.dirty = true }
+            return
+        }
+    }
+    u.dirty = true
+    match why {
+        .Asked | .Own | .Upload | .Listing { .. } | .OpenDir { .. } | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        .Show(since) => {
+            let session = model.clean_line(text_field(text, "session_id"))
+            if !session.is_empty() { l.want = .Some(Want { host, session, since, made: true }) }
+        }
+        .View(_) => {
+            let v = std.json.decode<rexapi.SessionViewResponse>(text) ?? return
+            // One that came from another session is asked about again: no event repeats its folder and title.
+            let before: Vec<str> = []
+            if u.m.host_ix(host) is .Some(h) { for s in u.m.hosts[h].sessions { for b in model.session_blocks(s) { before.push(b.clone()) } } }
+            let fx = u.m.apply_view(host, v)
+            for f in fx { if f is .Closed { host, block } { u.drop_pane(host, block); l.closed.push((host.clone(), block.clone())) } }
+            let .Some(h) = u.m.host_ix(host) else { return }
+            let sid = model.clean_line(v.session_id ?? "")
+            let .Some(s) = u.m.hosts[h].session_ix(sid) else { return }
+            for b in model.session_blocks(u.m.hosts[h].sessions[s]) {
+                if !before.contains(b) { l.ask_about(host, sid, b, u.m.hosts[h]) }
+                // Closed and brought back before we saw it go.
+                if u.pane_ix(host, b) is .Some(i) && u.panes[i].ended is .Gone { u.panes[i].forget() }
+            }
+        }
+        .Title(b) => if (try std.json.decode<rexapi.TerminalTitleResponse>(text)) is .Ok(r) { u.m.set_title(host, b, r) }
+        .Folder(b) => if (try std.json.decode<rexapi.TerminalPwdResponse>(text)) is .Ok(r) { u.m.set_folder(host, b, r.pwd ?? "") }
+        .Process(b) => if (try std.json.decode<rexapi.TerminalProcessResponse>(text)) is .Ok(r) { u.m.set_process(host, b, r.foreground) }
+        .Status(b) => if (try std.json.decode<rexapi.TerminalProgramStatusResponse>(text)) is .Ok(r) { u.m.set_records(host, b, r.records) }
+        .Version => if (try std.json.decode<rexapi.ServerVersionResponse>(text)) is .Ok(r) { u.m.set_version(host, r.rex_version) }
+    }
+}
+
+fn blocks_of(r: Result<str, link.CallError>) -> Option<Vec<rexapi.BlockInfo>> {
+    let .Ok(text) = r else { return .None }
+    match try std.json.decode<rexapi.SessionListBlocksResponse>(text) { .Ok(b) => .Some(b.blocks ?? []), .Err(_) => .None }
+}
+
+fn listing_of(r: Result<str, link.CallError>) -> Result<rexapi.TerminalListDirResponse, str> {
+    match r {
+        .Err(e) => .Err(call_error(e))
+        .Ok(text) => match try std.json.decode<rexapi.TerminalListDirResponse>(text) { .Ok(d) => .Ok(d), .Err(_) => .Err("It sent an answer this version can't read.") }
+    }
+}
+
+/// Fills in what `session.new_window` made. Other answers change nothing.
+fn made_by(text: str, rest: Vec<(str, str)>) -> Vec<(str, str)> {
+    let made = std.json.decode<rexapi.SessionNewWindowResponse>(text) ?? return rest.clone()
+    let (.Some(tab), .Some(blocks)) = (made.window_id, made.block_ids) else { return rest.clone() }
+    if blocks.is_empty() { return rest.clone() }
+    let block: str = if blocks[0] is .Some(b) { model.clean_line(b) } else { "" }
+    fill_made(rest, model.clean_line(tab), block)
+}
+
+/// Work for the servers and the list of hosts: all that `Win.local`, `Files.local` and `Desktop.local` gave back.
+fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    match move o {
+        .Call { host, method, payload } => l.call(mut w, host, method, payload, match method {
+            "session.create" | "client.undo_close" => .Show(u.moves)
+            "session.focus_window" | "session.focus_block" => {
+                let ses = text_field(payload, "session_id")
+                u.m.steer(host, ses)
+                .Steer(ses)
+            }
+            _ => .Asked
+        })
+        .CloseLast(t) => if t is .Tab { host, session, .. } | .Pane { host, session, .. } {
+            l.call(mut w, host, "session.list_blocks", std.json.encode(rexapi.SessionListBlocksRequest { session_id: session.clone() }), .Last(t.clone()))
+        }
+        .CallIn { host, session, method, payload } => {
+            l.call(mut w, host, "session.attach", std.json.encode(rexapi.SessionAttachRequest { session_id: session }), .Then { method, payload })
+        }
+        .Calls { host, calls } => if !calls.is_empty() { l.call(mut w, host, calls[0].0, calls[0].1, .Next(calls.slice(1, calls.len()))) }
+        .Type { host, session, block, input } => {
+            if l.wire(host) is .Some(i) { let _ = w.client.send(.Input { host: l.wires[i].num, session, block, input: wire_input(input) }) }
+        }
+        .CancelUpload { host, call } => {
+            l.waiting.retain({ x => x.call != call })
+            l.to_send.retain({ x => x.call != call })
+            if l.wire(host) is .Some(i) { let _ = w.client.send(.CancelUpload { host: l.wires[i].num, call }) }
+        }
+        .ListDir { host, session, block, dir, prefix, open } => {
+            let ask = rexapi.TerminalListDirRequest { path: some_id(dir), prefix: some_id(prefix), files: .Some(true) }
+            let why: Purpose = if open { .OpenDir { session: session.clone(), dir: dir.clone() } } else { .Listing { dir: dir.clone(), prefix: prefix.clone() } }
+            l.call(mut w, host, rexapi.TerminalListDirRequest.METHOD, std.json.encode(rexapi.BlockCall { session_id: session, block_id: block, args: ask }), why)
+        }
+        .Reconnect(id) => l.reconnect(mut u, mut w, id)
+        .Rescan => l.rescan(mut u, mut w)
+        .AddHost { name, url } => l.add_typed(mut u, mut w, name, url)
+        .CancelAdd => if std.mem.replace(mut l.check, .None) is .Some(c) { w.worker.cancel(c.0) }
+        .DropHost(id) => l.drop_host(mut u, mut w, id)
+        .Disconnect(id) => l.disconnect(mut u, mut w, id)
+        .PlaceHost { host, at } => {
+            if !l.change(mut u, { mut s => s.index_of(at) is .Some(k) && s.move_to(host, k) }) { return }
+            u.m.order_hosts(l.saved.hosts.map({ h => h.id.clone() }))
+            u.dirty = true
+        }
+        .SaveHost { host, to } => l.save_host(mut u, mut w, host, to)
+        .CheckAgent => l.check_agent(mut u, mut w)
+        .TrustKey(id) => {
+            let .Some(i) = l.keys.find_index({ k => k.host == id }) else { return }
+            if l.keys[i].offer is .Some(offer) { l.keys[i].job = w.worker.trust_key(offer) }
+        }
+        .ImportHosts => if l.import is .None { l.import = .Some(w.worker.find_rex_hosts()) }
+        .Win(.Close) => u.closing = true
+        // Done by the time it gets here. A new `Out` is an error until it is in one of the four.
+        .Copy(_) | .Select(_) | .AskPaste { .. } | .FocusField | .FullScreen | .Raise(_) | .Win(_) => {}
+        .GiveFiles { .. } | .TakeDrop { .. } | .AskImage { .. } => {}
+        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .NewWindow | .OpenConfig | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .Restart => {}
+    }
+}
+
+fn Live.call(mut l: Live, mut w: Wires, host: str, method: str, payload: str, move why: Purpose) {
+    let .Some(i) = l.wire(host) else { return }
+    let call = l.next_call
+    l.next_call += 1
+    l.waiting.push(Waiting { call, host: host.clone(), why })
+    let _ = w.client.send(.Call { host: l.wires[i].num, call, method: method.clone(), payload: payload.clone() })
+}
+
+/// A string member of a JSON object, or nothing.
+fn text_field(json: str, name: str) -> str {
+    let found: Option<str> = try { .Some(std.json.Cursor.new(std.bytes.of_str(json)).field(name)?.as_str()?) } catch { std.json.Bad { .. } => .None }
+    found ?? ""
+}
+
+/// A question for a server that waits its turn.
+struct Later { host: str, method: str, payload: str, why: Purpose }
+
+/// Sends questions about panes, a bounded number at a time.
+fn Live.ask_more(mut l: Live, mut w: Wires) {
+    for q in l.next_asks() { l.call(mut w, q.host, q.method, q.payload, q.why.clone()) }
+}
+
+/// Takes the questions that may go out now, in order. The rest stay.
+fn Live.next_asks(mut l: Live) -> Vec<Later> {
+    let (go, rest): (Vec<Later>, Vec<Later>) = ([], [])
+    for q in move std.mem.replace(mut l.later, []) {
+        let open = l.waiting.count({ x => x.host == q.host }) + go.count({ x => x.host == q.host })
+        if open < ASK_MAX { go.push(q.clone()) } else { rest.push(q.clone()) }
+    }
+    l.later = rest
+    go
+}
+
+fn wire_input(t: Typed) -> link.Input {
+    match t {
+        .Key { key, mods, used, text, unshifted, repeat } => .Key(link.Key { key: key.clone(), action: if repeat { .Repeat } else { .Press }, mods: mods.clone(), consumed_mods: used.clone(), text: text.clone(), unshifted })
+        .Text(s) => .Text(s.clone())
+        .Paste(s) => .Paste(s.clone())
+        .Mouse { act, button, x, y, mods } => .Mouse(link.Mouse { action: match act { .Press => .Press, .Release => .Release, .Motion => .Motion }, button: button.clone(), x: x.to_u32(), y: y.to_u32(), mods: mods.clone() })
+        .Wheel { x, y, dx, dy } => .Wheel(link.Wheel { x: x.to_u32(), y: y.to_u32(), delta_x: dx.to_i32(), delta_y: dy.to_i32() })
+        .Focus(on) => .Focus(on)
+    }
+}
+
+/// Opens the terminals on screen, sizes them, and lets go of ones long out of sight.
+fn Live.sync_panes(mut l: Live, mut u: Ui, mut w: Wires, now: u64) {
+    let .Some((h, s, _)) = u.m.current_tab() else { return }
+    let host = u.m.hosts[h].id.clone()
+    let session = u.m.hosts[h].sessions[s].id.clone()
+    let online = u.m.hosts[h].conn is .Online
+    let .Some(i) = l.wire(host) else { return }
+    let num = l.wires[i].num
+    let me = l.wires[i].client_id.clone()
+    let focus = u.m.focused_block()
+    let mine: Vec<Option<str>> = []
+    for pr in u.placement().panes {
+        let is_term = if u.m.hosts[h].blocks.get_view(pr.block) is .Some(b) { b.terminal && b.unavailable.is_empty() } else { false }
+        if !is_term { continue }
+        let body = u.body_of(pr.rect)
+        let k: u64 = if u.pane_ix(host, pr.block) is .Some(k) { k } else {
+            if !online { continue }
+            let term = ui.terminal.PaneState.new(24, 80, if u.dark() { .Dark } else { .Light })
+            let theme = u.term_theme()
+            let dark = u.dark()
+            style_pane(mut term, theme, dark, u.cfg, u.fonts)
+            u.panes.push(Pane { host: host.clone(), block: pr.block.clone(), term: move term, tracker: ui.terminal.InputTracker.new(), live: false })
+            u.panes.len() - 1
+        }
+        let m = u.panes[k].term.metrics
+        let grid = m.grid_for(body.w, body.h)
+        u.panes[k].used_ns = now
+        // In copy mode the program gets no keys, and its hollow cursor says so.
+        u.panes[k].term.focused = u.active && pr.block == focus && u.panes[k].copying is .None
+        if !online || grid.rows == 0 || grid.cols == 0 { continue }
+        let size = wire.Size {
+            cols: grid.cols.to_u32(), rows: grid.rows.to_u32()
+            cell_width: std.f32.round(m.cell_w * m.scale_factor).to_u32(), cell_height: std.f32.round(m.cell_h * m.scale_factor).to_u32()
+        }
+        if !(u.panes[k].ended is .No) { continue }
+        match u.panes[k].sent {
+            .None => {
+                let _ = w.client.send(.OpenTerminal { host: num, session: session.clone(), block: pr.block.clone(), size: .Some(size) })
+                if !l.opened.contains((host.clone(), session.clone())) { l.opened.push((host.clone(), session.clone())) }
+                u.panes[k].sent = .Some(grid)
+            }
+            .Some(was) => if was != grid && u.drag is .None {
+                let _ = w.client.send(.Resize { host: num, block: pr.block.clone(), size })
+                u.panes[k].sent = .Some(grid)
+            }
+        }
+        // Programs ask the server for colors, not us.
+        if u.panes[k].live && u.panes[k].told != u.colors && u.m.hosts[h].blocks.get_view(pr.block) is .Some(b) && b.creator == model.TERMINAL {
+            u.panes[k].told = u.colors.clone()
+            l.call(mut w, host, rexapi.TerminalSetThemeRequest.METHOD, "{\"session_id\":${std.json.encode(session)},\"block_id\":${std.json.encode(pr.block)},\"args\":${u.colors}}", .Own)
+        }
+        // Another client's size stands until the person does something here.
+        if u.claim && (u.active || u.by_pointer) && !u.panes[k].owner.is_empty() && u.panes[k].owner != me { mine.push(.Some(pr.block.clone())) }
+    }
+    if online {
+        u.claim = false
+        u.by_pointer = false
+        if !mine.is_empty() {
+            let payload = std.json.encode(rexapi.SessionOwnBlockRequest { session_id: session, block_ids: .Some(mine) })
+            l.call(mut w, host, "session.own_block", payload, .Own)
+        }
+    }
+    while u.panes.len() > PANES_MAX {
+        let old: u64 = 0
+        for k in 0..u.panes.len() { if u.panes[k].used_ns < u.panes[old].used_ns { old = k } }
+        if u.panes[old].used_ns == now { break }
+        if l.wire(u.panes[old].host) is .Some(x) { let _ = w.client.send(.CloseTerminal { host: l.wires[x].num, block: u.panes[old].block.clone() }) }
+        drop_at(mut u.panes, old)
+    }
+}
+
+fn fault_text(f: link.Fault) -> str {
+    match f {
+        .BadUrl { why } => "Its address can't be used: ${model.clean_line(why)}."
+        .Unreachable { .. } => ""
+        .Tls { why } => "Its certificate was refused: ${model.clean_line(why)}."
+        .Refused { status } => if status == 403 { "It does not let this user in." } else { "It refused the connection with HTTP $status." }
+        .Protocol { why } => "It answers, but not as Rex does: ${model.clean_line(why)}."
+        .Closed { reason, .. } => { let r = model.clean_line(reason); if r.is_empty() { "It closed the connection." } else { "It closed the connection: $r." } }
+        .Dropped => "The connection dropped."
+        .Timeout => "It stopped answering."
+    }
+}

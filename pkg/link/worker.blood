@@ -1,0 +1,320 @@
+/// The worker thread: one poller, every socket, and a turn of work whenever something happens.
+namespace link
+
+/// The poller's name for a wake from another thread. Connections count from 1.
+priv const WAKE: u64 = 0
+/// The most messages from the UI one turn takes, so that sockets get theirs.
+priv const TURN_MESSAGES: u64 = 512
+/// How long a clean end may take at shutdown.
+priv const QUIT_LINGER: u64 = 500 * MS
+
+/// What the worker thread takes over.
+priv struct Start {
+    options: Options
+    seed: [u8; 32]
+    poller: std.sys.Poller
+    waker: std.sys.Waker
+    inbox: std.sync.Channel<Message>
+    back: std.sync.Sink<Message>
+    notes: std.sync.Sink<Note>
+    /// A byte here wakes the UI.
+    bell: std.os.Fd
+}
+
+priv struct Worker {
+    hub: Hub
+    hosts: Vec<Host>
+    quitting: bool = false
+}
+
+priv fn run_worker(move start: Start)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.sys.TlsRoots, std.sys.Threads, std.os.Libc } {
+    let Start { options, seed, poller, waker, inbox, back, notes, bell } = move start
+    let key = [0u8; 16]
+    for i in 0u64..16 { key[i] = seed[i] }
+    let w = Worker {
+        hub: Hub {
+            options,
+            now: std.sys.Clock.now(),
+            conns: Vec.new_linear<Conn>(),
+            notes,
+            inbox: back,
+            waker,
+            lookups: Vec.new_linear<std.sys.Thread<()>>(),
+            roots: .None,
+            chance: Masks { key: std.crypto.SipKey.from_bytes(key) },
+            scratch: std.bytes.Bytes.with_capacity(READ_CHUNK),
+        },
+        hosts: [],
+    }
+    let wakes: Vec<std.sys.PollEvent> = []
+    let until: u64 = NEVER
+    while !w.quitting || (!w.hub.conns.is_empty() && w.hub.now < until) {
+        turn(mut w, inbox)
+        if w.quitting && until == NEVER {
+            until = w.hub.now + QUIT_LINGER
+            for h in mut w.hosts { host_close(mut h, mut w.hub, QUIT_LINGER) }
+            w.hosts = []
+        }
+        let next = if w.quitting { until } else { NEVER }
+        for h in mut w.hosts { next = std.num.min(next, host_tick(mut h, mut w.hub)) }
+        let busy = settle(mut w, mut poller, mut next)
+        if w.hub.noisy {
+            w.hub.noisy = false
+            // A full pipe already wakes the UI.
+            let _ = std.sys.Net.send_vectored2(bell, b"!", []) ?? 0
+        }
+        let now = std.sys.Clock.now()
+        let wait: Option<u64> = if busy { .Some(0) } else if next == NEVER { .None } else { .Some(next - std.num.min(next, now)) }
+        wakes.clear()
+        try { let _ = std.sys.Poll.wait(mut poller, mut wakes, wait)? } catch {
+            // Never seen. Don't spin if it happens.
+            std.sys.IoError { .. } => std.sys.Clock.sleep(std.time.millis(20)),
+        }
+        w.hub.now = std.sys.Clock.now()
+        for e in wakes { if e.token.raw != WAKE { step_key(mut w, e.token.raw, e.writable || e.error || e.hangup) } }
+        step_buffered(mut w)
+        hub_reap(mut w.hub, false)
+    }
+    close_fd(move bell)
+    let Worker { hub, .. } = move w
+    let Hub { conns, notes: sink, inbox: way_back, waker: bellman, lookups, roots, .. } = move hub
+    while (try conns.pop()).ok() is .Some(c) { conn_drop(move c) }
+    conns.drain_with({ move c => conn_drop(move c) })
+    while (try lookups.pop()).ok() is .Some(t) { t.join() }
+    lookups.drain_with({ move t => t.join() })
+    if move roots is .Some(shared) { shared.release() }
+    way_back.release()
+    bellman.release()
+    sink.close()
+    sink.release()
+    inbox.close()
+    inbox.release()
+    try { std.sys.Poll.close(mut poller)? } catch { std.sys.IoError { .. } => return }
+}
+
+/// Does what the UI asked for since the last turn.
+priv fn turn(mut w: Worker, inbox: std.sync.Channel<Message>)
+    needs { std.sys.Net, std.sys.Random, std.os.Libc } {
+    for _ in 0u64..TURN_MESSAGES {
+        if w.quitting { return }
+        let .Ok(m) = inbox.try_recv() else { return }
+        match move m {
+            .Quit => { w.quitting = true }
+            .Cut { host, block } => {
+                let .Some(i) = host_index(w, host) else { continue }
+                let key = w.hosts[i].conn
+                for p in w.hosts[i].panes { if p.block == block { key = p.conn } }
+                conn_failed(mut w, key, .Dropped)
+            }
+            .Command { serial, command } => obey(mut w, serial, move command),
+            .Consumed { host, block, weight } => {
+                for h in mut w.hosts {
+                    if h.id != host { continue }
+                    if block.is_empty() {
+                        h.unread -= std.num.min(h.unread, weight)
+                    } else {
+                        for p in mut h.panes { if p.block == block { p.unread -= std.num.min(p.unread, weight) } }
+                    }
+                }
+            }
+            .Resolved { serial, attempt, found } => {
+                for h in mut w.hosts { if h.serial == serial { host_resolved(mut h, mut w.hub, attempt, move found); break } }
+            }
+        }
+    }
+    w.hub.waker.wake()
+}
+
+priv fn host_index(w: Worker, id: u32) -> Option<u64> {
+    for i in 0u64..w.hosts.len() { if w.hosts[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn obey(mut w: Worker, serial: u64, move command: Command) needs { std.sys.Net, std.sys.Random } {
+    let id = command_host(command)
+    let at = host_index(w, id)
+    if command is .AddHost { url, session, .. } {
+        if at is .Some(i) { remove_host(mut w, i) }
+        add_host(mut w, serial, id, url, session)
+        return
+    }
+    let .Some(i) = at else {
+        if command is .Call { call, .. } | .Upload { call, .. } {
+            hub_emit(mut w.hub, serial, 64, .Reply { host: id, call, seq: 0, result: .Err(.Offline) })
+        }
+        return
+    }
+    if command is .RemoveHost { .. } {
+        remove_host(mut w, i)
+        return
+    }
+    let fault: Option<Fault> = try {
+        host_obey(mut w.hosts[i], mut w.hub, move command)?
+        Option<Fault>.None
+    } catch { f => Option<Fault>.Some(f) }
+    if move fault is .Some(f) { host_lost(mut w.hosts[i], mut w.hub, f) }
+}
+
+priv fn command_host(c: Command) -> u32 {
+    match c {
+        .AddHost { host, .. } => host,
+        .RemoveHost { host } => host,
+        .Reconnect { host } => host,
+        .Call { host, .. } => host,
+        .OpenTerminal { host, .. } => host,
+        .CloseTerminal { host, .. } => host,
+        .Resize { host, .. } => host,
+        .Upload { host, .. } => host,
+        .CancelUpload { host, .. } => host,
+        .Input { host, .. } => host,
+    }
+}
+
+priv fn add_host(mut w: Worker, serial: u64, id: u32, url: str, session: Option<str>) {
+    let (target, fault) = match try parse_target(url) {
+        .Ok(t) => (t, Option<Fault>.None),
+        .Err(f) => (Target { header: "", place: "" }, Option<Fault>.Some(f)),
+    }
+    let h = Host { id, serial, target, first: session.clone(), inputs: std.VecDeque.new<Queued>() }
+    if move fault is .Some(f) {
+        h.step = .Stopped
+        h.due = NEVER
+        host_emit(mut h, mut w.hub, 0, .Disconnected { host: id, fault: f, retry_ms: .None })
+    }
+    w.hosts.push(move h)
+}
+
+priv fn remove_host(mut w: Worker, i: u64) {
+    host_close(mut w.hosts[i], mut w.hub, SECOND)
+    let _ = w.hosts.try_remove(i)
+}
+
+priv fn host_obey(mut h: Host, mut hub: Hub, move command: Command) needs { std.sys.Random } fails { Fault } {
+    match move command {
+        .AddHost { .. } | .RemoveHost { .. } => (),
+        .Reconnect { .. } => host_retry(mut h, mut hub),
+        .Call { call, method, payload, timeout_ms, .. } => host_call(mut h, mut hub, call, method, payload, timeout_ms)?,
+        .Input { session, block, input, .. } => host_input(mut h, mut hub, session, block, input),
+        .Upload { session, block, call, name, data, batch, .. } => host_upload(mut h, mut hub, call, session, block, name, move data, batch)?,
+        .CancelUpload { call, .. } => upload_cancel(mut h, mut hub, call),
+        .OpenTerminal { session, block, size, .. } => {
+            for p in mut h.panes {
+                if p.block != block { continue }
+                // It moved, or the UI lost its copy: start over.
+                hub_close(mut hub, mut p.conn, SECOND)
+                p = Pane { session, block, size }
+                return
+            }
+            h.panes.push(Pane { session, block, size })
+        }
+        .CloseTerminal { block, .. } => {
+            for i in 0u64..h.panes.len() {
+                if h.panes[i].block != block { continue }
+                hub_close(mut hub, mut h.panes[i].conn, SECOND)
+                let _ = h.panes.try_remove(i)
+                return
+            }
+        }
+        .Resize { block, size, .. } => for p in mut h.panes { if p.block == block { p.size = .Some(size) } },
+    }
+}
+
+/// Sends what is queued, drops what is over, and tells the poller what to watch. True when a
+/// connection has data the poller won't announce.
+priv fn settle(mut w: Worker, mut poller: std.sys.Poller, mut next: u64) -> bool needs { std.sys.Net, std.sys.Poll } {
+    let busy = false
+    let i: u64 = 0
+    while i < w.hub.conns.len() {
+        let key = w.hub.conns[i].key
+        let closing = w.hub.conns[i].closing
+        let fault: Option<Fault> = try {
+            conn_write(mut w.hub.conns[i])?
+            conn_watch(mut w.hub.conns[i], mut poller)?
+            Option<Fault>.None
+        } catch {
+            std.sys.IoError { .. } => Option<Fault>.Some(.Dropped),
+            f => Option<Fault>.Some(f),
+        }
+        if closing > 0 && w.hub.now >= closing { fault = .Some(.Timeout) }
+        if move fault is .Some(f) {
+            conn_failed(mut w, key, f)
+            // The owner may react with new requests. They wait for the next turn.
+            busy = true
+            if conn_index(w.hub, key) is .Some(_) { i += 1 }
+            continue
+        }
+        if closing > 0 { next = std.num.min(next, closing) }
+        busy = busy || conn_buffered(w.hub.conns[i]) || (w.hub.conns[i].hungry && w.hub.conns[i].ws.ws.tx_view().len < UPLOAD_AHEAD)
+        i += 1
+    }
+    busy
+}
+
+/// Tells the owner that a connection ended, or drops it when nobody owns it any more.
+priv fn conn_failed(mut w: Worker, key: u64, move fault: Fault) needs { std.sys.Net } {
+    let .Some(c) = conn_index(w.hub, key) else { return }
+    if w.hub.conns[c].closing == 0 && host_index(w, w.hub.conns[c].host) is .Some(i) {
+        if !w.hub.conns[c].pane {
+            host_lost(mut w.hosts[i], mut w.hub, move fault)
+            return
+        }
+        for p in 0u64..w.hosts[i].panes.len() {
+            if w.hosts[i].panes[p].conn == key {
+                pane_lost(mut w.hosts[i], p, mut w.hub, move fault)
+                return
+            }
+        }
+        for u in mut w.hosts[i].uploads { if u.conn == key { upload_lost(mut u, fault); u.conn = 0 } }
+    }
+    let gone = key
+    hub_drop(mut w.hub, mut gone)
+}
+
+/// Connections whose data already left the socket.
+priv fn step_buffered(mut w: Worker) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let keys: Vec<u64> = []
+    for c in w.hub.conns { if conn_buffered(c) { keys.push(c.key) } }
+    for key in keys { step_key(mut w, key, false) }
+}
+
+/// Reads and writes one connection, and hands what arrived to its owner.
+priv fn step_key(mut w: Worker, key: u64, writable: bool) needs { std.sys.Net, std.sys.Clock, std.sys.Random } {
+    let .Some(c) = conn_index(w.hub, key) else { return }
+    let arrived: Vec<Incoming> = []
+    let now = w.hub.now
+    let fault: Option<Fault> = try {
+        conn_step(mut w.hub.conns[c], w.hub.roots, writable, now, mut w.hub.scratch, mut arrived)?
+        Option<Fault>.None
+    } catch { f => Option<Fault>.Some(f) }
+    if w.hub.conns[c].closing > 0 {
+        // Nobody listens any more. The peer's goodbye ends it.
+        for m in arrived { if m is .Closed(_) { fault = .Some(.Dropped) } }
+    } else {
+        let refused = deliver(mut w, key, move arrived)
+        if refused is .Some(_) { fault = move refused }
+    }
+    if move fault is .Some(f) { conn_failed(mut w, key, f) }
+}
+
+priv fn deliver(mut w: Worker, key: u64, move arrived: Vec<Incoming>) -> Option<Fault> {
+    let .Some(c) = conn_index(w.hub, key) else { return .None }
+    let pane = w.hub.conns[c].pane
+    let .Some(i) = host_index(w, w.hub.conns[c].host) else { return .Some(.Dropped) }
+    try {
+        for m in move arrived {
+            if !pane {
+                if w.hosts[i].conn != key { return .None }
+                host_incoming(mut w.hosts[i], mut w.hub, move m)?
+                continue
+            }
+            if w.hosts[i].uploads.find_index({ u => u.conn == key }) is .Some(at) {
+                upload_incoming(mut w.hosts[i], at, mut w.hub, move m)?
+                continue
+            }
+            let at = w.hosts[i].panes.find_index({ p => p.conn == key }) ?? { return .None }
+            pane_incoming(mut w.hosts[i], at, mut w.hub, move m)?
+        }
+        .None
+    } catch { f => .Some(f) }
+}

@@ -1,0 +1,144 @@
+/// Colors, type sizes and spacing for every view, in one place.
+namespace app
+
+pub const BAR_H: f32 = 46.0
+/// Space between panes, and between panes and the window's edge.
+pub const GAP: f32 = 7.0
+pub const PANE_R: f32 = 9.0
+pub const HEAD_H: f32 = 34.0
+/// Down to where the window buttons reach over the panes.
+pub const CORNER_H: f32 = 42.0
+pub const TAB_H: f32 = 34.0
+/// A button in the toolbar, and the space between two in the sidebar's.
+pub const ICON_BTN: f32 = 28.0
+pub const ICON_GAP: f32 = 7.0
+pub const TEXT_PT: f32 = 13.0
+pub const SMALL_PT: f32 = 11.5
+
+pub struct Palette {
+    pub dark: bool
+    /// Window ground, behind the panes.
+    pub ground: ui.Color
+    /// The line around the whole window.
+    pub rim: ui.Color
+    pub pane: ui.Color
+    pub pane_idle: ui.Color
+    pub pane_edge: ui.Color
+    pub pane_edge_idle: ui.Color
+    /// The strip tabs sit in, and the tab on screen.
+    pub strip: ui.Color
+    pub raised: ui.Color
+    pub raised_edge: ui.Color
+    pub hover: ui.Color
+    pub press: ui.Color
+    /// Menus, the palette and dialogs.
+    pub sheet: ui.Color
+    pub sheet_edge: ui.Color
+    pub scrim: ui.Color
+    pub text: ui.Color
+    pub text_2: ui.Color
+    pub text_3: ui.Color
+    pub line: ui.Color
+    /// Between tabs. Barely there.
+    pub hair: ui.Color
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    pub danger: ui.Color
+    pub warn: ui.Color
+    /// How much of an unfocused pane fades into its card.
+    pub fade: f32
+}
+
+/// How much of the text color is over the ground behind a button under the pointer, and a pressed one.
+const HOVER: f32 = 0.07
+const PRESS: f32 = 0.12
+
+/// `ink` with the alpha that looks like `a` over `ground`. Blending adds light, which makes a little white over a dark
+/// ground far too bright.
+fn wash(ground: ui.Color, ink: ui.Color, a: f32) -> ui.Color {
+    let to = ui.Color.over_srgb(ground, ink, a)
+    ink.with_alpha((to.g - ground.g) / (ink.g - ground.g))
+}
+
+pub fn Palette.dark(accent: ui.Color) -> Palette {
+    Palette {
+        dark: true
+        ground: solid(0x0C0F16), rim: solid(0x4B5059), pane: solid(0x161A22), pane_idle: solid(0x13161D)
+        pane_edge: solid(0x2A2F38), pane_edge_idle: solid(0x20242C)
+        strip: solid(0x1B1E25), raised: solid(0x33363D), raised_edge: solid(0x42454D)
+        hover: wash(solid(0x0C0F16), solid(0xF4F5F8), HOVER), press: wash(solid(0x0C0F16), solid(0xF4F5F8), PRESS)
+        sheet: solid(0x1E222A), sheet_edge: solid(0x363B45), scrim: ui.Color.from_rgb(0x05070B, 0.45)
+        text: solid(0xF4F5F8), text_2: solid(0x9A9FA9), text_3: solid(0x6D727D)
+        line: ui.Color.from_rgb(0xFFFFFF, 0.10), hair: ui.Color.from_rgb(0xFFFFFF, 0.055)
+        accent, on_accent: ink_on(accent), danger: solid(0xF0706B), warn: solid(0xF58A2C), fade: 0.32
+    }
+}
+
+pub fn Palette.light(accent: ui.Color) -> Palette {
+    Palette {
+        dark: false
+        ground: solid(0xF3F3F6), rim: solid(0xCDCDD5), pane: solid(0xFFFFFF), pane_idle: solid(0xF9F9FB)
+        pane_edge: solid(0xDCDCE2), pane_edge_idle: solid(0xE6E6EB)
+        strip: solid(0xE7E7EC), raised: solid(0xFEFEFF), raised_edge: solid(0xDADAE0)
+        hover: wash(solid(0xF3F3F6), solid(0x1D1E23), HOVER), press: wash(solid(0xF3F3F6), solid(0x1D1E23), PRESS)
+        sheet: solid(0xFFFFFF), sheet_edge: solid(0xD6D6DD), scrim: ui.Color.from_rgb(0x2A2B33, 0.18)
+        text: solid(0x1D1E23), text_2: solid(0x6C6E78), text_3: solid(0x9496A0)
+        line: ui.Color.from_rgb(0x1C1D22, 0.10), hair: ui.Color.from_rgb(0x1C1D22, 0.09)
+        accent, on_accent: ink_on(accent), danger: solid(0xC93A3A), warn: solid(0xD9690A), fade: 0.20
+    }
+}
+
+/// Between the first and second text color: what stays in the corner of the eye, such as the session's
+/// name and the window's buttons.
+fn Palette.soft(p: Palette) -> ui.Color { ui.Color.mix_srgb(p.text_2, p.text, 0.45) }
+
+/// White or near-black, whichever reads better on `c`.
+pub fn ink_on(c: ui.Color) -> ui.Color {
+    if c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 > 0.30 { solid(0x0B141B) } else { solid(0xFFFFFF) }
+}
+
+/// Breeze's blue, used until the desktop reports its own accent.
+pub const ACCENT_DARK: u32 = 0x3DAEE9
+pub const ACCENT_LIGHT: u32 = 0x1D87C9
+
+/// Chrome colors that follow a terminal theme's own background and text.
+pub fn Palette.tinted(base: Palette, bg: ui.Color, fg: ui.Color) -> Palette {
+    let deep = if base.dark { ui.Color.from_rgb(0x000000, 1.0) } else { fg }
+    let ground = ui.Color.mix_srgb(bg, deep, if base.dark { 0.34 } else { 0.055 })
+    let (hover, press) = (wash(ground, fg, HOVER), wash(ground, fg, PRESS))
+    if base.dark {
+        Palette {
+            ground, hover, press, rim: ui.Color.mix_srgb(bg, fg, 0.26), pane: bg, pane_idle: ui.Color.mix_srgb(bg, deep, 0.10), pane_edge: ui.Color.mix_srgb(bg, fg, 0.12), pane_edge_idle: ui.Color.mix_srgb(bg, fg, 0.06)
+            strip: ui.Color.mix_srgb(bg, fg, 0.03), raised: ui.Color.mix_srgb(bg, fg, 0.15), raised_edge: ui.Color.mix_srgb(bg, fg, 0.22), sheet: ui.Color.mix_srgb(bg, fg, 0.05), sheet_edge: ui.Color.mix_srgb(bg, fg, 0.16)
+            text: fg, text_2: ui.Color.mix_srgb(bg, fg, 0.62), text_3: ui.Color.mix_srgb(bg, fg, 0.42), ..base
+        }
+    } else {
+        Palette {
+            ground, hover, press, rim: ui.Color.mix_srgb(bg, fg, 0.20), pane: bg, pane_idle: ui.Color.mix_srgb(bg, deep, 0.02), pane_edge: ui.Color.mix_srgb(bg, fg, 0.15), pane_edge_idle: ui.Color.mix_srgb(bg, fg, 0.10)
+            strip: ui.Color.mix_srgb(bg, deep, 0.10), raised: bg, raised_edge: ui.Color.mix_srgb(bg, fg, 0.16), sheet: bg, sheet_edge: ui.Color.mix_srgb(bg, fg, 0.18)
+            text: fg, text_2: ui.Color.mix_srgb(bg, fg, 0.66), text_3: ui.Color.mix_srgb(bg, fg, 0.46), ..base
+        }
+    }
+}
+
+priv fn solid(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn rgb(v: u32) -> ui.terminal.Srgb {
+    ui.terminal.Srgb { r: ((v >> 16) & 255).to_u8(), g: ((v >> 8) & 255).to_u8(), b: (v & 255).to_u8() }
+}
+
+/// The terminal theme called `name` for this appearance, or the default one.
+pub fn terminal_theme(dark: bool, name: str) -> ui.terminal.Theme {
+    let c = settings.terminal_theme(dark, name).c
+    ui.terminal.Theme {
+        bg: rgb(c[0]), fg: rgb(c[1]), cursor: rgb(c[2]), cursor_text: rgb(c[0])
+        selection_bg: rgb(c[3]), selection_alpha: 0.6
+        match_bg: rgb(if dark { 0x5A4A1C } else { 0xFFE9A0 }), active_match_bg: rgb(if dark { 0x9A7A24 } else { 0xFFCB3D })
+        link_color: rgb(c[8])
+        ansi: [
+            rgb(c[4]), rgb(c[5]), rgb(c[6]), rgb(c[7]), rgb(c[8]), rgb(c[9]), rgb(c[10]), rgb(c[11])
+            rgb(c[12]), rgb(c[13]), rgb(c[14]), rgb(c[15]), rgb(c[16]), rgb(c[17]), rgb(c[18]), rgb(c[19])
+        ]
+    }
+}
+

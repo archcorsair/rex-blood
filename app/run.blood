@@ -1,0 +1,245 @@
+/// The program with a window: the event loop over real servers.
+namespace app
+
+pub bundle Desk = { ui.WindowHost, ui.LinuxHost, std.sys.Env, std.sys.Stdio }
+
+pub struct Options { pub demo: bool = false, pub host: str = "", pub w: f32 = 0.0, pub h: f32 = 0.0, pub scheme: Option<settings.Scheme> = .None }
+
+/// What programs need to open windows on this desktop and to look like the others there.
+const DESKTOP_VARS: [str; 17] = [
+    "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_DESKTOP", "XDG_SESSION_TYPE", "DESKTOP_SESSION", "XDG_MENU_PREFIX", "XDG_CONFIG_DIRS"
+    "KDE_FULL_SESSION", "KDE_SESSION_VERSION", "QT_QPA_PLATFORMTHEME", "XCURSOR_THEME", "XCURSOR_SIZE", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "NIRI_SOCKET"
+]
+
+pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix, std.os.Libc } {
+    let ctx = hosts.Context.from_env()
+    let state_home = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+    let state_dir = std.path.join(if state_home.starts_with("/") { state_home } else { std.path.join(ctx.home, ".local/state") }, "rex-blood")
+    let place = LastPlace { path: std.path.join(state_dir, "window"), given: o.host.clone() }
+    if !o.demo { place.was = Place.parse(read_file(place.path)) }
+    let u = Ui.new(if o.w > 0.0 { o.w } else { place.was.w }, if o.h > 0.0 { o.h } else { place.was.h })
+    u.folded = place.was.folded.clone()
+    u.muted = place.was.muted.clone()
+    u.home = ctx.home.clone()
+    if !o.demo { for name in DESKTOP_VARS { if std.sys.Env.var(name) is .Some(val) { u.desk_env.push((name.clone(), val)) } } }
+    let cfg = ConfigFile { path: std.path.join(ctx.config_dir, "config.toml") }
+    u.config_path = cfg.path.clone()
+    u.system = system_line()
+    let _ = cfg.look(mut u, 1)
+    let (left, right) = kwin_buttons(read_file(std.path.join(std.path.parent(ctx.config_dir) ?? "", "kwinrc")))
+    u.chrome.left = left
+    u.chrome.right = right
+    if o.scheme is .Some(s) { u.cfg.scheme = s }
+    let desk = Desktop.open(ctx.uid)
+    // The desktop's colors, before the first frame shows the wrong ones.
+    let until = std.sys.Clock.now() + 150_000_000
+    let unknown = DeskLook {}
+    while desk.look == unknown && desk.fd is .Some(_) && std.sys.Clock.now() < until { desk.drain(mut u); std.sys.Clock.sleep(std.time.millis(3)) }
+    let win = Win.open(mut u, "Rex Blood")
+    let code = if !win.sh.is_open() {
+        std.sys.Stdio.eprintln("rex-blood: can't open a window. Is WAYLAND_DISPLAY set?")
+        1u8
+    } else if o.demo { run_demo(mut u, mut win); 0u8 } else {
+        if place.was.maximized { let _ = win.sh.set_maximized(true) }
+        run_live(ctx, place, state_dir, mut u, mut win, mut desk, mut cfg)
+    }
+    if code == 0 && !o.demo { place.keep(u, win.state) }
+    win.close()
+    desk.close()
+    if u.restart { let _ = start_window(o.host) }
+    code
+}
+
+/// The distribution and the desktop, for a bug report.
+fn system_line() -> str needs { std.sys.Env, std.sys.Fs } {
+    let parts: Vec<str> = []
+    for l in read_file("/etc/os-release").split("\n") { if l.starts_with("PRETTY_NAME=") { let name = l.replace("PRETTY_NAME=", "").replace("\"", ""); parts.push(model.clean_line(name)) } }
+    if std.sys.Env.var("XDG_CURRENT_DESKTOP") is .Some(d) && !d.is_empty() { parts.push(model.clean_line(d)) }
+    parts.push(if (std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty() { "X11" } else { "Wayland" })
+    parts.push(match std.os.host_arch_raw() { .Some(.X86_64) => "x86_64", .Some(.Aarch64) => "aarch64", .None => "unknown CPU" })
+    std.text.join(parts, ", ")
+}
+
+/// Where the last window was and what it showed. `given` is the server of `--host`, or empty.
+struct LastPlace { path: str, given: str, was: Place = Place {} }
+
+/// Remembers this window for the next one, unless it was opened for a single server.
+fn LastPlace.keep(p: LastPlace, u: Ui, st: ui.WindowState) needs { std.sys.Fs } {
+    if !p.given.is_empty() { return }
+    let full = st.maximized || st.fullscreen || st.is_tiled()
+    let next = Place { w: if full { p.was.w } else { u.w }, h: if full { p.was.h } else { u.h }, maximized: st.maximized, host: u.m.host.clone(), session: u.m.session.clone(), folded: u.folds_to_keep(), muted: u.mutes_to_keep() }
+    let _ = write_file(p.path, next.text())
+}
+
+/// The folded sessions and hosts to remember: not those their server no longer has, and the latest if there are many.
+fn Ui.folds_to_keep(u: Ui) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for f in u.folded {
+        let gone = if u.m.host_ix(f.0) is .Some(h) { u.m.hosts[h].conn is .Online && !f.1.is_empty() && u.m.hosts[h].session_ix(f.1) is .None } else { false }
+        if !gone { out.push(f.clone()) }
+    }
+    while out.len() > FOLDED_MAX { drop_at(mut out, 0) }
+    out
+}
+
+/// The muted tabs to remember, in the same way.
+fn Ui.mutes_to_keep(u: Ui) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for m in u.muted {
+        let gone = u.m.host_ix(m.0) is .Some(h) && u.m.hosts[h].conn is .Online && u.find_tab(m.0, m.1) is .None
+        if !gone { out.push(m.clone()) }
+    }
+    while out.len() > FOLDED_MAX { drop_at(mut out, 0) }
+    out
+}
+
+fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut win: Win, mut desk: Desktop, mut cfg: ConfigFile) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix, std.os.Libc } {
+    let client = try { link.start(link.Options { name: "Rex Blood", version: VERSION })? } catch {
+        _ => { std.sys.Stdio.eprintln("rex-blood: can't start the connection worker."); return 1 }
+    }
+    let worker = try { hosts.Worker.open(ctx)? } catch {
+        _ => { std.sys.Stdio.eprintln("rex-blood: can't start the host worker."); client.close(); return 1 }
+    }
+    let up = try { Updater.open(mut u, state_dir)? } catch {
+        _ => { std.sys.Stdio.eprintln("rex-blood: can't start the update worker."); client.close(); worker.close(); return 1 }
+    }
+    let w = Wires { client, worker }
+    let l = Live { ctx: ctx.clone(), saved: hosts.HostList.load(ctx) }
+    u.hosts_note = l.saved.note.clone()
+    l.follow_agent(mut u, mut w)
+    if !place.given.is_empty() {
+        l.add(mut u, mut w, GIVEN_HOST, host_name(place.given), place.given)
+    } else {
+        l.add_local(mut u, mut w)
+        for h in l.saved.hosts.clone() { l.add(mut u, mut w, h.id, h.label, h.endpoint, h.off, h.icon) }
+        let was = place.was.clone()
+        if u.m.host_ix(was.host) is .Some(k) && !(u.m.hosts[k].conn is .Off) { u.m.show(was.host, ""); l.want = .Some(Want { host: was.host, session: was.session, since: u.touches, made: false }) }
+        // Start on a host that connects, if there is one.
+        if u.m.host_ix(u.m.host) is .Some(k) && u.m.hosts[k].conn is .Off && u.m.hosts.find_index({ h => !(h.conn is .Off) }) is .Some(n) { let other = u.m.hosts[n].id.clone(); u.m.show(other, "") }
+    }
+    let app_icon: Option<settings.AppIcon> = .None
+    let wake_link = win.sh.watch_fd(w.client.fd())
+    let wake_hosts = win.sh.watch_fd(w.worker.fd())
+    let wake_desk = win.sh.watch_fd(desk.raw_fd())
+    let wake_updates = win.sh.watch_fd(up.worker.fd())
+    let desk_again = 0u64
+    let files = Files {}
+    loop {
+        let now = std.sys.Clock.now()
+        if wake_link is .Some(f) { let _ = f.rearm() }
+        if wake_hosts is .Some(f) { let _ = f.rearm() }
+        if wake_updates is .Some(f) { let _ = f.rearm() }
+        // The watch holds its own copy of the bus's socket. Once the bus is gone it would fire without end.
+        if desk.fd is .None {
+            if move std.mem.replace(mut wake_desk, .None) is .Some(f) { f.close(); desk_again = now + BUS_RETRY_NS }
+            if desk.has_bus && now >= desk_again {
+                desk_again = now + BUS_RETRY_NS
+                let old = std.mem.replace(mut desk, Desktop.open(ctx.uid))
+                old.close()
+                wake_desk = win.sh.watch_fd(desk.raw_fd())
+            }
+        }
+        if wake_desk is .Some(f) { let _ = f.rearm() }
+        let more = l.drain(mut u, mut w, now)
+        while move w.worker.next() is .Some(e) { l.on_host_event(mut u, mut w, move e, now) }
+        desk.drain(mut u)
+        let _ = cfg.look(mut u, now)
+        l.follow_agent(mut u, mut w)
+        files.read_on(mut l, mut u, mut w, mut win)
+        l.show_wanted(mut u)
+        l.retry(mut u, mut w, now)
+        u.set_wall((std.time.wall_ns() / 1_000_000_000).to_u64())
+        win.tick(mut u, now)
+        up.tick(mut u, now)
+        u.pump()
+        let work = u.next_work(std.VecDeque.new<Out>())
+        while move work.pop_front() is .Some(x) {
+            // Each takes what it is for and hands on the rest. Whoever takes it, what comes of it goes before the rest of the work.
+            if move win.local(mut u, move x) is .Some(x) {
+                if move files.local(mut l, mut u, mut win, move x) is .Some(x) {
+                    if move desk.local(mut u, mut cfg, place, win.state, move x) is .Some(x) {
+                        if move up.local(mut u, move x) is .Some(x) { l.perform(mut u, mut w, move x) }
+                    }
+                }
+            }
+            u.pump()
+            if !u.out.is_empty() || u.overlay is .Paste { .. } { work = u.next_work(move work) }
+        }
+        if app_icon != .Some(u.cfg.app_icon) {
+            let fine = use_app_icon(u.cfg.app_icon, ctx.home)
+            if !fine && app_icon is .Some(_) { u.toast = "Can't change the icon: Rex Blood has no entry in the desktop's menu."; u.dirty = true }
+            app_icon = .Some(u.cfg.app_icon)
+            desk.icon = icon_name(u.cfg.app_icon)
+        }
+        win.follow(mut u)
+        u.tell(mut desk, now)
+        if u.closing { break }
+        l.sync_panes(mut u, mut w, now)
+        l.ask_more(mut w)
+        win.paint(mut u, now)
+        let done = std.sys.Clock.now()
+        let rest = if more || files.reading is .Some(_) { 0u64 } else { std.num.min(std.num.min(std.num.min(win.rest(u, done), l.rest(done)), desk.rest(done)), (cfg.looked_ns + CONFIG_LOOK_NS - std.num.min(done, cfg.looked_ns + CONFIG_LOOK_NS)) / 1_000_000 + 1) }
+        if !win.turn(mut u, rest) { break }
+    }
+    files.close()
+    if move wake_link is .Some(f) { f.close() }
+    if move wake_hosts is .Some(f) { f.close() }
+    if move wake_desk is .Some(f) { f.close() }
+    if move wake_updates is .Some(f) { f.close() }
+    // Gone from the screen before the workers wind down.
+    win.sh.set_visible(false)
+    let Wires { client, worker } = move w
+    client.close()
+    worker.close()
+    up.close()
+    0
+}
+
+/// Shows notifications about panes the person is not looking at, and takes down seen ones.
+fn Ui.tell(mut u: Ui, mut desk: Desktop, now: u64) needs { std.sys.Net } {
+    let (host, block) = (u.m.host.clone(), u.m.focused_block())
+    for n in std.mem.replace(mut u.notes, []) {
+        if !u.cfg.notifications || u.is_mute(n.host, n.block) || (u.active && n.host == host && n.block == block) { continue }
+        desk.notes.add(n)
+    }
+    desk.send_notes(now)
+    if u.active { desk.dismiss(host, block) }
+}
+
+fn host_name(endpoint: str) -> str {
+    match try hosts.Endpoint.parse(endpoint) { .Ok(.Unix(_)) => "This computer", .Ok(e) => e.host(), .Err(_) => endpoint.clone() }
+}
+
+/// Reads the config's text into the state. A broken line keeps the default and is listed.
+fn Ui.take_config(mut u: Ui, text: str) {
+    let got = settings.Config.parse(text)
+    u.cfg = got.config.clone()
+    u.keys = settings.Keymap.build(u.cfg.keys)
+    u.problems = got.problems.clone()
+    u.problems.append_move(u.keys.problems.clone())
+    u.repaint()
+}
+
+/// Shows the Rex server on this computer when one runs and the list does not have it already.
+fn Live.add_local(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let here = l.ctx.local_endpoint()
+    let text = here.text()
+    if l.saved.with_endpoint(text) is .Some(_) { return }
+    if here is .Unix(path) && hosts.is_socket(path) { l.add(mut u, mut w, LOCAL_HOST, "This computer", text) }
+}
+
+/// How long to leave a session bus that went away.
+const BUS_RETRY_NS: u64 = 10_000_000_000
+
+fn Live.retry(mut l: Live, mut u: Ui, mut w: Wires, now: u64) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    let due: Vec<str> = []
+    for x in l.wires { if x.retry_at_ns is .Some(at) && at <= now { due.push(x.id.clone()) } }
+    for id in due { l.connect(mut u, mut w, id) }
+}
+
+fn Live.rest(l: Live, now: u64) -> u64 {
+    // Questions still waiting go out as answers come in, which wakes the loop.
+    let ms: u64 = 60_000
+    for x in l.wires { if x.retry_at_ns is .Some(at) { ms = std.num.min(ms, if at > now { (at - now) / 1_000_000 + 1 } else { 0 }) } }
+    ms
+}

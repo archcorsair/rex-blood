@@ -1,0 +1,160 @@
+/// How things move: panes go to a new place on a spring, new ones pop in and closed ones shrink away.
+/// Only what is drawn moves. Clicks, terminal sizes and everything else use the places at once.
+namespace app
+
+/// A rectangle that a spring pulls to its place.
+@derive(Copy, Eq, Show)
+pub struct Spring { pub at: model.Rect, pub to: model.Rect, pub speed: model.Rect = model.Rect {} }
+
+/// How long a pane that is no longer there stays behind the others.
+const GONE_NS: u64 = 260_000_000
+/// The longest step in time. After a longer wait, such as for a slow frame, things move on from where they were.
+const STEP_MAX_NS: u64 = 32_000_000
+
+fn Spring.still(r: model.Rect) -> Spring { Spring { at: r, to: r } }
+
+fn Spring.rests(s: Spring) -> bool { s.at == s.to }
+
+/// How fast panes move, and rows that make room for another. At 1 / pace seconds about three quarters of the way are left.
+const PANE_PACE: f32 = 27.6
+const ROW_PACE: f32 = 38.0
+
+fn Spring.step(s: Spring, secs: f32, pace: f32 = PANE_PACE) -> Spring {
+    // Just enough of a brake that it stops at its place instead of going past it.
+    let (pull, brake): (f32, f32) = (pace * pace, pace * 2.0)
+    let (at, v, to) = (s.at, s.speed, s.to)
+    let steps = std.num.max<u64>(1, (secs * 1000.0).to_u64())
+    let dt = secs / steps.to_f32()
+    for _ in 0..steps {
+        v = model.Rect.new(v.x + (pull * (to.x - at.x) - brake * v.x) * dt, v.y + (pull * (to.y - at.y) - brake * v.y) * dt, v.w + (pull * (to.w - at.w) - brake * v.w) * dt, v.h + (pull * (to.h - at.h) - brake * v.h) * dt)
+        at = model.Rect.new(at.x + v.x * dt, at.y + v.y * dt, at.w + v.w * dt, at.h + v.h * dt)
+    }
+    let far = std.f32.max(std.f32.max(std.f32.abs(to.x - at.x), std.f32.abs(to.y - at.y)), std.f32.max(std.f32.abs(to.w - at.w), std.f32.abs(to.h - at.h)))
+    let fast = std.f32.max(std.f32.max(std.f32.abs(v.x), std.f32.abs(v.y)), std.f32.max(std.f32.abs(v.w), std.f32.abs(v.h)))
+    if far < 0.3 && fast < 12.0 { return Spring.still(to) }
+    Spring { at, to, speed: v }
+}
+
+/// `r` made smaller around its middle.
+fn shrunk(r: model.Rect, by: f32) -> model.Rect { model.Rect.new(r.x + r.w * (1.0 - by) / 2.0, r.y + r.h * (1.0 - by) / 2.0, r.w * by, r.h * by) }
+
+/// A pane on screen. One that is `new` is still popping in.
+struct Moving { block: str, spring: Spring, new: bool = false }
+
+/// A pane that was on screen a moment ago: closed, or behind a zoomed one.
+struct Gone { block: str, spring: Spring, end_ns: u64 }
+
+/// Where everything that moves is now.
+pub struct Moves {
+    tab: str = "", w: f32 = 0.0, h: f32 = 0.0
+    /// Every pane of the tab, also those that are not on screen.
+    known: Vec<str> = []
+    panes: Vec<Moving> = []
+    gone: Vec<Gone> = []
+    /// The panes' left edge, up to which the sidebar shows while it is on its way in or out.
+    side: Spring = Spring.still(model.Rect {})
+    /// The middle of what is dragged, a little behind the pointer.
+    chip: Option<(f32, f32)> = .None
+    last_ns: u64 = 0
+    /// Something is not at its place yet.
+    pub on: bool = false
+}
+
+fn Ui.tick_motion(mut u: Ui, now: u64) {
+    let still = u.calm || !u.cfg.animation
+    let tab: str = ""
+    let known: Vec<str> = []
+    if u.m.current_tab() is .Some((h, s, t)) {
+        let x = u.m.hosts[h].sessions[s].tabs.get_view(t)
+        if x is .Some(x) { tab = "${u.m.host} ${x.id}"; known = x.blocks() }
+    }
+    let old = std.mem.replace(mut u.motion, Moves {})
+    let next = Moves { tab, w: u.w, h: u.h, known, last_ns: now }
+    // A window, divider or sidebar being resized, or a floating pane in hand, is followed closely, and another tab is just there.
+    let jump = still || next.tab != old.tab || old.w != u.w || old.h != u.h || u.grab is .Divider | .SideEdge | .FloatEdge || (u.carry is .Some(c) && c.on && c.drop is .Float(_))
+    let secs = if old.on { std.num.min(now - std.num.min(now, old.last_ns), STEP_MAX_NS).to_f32() / 1_000_000_000.0 } else { 0.0 }
+    for pr in u.placement().panes {
+        let x = Moving { block: pr.block.clone(), spring: Spring.still(pr.rect) }
+        if !jump {
+            if old.panes.find_index({ o => o.block == pr.block }) is .Some(i) {
+                x.spring = Spring { to: pr.rect, ..old.panes[i].spring }
+                x.new = old.panes[i].new
+            } else if !old.known.contains(pr.block) {
+                x.spring.at = shrunk(pr.rect, 0.9)
+                x.new = true
+            }
+            x.spring = x.spring.step(secs)
+            if x.spring.rests() { x.new = false } else { next.on = true }
+        }
+        next.panes.push(x)
+    }
+    if !jump {
+        for o in old.panes {
+            if next.panes.any({ x => x.block == o.block }) { continue }
+            let at = o.spring.at
+            next.gone.push(Gone { block: o.block.clone(), spring: Spring { at, to: if next.known.contains(o.block) { at } else { shrunk(at, 0.9) } }, end_ns: now + GONE_NS })
+        }
+        for g in old.gone {
+            if now >= g.end_ns || next.panes.any({ x => x.block == g.block }) { continue }
+            next.gone.push(Gone { block: g.block.clone(), spring: g.spring.step(secs), end_ns: g.end_ns })
+        }
+        if !next.gone.is_empty() { next.on = true }
+    }
+    let edge = model.Rect { x: u.geo().panes.x }
+    next.side = Spring.still(edge)
+    if !jump { next.side = (Spring { to: edge, ..old.side }).step(secs) }
+    if !next.side.rests() { next.on = true }
+    if u.dragging() {
+        let to = (u.px, u.py)
+        next.chip = .Some(to)
+        if !still && old.chip is .Some(at) {
+            let (dx, dy) = (to.0 - at.0, to.1 - at.1)
+            let left = std.f32.exp(-secs / CHIP_LAG)
+            if std.f32.abs(dx) + std.f32.abs(dy) > 0.5 { next.chip = .Some((to.0 - dx * left, to.1 - dy * left)); next.on = true }
+        }
+    }
+    if next.on || old.on { u.dirty = true }
+    u.motion = next
+}
+
+/// After this many seconds a third of the way to the pointer is left.
+const CHIP_LAG: f32 = 0.028
+
+/// How much of the sidebar shows. The panes glide over it at the same pace.
+fn Ui.side_edge(u: Ui) -> f32 {
+    // Before the first tick, nothing moves.
+    if u.side_shown() && (u.motion.side.rests() || u.motion.w == 0.0) { u.side_w() } else if u.motion.side.rests() { 0.0 } else { u.motion.side.at.x }
+}
+
+/// Where what is being dragged would go, or nothing.
+fn Ui.mark_place(u: Ui) -> model.Rect {
+    if u.carry is .Some(c) && c.on { return c.mark }
+    if u.drop_on.is_empty() { return model.Rect {} }
+    let place = u.placement()
+    if place.panes.find_index({ x => x.block == u.drop_on }) is .Some(i) { place.panes[i].rect } else { model.Rect {} }
+}
+
+/// The mark that shows where something being dragged goes: a line between two rows, or an area with round corners.
+fn draw_mark(u: Ui, mut v: ui.View<Msg>) {
+    let p = u.pal
+    let to = u.mark_place()
+    if to.w <= 0.0 { return }
+    if !u.drop_on.is_empty() || (u.carry is .Some(c) && c.drop is .Beside { .. } | .Swap(_)) {
+        let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.accent.with_alpha(if p.dark { 0.09 } else { 0.28 })), radius: PANE_R - 3.0, border: .Some(p.accent), border_w: 2.0 })
+        at(mut v, "mark", to.x + 4.0, to.y + 4.0, std.f32.max(0.0, to.w - 8.0), std.f32.max(0.0, to.h - 8.0), st) { mut v => v.decorative() }
+        return
+    }
+    let line = to.w <= 2.0 || to.h <= 2.0
+    let radius: f32 = if line { 1.0 } else { std.f32.min(to.h, to.w) / 2.0 }
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(if line { p.accent } else { p.accent.with_alpha(if p.dark { 0.08 } else { 0.14 }) }), radius, border: .Some(p.accent.with_alpha(if line { 0.0 } else { 0.7 })), border_w: 1.0 })
+    at(mut v, "mark", to.x, to.y, to.w, to.h, st) { mut v => v.decorative() }
+}
+
+/// What is left of a closed pane, on its way into the background.
+fn draw_gone(u: Ui, mut v: ui.View<Msg>, g: Gone) {
+    let p = u.pal
+    let left = std.num.min(g.end_ns - std.num.min(g.end_ns, u.now_ns), GONE_NS).to_f32() / GONE_NS.to_f32()
+    let r = g.spring.at
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.ground, p.pane_idle, left)), radius: PANE_R, border: .Some(ui.Color.over_srgb(p.ground, p.pane_edge_idle, left)), border_w: 1.0 })
+    at(mut v, "gone:${g.block}", r.x, r.y, r.w, r.h, st) { mut v => v.decorative() }
+}

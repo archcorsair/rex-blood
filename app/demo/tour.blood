@@ -1,0 +1,159 @@
+/// `--tour`: the demo as pictures that can be clicked, for the website. It follows every click from the first view, lets
+/// the app and the stand-in server do what they do on it, and draws each view it gets to.
+namespace app
+
+pub struct TourOptions { pub dir: str, pub w: f32 = 1240.0, pub h: f32 = 780.0 }
+
+/// Below this width there is no room for the sidebar beside the panes.
+const TOUR_SIDE_W: f32 = 800.0
+
+/// A press on a button: where the pointer was, and what the button does.
+priv struct Press { x: f32, y: f32, msg: Msg }
+
+/// What the window shows: the panes, or what is open over them. `look` is dark or light and where the tabs are. `home` is
+/// the tab as the demo has it, and `panes` the tab as it is now, or empty for what is open.
+@derive(Eq)
+priv struct Sight { look: str, home: str, panes: str, over: str, title: str }
+
+/// A view and the presses that lead to it.
+priv struct Stop { dark: bool, by: Vec<Press>, sight: Sight }
+
+/// Draws every view to DIR and writes DIR/tour.json: for each view a `Sight` and its buttons from back to front, as left, top,
+/// width, height, the view a press leads to, and the name of a button that shows only an icon. The view is -1 for what takes
+/// the press and leads nowhere here.
+/// View 7 is 7.png. A menu or a dialog is only drawn once for each tab, without the panes behind it: 7-black.png and
+/// 7-white.png show it on these two colors, which tells how much shines through it.
+pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, std.sys.Fs } {
+    let sh = ui.Window.open(o.w, o.h, "Rex", ui.tokens.Theme.Dark, .Headless { scale: .Retina2x })
+    defer sh.close()
+    if !sh.is_open() { return 1 }
+    let stops: Vec<Stop> = []
+    for dark in [true, false] {
+        let (u, _) = replay(mut sh, o, dark, [])
+        if sight(u) is .Some(s) { stops.push(Stop { dark, by: [], sight: s }) }
+    }
+    let views: str = ""
+    let at: u64 = 0
+    while at < stops.len() {
+        let (dark, by, now) = (stops[at].dark, stops[at].by.clone(), stops[at].sight.clone())
+        let (u, _) = replay(mut sh, o, dark, by)
+        let scene: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, o.w, o.h)
+        defer scene.close()
+        let drawn = if now.over.is_empty() { shoot(mut sh, mut scene, mut u, draw, "${o.dir}/$at.png") } else {
+            shoot(mut sh, mut scene, mut u, draw_on_white, "${o.dir}/$at-white.png") && shoot(mut sh, mut scene, mut u, draw_on_black, "${o.dir}/$at-black.png")
+        }
+        if !drawn { return 1 }
+        let buttons: str = ""
+        for r in scene.latch.routes().rows {
+            if !(r.lane is .Control) || r.w < 1.0 || r.h < 1.0 { continue }
+            let to: i64 = -1
+            let name: str = ""
+            if message(scene, r.target) is .Some(msg) {
+                if r.target is .Some(t) && scene.unseen_button(ui.Id { bits: t.owner.key }) is .Some(b) { name = b.0 }
+                let next = by.clone()
+                next.push(Press { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, msg })
+                let (v, alone) = replay(mut sh, o, dark, next)
+                if alone && sight(v) is .Some(s) {
+                    if stops.find_index({ x => x.sight == s }) is .Some(k) { to = k.to_i64() }
+                    // One change to the panes is enough: every further one would double the views.
+                    else if now.panes == now.home || s.panes == s.home || !s.over.is_empty() { to = stops.len().to_i64(); stops.push(Stop { dark, by: next, sight: s }) }
+                }
+            }
+            buttons = "$buttons${if buttons.is_empty() { "" } else { "," }}[${r.x},${r.y},${r.w},${r.h},$to${if name.is_empty() { "" } else { ",\"$name\"" }}]"
+        }
+        views = "$views${if at == 0 { "" } else { "," }}\n{\"look\":\"${now.look}\",\"home\":\"${now.home}\",\"panes\":\"${now.panes}\",\"over\":\"${now.over}\",\"title\":\"${now.title}\",\"buttons\":[$buttons]}"
+        at += 1
+    }
+    if write_file("${o.dir}/tour.json", "{\"size\":[${o.w},${o.h}],\"views\":[$views\n]}\n") { 0 } else { 1 }
+}
+
+/// The demo after these presses, and whether the last one asked for nothing that only a desktop can do.
+priv fn replay(mut sh: ui.Window, o: TourOptions, dark: bool, by: Vec<Press>) -> (Ui, bool) needs { ui.WindowHost } {
+    let u = Ui.new(o.w, o.h)
+    u.cfg.scheme = if dark { .Dark } else { .Light }
+    u.config_path = "~/.config/rex-blood/config.toml"
+    u.fonts = bind_fonts(mut sh, u.cfg.font, "")
+    u.app_icons = load_app_icons(mut sh)
+    u.fonts.cell = measure_cell(sh, u.cfg, u.fonts.mono, 2.0)
+    u.keys = settings.Keymap.build([])
+    u.chrome.client = true
+    // The page cuts the round corners.
+    u.chrome.square = true
+    load_demo(mut u, 1_000_000_000)
+    u.now_ns = 1_000_000_000
+    let d = Demo {}
+    let alone = true
+    for p in by {
+        u.px = p.x
+        u.py = p.y
+        u.apply(p.msg.clone())
+        alone = d.answer(mut u).all({ x => x is .FocusField | .SaveKey { .. } | .CancelAdd })
+    }
+    u.repaint()
+    let (sized, now) = (fit_panes(mut u, u.now_ns), u.now_ns)
+    redraw(mut u, sized, now)
+    (move u, alone)
+}
+
+priv fn draw_on(u: Ui, mut v: ui.View<Msg>, ground: ui.Color) {
+    v.stack("root", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: u.h }, style: v.style(ui.Style { bg: .Some(ground), clip_children: true }) }) { mut v => draw_overlay(u, mut v) }
+}
+priv fn draw_on_black(u: Ui, mut v: ui.View<Msg>) { draw_on(u, mut v, ui.Color.from_rgb(0x000000, 1.0)) }
+priv fn draw_on_white(u: Ui, mut v: ui.View<Msg>) { draw_on(u, mut v, ui.Color.from_rgb(0xffffff, 1.0)) }
+
+/// What a button does.
+priv fn message(scene: ui.Scene<Msg>, target: Option<ui.authority.Target>) -> Option<Msg> {
+    let t = target?
+    let b = scene.routing.displayed.block?
+    for action in scene.bindings[b].actions { if action.key == t.owner.key { return .Some(scene.bindings[b].msgs[action.msg.to_u64()].clone()) } }
+    .None
+}
+
+/// None is for what the tour leaves out.
+priv fn sight(u: Ui) -> Option<Sight> {
+    let plain = settings.Config { tabs: u.cfg.tabs, scheme: u.cfg.scheme }
+    if u.cfg != plain || u.cfg.scheme is .Auto || (u.cfg.tabs is .Side && u.w < TOUR_SIDE_W) { return .None }
+    if !u.toast.is_empty() || !u.muted.is_empty() || !u.folded.is_empty() || !u.settings_query.is_empty() || !u.lit_setting.is_empty() { return .None }
+    let old = demo_state()
+    // The same hosts, sessions and tabs as in the demo.
+    let (was, now) = (tab_ids(old), tab_ids(u.m))
+    if was != now { return .None }
+    let (h, s, i) = u.m.current_tab()?
+    let look: str = if u.cfg.scheme is .Dark { "dark" } else { "light" }
+    if u.cfg.tabs is .Side { look = "$look side" }
+    let t = u.m.hosts[h].sessions[s].tabs[i].clone()
+    let title = u.m.hosts[h].tab_title(t).main
+    let panes = "${t.id} ${shape(t)}"
+    let home = "${t.id} ${shape(old.hosts[h].sessions[s].tabs[i])}"
+    let over: str = match u.overlay {
+        .None => ""
+        .Settings => "Settings: ${page_name(u.settings_page)}"
+        .Commands { query, .. } => if query.is_empty() { "Command Palette" } else { return .None }
+        .Switcher { query, list, .. } => if !query.is_empty() { return .None } else { match list { .Sessions => "Sessions", .Blocks => "Blocks", .Activity => "Activity", .Tabs => "Go to Tab", _ => return .None } }
+        .AddHost { url, .. } => if url.is_empty() { "Add Host" } else { return .None }
+        .Menu { of: .Main, path, query, .. } => if path.is_empty() && query.is_empty() { "Main Menu" } else { return .None }
+        _ => return .None
+    }
+    if over.is_empty() { .Some(Sight { look: if u.watching { "$look watching" } else { look }, home, panes, over, title }) }
+    else { .Some(Sight { look, home, panes: "", title: over.clone(), over }) }
+}
+
+priv fn tab_ids(m: model.State) -> str {
+    let out = ""
+    for h in m.hosts { for s in h.sessions { for t in s.tabs { out = "$out ${h.id}/${s.id}/${t.id}" } } }
+    out
+}
+
+/// How a tab's panes are laid out, in words.
+priv fn shape(t: model.Tab) -> str {
+    let out = "${t.focused} ${t.zoomed}"
+    for l in t.layers { if l.root is .Some(r) { out = "$out ${l.floating} ${branch(l, r)}" } }
+    out
+}
+
+priv fn branch(l: model.Layer, i: u64) -> str {
+    match l.nodes[i] {
+        .Leaf { block } => block.clone()
+        .Split { axis, ratio, before, after, .. } => "$axis($ratio ${branch(l, before)} ${branch(l, after)})"
+    }
+}

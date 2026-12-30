@@ -1,0 +1,308 @@
+/// The control protocol, `rex.control.v1` at `/api/control`: one hello, one welcome, then requests
+/// from us and responses and events from the server. Payloads stay JSON text.
+///
+/// Behavior follows the server's own documentation (`GET /llms.txt`); the message handling was
+/// checked against rexrs (MIT, see THIRD_PARTY.md).
+namespace wire
+
+pub const CONTROL_PATH: str = "/api/control"
+pub const CONTROL_SUBPROTOCOL: str = "rex.control.v1"
+
+/// A hello must be smaller than this.
+pub const HELLO_LIMIT: u64 = 512
+/// The largest control message we accept. Servers use 1 MiB; a larger limit in the welcome is
+/// honored up to this.
+pub const CONTROL_MESSAGE_LIMIT: u64 = 16_777_216
+/// Every server accepts messages up to this size, so it applies before the welcome names a limit.
+pub const MIN_MESSAGE_LIMIT: u64 = 65_536
+
+/// Why a protocol message was refused. Messages never repeat what the peer or the person sent.
+@derive(std.Eq, std.Show)
+pub enum Error {
+    /// The peer broke the protocol; the connection cannot go on.
+    Protocol { why: str }
+    /// A message is over the limit. When a request caused it, the connection stays usable.
+    TooLarge { size: u64, limit: u64 }
+    /// The call does not fit the connection's current phase.
+    NotReady
+    /// The server chose an API revision outside the offered range.
+    Revision { chosen: u32 }
+}
+
+/// Continues a client after its control connection dropped. It has no `Show`, so it can't be logged.
+pub struct ReconnectToken { priv text: str }
+
+/// What the hello says about this program, for showing to people.
+@derive(std.Eq, std.Show)
+pub struct ClientInfo {
+    /// `app`, `cli`, `agent` or `other`.
+    pub kind: str = "app"
+    pub platform: str = "linux"
+    pub name: str
+    pub version: str
+}
+
+/// The server's first message.
+@derive(std.Eq, std.Show)
+pub struct Welcome {
+    /// Every later message uses this API revision.
+    pub api_revision: u32
+    /// The newest and oldest revisions the server speaks.
+    pub server_revision: u32
+    pub server_min_revision: u32
+    /// The largest message either side may send.
+    pub max_message_bytes: u64
+    pub client_id: str
+    /// The server kept the client from the previous connection, with its attachments.
+    pub resumed: bool
+    pub features: Vec<str>
+}
+
+pub fn Welcome.supports(w: Welcome, f: Feature) -> bool { w.api_revision >= f.since() }
+
+/// A refused request.
+@derive(std.Eq, std.Show)
+pub struct ApiError {
+    pub code: str
+    pub message: str
+    pub status: u16
+}
+
+/// One message from the server, after the hello.
+pub enum ControlEvent {
+    Welcome(Welcome)
+    /// `seq` is the last event the result already includes. `payload` is JSON text.
+    Response { id: u64, seq: u64, payload: str }
+    Refused { id: u64, seq: u64, error: ApiError }
+    Event(ServerEvent)
+}
+
+/// An event. `json` is the whole event object, `{"type": .., "payload": ..}`. For a
+/// `session_event`, `session` and `name` say which session and which event is inside it.
+@derive(std.Eq, std.Show)
+pub struct ServerEvent {
+    pub seq: u64
+    pub name: str
+    pub session: Option<str>
+    pub json: str
+}
+
+/// One control connection.
+pub struct Control {
+    priv offered: Revisions
+    priv welcome: Option<Welcome> = .None
+    priv token: Option<str> = .None
+    priv next_id: u64 = 0
+}
+
+priv fn put_field(mut out: std.bytes.Bytes, key: str, value: str) {
+    if out.byte(out.len() - 1) != '{' { out.push_byte(',') }
+    std.json.push_str(mut out, key)
+    out.push_byte(':')
+    std.json.push_str(mut out, value)
+}
+
+/// A new connection and its first message.
+pub fn Control.hello(
+    client: ClientInfo,
+    offered: Revisions = Revisions {},
+    token: Option<ReconnectToken> = .None,
+) -> (Control, str) fails { Error } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"hello\",\"api_revision\":")
+    out.push_u64(offered.max.to_u64())
+    out.push_str(",\"api_min_revision\":")
+    out.push_u64(offered.min.to_u64())
+    out.push_str(",\"client\":{")
+    put_field(mut out, "kind", client.kind)
+    put_field(mut out, "platform", client.platform)
+    put_field(mut out, "name", client.name)
+    put_field(mut out, "version", client.version)
+    out.push_byte('}')
+    if token is .Some(t) { put_field(mut out, "reconnect_token", t.text) }
+    out.push_byte('}')
+    if out.len() >= HELLO_LIMIT { fail .TooLarge { size: out.len(), limit: HELLO_LIMIT - 1 } }
+    let text = try { out.into_str()? } catch { std.Malformed { .. } => fail bad("hello is not UTF-8") }
+    (Control { offered }, text)
+}
+
+pub fn Control.welcome(c: Control) -> Option<view Welcome> from { c } {
+    match c.welcome {
+        .Some(w) => .Some(w),
+        .None => .None,
+    }
+}
+
+/// The token for the next connection's hello, once there was a welcome.
+pub fn Control.token(c: Control) -> Option<ReconnectToken> {
+    match c.token {
+        .Some(text) => .Some(ReconnectToken { text: text.clone() }),
+        .None => .None,
+    }
+}
+
+/// The largest request the server takes.
+pub fn Control.message_limit(c: Control) -> u64 {
+    match c.welcome {
+        .Some(w) => std.num.min(w.max_message_bytes, CONTROL_MESSAGE_LIMIT),
+        .None => MIN_MESSAGE_LIMIT,
+    }
+}
+
+/// Encodes a request. `payload` is a JSON object, or empty for a method that takes none. The answer
+/// carries the returned id.
+pub fn Control.request(mut c: Control, method: str, payload: str) -> (u64, str) fails { Error } {
+    if c.welcome is .None { fail .NotReady }
+    let out = std.bytes.Bytes.with_capacity(method.len() + payload.len() + 64)
+    out.push_str("{\"type\":\"request\",\"id\":\"")
+    let id = c.next_id + 1
+    out.push_u64(id)
+    out.push_str("\",\"method\":")
+    std.json.push_str(mut out, method)
+    if !payload.is_empty() {
+        out.push_str(",\"payload\":")
+        out.push_str(payload)
+    }
+    out.push_byte('}')
+    let limit = c.message_limit()
+    if out.len() > limit { fail .TooLarge { size: out.len(), limit } }
+    c.next_id = id
+    (id, try { out.into_str()? } catch { std.Malformed { .. } => fail bad("request is not UTF-8") })
+}
+
+priv fn bad(why: str) -> Error { .Protocol { why: why.clone() } }
+
+/// Reads one text message. `.None` is a message to skip, such as one of a type we don't know.
+pub fn Control.receive(mut c: Control, text: str) -> Option<ControlEvent> fails { Error } {
+    let greeting = c.welcome is .None
+    let limit = if greeting { MIN_MESSAGE_LIMIT } else { CONTROL_MESSAGE_LIMIT }
+    if text.len() > limit { fail .TooLarge { size: text.len(), limit } }
+    let event = try { read_message(text)? } catch {
+        std.json.Bad { .. } => fail bad("malformed control message"),
+    }
+    match move event {
+        .Welcome(w, token) => {
+            if !greeting { fail bad("second welcome") }
+            if w.api_revision < c.offered.min || w.api_revision > c.offered.max {
+                fail .Revision { chosen: w.api_revision }
+            }
+            c.token = move token
+            c.welcome = .Some(w.clone())
+            .Some(.Welcome(move w))
+        }
+        .Other(e) => {
+            if greeting { fail bad("first message is not a welcome") }
+            move e
+        }
+    }
+}
+
+priv enum Message {
+    Welcome(Welcome, Option<str>)
+    Other(Option<ControlEvent>)
+}
+
+priv fn read_message(text: str) -> Message fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(text)
+    // Walk the members once: payloads can be a megabyte.
+    let root = std.json.Cursor.new(bytes)
+    let kind = ""
+    let id = ""
+    let seq: u64 = 0
+    let payload: Option<std.json.Cursor> = .None
+    let error: Option<std.json.Cursor> = .None
+    while root.next_field()? is .Some(f) {
+        if f.key_eq("type") {
+            kind = f.value.as_str()?
+        } else if f.key_eq("id") {
+            id = f.value.as_str()?
+        } else if f.key_eq("seq") {
+            seq = f.value.as_u64()?
+        } else if f.key_eq("payload") {
+            payload = .Some(f.value)
+        } else if f.key_eq("error") && !(f.value.kind()? is .Null) {
+            error = .Some(f.value)
+        }
+    }
+    if !root.at_end() { fail wrong("one JSON value") }
+    if kind == "welcome" { return read_welcome(std.json.Cursor.new(bytes))? }
+    if kind == "response" {
+        // Every id is one of ours, in decimal. Anything else answers nobody.
+        let number = try { std.num.parse_u64(id)? } catch {
+            std.Malformed { .. } | std.Overflow { .. } => return .Other(.None),
+        }
+        if error is .Some(e) {
+            let refusal = ApiError {
+                code: e.str_or("code", "internal")?,
+                message: e.str_or("message", "")?,
+                status: std.num.min(e.u64_or("status", 0)?, 999).to_u16(),
+            }
+            return .Other(.Some(.Refused { id: number, seq, error: refusal }))
+        }
+        let body = if payload is .Some(p) { json_text(p)? } else { "{}" }
+        return .Other(.Some(.Response { id: number, seq, payload: body }))
+    }
+    if kind == "event" {
+        let .Some(p) = payload else { fail wrong("an event payload") }
+        return .Other(.Some(.Event(read_event(seq, p)?)))
+    }
+    .Other(.None)
+}
+
+priv fn wrong(expected: str) -> std.json.Bad {
+    std.json.Bad { at: 0, expected: expected.clone(), found: .Other }
+}
+
+/// The exact JSON text at `c`.
+priv fn json_text(c: std.json.Cursor) -> str fails { std.json.Bad } {
+    try { std.bytes.to_str(c.raw()?)? } catch {
+        std.Malformed { .. } => fail wrong("UTF-8"),
+        std.json.Bad { at, field, expected, found } => fail std.json.Bad { at, field, expected, found },
+    }
+}
+
+priv fn read_welcome(root: std.json.Cursor) -> Message fails { std.json.Bad } {
+    if root.str_or("protocol", "")? != CONTROL_SUBPROTOCOL { fail wrong("the control protocol") }
+    let limit = root.field("limits")?.field("max_message_bytes")?.as_u64()?
+    let features: Vec<str> = []
+    if root.opt_field("features")? is .Some(found) {
+        let list = found
+        while list.next_elem()? is .Some(name) {
+            if features.len() < 256 { features.push(name.as_str()?) }
+        }
+    }
+    let welcome = Welcome {
+        api_revision: read_u32(root, "api_revision")?,
+        server_revision: read_u32(root, "api_server_revision")?,
+        server_min_revision: read_u32(root, "api_min_revision")?,
+        max_message_bytes: std.num.max(limit, MIN_MESSAGE_LIMIT),
+        client_id: "",
+        resumed: false,
+        features,
+    }
+    // Older servers leave the client out: they can't resume one.
+    let token: Option<str> = .None
+    if root.opt_field("client")? is .Some(client) {
+        welcome.client_id = client.str_or("id", "")?
+        welcome.resumed = client.bool_or("resumed", false)?
+        token = client.opt_str("reconnect_token")?
+    }
+    .Welcome(move welcome, move token)
+}
+
+priv fn read_u32(c: std.json.Cursor, key: str) -> u32 fails { std.json.Bad } {
+    let n = c.u64_or(key, 0)?
+    if n > std.u32.MAX { fail wrong("a revision") }
+    n.to_u32()
+}
+
+priv fn read_event(seq: u64, body: std.json.Cursor) -> ServerEvent fails { std.json.Bad } {
+    let name = body.field("type")?.as_str()?
+    let session: Option<str> = .None
+    if name == "session_event" {
+        let inner = body.field("payload")?
+        session = .Some(inner.field("session_id")?.as_str()?)
+        name = inner.field("event")?.field("type")?.as_str()?
+    }
+    ServerEvent { seq, name, session, json: json_text(body)? }
+}

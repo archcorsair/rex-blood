@@ -1,0 +1,185 @@
+/// Newer versions of the app: what is known about them, what the toast says, and what its button and the shortcut do.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum UpdateStep { Idle, Newer, Installing, Installed }
+
+@derive(Eq)
+pub struct Updates {
+    pub step: UpdateStep = .Idle
+    /// The version that is newer, being installed or installed.
+    pub version: str = ""
+    pub way: updates.Way = .Page
+    /// One of our own packages brought this copy. Others don't look by themselves: whoever made them delivers updates.
+    pub own: bool = false
+    /// Since when GitHub is being asked, and whether the person waits for the answer.
+    pub since_ns: Option<u64> = .None
+    pub asked: bool = false
+    /// When it last answered, in seconds since 1970.
+    pub looked: u64 = 0
+    /// Until then the shortcut repeats the last answer instead of asking again.
+    pub fresh_ns: u64 = 0
+    /// The button was pressed, and does its work once GitHub has answered.
+    pub go_on: bool = false
+    /// The last update brought this version, which is said once.
+    pub updated: bool = false
+    /// Why the last look brought no answer, or the installation failed.
+    pub why: str = ""
+    /// The toast is on screen, until then.
+    pub shown: bool = false
+    pub end_ns: u64 = 0
+}
+
+/// Somebody waits for GitHub's answer.
+fn Updates.checking(x: Updates) -> bool { x.asked && x.since_ns is .Some(_) }
+
+/// How long the toast stays that says all is well. One with a button stays until somebody uses or closes it.
+priv const SHOWN_NS: u64 = 5_000_000_000
+/// How long an answer holds, however often somebody asks.
+priv const FRESH_NS: u64 = 60_000_000_000
+
+pub fn Ui.update_toast(u: Ui) -> ToastFace {
+    if u.update.checking() { return ToastFace { busy: true, text: "Checking for updates…" } }
+    if !u.update.why.is_empty() { return ToastFace { tone: .Fault, text: "Update failed", note: u.update.why.clone(), button: "Retry" } }
+    let v = u.update.version.clone()
+    let button = u.update_button()
+    match u.update.step {
+        .Newer => ToastFace { icon: .Some(.ArrowUp), text: "Update available", note: "Rex Blood $v", button }
+        .Installing => ToastFace { busy: true, text: "Installing update", note: "Rex Blood $v" }
+        .Installed => ToastFace { tone: .News, icon: .Some(.Check), text: "Update ready", note: "Restart to finish installing $v", button }
+        .Idle if u.update.updated => ToastFace { tone: .News, icon: .Some(.Check), text: "Updated to $VERSION" }
+        .Idle => ToastFace { icon: .Some(.Check), text: "Rex Blood is up to date" }
+    }
+}
+
+/// What the button of the toast and of Settings does next, if there is something to do.
+pub fn Ui.update_button(u: Ui) -> str {
+    match u.update.step {
+        .Newer => match u.update.way { .Install => "Install", .Command(_) => "Copy Command", .Page => "Open Page" }
+        .Installed => "Restart", _ => ""
+    }
+}
+
+/// The same in a line for Settings.
+pub fn Ui.update_line(u: Ui) -> str {
+    let v = u.update.version.clone()
+    match u.update.step {
+        .Newer => "Version $v is available", .Installing => "Installing version $v", .Installed => "Restart to finish installing version $v"
+        .Idle => {
+            let when = ago(u.update.looked, u.wall)
+            if when.is_empty() { "Not checked yet" } else if when == "now" { "Up to date, checked just now" } else { "Up to date, checked $when ago" }
+        }
+    }
+}
+
+priv fn Ui.show_update(mut u: Ui) {
+    u.update.shown = true
+    u.update.end_ns = u.now_ns + SHOWN_NS
+    u.dirty = true
+}
+
+/// The shortcut: does what the toast offers, and without a toast looks for a newer version.
+fn Ui.check_for_updates(mut u: Ui) {
+    if !(u.overlay is .Settings) { u.close_overlay() }
+    match u.update.step {
+        _ if u.update.checking() => u.show_update()
+        .Newer | .Installed if u.update.shown => u.update_next()
+        .Installing | .Installed => u.show_update()
+        _ if u.now_ns < u.update.fresh_ns && u.update.why.is_empty() => u.show_update()
+        _ => u.ask_for_update()
+    }
+}
+
+priv fn Ui.ask_for_update(mut u: Ui) {
+    u.update.why = ""
+    u.update.asked = true
+    u.look_for_update()
+    u.show_update()
+}
+
+/// The first thing a new version says.
+fn Ui.say_updated(mut u: Ui) { u.update.updated = true; u.show_update() }
+
+fn Ui.look_for_update(mut u: Ui) {
+    if u.update.since_ns is .Some(_) { return }
+    u.update.since_ns = .Some(u.now_ns)
+    u.out.push(.FindUpdate)
+}
+
+/// The button of the toast.
+fn Ui.update_next(mut u: Ui) {
+    u.dirty = true
+    match u.update.step {
+        // An even newer version may be out since the last answer, or this one was taken back. A command names no version.
+        .Newer if u.now_ns >= u.update.fresh_ns && !(u.update.way is .Command(_)) => { u.update.go_on = true; u.ask_for_update() }
+        .Newer => match u.update.way.clone() {
+            .Install => { u.update.why = ""; u.update.step = .Installing; u.show_update(); u.out.push(.InstallUpdate) }
+            .Command(c) => { u.update.shown = false; u.toast = "Copied: $c"; u.out.push(.Copy(c)) }
+            .Page => { u.update.shown = false; u.apply(.OpenUrl("${updates.PAGE}/tag/v${u.update.version}")) }
+        }
+        .Installed => u.out.push(.Restart)
+        .Idle => u.check_for_updates()
+        .Installing => {}
+    }
+}
+
+/// What came of a look or an installation.
+fn Ui.take_update(mut u: Ui, news: updates.News) {
+    let asked = u.update.asked
+    let go_on = u.update.go_on
+    u.dirty = true
+    match news {
+        .Newest { version, way } => {
+            u.update.since_ns = .None
+            u.update.asked = false
+            u.update.go_on = false
+            u.update.updated = false
+            if u.update.step is .Installing | .Installed { return }
+            let newer = updates.is_newer(version, VERSION)
+            u.update.step = if newer { .Newer } else { .Idle }
+            u.update.version = if newer { version.clone() } else { "" }
+            u.update.way = way.clone()
+            u.update.why = ""
+            u.update.fresh_ns = u.now_ns + FRESH_NS
+            if newer || asked { u.show_update() } else { u.update.shown = false }
+            if newer && go_on { u.update_next() }
+        }
+        .NoAnswer(why) => {
+            u.update.since_ns = .None
+            u.update.asked = false
+            u.update.go_on = false
+            if !asked { return }
+            // Who only looks still learns about the version that is known to be newer.
+            if u.update.step is .Idle || go_on { u.update.why = plain_end(why) }
+            u.show_update()
+        }
+        .OnDisk(version) => {
+            if u.update.step is .Installed && u.update.version == version { return }
+            if updates.is_version(version) && version != VERSION { u.update.step = .Installed; u.update.version = version.clone(); u.show_update() } else if u.update.step is .Installing { u.not_installed("The installation failed.") }
+        }
+        .Dismissed => u.not_installed("")
+        .NotAllowed => { let c = "sudo rex-blood --update"; u.not_installed("No password dialog. Copied: $c"); u.out.push(.Copy(c)) }
+        .NotInstalled(why) => u.not_installed(why)
+    }
+}
+
+priv fn Ui.not_installed(mut u: Ui, why: str) {
+    if !(u.update.step is .Installing) { return }
+    u.update.step = .Newer
+    u.update.shown = false
+    if !why.is_empty() { u.update.why = plain_end(why); u.show_update() }
+}
+
+/// Without the period: it is a line of its own.
+priv fn plain_end(s: str) -> str { if s.ends_with(".") { s[..s.len() - 1].clone() } else { s.clone() } }
+
+/// Takes the toast down in time, if there is nothing to do about it.
+fn Ui.age_update(mut u: Ui, now: u64) {
+    if u.update.fades() && now >= u.update.end_ns { u.update.shown = false; u.dirty = true }
+}
+
+priv fn Updates.fades(x: Updates) -> bool { x.shown && x.step is .Idle && !x.checking() && x.why.is_empty() }
+
+fn Ui.update_wake(u: Ui) -> Option<u64> {
+    if u.update.fades() { .Some(u.update.end_ns) } else { .None }
+}

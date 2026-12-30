@@ -1,0 +1,17 @@
+/// The app's own icon as a picture for Settings.
+namespace app
+
+/// The icon in both colors, once the window holds them.
+@derive(Copy)
+pub struct AppIcons { pub sunset: ui.ImageId = ui.ImageId.none(), pub crimson: ui.ImageId = ui.ImageId.none() }
+
+fn load_app_icons(mut sh: ui.Window) -> AppIcons needs { ui.WindowHost } { AppIcons { sunset: load_png(mut sh, ICON_SUNSET), crimson: load_png(mut sh, ICON_CRIMSON) } }
+
+/// None if the picture can't be read, which leaves its place empty.
+priv fn load_png(mut sh: ui.Window, lines: [str]) -> ui.ImageId needs { ui.WindowHost } {
+    let text = ""
+    for l in lines { text.push(l) }
+    let .Ok(data) = (try std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard)) else { return ui.ImageId.none() }
+    let .Ok(im) = (try image.png_decode(data.view_of(), image.Caps {}, .Libpng)) else { return ui.ImageId.none() }
+    sh.upload_image(im.pixels.view_of(), im.w.to_u64(), im.h.to_u64())
+}

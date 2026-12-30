@@ -1,0 +1,8 @@
+/// What the client knows about hosts, sessions, tabs, panes and the programs in them. No I/O.
+Package {
+    name: "model"
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "rexapi" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

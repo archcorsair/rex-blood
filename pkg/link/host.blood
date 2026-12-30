@@ -1,0 +1,501 @@
+/// One Rex server: its control connection, the requests in flight, and its panes.
+namespace link
+
+priv const CONNECT_LIMIT: u64 = 15 * SECOND
+/// No answer to one of our own requests in this time means the connection is dead.
+priv const ANSWER_LIMIT: u64 = 30 * SECOND
+priv const RETRY_CAP: u64 = 30 * SECOND
+/// A connection that lived this long starts the waits over.
+priv const HEALTHY_AFTER: u64 = 5 * SECOND
+priv const MAX_CALLS: u64 = 1024
+/// Events that wait for the bootstrap result.
+priv const MAX_HELD: u64 = 16_384
+/// Requests carrying input that are on their way at once, and the most that wait behind them.
+priv const MAX_TYPING: u32 = 64
+priv const MAX_INPUTS: u64 = 4096
+priv const MAX_INPUT_BYTES: u64 = 33_554_432
+/// Bytes that may wait for the socket before further calls are refused.
+priv const MAX_BACKLOG: u64 = 16_777_216
+/// Unread bytes at which a host's control connection, or a pane, stops reading.
+priv const HOST_UNREAD: u64 = 4_194_304
+priv const PANE_UNREAD: u64 = 1_048_576
+
+@derive(Copy, std.Eq)
+priv enum Step {
+    /// Waiting for the next attempt.
+    Resting
+    Resolving
+    /// Dialing, or upgraded and waiting for the welcome.
+    Opening
+    /// Waiting for the bootstrap result.
+    Booting
+    Ready
+    /// The address is wrong, so nothing ever starts.
+    Stopped
+}
+
+/// Why a request was sent, which decides what its answer does.
+priv enum Purpose {
+    /// The UI's own. `attach` or `detach` is the session it attaches to or leaves.
+    Call { call: u64, attach: Option<str>, detach: Option<str> }
+    Bootstrap
+    Attach { session: str }
+    Ticket { block: str }
+    Resize { block: str, indirect: bool }
+    Upload { call: u64 }
+    Typing
+}
+
+priv struct Pending {
+    id: u64
+    what: Purpose
+    due: u64
+}
+
+priv struct Host {
+    id: u32
+    /// The number of the command that added it. Events carry it, so that none outlives the host.
+    serial: u64
+    target: Target
+    first: Option<str>
+    step: Step = .Resting
+    /// When the step ends or is late.
+    due: u64 = 0
+    attempt: u32 = 0
+    ready_at: u64 = 0
+    conn: u64 = 0
+    control: Option<wire.Control> = .None
+    token: Option<wire.ReconnectToken> = .None
+    addrs: Vec<std.sys.SocketAddr> = []
+    /// Sessions attached now, or to attach again after a drop.
+    sessions: Vec<str> = []
+    pending: Vec<Pending> = []
+    typing: u32 = 0
+    inputs: std.VecDeque<Queued>
+    input_bytes: u64 = 0
+    /// Blocks whose lost input the UI already knows about.
+    muted: Vec<str> = []
+    /// Events that came before the bootstrap result.
+    held: Vec<wire.ServerEvent> = []
+    passes: Vec<Pass> = []
+    panes: Vec<Pane> = []
+    uploads: Vec<Upload> = []
+    unread: u64 = 0
+    paused: bool = false
+}
+
+priv fn host_emit(mut h: Host, mut hub: Hub, weight: u64, move event: Event) {
+    h.unread += weight + 64
+    hub_emit(mut hub, h.serial, weight + 64, move event)
+}
+
+priv fn wire_fault(e: wire.Error) -> Fault {
+    match e {
+        .Protocol { why } => .Protocol { why: why.clone() },
+        .TooLarge { .. } => .Protocol { why: "a message is over the size limit" },
+        .NotReady => .Protocol { why: "a message came too early" },
+        .Revision { chosen } => .Protocol { why: "the server chose API revision $chosen, which we do not speak" },
+    }
+}
+
+/// Moves a host along. Answers when to come back at the latest.
+priv fn host_tick(mut h: Host, mut hub: Hub) -> u64
+    needs { std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.os.Libc } {
+    let fault: Option<Fault> = try {
+        host_advance(mut h, mut hub)?
+        Option<Fault>.None
+    } catch { f => Option<Fault>.Some(f) }
+    if move fault is .Some(f) { host_lost(mut h, mut hub, f) }
+    let next = h.due
+    if h.step is .Ready { next = host_next_answer(h) }
+    if conn_index(hub, h.conn) is .Some(i) { next = std.num.min(next, conn_due(hub.conns[i])) }
+    let i: u64 = 0
+    while i < h.panes.len() {
+        next = std.num.min(next, pane_tick(mut h, i, mut hub))
+        if h.panes[i].over is .Some(reason) {
+            let block = h.panes[i].block.clone()
+            hub_close(mut hub, mut h.panes[i].conn, SECOND)
+            let _ = h.panes.try_remove(i)
+            host_emit(mut h, mut hub, 0, .TerminalClosed { host: h.id, block, reason })
+            continue
+        }
+        i += 1
+    }
+    next = std.num.min(next, uploads_tick(mut h, mut hub))
+    let full = h.unread > HOST_UNREAD
+    if full != h.paused {
+        h.paused = full
+        hub_pause(mut hub, h.conn, full)
+    }
+    next
+}
+
+priv fn host_advance(mut h: Host, mut hub: Hub)
+    needs { std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.os.Libc } fails { Fault } {
+    if conn_index(hub, h.conn) is .Some(i) { conn_keepalive(mut hub.conns[i], hub.now)? }
+    match h.step {
+        .Stopped => return,
+        .Resting => if hub.now >= h.due { host_dial(mut h, mut hub)? },
+        .Resolving | .Opening | .Booting => if hub.now >= h.due { fail .Timeout },
+        .Ready => {
+            host_expire(mut h, mut hub)?
+            host_type(mut h, mut hub)?
+        }
+    }
+}
+
+priv fn host_dial(mut h: Host, mut hub: Hub)
+    needs { std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.os.Libc } fails { Fault } {
+    h.due = hub.now + CONNECT_LIMIT
+    h.step = .Opening
+    h.attempt += 1
+    host_emit(mut h, mut hub, 0, .Connecting { host: h.id, attempt: h.attempt })
+    if h.target.secure { hub_roots(mut hub)? }
+    if !h.target.unix {
+        if (try std.sys.SocketAddr.parse_ip(h.target.place, h.target.port)).ok() is .Some(addr) {
+            h.addrs = [addr]
+        } else {
+            h.step = .Resolving
+            hub_resolve(mut hub, h.serial, h.attempt, h.target)?
+            return
+        }
+    }
+    host_open(mut h, mut hub)?
+}
+
+priv fn host_open(mut h: Host, mut hub: Hub) needs { std.sys.Net, std.sys.Random, std.os.Libc } fails { Fault } {
+    h.step = .Opening
+    h.conn = hub_open(mut hub, h.target, h.addrs, wire.CONTROL_PATH, wire.CONTROL_SUBPROTOCOL, wire.CONTROL_MESSAGE_LIMIT, h.id, false)?
+}
+
+priv fn host_resolved(mut h: Host, mut hub: Hub, attempt: u32, move found: Result<Vec<std.sys.SocketAddr>, Fault>)
+    needs { std.sys.Net, std.sys.Random, std.os.Libc } {
+    // An answer to an attempt we gave up on.
+    if !(h.step is .Resolving) || attempt != h.attempt { return }
+    let fault: Option<Fault> = match move found {
+        .Err(f) => .Some(f),
+        .Ok(addrs) => {
+            h.addrs = addrs
+            try {
+                host_open(mut h, mut hub)?
+                Option<Fault>.None
+            } catch { f => Option<Fault>.Some(f) }
+        }
+    }
+    if move fault is .Some(f) { host_lost(mut h, mut hub, f) }
+}
+
+/// Forgets the connection, and waits to try again.
+priv fn host_lost(mut h: Host, mut hub: Hub, move fault: Fault) needs { std.sys.Net } {
+    if h.step is .Ready && hub.now >= h.ready_at + HEALTHY_AFTER { h.attempt = 0 }
+    h.paused = false
+    let old = h.conn
+    h.conn = 0
+    hub_drop(mut hub, mut old)
+    let wait = backoff(h.attempt - std.num.min(h.attempt, 1), RETRY_CAP, hub_chance(mut hub))
+    host_offline(mut h, mut hub, .Lost)
+    // A token the server refuses to continue would fail the same way every time.
+    if h.step is .Booting { h.token = .None }
+    h.step = .Resting
+    h.due = hub.now + wait
+    host_emit(mut h, mut hub, 0, .Disconnected { host: h.id, fault, retry_ms: .Some(wait / MS) })
+}
+
+/// Ends everything that needed the control connection.
+priv fn host_offline(mut h: Host, mut hub: Hub, answer: CallError) {
+    h.control = .None
+    h.held = []
+    h.passes = []
+    h.typing = 0
+    for p in std.mem.replace(mut h.pending, []) {
+        if p.what is .Call { call, .. } {
+            host_emit(mut h, mut hub, 0, .Reply { host: h.id, call, seq: 0, result: .Err(answer.clone()) })
+        }
+    }
+    while h.inputs.pop_front() is .Some(q) { host_mute(mut h, mut hub, q.block) }
+    h.input_bytes = 0
+    for p in mut h.panes { pane_offline(mut p) }
+    for u in mut h.uploads { hub_close(mut hub, mut u.conn, SECOND) }
+    for u in std.mem.replace(mut h.uploads, []) {
+        host_emit(mut h, mut hub, 0, .Reply { host: h.id, call: u.call, seq: 0, result: .Err(answer.clone()) })
+    }
+}
+
+priv fn host_mute(mut h: Host, mut hub: Hub, block: str) {
+    if h.muted.contains(block) { return }
+    h.muted.push(block.clone())
+    host_emit(mut h, mut hub, 0, .InputDropped { host: h.id, block: block.clone() })
+}
+
+/// Tries again now.
+priv fn host_retry(mut h: Host, mut hub: Hub) {
+    if h.step is .Resting {
+        h.due = hub.now
+        h.attempt = 0
+    }
+}
+
+/// Sends a request of our own or of the UI.
+///
+/// Answers why the message could not be made. Then nothing was sent.
+priv fn host_send(mut h: Host, mut hub: Hub, method: str, payload: str, due: u64, move what: Purpose) -> Option<wire.Error>
+    fails { Fault } {
+    let .Some(control) = std.mem.replace(mut h.control, .None) else { return .Some(.NotReady) }
+    let sent = try control.request(method, payload)
+    h.control = .Some(move control)
+    match move sent {
+        .Err(e) => .Some(e),
+        .Ok(request) => {
+            hub_send_text(mut hub, h.conn, request.1)?
+            h.pending.push(Pending { id: request.0, what, due })
+            .None
+        }
+    }
+}
+
+priv fn host_ask(mut h: Host, mut hub: Hub, method: str, payload: str, move what: Purpose) fails { Fault } {
+    if host_send(mut h, mut hub, method, payload, hub.now + ANSWER_LIMIT, move what)? is .Some(e) { fail wire_fault(e) }
+}
+
+priv fn host_next_answer(h: Host) -> u64 {
+    let next = NEVER
+    for p in h.pending { next = std.num.min(next, p.due) }
+    next
+}
+
+/// Answers calls that took too long.
+priv fn host_expire(mut h: Host, mut hub: Hub) fails { Fault } {
+    let i: u64 = 0
+    while i < h.pending.len() {
+        if h.pending[i].due > hub.now {
+            i += 1
+            continue
+        }
+        let late = h.pending.swap_remove(i) ?? { return }
+        let .Call { call, .. } = late.what else { fail .Timeout }
+        host_emit(mut h, mut hub, 0, .Reply { host: h.id, call, seq: 0, result: .Err(.Timeout) })
+    }
+}
+
+/// The session a payload names, for the calls that attach and detach.
+priv fn named_session(payload: str) -> Option<str> {
+    try { std.json.Cursor.new(std.bytes.of_str(payload)).opt_str("session_id")? } catch {
+        std.json.Bad { .. } => .None,
+    }
+}
+
+/// The UI's call. Its answer, or the refusal, becomes a `.Reply`.
+priv fn host_call(mut h: Host, mut hub: Hub, call: u64, method: str, payload: str, timeout_ms: u64) fails { Fault } {
+    let refused: Option<CallError> = .None
+    if !(h.step is .Ready) {
+        refused = .Some(.Offline)
+    } else if h.pending.len() >= MAX_CALLS || hub_backlog(hub, h.conn) > MAX_BACKLOG {
+        refused = .Some(.Busy)
+    } else {
+        let attach: Option<str> = if method == "session.attach" { named_session(payload) } else { .None }
+        let detach: Option<str> = if method == "session.detach" { named_session(payload) } else { .None }
+        let due = hub.now + std.num.clamp(timeout_ms, 1, 86_400_000) * MS
+        if host_send(mut h, mut hub, method, payload, due, .Call { call, attach, detach })? is .Some(e) {
+            if !(e is .TooLarge { .. }) { fail wire_fault(e) }
+            refused = .Some(.TooLarge)
+        }
+    }
+    if move refused is .Some(why) {
+        host_emit(mut h, mut hub, 0, .Reply { host: h.id, call, seq: 0, result: .Err(why) })
+    }
+}
+
+priv fn host_input(mut h: Host, mut hub: Hub, session: str, block: str, input: Input) {
+    if !(h.step is .Ready) || h.inputs.len() >= MAX_INPUTS || h.input_bytes >= MAX_INPUT_BYTES {
+        host_mute(mut h, mut hub, block)
+        return
+    }
+    let limit: u64 = wire.MIN_MESSAGE_LIMIT
+    if h.control is .Some(c) { limit = c.message_limit() }
+    let fresh = std.VecDeque.new<Queued>()
+    input_requests(Place { session: session.clone(), block: block.clone() }, input, limit - 256, mut fresh)
+    while fresh.pop_front() is .Some(q) {
+        if q.motion is .Some(held) && last_motion(h.inputs, block, held) {
+            if h.inputs.pop_back() is .Some(stale) { h.input_bytes -= stale.payload.len() }
+        }
+        h.input_bytes += q.payload.len()
+        h.inputs.push_back(move q)
+    }
+}
+
+/// The newest waiting input is a motion in `block` with the same buttons held.
+priv fn last_motion(inputs: std.VecDeque<Queued>, block: str, held: str) -> bool {
+    if inputs.back() is .Some(last) {
+        if last.motion is .Some(before) { return last.block == block && before == held }
+    }
+    false
+}
+
+/// Sends waiting input, in order, as far as the server keeps up. The server runs these requests in
+/// the order they arrive.
+priv fn host_type(mut h: Host, mut hub: Hub) fails { Fault } {
+    while h.typing < MAX_TYPING {
+        let .Some(q) = h.inputs.pop_front() else { return }
+        h.input_bytes -= q.payload.len()
+        h.typing += 1
+        host_ask(mut h, mut hub, q.method, q.payload, .Typing)?
+    }
+}
+
+/// Something arrived on the control connection.
+priv fn host_incoming(mut h: Host, mut hub: Hub, move m: Incoming) fails { Fault } {
+    match move m {
+        .Closed(fault) => fail fault,
+        .Binary(_) => fail .Protocol { why: "a binary message on the control connection" },
+        .Opened => {
+            let who = wire.ClientInfo { name: hub.options.name.clone(), version: hub.options.version.clone() }
+            let token = std.mem.replace(mut h.token, .None)
+            let (control, text) = try { wire.Control.hello(who, wire.Revisions { max: hub.options.revision.to_u32() }, token)? } catch { e => fail wire_fault(e) }
+            h.control = .Some(move control)
+            hub_send_text(mut hub, h.conn, text)?
+        }
+        .Text(text) => {
+            let control = std.mem.replace(mut h.control, .None) ?? { fail .Protocol { why: "a message before the hello" } }
+            let read = try control.receive(text)
+            if control.token() is .Some(token) { h.token = .Some(move token) }
+            h.control = .Some(move control)
+            match move read {
+                .Ok(event) => if move event is .Some(e) { host_event(mut h, mut hub, move e)? },
+                .Err(e) => fail wire_fault(e),
+            }
+        }
+    }
+}
+
+priv fn host_event(mut h: Host, mut hub: Hub, move event: wire.ControlEvent) fails { Fault } {
+    match move event {
+        .Welcome(w) => {
+            let tickets = w.supports(.BootstrapTickets)
+            host_emit(mut h, mut hub, 0, .Connected { host: h.id, welcome: w })
+            let sessions = h.sessions.clone()
+            for p in h.panes { if !sessions.contains(p.session) { sessions.push(p.session.clone()) } }
+            h.step = .Booting
+            h.due = hub.now + ANSWER_LIMIT
+            host_ask(mut h, mut hub, "session.bootstrap", bootstrap_payload(tickets, sessions, h.first), .Bootstrap)?
+        }
+        .Event(e) => {
+            if h.step is .Booting {
+                if h.held.len() >= MAX_HELD { fail .Protocol { why: "too many events before the bootstrap result" } }
+                h.held.push(move e)
+            } else {
+                host_deliver(mut h, mut hub, e)
+            }
+        }
+        .Response { id, seq, payload } => {
+            if host_pending(mut h, id) is .Some(what) { host_answer(mut h, mut hub, move what, seq, move payload)? }
+        }
+        .Refused { id, seq, error } => {
+            if host_pending(mut h, id) is .Some(what) { host_refused(mut h, mut hub, move what, seq, move error)? }
+        }
+    }
+}
+
+priv fn host_pending(mut h: Host, id: u64) -> Option<Purpose> {
+    for i in 0u64..h.pending.len() {
+        if h.pending[i].id == id {
+            let p = h.pending.swap_remove(i) ?? { return .None }
+            return .Some(p.what)
+        }
+    }
+    .None
+}
+
+priv fn host_deliver(mut h: Host, mut hub: Hub, e: wire.ServerEvent) {
+    let event = rexapi.Event.parse(e.json) ?? rexapi.Event.Unknown(rexapi.UnknownEvent { name: e.name.clone(), payload: e.json.clone() })
+    host_emit(mut h, mut hub, e.json.len(), .Server { host: h.id, seq: e.seq, event })
+}
+
+priv fn host_answer(mut h: Host, mut hub: Hub, move what: Purpose, seq: u64, move payload: str) fails { Fault } {
+    match move what {
+        .Call { call, attach, detach } => {
+            if attach is .Some(id) && !h.sessions.contains(id) { h.sessions.push(id.clone()) }
+            if detach is .Some(id) { h.sessions.retain({ s => s != id }) }
+            host_emit(mut h, mut hub, payload.len(), .Reply { host: h.id, call, seq, result: .Ok(payload) })
+        }
+        .Bootstrap => host_ready(mut h, mut hub, seq, payload)?,
+        .Attach { session } => {
+            if !h.sessions.contains(session) { h.sessions.push(session.clone()) }
+            host_emit(mut h, mut hub, payload.len(), .Attached { host: h.id, session, seq, json: payload })
+        }
+        .Ticket { block } => {
+            let text = try { std.json.Cursor.new(std.bytes.of_str(payload)).field("ticket")?.as_str()? } catch {
+                std.json.Bad { .. } => fail .Protocol { why: "a data.connect result without a ticket" },
+            }
+            let ticket = try { wire.Ticket.parse(text)? } catch { e => fail wire_fault(e) }
+            for p in mut h.panes { if p.block == block && (p.step is .Asking) { pane_ticket(mut p, move ticket); break } }
+        }
+        .Resize { block, .. } => for p in mut h.panes { if p.block == block { p.resizing = false } },
+        .Upload { call } => {
+            let text = try { std.json.Cursor.new(std.bytes.of_str(payload)).field("ticket")?.as_str()? } catch {
+                std.json.Bad { .. } => fail .Protocol { why: "an upload_begin result without a ticket" },
+            }
+            let ticket = try { wire.Ticket.parse(text)? } catch { e => fail wire_fault(e) }
+            upload_ticket(mut h, call, move ticket)
+        }
+        .Typing => { h.typing -= 1 }
+    }
+}
+
+priv fn host_refused(mut h: Host, mut hub: Hub, move what: Purpose, seq: u64, move error: wire.ApiError) fails { Fault } {
+    let missing = error.code == "not_found" || error.code == "session_not_found"
+    match move what {
+        .Call { call, .. } => host_emit(mut h, mut hub, 0, .Reply { host: h.id, call, seq, result: .Err(.Api(error)) }),
+        .Bootstrap => fail .Protocol { why: "session.bootstrap failed: ${error.code}" },
+        .Attach { session } => {
+            for p in mut h.panes {
+                if p.session == session { if missing { p.over = .Some(.NotFound) } else { pane_penalty(mut p, mut hub, true) } }
+            }
+        }
+        .Ticket { block } => {
+            for p in mut h.panes {
+                if p.block != block { continue }
+                if missing { p.over = .Some(.NotFound) } else { pane_penalty(mut p, mut hub, true) }
+                // We are not attached after all.
+                if error.code == "conflict" { h.sessions.retain({ s => s != p.session }) }
+            }
+        }
+        .Resize { block, indirect } => {
+            for p in mut h.panes {
+                if p.block != block { continue }
+                p.resizing = false
+                if error.code == "conflict" && !indirect {
+                    p.indirect = true
+                    p.sent = .None
+                }
+            }
+        }
+        .Upload { call } => upload_refused(mut h, call, move error),
+        // The block is gone, or a binding failed. Nobody waits for the answer.
+        .Typing => { h.typing -= 1 }
+    }
+}
+
+/// The bootstrap answered: from here on the UI can use the host.
+priv fn host_ready(mut h: Host, mut hub: Hub, seq: u64, payload: str) fails { Fault } {
+    let boot = try { read_bootstrap(payload, hub.now)? } catch {
+        std.json.Bad { .. } => fail .Protocol { why: "a malformed bootstrap result" },
+    }
+    h.step = .Ready
+    h.due = NEVER
+    h.ready_at = hub.now
+    h.muted = []
+    h.sessions = boot.sessions
+    h.passes = boot.passes
+    host_emit(mut h, mut hub, boot.json.len(), .Bootstrapped { host: h.id, seq, json: boot.json })
+    for e in std.mem.replace(mut h.held, []) { if e.seq > seq { host_deliver(mut h, mut hub, e) } }
+    for p in mut h.panes { pane_online(mut p, hub.now) }
+}
+
+/// Ends the host for good, with a goodbye on every connection.
+priv fn host_close(mut h: Host, mut hub: Hub, linger: u64) {
+    let key = h.conn
+    h.conn = 0
+    hub_close(mut hub, mut key, linger)
+    for p in mut h.panes { hub_close(mut hub, mut p.conn, linger) }
+    for u in mut h.uploads { hub_close(mut hub, mut u.conn, linger) }
+}

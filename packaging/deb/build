@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Builds the Debian and Ubuntu package from dist/*.tar.gz. Run in the dev image: tools/dev/dev run 'packaging/deb/build'
+# Output: dist/deb/rex-blood_VERSION_ARCH.deb, for the architecture of the image
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+version=${VERSION:-$(cat packaging/VERSION)}; name=rex-blood-$version-$(uname -m); arch=$(dpkg --print-architecture)
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+tar -xzf "dist/$name.tar.gz" -C "$work"
+from=$work/$name; root=$work/root; doc=$root/usr/share/doc/rex-blood
+export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-0}
+install -Dm755 "$from/rex-blood" "$root/usr/bin/rex-blood"
+install -Dm644 "$from/lib/libwgpu_native.so" "$root/usr/lib/rex-blood/libwgpu_native.so"
+install -Dm644 "$from/share/io.github.archcorsair.RexBlood.desktop" -t "$root/usr/share/applications"
+install -Dm644 "$from/share/io.github.archcorsair.RexBlood.policy" -t "$root/usr/share/polkit-1/actions"
+# Tells the app that it can update itself with apt.
+echo deb | install -Dm644 /dev/stdin "$root/usr/lib/rex-blood/package"
+(cd "$from/share" && find icons -type f -exec install -Dm644 {} "$root/usr/share/{}" \;)
+install -Dm644 "$from"/share/licenses/* -t "$doc/licenses"
+install -Dm644 "$from/share/BUILD-INFO" -t "$doc"
+install -Dm644 packaging/deb/copyright -t "$doc"
+mkdir -p "$root/DEBIAN"
+sed "s/@VERSION@/$version/; s/@ARCH@/$arch/; s/@SIZE@/$(du -sk --apparent-size "$root/usr" | cut -f1)/" packaging/deb/control > "$root/DEBIAN/control"
+(cd "$root" && find usr -type f -print0 | sort -z | xargs -0 md5sum) > "$root/DEBIAN/md5sums"
+find "$root" -type d -exec chmod 755 {} +; chmod 644 "$root"/DEBIAN/*
+mkdir -p dist/deb
+# Every dpkg reads xz, and older ones do not read zstd.
+dpkg-deb --root-owner-group -Zxz --build "$root" "dist/deb/rex-blood_${version}_$arch.deb"

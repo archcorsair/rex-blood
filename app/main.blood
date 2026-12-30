@@ -1,0 +1,88 @@
+namespace app
+
+const HELP: str = "Rex Blood, a client for Rex servers.
+
+Usage: rex-blood [OPTIONS]
+
+  --host ENDPOINT      Show only this server, and don't save it. An endpoint is
+                       /path/to/server.sock, ssh://user@machine or https://machine
+  --demo               Show made-up content. No server is contacted.
+  --theme light|dark   Use this appearance instead of the desktop's
+  --size WxH           The window's size
+  --update             Install the newest version. Needs root: sudo rex-blood --update
+  --version            Print the version
+"
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.LinuxHost, std.sys.Host, std.sys.Threads.Live, std.os.Libc, hosts.Tools.Live, hosts.Prober.Live } { start(std.os.args()) }
+}
+
+fn start(args: Vec<str>) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix, std.os.Libc } {
+    let shot = ShotOptions { path: "" }
+    let film = FilmOptions { dir: "" }
+    let tour: str = ""
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        match a {
+            "--version" => { say("rex-blood $VERSION\n"); return 0 }
+            "--update" => return update_here()
+            "--help" | "-h" => { say(HELP); return 0 }
+            "--demo" => { o.demo = true; continue }
+            _ => {}
+        }
+        let known = match a {
+            "--host" | "--theme" | "--size" => true
+            // For `app/dev/try` and `tools/film/make`, which draw pictures and films of the demo. Users have no need of them, so
+            // `--help` is silent:
+            //   --screenshot PATH    Draw a demo scene to a PNG file and exit
+            //   --scene NAME         The scene, from `app/demo/shot.blood`
+            //   --scale N            Its scale
+            //   --tour DIR           Draw every view that clicks in the demo lead to, and list the clicks
+            //   --film DIR           Draw a film of the demo to PNG files, 60 for a second
+            //   --take NAME          The film: the demo, `header` for the app in the README's video, or one for the website
+            //   --part K/N           Draw only every Nth frame of it, starting with K
+            //   --every N            Draw a rough film from every Nth frame
+            "--screenshot" | "--scene" | "--scale" | "--tour" | "--film" | "--take" | "--part" | "--every" => true
+            _ => false
+        }
+        if !known || i >= args.len() {
+            std.sys.Stdio.eprintln("rex-blood: can't use \"$a\". Try --help.")
+            return 2
+        }
+        let val = args[i].clone()
+        i += 1
+        match a {
+            "--host" => o.host = if val.starts_with("/") { "unix://$val" } else { val }
+            "--theme" => { shot.dark = val != "light"; film.dark = shot.dark; o.scheme = .Some(if val == "light" { settings.Scheme.Light } else { settings.Scheme.Dark }) }
+            "--size" => {
+                let parts = val.split("x")
+                if parts.len() == 2 {
+                    let (w, h) = ((std.num.parse_f64(parts[0]) ?? 0.0).to_f32(), (std.num.parse_f64(parts[1]) ?? 0.0).to_f32())
+                    if w >= 200.0 && h >= 150.0 && w <= 8000.0 && h <= 8000.0 { o.w = w; o.h = h; shot.w = w; shot.h = h }
+                }
+            }
+            "--screenshot" => shot.path = val
+            "--scene" => shot.scene = val
+            "--tour" => tour = val
+            "--film" => film.dir = val
+            "--take" => film.take = val
+            "--part" => {
+                let k = val.split("/")
+                if k.len() == 2 { film.part = std.num.parse_u64(k[0]) ?? 0; film.parts = std.num.max<u64>(1, std.num.parse_u64(k[1]) ?? 1) }
+            }
+            "--every" => film.every = std.num.max<u64>(1, std.num.parse_u64(val) ?? 1)
+            _ => shot.scale = (std.num.parse_f64(val) ?? 1.0).to_f32()
+        }
+    }
+    if !film.dir.is_empty() { return run_film(film) }
+    if !tour.is_empty() { return run_tour(TourOptions { dir: tour, w: shot.w, h: shot.h }) }
+    if shot.path.is_empty() { run_app(o) } else { run_shot(shot) }
+}
+
+fn say(s: str) needs { std.sys.Stdio } {
+    // Nowhere is left to report a closed output to.
+    if (try std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())) is .Err(_) { return }
+}

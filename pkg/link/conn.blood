@@ -1,0 +1,424 @@
+/// One WebSocket connection over a Unix socket, TCP or TLS. Nothing here waits: `conn_step` does
+/// what the socket allows now and leaves the rest for the next readiness event.
+namespace link
+
+/// Where a host is, read from its URL.
+priv struct Target {
+    /// The value of the HTTP `Host` header.
+    header: str
+    /// A Unix socket path, or a host name or address.
+    place: str
+    port: u16 = 0
+    unix: bool = false
+    secure: bool = false
+}
+
+priv fn parse_target(url: str) -> Target fails { Fault } {
+    if url.starts_with("unix://") {
+        let path: view str = url[7..]
+        if !path.starts_with("/") { fail .BadUrl { why: "a unix:// address needs an absolute path" } }
+        return Target { header: "localhost", place: path.to_owned(), unix: true }
+    }
+    let u = try { std.url.parse_view(url)? } catch {
+        std.Malformed { .. } => fail .BadUrl { why: "not an address" },
+    }
+    let scheme = std.text.lower(u.scheme)
+    let secure = scheme == "https" || scheme == "wss"
+    if !secure && scheme != "http" && scheme != "ws" { fail .BadUrl { why: "unknown kind of address" } }
+    if !u.userinfo.is_empty() || (u.query is .Some(_)) || (u.fragment is .Some(_)) || u.path != "/" {
+        fail .BadUrl { why: "only a host and a port belong in the address" }
+    }
+    let host = std.text.lower(u.host)
+    if (try tls.ServerName.parse(host)) is .Err(_) { fail .BadUrl { why: "not a host name" } }
+    let usual: u16 = if secure { 443 } else { 80 }
+    let port = u.port ?? usual
+    if port == 0 { fail .BadUrl { why: "not a port" } }
+    let header = if port == usual { host.clone() } else { "$host:$port" }
+    // `[::1]` in a URL is the address `::1`.
+    let bare: view str = if host.starts_with("[") { host[1..host.len() - 1] } else { host[0..] }
+    let place = bare.to_owned()
+    Target { header, place, port, secure }
+}
+
+priv enum Transport {
+    Closed
+    /// A TCP connect that has not finished.
+    Connecting { fd: std.os.Fd }
+    Plain { fd: std.os.Fd }
+    Securing { hs: tls.io.Handshake }
+    Secure { stream: tls.io.Stream }
+}
+
+/// What the poller watches a connection for.
+@derive(Copy, std.Eq)
+priv struct Watch {
+    read: bool = false
+    write: bool = false
+}
+
+priv struct Conn {
+    /// Names the connection in the poller. Never reused.
+    key: u64
+    io: Transport
+    ws: Socket
+    /// Addresses not tried yet, last first.
+    others: Vec<std.sys.SocketAddr>
+    watched: Watch = Watch {}
+    /// When something last arrived, and whether a ping is out since.
+    heard: u64
+    pinged: bool = false
+    /// Read nothing for now, because the UI is behind.
+    paused: bool = false
+    /// Who it is for.
+    host: u32 = 0
+    pane: bool = false
+    /// Its owner has more to send as soon as this much has left.
+    hungry: bool = false
+    /// When to give up on a clean end, once one was asked for.
+    closing: u64 = 0
+    /// Whose certificate to expect, for TLS.
+    secure: Option<tls.ServerName> = .None
+}
+
+/// The most one connection reads before the others get a turn.
+priv const READ_BUDGET: u64 = 262_144
+priv const READ_CHUNK: u64 = 65_536
+/// Send a ping after this much silence, and give up after `SILENCE_LIMIT`.
+priv const PING_AFTER: u64 = 20_000_000_000
+priv const SILENCE_LIMIT: u64 = 40_000_000_000
+
+priv fn random_seed() -> [u8; 32] needs { std.sys.Random } fails { Fault } {
+    let raw = try { std.sys.Random.bytes(32)? } catch {
+        std.os.Errno { .. } => fail .Unreachable { why: "no random numbers from the system" },
+    }
+    let seed = [0u8; 32]
+    for i in 0u64..32 { seed[i] = raw[i] }
+    seed
+}
+
+priv fn io_text(e: std.sys.IoError) -> str { "${e.kind}" }
+
+/// Starts connecting. `addrs` are the host's addresses; a Unix socket needs none.
+priv fn conn_open(key: u64, target: Target, addrs: Vec<std.sys.SocketAddr>, up: Upgrade, now: u64) -> Conn
+    needs { std.sys.Net, std.sys.Random, std.os.Libc } fails { Fault } {
+    let ws = open_socket(up, random_seed()?)?
+    let c = Conn { key, io: .Closed, ws, others: [], heard: now }
+    if target.secure {
+        c.secure = try { .Some(tls.ServerName.parse(target.place)?) } catch {
+            tls.BadServerName { .. } => .None,
+        }
+    }
+    if target.unix {
+        let fd = try { std.os.unix_connect_nonblocking(target.place)? } catch {
+            std.os.Errno { code } => {
+                conn_drop(move c)
+                fail .Unreachable { why: io_text(std.sys.io_of(code, "")) }
+            }
+        }
+        conn_io(mut c, .Plain { fd })
+        return c
+    }
+    for i in 0u64..addrs.len() { c.others.push(addrs[addrs.len() - 1 - i]) }
+    if conn_dial(mut c) is .Some(fault) {
+        conn_drop(move c)
+        fail fault
+    }
+    c
+}
+
+/// Replaces a finished transport. The old one must not hold a socket any more.
+priv fn conn_io(mut c: Conn, move io: Transport) needs { std.sys.Net } {
+    transport_close(std.mem.replace(mut c.io, move io))
+}
+
+/// Dials the next address that accepts a dial.
+priv fn conn_dial(mut c: Conn) -> Option<Fault> needs { std.sys.Net } {
+    let fault: Fault = .Unreachable { why: "no address" }
+    while (try c.others.pop()).ok() is .Some(addr) {
+        let started: Result<std.os.TcpConnectStart, std.sys.IoError> = try std.sys.Net.connect_start(addr)
+        match move started {
+            .Ok(start) => {
+                match move start {
+                    std.os.TcpConnectStart.Connected { fd } => conn_io(mut c, .Connecting { fd }),
+                    std.os.TcpConnectStart.InProgress { fd } => conn_io(mut c, .Connecting { fd }),
+                }
+                return .None
+            }
+            .Err(e) => { fault = .Unreachable { why: io_text(e) } }
+        }
+    }
+    .Some(fault)
+}
+
+/// Closes a transport without a goodbye.
+priv fn transport_close(move io: Transport) needs { std.sys.Net } {
+    match move io {
+        .Closed => (),
+        .Connecting { fd } => close_fd(move fd),
+        .Plain { fd } => close_fd(move fd),
+        .Securing { hs } => hs.close(),
+        .Secure { stream } => stream.close(),
+    }
+}
+
+priv fn close_fd(move fd: std.os.Fd) needs { std.sys.Net } {
+    // The descriptor is gone whatever close reports.
+    try { std.sys.Net.close(move fd)? } catch { std.sys.IoError { .. } => return }
+}
+
+/// Closes the socket at once. The peer sees a dropped connection.
+priv fn conn_drop(move c: Conn) needs { std.sys.Net } {
+    let Conn { io, .. } = move c
+    transport_close(move io)
+}
+
+priv fn tls_fault(e: tls.Error) -> Fault {
+    match e {
+        tls.Error.Cert { fault, .. } => .Tls { why: "certificate refused: $fault" },
+        tls.Error.Alert { code, .. } => .Tls { why: "the server ended the handshake (alert $code)" },
+        tls.Error.Protocol { rule, .. } => .Tls { why: "$rule" },
+        tls.Error.Truncated { .. } => .Dropped,
+        tls.Error.Io { .. } => .Dropped,
+    }
+}
+
+/// Does what the socket allows. `writable` says the poller reported room to write, which is how a
+/// TCP connect ends. Messages go to `out`, also when the connection then fails.
+priv fn conn_step(mut c: Conn, roots: Option<std.sync.Shared<tls.TrustStore>>, writable: bool, now: u64, mut scratch: std.bytes.Bytes, mut out: Vec<Incoming>)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    if c.io is .Connecting { .. } {
+        if !writable || !conn_connected(mut c, roots)? { return }
+    }
+    if c.io is .Securing { .. } && !conn_secure(mut c)? { return }
+    conn_write(mut c)?
+    if !c.paused { conn_read(mut c, now, mut scratch, mut out)? }
+    // Reading can queue pongs and the first message after the upgrade.
+    conn_write(mut c)?
+}
+
+/// Finishes a TCP connect. False when the next address is being dialed instead.
+priv fn conn_connected(mut c: Conn, roots: Option<std.sync.Shared<tls.TrustStore>>) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    match std.mem.replace(mut c.io, .Closed) {
+        .Connecting { fd } => conn_finish(mut c, move fd, roots)?,
+        other => {
+            conn_io(mut c, move other)
+            true
+        }
+    }
+}
+
+priv fn conn_finish(mut c: Conn, move fd: std.os.Fd, roots: Option<std.sync.Shared<tls.TrustStore>>) -> bool
+    needs { std.sys.Net, std.sys.Clock, std.sys.Random } fails { Fault } {
+    let failed: Option<Fault> = try {
+        std.sys.Net.connect_finish(fd)?
+        Option<Fault>.None
+    } catch {
+        e => Option<Fault>.Some(.Unreachable { why: io_text(e) }),
+    }
+    if move failed is .Some(fault) {
+        close_fd(move fd)
+        // The poller forgot the closed socket.
+        c.watched = Watch {}
+        if !c.others.is_empty() && conn_dial(mut c) is .None { return false }
+        fail fault
+    }
+    if c.secure is .Some(name) {
+        let .Some(trusted) = roots else {
+            close_fd(move fd)
+            fail .Tls { why: "no trusted certificates" }
+        }
+        let seed = random_seed() ?? {
+            close_fd(move fd)
+            fail .Unreachable { why: "no random numbers from the system" }
+        }
+        let client = tls.Client.from_shared(name.clone(), trusted.share(), ["http/1.1"], [])
+        let hs = tls.io.Handshake.from_client_manual(client, move fd, seed, std.sys.Clock.wall())
+        client.close()
+        conn_io(mut c, .Securing { hs })
+    } else {
+        conn_io(mut c, .Plain { fd })
+    }
+    true
+}
+
+/// Drives the TLS handshake. True when it is done.
+priv fn conn_secure(mut c: Conn) -> bool needs { std.sys.Net } fails { Fault } {
+    match std.mem.replace(mut c.io, .Closed) {
+        .Securing { hs } => conn_handshake(mut c, move hs)?,
+        other => {
+            conn_io(mut c, move other)
+            true
+        }
+    }
+}
+
+priv fn conn_handshake(mut c: Conn, move hs: tls.io.Handshake) -> bool needs { std.sys.Net } fails { Fault } {
+    let drive = try { (move hs).advance()? } catch { e => fail tls_fault(e) }
+    match move drive {
+        tls.io.Drive.Waiting { hs: next } => {
+            conn_io(mut c, .Securing { hs: next })
+            false
+        }
+        tls.io.Drive.Open { stream } => {
+            conn_io(mut c, .Secure { stream })
+            true
+        }
+    }
+}
+
+/// Sends queued bytes until there are none or the socket is full.
+priv fn conn_write(mut c: Conn) needs { std.sys.Net } fails { Fault } {
+    match std.mem.replace(mut c.io, .Closed) {
+        .Plain { fd } => {
+            let fault: Option<Fault> = .None
+            while c.ws.ws.has_tx() && fault is .None {
+                let sent: Result<u64, std.sys.IoError> = try std.sys.Net.send_vectored2(fd, c.ws.ws.tx_view(), [])
+                match sent {
+                    .Ok(n) => c.ws.ws.consume_tx(n),
+                    .Err(e) => {
+                        if e.kind is .WouldBlock { break }
+                        fault = .Some(.Dropped)
+                    }
+                }
+            }
+            conn_io(mut c, .Plain { fd })
+            if move fault is .Some(f) { fail f }
+        }
+        .Secure { stream } => {
+            let cur = move stream
+            let fault: Option<Fault> = .None
+            if !c.ws.ws.has_tx() {
+                if cur.flush() is tls.io.Flush.Failed { error } { fault = .Some(tls_fault(error)) }
+            }
+            while c.ws.ws.has_tx() && fault is .None {
+                let n = std.num.min(c.ws.ws.tx_view().len, READ_CHUNK)
+                let (next, flow) = (move cur).write(c.ws.ws.tx_view()[0..n])
+                cur = move next
+                match flow {
+                    tls.io.Flow.Moved { n: sent } => c.ws.ws.consume_tx(sent),
+                    tls.io.Flow.Blocked => break,
+                    tls.io.Flow.Ended => { fault = .Some(.Dropped) }
+                    tls.io.Flow.Failed { error } => { fault = .Some(tls_fault(error)) }
+                }
+            }
+            conn_io(mut c, .Secure { stream: cur })
+            if move fault is .Some(f) { fail f }
+        }
+        other => conn_io(mut c, move other),
+    }
+}
+
+/// Reads up to the budget and decodes it.
+priv fn conn_read(mut c: Conn, now: u64, mut scratch: std.bytes.Bytes, mut out: Vec<Incoming>)
+    needs { std.sys.Net } fails { Fault } {
+    let total: u64 = 0
+    let more = true
+    while more && total < READ_BUDGET {
+        scratch.clear()
+        more = conn_receive(mut c, mut scratch)?
+        if scratch.is_empty() { return }
+        total += scratch.len()
+        c.heard = now
+        c.pinged = false
+        socket_feed(mut c.ws, scratch, mut out)?
+    }
+}
+
+/// One read into `scratch`. False when the socket has nothing more now.
+priv fn conn_receive(mut c: Conn, mut scratch: std.bytes.Bytes) -> bool needs { std.sys.Net } fails { Fault } {
+    match std.mem.replace(mut c.io, .Closed) {
+        .Plain { fd } => {
+            let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(fd, mut scratch, READ_CHUNK)
+            conn_io(mut c, .Plain { fd })
+            match got {
+                .Ok(n) => {
+                    if n == 0 { fail .Dropped }
+                    n == READ_CHUNK
+                }
+                .Err(e) => {
+                    if !(e.kind is .WouldBlock) { fail .Dropped }
+                    false
+                }
+            }
+        }
+        .Secure { stream } => {
+            let (next, flow) = (move stream).read(mut scratch)
+            conn_io(mut c, .Secure { stream: next })
+            match flow {
+                tls.io.Flow.Moved { .. } => true,
+                tls.io.Flow.Blocked => false,
+                tls.io.Flow.Ended => fail .Dropped,
+                tls.io.Flow.Failed { error } => fail tls_fault(error),
+            }
+        }
+        other => {
+            conn_io(mut c, move other)
+            false
+        }
+    }
+}
+
+/// Decrypted or complete records are waiting that no readiness event will announce.
+priv fn conn_buffered(c: Conn) -> bool {
+    if c.paused { return false }
+    match c.io {
+        .Secure { stream } => !stream.needs_recv(),
+        _ => false,
+    }
+}
+
+priv fn conn_wants(c: Conn) -> Watch {
+    match c.io {
+        .Closed => Watch {},
+        .Connecting { .. } => Watch { write: true },
+        .Securing { hs } => Watch { read: true, write: hs.wants_write() },
+        .Plain { .. } => Watch { read: !c.paused, write: c.ws.ws.has_tx() },
+        .Secure { stream } => Watch { read: !c.paused, write: c.ws.ws.has_tx() || stream.wants_write() },
+    }
+}
+
+priv fn conn_fd(c: Conn) -> i32 {
+    match c.io {
+        .Closed => -1,
+        .Connecting { fd } => fd.borrow().raw_fd(),
+        .Plain { fd } => fd.borrow().raw_fd(),
+        .Securing { hs } => hs.borrow_fd().raw_fd(),
+        .Secure { stream } => stream.borrow_fd().raw_fd(),
+    }
+}
+
+/// Tells the poller what the connection waits for now.
+priv fn conn_watch(mut c: Conn, mut poller: std.sys.Poller) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let want = conn_wants(c)
+    if want == c.watched { return }
+    let fd = conn_fd(c)
+    let token = std.sys.Token { raw: c.key }
+    if !want.read && !want.write {
+        std.sys.Poll.deregister(mut poller, fd)?
+    } else {
+        let interest = std.sys.Interest.empty()
+        if want.read { interest = interest.with(.Readable) }
+        if want.write { interest = interest.with(.Writable) }
+        if !c.watched.read && !c.watched.write {
+            std.sys.Poll.register(mut poller, fd, token, interest)?
+        } else {
+            std.sys.Poll.modify(mut poller, fd, token, interest)?
+        }
+    }
+    c.watched = want
+}
+
+/// Pings a silent peer, and fails when it stays silent.
+priv fn conn_keepalive(mut c: Conn, now: u64) fails { Fault } {
+    // While we read nothing, silence is ours.
+    if c.paused { c.heard = now }
+    if now >= c.heard + SILENCE_LIMIT { fail .Timeout }
+    if now >= c.heard + PING_AFTER && !c.pinged {
+        c.pinged = true
+        socket_ping(mut c.ws)?
+    }
+}
+
+/// When to look at a silent peer again.
+priv fn conn_due(c: Conn) -> u64 { c.heard + (if c.pinged { SILENCE_LIMIT } else { PING_AFTER }) }

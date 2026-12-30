@@ -1,0 +1,188 @@
+/// Small pieces every view uses: placed boxes, text, icon buttons and program tiles.
+namespace app
+
+/// A box of `w` by `h` at a fixed offset inside the enclosing stack.
+fn at(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, style: ui.StyleId, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        v.stack("box", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style }) { mut v => body(mut v) }
+    }
+}
+
+fn ink_style(mut v: ui.View<Msg>, pt: f32, face: u8, ink: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink), text_trim: .Cap })
+}
+
+/// One line of text at its natural width.
+fn txt(mut v: ui.View<Msg>, key: str, s: str, pt: f32, face: u8, ink: ui.Color) {
+    let st = ink_style(mut v, pt, face, ink)
+    v.text_box(key, s, .Fixed { pt: line_width(mut v, s, pt, face) }, .Hug, st)
+}
+
+/// Text that may wrap, as wide as its parent.
+fn para(mut v: ui.View<Msg>, key: str, s: str, pt: f32, ink: ui.Color) {
+    v.text_box(key, s, .Fill, .Hug, v.style(ui.Style {
+        font: ui.Font { line_height: std.f32.round(pt * 1.45), ..ui.Font.sized(pt, ui.FACE_REGULAR) }, color: .Some(ink)
+    }))
+}
+
+fn line_width(mut v: ui.View<Msg>, s: str, pt: f32, face: u8) -> f32 {
+    if s.is_empty() { return 0.0 }
+    std.f32.ceil(v.measure_text(s, ui.Font.sized(pt, face))) + 1.0
+}
+
+/// A title and dimmer text after it, cut at `w` with a fade into `ground`.
+fn title_line(mut v: ui.View<Msg>, key: str, main: str, sub: str, w: f32, pt: f32, face: u8, ink: ui.Color, ink_2: ui.Color, ground: ui.Color) {
+    let mw = line_width(mut v, main, pt, face)
+    let sw = if sub.is_empty() { 0.0 } else { line_width(mut v, sub, pt, ui.FACE_REGULAR) }
+    let gap: f32 = if sub.is_empty() { 0.0 } else { std.f32.round(pt * 0.34) }
+    let over = mw + gap + sw > w
+    let h = std.f32.round(pt * 1.5)
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+        at(mut v, "line", 0.0, 0.0, std.f32.max(w, mw + gap + sw), h, ui.StyleId.none()) { mut v =>
+            v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, gap }) { mut v =>
+                txt(mut v, "main", main, pt, face, ink)
+                if sw > 0.0 { txt(mut v, "sub", sub, pt, ui.FACE_REGULAR, ink_2) }
+            }
+        }
+        if over {
+            let f = std.f32.min(26.0, w * 0.5)
+            fade(mut v, "fade", w - f, 0.0, f, h, ground)
+        }
+    }
+}
+
+/// Blends whatever lies under it into `ground`, left to right.
+fn fade(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, ground: ui.Color) {
+    let st = v.style(ui.Style { gradient: .Some(ui.Gradient { from: ground.with_alpha(0.0), to: ground }) })
+    at(mut v, key, x, y, w, h, st) { mut v => v.decorative() }
+    v.decorative()
+}
+
+/// Centers one child in the space given.
+fn center(mut v: ui.View<Msg>, key: str, body: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => body(mut v) }
+}
+
+/// `box` is how wide its round ground is.
+struct IconLook { size: f32 = 16.0, box: f32 = ICON_BTN, stroke: f32 = 1.25, ink: ui.Color, ink_hover: ui.Color, hover: ui.Color, press: ui.Color }
+
+fn quiet(p: Palette) -> IconLook { IconLook { ink: p.text_2, ink_hover: p.text, hover: p.hover, press: p.press } }
+
+/// A button that is only an icon until the pointer is over it.
+fn icon_button(mut v: ui.View<Msg>, key: str, what: Icon, label: str, look: IconLook, move msg: Msg) {
+    v.stack(key, ui.Box.fixed(look.box, look.box)) { mut v =>
+        let id = v.scope_id().child("hit")
+        let ink = if v.is_hovered(id) { look.ink_hover } else { look.ink }
+        v.button_box("hit", label, .Fill, .Fill, v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0), bg: .Some(look.hover.with_alpha(0.0)), hover_bg: .Some(look.hover), pressed_bg: .Some(look.press)
+            corners: .Circle, pad: ui.Insets.zero(), focus_for: id
+        }), move msg)
+        center(mut v, "face") { mut v => icon(mut v, "ic", what, look.size, ink, look.stroke) }
+    }
+}
+
+const TILE_W: f32 = 23.0
+const TILE_H: f32 = 19.0
+
+/// How far a tab's tile reaches when `n` more tiles peek out behind it.
+fn tiles_width(n: u64) -> f32 { TILE_W + std.f32.min(n.to_f32(), 2.0) * 5.0 }
+
+/// The program tiles of a tab: the focused pane in front, up to two others behind it, and a status
+/// dot. `ground` is what they sit on; it draws the thin gap between them. The others peek out to
+/// the right in the top bar and upward in the sidebar, where titles must line up.
+fn tiles(mut v: ui.View<Msg>, key: str, programs: [str], act: model.Activity, p: Palette, ground: ui.Color, upward: bool = false) {
+    let more = if programs.is_empty() { 0u64 } else { std.num.min<u64>(2, programs.len() - 1) }
+    let w = tiles_width(if upward { 0 } else { more })
+    v.stack(key, ui.Box.fixed(w + 4.0, TILE_H + 8.0)) { mut v =>
+        v.decorative()
+        let i = more
+        while i > 0 {
+            let b = badge(programs[i])
+            let inset = i.to_f32() * 1.5
+            let x = 5.0 * i.to_f32()
+            let faint = 1.0 - 0.18 * i.to_f32()
+            if upward { tile(mut v, "back$i", inset * 1.4, 4.0 - i.to_f32() * 2.6, TILE_W - inset * 2.8, TILE_H - 2.0, b, "", p, ground, faint) } else { tile(mut v, "back$i", x, 4.0 + inset, TILE_W, TILE_H - inset * 2.0, b, "", p, ground, faint) }
+            i -= 1
+        }
+        if !programs.is_empty() { tile(mut v, "front", 0.0, 4.0, TILE_W, TILE_H, badge(programs[0]), programs[0], p, ground, 1.0) }
+        if activity_ink(act, p) is .Some(ink) {
+            // Centered on the front tile's top right corner.
+            at(mut v, "dot", TILE_W - 5.5, 1.5, 9.0, 9.0, v.style(ui.Style { bg: .Some(ground), corners: .Circle })) { mut v => v.decorative() }
+            at(mut v, "dot_in", TILE_W - 4.0, 3.0, 6.0, 6.0, v.style(ui.Style { bg: .Some(ink), corners: .Circle })) { mut v => v.decorative() }
+        }
+    }
+}
+
+fn activity_ink(a: model.Activity, p: Palette) -> Option<ui.Color> {
+    match a {
+        .Blocked | .Done => .Some(p.accent)
+        .Error => .Some(p.danger)
+        .Idle | .Working => .None
+    }
+}
+
+fn tile(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, b: Badge, program: str, p: Palette, ground: ui.Color, opacity: f32) {
+    at(mut v, key, x, y, w, h, v.style(ui.Style { bg: .Some(ground), radius: 6.0 })) { mut v => v.decorative() }
+    let bg = ui.Color.mix_srgb(ground, ui.Color.from_rgb(b.bg, 1.0), opacity)
+    // Pale tiles need an edge on white, and near-black ones on a dark ground.
+    let lum = bg.r * 0.2 + bg.g * 0.7 + bg.b * 0.1
+    let edge = if p.dark { ui.Color.from_rgb(0xFFFFFF, if lum < 0.03 { 0.22 } else { 0.10 }) } else { ui.Color.from_rgb(0x000000, if lum > 0.7 { 0.20 } else { 0.08 }) }
+    let st = v.style(ui.Style { bg: .Some(bg), radius: 5.0, border: .Some(edge), border_w: 1.0 })
+    at(mut v, "${key}_in", x + 1.0, y + 1.0, w - 2.0, h - 2.0, st) { mut v =>
+        v.decorative()
+        if program.is_empty() { return }
+        let ink = ui.Color.from_rgb(b.ink, 1.0)
+        center(mut v, "glyph") { mut v =>
+            if b.icon == .Letter {
+                txt(mut v, "l", std.text.ascii_upper_str(first_char(program)), 11.0, ui.FACE_SEMIBOLD, ink)
+            } else { icon(mut v, "ic", b.icon, 13.0, ink, 1.5) }
+        }
+    }
+}
+
+fn first_char(s: str) -> str {
+    for c in s.chars() { let o: str = ""; o.push_char(c); return o }
+    "?"
+}
+
+/// A disc that fills clockwise as a program gets on.
+fn progress_pie(mut v: ui.View<Msg>, key: str, size: f32, percent: u64, p: Palette) {
+    let (ink, rest) = (p.text_2, p.text_3)
+    v.canvas_static(key, ui.Size { w: size, h: size }) { c =>
+        let m = ui.canvas.Pt { x: size / 2.0, y: size / 2.0 }
+        c.arc(m, size / 2.0 - 0.75, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.25, ink: rest })
+        // A line as wide as twice the way to the middle fills the disc.
+        let r = (size / 2.0 - 2.5) / 2.0
+        if percent > 0 { c.arc(m, r, -std.f32.PI / 2.0, std.f32.TAU * (percent.to_f32() / 100.0 - 0.25), ui.canvas.StrokeStyle { width: r * 2.0, ink }) }
+    }
+    v.decorative()
+}
+
+/// A bright piece of a ring that goes around once a second. The canvas moves it, without a new view.
+fn spinner(mut v: ui.View<Msg>, key: str, size: f32, still: bool, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { c =>
+        let m = ui.canvas.Pt { x: size / 2.0, y: size / 2.0 }
+        let r = size / 2.0 - 1.5
+        c.arc(m, r, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 2.0, ink: ink.with_alpha(0.12) })
+        c.arc(m, r, -std.f32.PI / 2.0, 0.0, ui.canvas.StrokeStyle { width: 2.0, ink, caps: ui.CAP_ROUND, drift: if still { .Still } else { .Spin { rad_per_s: std.f32.TAU } } })
+    }
+    v.decorative()
+}
+
+const DOTS_W: f32 = 14.5
+const DOTS_H: f32 = 4.0
+/// How much of a dot shows between two pulses.
+const DOT_REST: f32 = 0.27
+
+/// Three dots that light up one after the other while a program works. The canvas moves them, without a new view.
+fn working_dots(mut v: ui.View<Msg>, key: str, still: bool, p: Palette) {
+    let ink = if still { p.text_2.with_alpha(DOT_REST) } else { p.text_2 }
+    v.canvas_static(key, ui.Size { w: DOTS_W, h: DOTS_H }) { c =>
+        for i in 0u64..3 {
+            let drift: ui.canvas.Drift = if still { .Still } else { .Pulse { period_ns: 1_200_000_000, at_ns: i * 200_000_000, on_ns: 600_000_000, low: DOT_REST } }
+            // A ring as wide as its own radius is a disc.
+            c.arc(ui.canvas.Pt { x: 1.75 + i.to_f32() * 5.5, y: DOTS_H / 2.0 }, 0.875, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 1.75, ink, drift })
+        }
+    }
+    v.decorative()
+}
