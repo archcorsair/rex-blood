@@ -3,7 +3,7 @@
 namespace app
 
 /// While `busy`, a program runs in its shells: Enter shows no new prompt.
-pub struct Demo { pub busy: bool = false, pub closed: Option<model.State> = .None, pub made: u64 = 0, pub calls: Vec<str> = [] }
+pub struct Demo { pub busy: bool = false, pub closed: Option<model.State> = .None, pub made: u64 = 0, pub calls: Vec<str> = [], pub stopped: Option<model.Host> = .None }
 
 /// Answers everything the app asked for. Gives back what needs a window.
 pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
@@ -54,6 +54,13 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                 }
                 .FindUpdate => u.take_update(.Newest { version: VERSION, way: .Page })
                 .CheckAgent => u.took_agent(demo_agent(u.cfg.ssh_agent))
+                .CheckServer => {}
+                .StepServer(step) => if u.server_host() is .Some(h) {
+                    match step {
+                        .Stop => { d.stopped = .Some(u.m.hosts[h].clone()); u.m.switch_off("1"); u.m.hosts[h].stopped = true }
+                        _ => { if d.stopped is .Some(was) { u.m.hosts[h] = was.clone(); d.stopped = .None; u.m.settle_session() }; u.server.since = u.wall; new_shells(mut u) }
+                    }
+                }
                 .Reconnect(id) => { let _ = u.m.set_conn(id, .Online) }
                 o => left.push(move o)
             }
@@ -88,6 +95,15 @@ fn Demo.new_block(mut d: Demo, mut u: Ui, h: u64, cwd: str) -> str {
 /// What is in every folder of the demo, and whether it is a file.
 const DEMO_FILES: [(str, bool); 9] = [("apps", false), ("docs", false), ("packages", false), ("scripts", false), ("CHANGELOG.md", true), ("package.json", true), ("README.md", true), ("release notes.md", true), (".env.example", true)]
 
+/// What a server that starts again shows: every pane has a new shell.
+fn new_shells(mut u: Ui) {
+    for p in mut u.panes {
+        if p.host != "1" { continue }
+        let acts: Vec<ui.terminal.PaneAction> = []
+        p.term.feed(std.bytes.of_str("\x1b[?1049l\x1b[H\x1b[2J\x1b[3J$PROMPT").view_of(), u.now_ns, mut acts)
+    }
+}
+
 const PROMPT: str = "\x1b[1;36m~/code/harbor\x1b[0m \x1b[35mfeat/tide-alerts\x1b[0m \x1b[32m❯\x1b[0m "
 
 priv fn prompt_in(cwd: str) -> str { if cwd == "/home/mira/code/harbor" { PROMPT } else { "\x1b[1;36m${cwd.replace("/home/mira", "~")}\x1b[0m \x1b[32m❯\x1b[0m " } }
@@ -101,6 +117,15 @@ fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
     let label = text_field(payload, "label")
     if method == "session.close_window" || method == "block.close" || method == "session.destroy" { d.closed = .Some(u.m.clone()) }
     match method {
+        "server.tailscale.enable" | "server.tailscale.login" | "server.tailscale.disable" => if u.server.tail is .Some(t) {
+            let on = method != "server.tailscale.disable"
+            u.took_tailscale(rexapi.TailscaleStatus { state: if on { "running" } else { "disabled" }, https: if on { .Some(rexapi.TailscaleStatusHttps { state: "available", url: .Some("https://${t.dns_name ?? ""}") }) } else { .None }, ..t.clone() })
+        }
+        "server.tailscale.logout" => if u.server.tail is .Some(t) { u.took_tailscale(rexapi.TailscaleStatus { state: "needs_login", https: .None, ..t.clone() }) }
+        "server.tailscale.rename" => if u.server.tail is .Some(t) {
+            let name = "${text_field(payload, "hostname")}.example.ts.net"
+            u.took_tailscale(rexapi.TailscaleStatus { dns_name: .Some(name.clone()), https: .Some(rexapi.TailscaleStatusHttps { state: "available", url: .Some("https://$name") }), ..t.clone() })
+        }
         "session.new_window" => {
             let b = d.new_block(mut u, h, "/home/mira/code/harbor")
             let t = "w${d.made}"

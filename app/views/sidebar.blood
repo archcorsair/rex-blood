@@ -84,7 +84,7 @@ fn is_lost(h: model.Host) -> bool { h.conn is .Waiting { .. } | .Failed { .. } }
 
 /// What to say beside the name of a host that isn't connected.
 fn conn_note(h: model.Host) -> str {
-    match h.conn { .Online => "", .Connecting => "Connecting", .Off => "Not connected", .Waiting { .. } => "Reconnecting", .Failed { .. } => "Can't connect" }
+    match h.conn { .Online => "", .Connecting => "Connecting", .Off => if h.stopped { "Stopped" } else { "Not connected" }, .Waiting { .. } => "Reconnecting", .Failed { .. } => "Can't connect" }
 }
 
 /// The buttons of a host's or a session's row: one to add to it and one to fold it. The second stays on a folded row.
@@ -144,14 +144,15 @@ fn side_off(u: Ui, mut v: ui.View<Msg>, n: u64, w: f32) {
 
 priv fn off_row(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32) {
     let p = u.pal
-    let bw = line_width(mut v, "Connect", SMALL_PT, ui.FACE_MEDIUM) + 18.0
+    let go = connect_word(h)
+    let bw = line_width(mut v, go, SMALL_PT, ui.FACE_MEDIUM) + 18.0
     v.stack("h:${h.id}", ui.Box.fixed(w, 30.0)) { mut v =>
         v.on_click(.Nothing)
         at(mut v, "ic", 10.0, 6.5, 17.0, 17.0, ui.StyleId.none()) { mut v => icon(mut v, "g", host_icon(h), 17.0, p.text_3, 1.15) }
         let room = w - 48.0 - bw - 6.0
         at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, "", room, TEXT_PT, ui.FACE_MEDIUM, p.text_2, p.text_3, p.ground) }
         at(mut v, "go", w - bw - 8.0, 4.0, bw, 22.0, ui.StyleId.none()) { mut v =>
-            v.button_box("b", "Connect", .Fixed { pt: bw }, .Fixed { pt: 22.0 }, v.style(ui.Style {
+            v.button_box("b", go, .Fixed { pt: bw }, .Fixed { pt: 22.0 }, v.style(ui.Style {
                 font: ui.Font.aligned(SMALL_PT, ui.FACE_MEDIUM, .Center), color: .Some(p.text), text_trim: .Cap, bg: .Some(p.hover), hover_bg: .Some(p.press), pressed_bg: .Some(p.press), corners: .Capsule
             }), .Retry(h.id.clone()))
         }

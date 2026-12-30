@@ -10,6 +10,7 @@ The first public release of Rex Blood, an unofficial Linux client for Rex termin
 ### New
 
 - **Connect to your Rex servers:** Open the one on your own computer, or add others over SSH, Tailscale or HTTPS
+- **Run your own server:** Start, stop or restart it in Settings, and reach it from your other devices with Tailscale
 - **Arrange your panes:** Split a tab, drag panes to swap them, or float one over the others
 - **See what needs you:** Activity shows which programs are working, done or waiting for you
 - **Find any action or setting:** Type part of its name in the command palette

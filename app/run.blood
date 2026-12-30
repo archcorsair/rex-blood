@@ -114,6 +114,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         for h in l.saved.hosts.clone() { l.add(mut u, mut w, h.id, h.label, h.endpoint, h.off, h.icon) }
         let was = place.was.clone()
         if u.m.host_ix(was.host) is .Some(k) && !(u.m.hosts[k].conn is .Off) { u.m.show(was.host, ""); l.want = .Some(Want { host: was.host, session: was.session, since: u.touches, made: false }) }
+        l.find_server(mut u)
         // Start on a host that connects, if there is one.
         if u.m.host_ix(u.m.host) is .Some(k) && u.m.hosts[k].conn is .Off && u.m.hosts.find_index({ h => !(h.conn is .Off) }) is .Some(n) { let other = u.m.hosts[n].id.clone(); u.m.show(other, "") }
     }

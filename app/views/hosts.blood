@@ -34,10 +34,13 @@ fn short_address(endpoint: str) -> str {
 /// How a host's connection is, after its address.
 fn conn_word(h: model.Host, now_ns: u64) -> str {
     match h.conn {
-        .Off => "Disconnected", .Connecting => "Connecting", .Online => "Connected", .Failed { .. } => "Couldn't connect"
+        .Off => if h.stopped { "Stopped" } else { "Disconnected" }, .Connecting => "Connecting", .Online => "Connected", .Failed { .. } => "Couldn't connect"
         .Waiting { retry_at_ns, .. } => if retry_at_ns > now_ns { "Trying again in ${(retry_at_ns - now_ns + 999_999_999) / 1_000_000_000} s" } else { "Trying again now" }
     }
 }
+
+/// What connects a host that is off.
+fn connect_word(h: model.Host) -> str { if h.stopped { "Start" } else { "Connect" } }
 
 /// How wide the handle is at a row's left. What a search found has none, and neither has a list without saved hosts.
 fn Ui.grip_w(u: Ui) -> f32 { if u.seeks() || !u.saves_hosts() { 6.0 } else { 26.0 } }
@@ -66,7 +69,7 @@ fn host_row_body(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32, p: Palette) 
     let right = w
     if saved { at(mut v, "edit", w - ICON_BTN, (HOST_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Pencil, "Edit ${h.name}", quiet(p), .EditHost(h.id.clone())) } }
     right -= if u.saves_hosts() { ICON_BTN + 8.0 } else { 4.0 }
-    let link: str = if h.conn is .Off { "Connect" } else if can_leave(h.id) { "Disconnect" } else { "" }
+    let link: str = if h.conn is .Off { connect_word(h) } else if can_leave(h.id) { "Disconnect" } else { "" }
     let acts: Vec<(str, Msg)> = []
     if !link.is_empty() { acts.push((link, if h.conn is .Off { .Retry(h.id.clone()) } else { .Disconnect(h.id.clone()) })) }
     if lost { acts.push(("Retry", .Retry(h.id.clone()))) }

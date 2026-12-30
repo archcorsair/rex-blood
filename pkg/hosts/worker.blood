@@ -34,6 +34,8 @@ pub enum What {
     NoRexHosts(str),
     /// The SSH agents here, and what the one in use says: the last event of `look_at_agent`.
     Agent(AgentLook),
+    /// What came of `look_at_server` or `step_server`: its last event.
+    Server(ServerNews),
 }
 
 priv enum Task {
@@ -44,6 +46,8 @@ priv enum Task {
     TrustKey(KeyOffer),
     RexHosts,
     Agent,
+    LookAtServer,
+    Server { path: str, step: ServerStep, pid: i64 },
 }
 
 /// The end of the line that events go down, one per job.
@@ -126,6 +130,11 @@ priv fn run_order(move o: Order) needs { Tools, Prober, Io } {
             }
         },
         .Agent => tell(line, .Agent(look_at_agent(ctx, stop))),
+        .LookAtServer => tell(line, .Server(ServerNews { installed: installed_rex(ctx, stop) })),
+        .Server { path, step, pid } => {
+            let done: Result<(), Refused> = try step_server(ctx, path, step, pid, stop)
+            tell(line, .Server(ServerNews { installed: installed_rex(ctx, stop), why: match done { .Ok(_) => "", .Err(e) => e.message.clone() } }))
+        },
     }
     hang_up(move line)
     stop.close()
@@ -191,6 +200,12 @@ pub fn Worker.find_rex_hosts(mut w: Worker) -> u64 needs { Tools, Prober, Io } {
 /// Looks which SSH agents are here, and asks the one in use for its keys.
 pub fn Worker.look_at_agent(mut w: Worker) -> u64 needs { Tools, Prober, Io } { begin(mut w, .Agent) }
 
+/// Asks the `rex` on this computer for its version.
+pub fn Worker.look_at_server(mut w: Worker) -> u64 needs { Tools, Prober, Io } { begin(mut w, .LookAtServer) }
+
+/// Starts, stops or restarts the Rex server at the socket `path`. `pid` is that of the running server, or 0.
+pub fn Worker.step_server(mut w: Worker, path: str, step: ServerStep, pid: i64) -> u64 needs { Tools, Prober, Io } { begin(mut w, .Server { path: path.clone(), step, pid }) }
+
 /// Which SSH agent the connections made from now on use: the one at this socket, or the inherited one for `""`.
 pub fn Worker.set_agent(mut w: Worker, path: str) { w.ctx.ssh_agent = if path.is_empty() { .None } else { .Some(path.clone()) } }
 
@@ -228,6 +243,8 @@ priv fn not_done(task: Task) -> What {
         .CheckKey(_) | .TrustKey(_) => .KeyFailed(failure(.Other, NO_THREAD)),
         .RexHosts => .NoRexHosts(NO_THREAD),
         .Agent => .Agent(AgentLook { agents: [], says: .Failed(NO_THREAD) }),
+        .LookAtServer => .Server(ServerNews { installed: "" }),
+        .Server { .. } => .Server(ServerNews { installed: "", why: NO_THREAD }),
     }
 }
 

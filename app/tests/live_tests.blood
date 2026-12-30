@@ -129,3 +129,43 @@ test "Add Host says why there are no machines to list" {
         assert none is .Err(why) && why.message.starts_with("Tailscale isn't installed on this computer")
     }
 }
+
+test "a restart is over once the app is connected again, whichever comes first" {
+    // The connection often came back before `rex server start` returned. Settings then said "Restarting" for good.
+    provide { std.sys.Host } {
+        let u = Ui.new(1240.0, 780.0)
+        load_demo(mut u, 1_000_000_000)
+        let l = a_live("/none")
+        for early in [true, false] {
+            l.server_job = .Some(7)
+            u.server.step = .Some(.Restart)
+            let _ = u.m.set_conn(u.server.host, .Connecting)
+            l.end_step(mut u, u.server.host)
+            assert u.server.step is .Some(_)
+            if early { let _ = u.m.set_conn(u.server.host, .Online) }
+            assert l.took_step(mut u, 7, hosts.ServerNews { installed: "1.1.0" })
+            assert (u.server.step is .None) == early
+            l.end_step(mut u, u.server.host)
+            assert u.server.step is .None
+        }
+    }
+}
+
+test "a restart from Settings leaves the server on Tailscale, with the same name and access" {
+    // A server forgets when it stops that Tailscale was on, so the other devices lost it.
+    let u = Ui.new(1240.0, 780.0)
+    load_demo(mut u, 1_000_000_000)
+    let on = rexapi.TailscaleStatus { state: "running", dns_name: .Some("den.example.ts.net"), allow_tailnet_members: true }
+    let status = rexapi.ServerStatusResponse { pid: 7, instance_id: "", started_at: "", exit_empty: false, session_count: 1, tailscale: .Some(on), config: rexapi.ServerConfig { generation: 1, hash: "" } }
+    u.took_server(status)
+    u.keep_tailscale()
+    u.out = []
+    // One more answer from before the restart changes nothing.
+    u.took_server(status)
+    assert u.out.is_empty()
+    u.took_server(rexapi.ServerStatusResponse { pid: 8, tailscale: .Some(rexapi.TailscaleStatus { state: "disabled", allow_tailnet_members: false }), ..status.clone() })
+    assert u.out.len() == 1
+    let .Call { method, payload, .. } = u.out[0] else { assert false; return }
+    assert method == "server.tailscale.enable" && payload.contains("\"den\"") && payload.contains("\"allow_tailnet_members\":true")
+    assert u.tailscale_on() && u.server.again is .None
+}

@@ -21,6 +21,18 @@ priv fn single(id: str, b: str) -> model.Tab {
     model.Tab { id: id.clone(), focused: b.clone(), layers: [model.Layer { id: "$id-l", nodes: [leaf(b)], root: .Some(0) }] }
 }
 
+/// The server on this computer, as its page in Settings has it.
+fn demo_server() -> ServerView {
+    let name = "workstation.example.ts.net"
+    ServerView {
+        host: "1", pid: 4120, since: DEMO_NOW - 331_800, installed: "1.1.0", looked: true
+        tail: .Some(rexapi.TailscaleStatus {
+            state: "running", dns_name: .Some(name.clone()), account: .Some(rexapi.TailscaleStatusAccount { login_name: "mira@example.com" }), allow_tailnet_members: false
+            https: .Some(rexapi.TailscaleStatusHttps { state: "available", url: .Some("https://$name") })
+        })
+    }
+}
+
 pub fn demo_state() -> model.State {
     let home = "/home/mira/code/harbor"
     let a = model.Host.new("1", "workstation", .Local, "unix:///run/user/1000/rex/server.sock")

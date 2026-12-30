@@ -1,0 +1,49 @@
+/// Settings > Server: the Rex server on this computer, and how other devices reach it over Tailscale.
+namespace app
+
+/// Whether a row of the page has something to say now.
+fn Ui.has_server_row(u: Ui, key: str) -> bool {
+    match key {
+        "server_version" => !u.server_version().is_empty()
+        "server_address" => !u.server_address().is_empty()
+        "serve_tailscale" => u.server_runs() && !u.server.shared && u.server.tail is .Some(_)
+        "tailscale_account" => u.tailscale_on()
+        // A device with tags belongs to nobody, so there is no account to limit it to.
+        "limit_tailscale" => u.tailscale_on() && u.server.tail is .Some(t) && (t.tags ?? []).is_empty()
+        "tailscale_name" => u.tailscale_on() && !u.device_name().is_empty()
+        _ => true
+    }
+}
+
+/// The version that runs, or the installed one while none does.
+fn Ui.server_version(u: Ui) -> str { if u.server_host() is .Some(h) && u.server_runs() { u.m.hosts[h].version.clone() } else { u.server.installed.clone() } }
+
+fn page_server(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
+    let now = u.server_row()
+    let waits = u.server_waits()
+    let acts: Vec<(str, Msg, bool)> = []
+    if !now.busy {
+        if u.server_runs() {
+            if !u.server.shared { acts.push(("Stop", .AskServer(.Stop), false)); acts.push(("Restart", .AskServer(.Restart), !waits.is_empty())) }
+        } else if u.server.looked && u.server.installed.is_empty() && u.server_host() is .None { acts.push(("How to Install", .OpenUrl(GUIDE_URL), true)) } else { acts.push(("Start", .AskServer(.Start), true)) }
+    }
+    let aw: f32 = if now.busy { 18.0 } else { 0.0 }
+    for i in 0..acts.len() { aw += row_button_w(mut v, acts[i].0) + (if i > 0 { 8.0 } else { 0.0 }) }
+    setting_box(u, mut v, "server", now.note, w, 68.0, p, aw, CONTROL_H) { mut v =>
+        if now.busy { at(mut v, "busy", 0.0, 4.0, 18.0, 18.0, ui.StyleId.none()) { mut v => spinner(mut v, "sp", 18.0, u.calm || !u.cfg.animation, p.text_2) } }
+        v.row("acts", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v => for i in 0..acts.len() { row_button(mut v, "b$i", acts[i].0, p, acts[i].2, acts[i].1.clone()) } }
+    }
+    let ver = u.server_version()
+    let vw = line_width(mut v, ver, TEXT_PT, ui.FACE_REGULAR)
+    setting_box(u, mut v, "server_version", if waits.is_empty() { "" } else { "$waits is installed. Restart the server to use it" }, w, if waits.is_empty() { ROW_LOW } else { ROW_HIGH }, p, vw, 20.0) { mut v => title_line(mut v, "l", ver, "", vw, TEXT_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) }
+    let (copy, rename) = (row_button_w(mut v, "Copy"), row_button_w(mut v, "Rename"))
+    setting_now(u, mut v, "server_address", u.server_address(), w, p, copy) { mut v => row_button(mut v, "b", "Copy", p, false, .CopyAddress) }
+    on_off(u, mut v, SERVE, u.tailscale_on(), w, p)
+    let (who, button) = u.account_row()
+    let bw = if button.is_empty() { 0.0 } else { row_button_w(mut v, button) }
+    setting_now(u, mut v, "tailscale_account", who, w, p, bw) { mut v =>
+        if !button.is_empty() { row_button(mut v, "b", button, p, button == "Sign In", if button == "Sign In" { .SignIn } else { .CloseAsk(.Tailnet) }) }
+    }
+    on_off(u, mut v, LIMIT, u.server.tail is .Some(t) && !t.allow_tailnet_members, w, p)
+    setting_now(u, mut v, "tailscale_name", u.device_name(), w, p, rename) { mut v => row_button(mut v, "b", "Rename", p, false, .RenameDevice) }
+}

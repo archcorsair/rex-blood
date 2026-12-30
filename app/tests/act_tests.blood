@@ -267,7 +267,7 @@ test "the command palette finds an action by its words and runs it" {
     defer r.close()
     r.char('P', CS)
     assert r.left.contains(.FocusField)
-    r.scene.input_with(mut r.u, .Focus { id: field_id() }, draw, on_msg)
+    r.scene.input_with(mut r.u, .Focus { id: field_id(r.u) }, draw, on_msg)
     r.scene.input_with(mut r.u, .Commit { text: "split down" }, draw, on_msg)
     assert r.u.overlay is .Commands { query, .. } && query == "split down"
     r.settle()
@@ -922,4 +922,16 @@ test "the eye in the sidebar lists programs by what they do, and a click goes to
     r.u.apply(.Do(.Activity))
     r.settle()
     assert !r.u.watching && r.scene.rect_of(side_list()) is .Some(_)
+}
+
+test "a name can be typed at once in a dialog over Settings" {
+    let r = Rig.open(false)
+    defer r.close()
+    for over in [false, true] {
+        if over { r.u.open(.Settings) }
+        r.u.ask_rename(.Tailnet)
+        r.settle()
+        assert r.scene.rect_of(field_id(r.u)) is .Some(_)
+        r.u.close_overlay()
+    }
 }

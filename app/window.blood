@@ -133,7 +133,7 @@ fn Win.handle(mut w: Win, mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool 
     // Only Tab moves the keyboard to a button. A clicked one behind the overlay may keep focus.
     if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_TAB {
         let at = w.scene.focused()
-        u.on_button = !(u.overlay is .None) && at != ui.Id.none() && at != field_id() && at != host_field("url") && at != host_field("name")
+        u.on_button = !(u.overlay is .None) && at != ui.Id.none() && at != field_id(u) && at != host_field("url") && at != host_field("name")
     }
     true
 }
@@ -327,7 +327,7 @@ fn Win.give_caret(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
     if !w.focus_field { return }
     w.focus_field = false
     if u.overlay is .None { return }
-    w.scene.input_with(mut u, .Focus { id: match u.overlay { .EditHost { .. } => host_field("name"), .Settings => seek_field(), _ => field_id() } }, draw, on_msg)
+    w.scene.input_with(mut u, .Focus { id: match u.overlay { .EditHost { .. } => host_field("name"), .Settings => seek_field(), _ => field_id(u) } }, draw, on_msg)
     // Typing replaces a name rather than adding to it.
     if u.overlay is .Rename { .. } | .EditHost { .. } | .Settings { w.scene.input_with(mut u, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, draw, on_msg) }
     u.dirty = true

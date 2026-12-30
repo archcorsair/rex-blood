@@ -85,7 +85,7 @@ fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
             let off = u.m.host_ix(id) is .Some(h) && u.m.hosts[h].conn is .Off
             let out: Vec<Item> = []
             if !off { out.push(Item { title: "New Session", msg: .NewSessionOn(id.clone()) }) }
-            out.push(Item { title: if off { "Connect" } else { "Reconnect" }, msg: .Retry(id.clone()) })
+            out.push(Item { title: if u.m.host_ix(id) is .Some(h) && off { connect_word(u.m.hosts[h]) } else { "Reconnect" }, msg: .Retry(id.clone()) })
             if !off && can_leave(id) { out.push(Item { title: "Disconnect", msg: .Disconnect(id.clone()) }) }
             if is_saved(id) {
                 out.push(gap())

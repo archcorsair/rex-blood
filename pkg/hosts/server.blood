@@ -1,0 +1,82 @@
+/// The Rex server on this computer: which version is installed, and starting, stopping and restarting the server.
+namespace hosts
+
+@derive(Copy, Eq, Show)
+pub enum ServerStep { Start, Stop, Restart }
+
+/// The installed version, or `""` without one, and why the step could not be done, as a sentence.
+@derive(Eq, Show)
+pub struct ServerNews { pub installed: str, pub why: str = "" }
+
+/// The systemd unit of the `rex` package, which people also use for a unit of their own.
+priv const UNIT: str = "rex.service"
+
+/// Whether the server at `path` is the one every account of this computer shares. It isn't this person's to stop.
+pub fn is_shared_server(path: str) -> bool { path == "/run/rex/server.sock" }
+
+/// The version of the `rex` on this computer, which is not always the one that runs.
+fn installed_rex(ctx: Context, stop: std.tasks.CancelSource) -> str needs { Tools } {
+    let out = run_own(ctx, ctx.rex, ["version", "--json"], 10, stop) ?? return ""
+    if !is_success(out.status) { return "" }
+    let said = std.json.decode<std.json.Value>(out.stdout) ?? return ""
+    json_text(said, "rex_version")
+}
+
+/// Does `step` and waits until it is done. A server that systemd runs stays with systemd: `pid` is that of the running
+/// server, or 0. Starting one that runs already changes nothing.
+fn step_server(ctx: Context, path: str, step: ServerStep, pid: i64, stop: std.tasks.CancelSource) needs { Tools, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    if in_unit(ctx, path, step, pid, stop) {
+        let verb: str = match step { .Start => "start", .Stop => "stop", .Restart => "restart" }
+        // It ends the programs in the panes too, and one of them may take its time.
+        ran(ctx, "systemctl", ["--user", verb, UNIT], 100, stop)?
+        if step is .Stop { return }
+        // Not every unit says when its server is ready.
+        let until = std.sys.Clock.now() + 5 * SECOND_NS
+        while !is_socket(path) && std.sys.Clock.now() < until && !stop.is_cancelled() { std.sys.Clock.sleep(std.time.Duration { ns: 20_000_000 }) }
+        return
+    }
+    // Named in full, since a Rex terminal's REX_SERVER may name another one.
+    let at = "unix://$path"
+    if !(step is .Start) { ran(ctx, ctx.rex, ["-S", at.clone(), "server", "stop"], 40, stop)? }
+    if !(step is .Stop) { ran(ctx, ctx.rex, ["-S", at, "server", "start"], 40, stop)? }
+}
+
+/// Whether systemd runs the server, or would at the next sign-in.
+priv fn in_unit(ctx: Context, path: str, step: ServerStep, pid: i64, stop: std.tasks.CancelSource) -> bool needs { Tools } {
+    if step is .Start && path != std.path.join(ctx.runtime_dir, "rex/server.sock") { return false }
+    let out = run_own(ctx, "systemctl", ["--user", "show", UNIT, "rex.socket", "-p", "Id", "-p", "MainPID", "-p", "UnitFileState", "-p", "ActiveState"], 10, stop) ?? return false
+    if !is_success(out.status) { return false }
+    let (id, on): (str, bool) = ("", false)
+    // The properties of a unit come in an order of systemd's own, with an empty line after them.
+    for block in out.stdout.split("\n\n") {
+        let (its, main, file, state): (str, str, str, str) = ("", "", "", "")
+        for l in block.lines() {
+            if l.starts_with("Id=") { its = l[3..].clone() }
+            if l.starts_with("MainPID=") { main = l[8..].clone() }
+            if l.starts_with("UnitFileState=") { file = l[14..].clone() }
+            if l.starts_with("ActiveState=") { state = l[12..].clone() }
+        }
+        if its == UNIT && !(step is .Start) { return pid > 0 && main == "$pid" }
+        if step is .Start && (file.starts_with("enabled") || (its == "rex.socket" && state == "active")) { on = true }
+    }
+    on
+}
+
+priv fn ran(ctx: Context, program: str, args: Vec<str>, seconds: u64, stop: std.tasks.CancelSource) needs { Tools } fails { Refused } {
+    let out = try { run_own(ctx, program, args, seconds, stop)? } catch {
+        e => fail Refused { message: match e.kind {
+            .NotFound => "Rex isn't installed on this computer.",
+            .TimedOut => "The Rex server took too long.",
+            _ => "Couldn't run $program: ${e.kind.message()}.",
+        } },
+    }
+    if is_success(out.status) { return }
+    let said = first_line(out.stderr)
+    fail Refused { message: if said.is_empty() { "The Rex server didn't do it." } else { "Rex: $said" } }
+}
+
+/// Rex says what is wrong in its first line and the details below.
+priv fn first_line(s: str) -> str {
+    for l in s.lines() { let t = l.trim(); if !t.is_empty() { return if t.starts_with("Error: ") { t[7..].clone() } else { t.clone() } } }
+    ""
+}

@@ -48,7 +48,7 @@ Something looks as if it should work, or another client did something this app c
 | Shortcuts, key sequences and actions from `init.lua` | mac/0.1.0-preview.8 | L | `client.keymap`, `client.action`. Keys already go out as `client.key` |
 | `rex open` and `rex do client.*` from a host act on this client | server/1.0.0 | L | `client.perform`, `client.reply` |
 | `rex://` links | ios/1.0.3 | M | A link handler and single instance |
-| Start, stop and restart the server, Tailscale setup, pairing by QR code | mac/0.1.0-preview.25 | L | `server.stop`, `server.tailscale.*`, `server.pairing.*` |
+| Pair a phone with the server by QR code | mac/0.1.0-preview.25 | M | `server.pairing.*`. Settings > Server has the rest: start, stop, restart and Tailscale |
 
 ## Smaller or rarer
 

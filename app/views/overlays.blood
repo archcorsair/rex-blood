@@ -187,12 +187,12 @@ fn draw_rename(u: Ui, mut v: ui.View<Msg>, what: Target, text: str) {
     let w = std.f32.min(DIALOG_W, u.w - 24.0)
     let h: f32 = 178.0
     let (x, y) = dialog_place(u, w, h)
-    let title: str = match what { .Session { .. } => "Rename Session", .Tab { .. } => "Rename Tab", .Pane { .. } => "Rename Pane", _ => "" }
+    let title: str = match what { .Session { .. } => "Rename Session", .Tab { .. } => "Rename Tab", .Pane { .. } => "Rename Pane", .Tailnet => "Rename Device", _ => "" }
     backdrop(u, mut v, true)
     sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
         dialog_title(u, mut v, w, title)
         field_box(u, mut v, 20.0, 52.0, w - 42.0, 34.0, "Name", text, TEXT_PT, true)
-        at(mut v, "note", 20.0, 94.0, w - 42.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "t", "Leave it empty for the automatic name.", SMALL_PT, ui.FACE_REGULAR, u.pal.text_2) }
+        at(mut v, "note", 20.0, 94.0, w - 42.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "t", if what is .Tailnet { "Letters, digits and hyphens. The remote address changes with it." } else { "Leave it empty for the automatic name." }, SMALL_PT, ui.FACE_REGULAR, u.pal.text_2) }
         dialog_buttons(u, mut v, w, h, "Rename", false)
     }
 }
@@ -201,14 +201,20 @@ fn draw_confirm(u: Ui, mut v: ui.View<Msg>, what: Target, running: u64, name: st
     let w = std.f32.min(DIALOG_W, u.w - 24.0)
     let h: f32 = 152.0
     let (x, y) = dialog_place(u, w, h)
-    let (title, yes): (str, str) = match what { .Session { .. } => ("Close this session?", "Close Session"), .Tab { .. } => ("Close this tab?", "Close Tab"), .Pane { .. } => ("Close this pane?", "Close Pane"), .OtherTabs { .. } => ("Close the other tabs?", "Close Other Tabs"), .OtherPanes { .. } => ("Close the other panes?", "Close Other Panes"), .Host(_) => ("Remove this host?", "Remove"), .Window => ("Close the window?", "Close") }
-    let line: str = if what is .Host(_) { "Its sessions keep running there. You can add it again." } else if running == 0 { if what is .OtherTabs { .. } | .OtherPanes { .. } { "Nothing is running in them." } else { "Nothing is running in it." } } else if running == 1 { "$name is still running. Closing stops it." } else { "$running programs are still running. Closing stops them." }
+    let (title, yes): (str, str) = match what { .Session { .. } => ("Close this session?", "Close Session"), .Tab { .. } => ("Close this tab?", "Close Tab"), .Pane { .. } => ("Close this pane?", "Close Pane"), .OtherTabs { .. } => ("Close the other tabs?", "Close Other Tabs"), .OtherPanes { .. } => ("Close the other panes?", "Close Other Panes"), .Host(_) => ("Remove this host?", "Remove"), .Window => ("Close the window?", "Close"), .Server(.Restart) => ("Restart the server?", "Restart"), .Server(_) => ("Stop the server?", "Stop"), .Tailnet => ("Sign out of Tailscale?", "Sign Out") }
+    let line: str = if what is .Host(_) { "Its sessions keep running there. You can add it again." } else if what is .Tailnet { "Your other devices can't reach this server until you sign in again." } else if what is .Server(step) { server_warning(step, running, name) } else if running == 0 { if what is .OtherTabs { .. } | .OtherPanes { .. } { "Nothing is running in them." } else { "Nothing is running in it." } } else if running == 1 { "$name is still running. Closing stops it." } else { "$running programs are still running. Closing stops them." }
     backdrop(u, mut v, true)
     sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
         dialog_title(u, mut v, w, title)
         at(mut v, "line", 20.0, 48.0, w - 42.0, 40.0, ui.StyleId.none()) { mut v => para(mut v, "t", line, TEXT_PT, u.pal.text_2) }
         dialog_buttons(u, mut v, w, h, yes, true)
     }
+}
+
+/// What the person loses, and that the rest comes back.
+priv fn server_warning(step: hosts.ServerStep, running: u64, name: str) -> str {
+    let ends: str = if running == 0 { "Nothing is running." } else if running == 1 { "$name is still running and will end." } else { "$running programs are still running and will end." }
+    "$ends Your sessions and tabs come back${if step is .Stop { " when you start it again" } else { "" }}."
 }
 
 /// Asks whether a machine's key is the right one. The person compares it, so it is shown whole.
@@ -328,7 +334,8 @@ fn machine_row(u: Ui, mut v: ui.View<Msg>, m: Machine, w: f32) {
 /// The host on screen while it is away.
 fn Ui.away_host(u: Ui) -> Option<u64> {
     let h = u.m.host_ix(u.m.host)?
-    if u.m.hosts[h].conn is .Online || u.m.current_tab() is .None { .None } else { .Some(h) }
+    let ours = u.server.step is .Some(_) && u.m.host == u.server.host
+    if u.m.hosts[h].conn is .Online || u.m.current_tab() is .None || ours { .None } else { .Some(h) }
 }
 
 /// A strip over the panes while the host is away. The last screen stays readable behind it. Gives back where it ends.

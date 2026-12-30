@@ -45,6 +45,10 @@ pub enum Target {
     OtherPanes { pub host: str, pub session: str, pub block: str }
     Host(str)
     Window
+    /// The Rex server on this computer, for what ends its programs.
+    Server(hosts.ServerStep)
+    /// That server's place in the tailnet.
+    Tailnet
 }
 
 @derive(Eq)
@@ -252,6 +256,7 @@ pub struct Ui {
     pub tab_scroll: f32 = 0.0
     pub toast: str = ""
     pub update: Updates = Updates {}
+    pub server: ServerView = ServerView {}
     /// Start the program again once this window is closed.
     pub restart: bool = false
     pub past: KeysPast = .None
@@ -310,7 +315,7 @@ pub enum HostPart { Address(str), Name(str), Icon(str) }
 pub enum KeysPast { None, Next, All }
 
 @derive(Copy, Eq, Show)
-pub enum SettingsPage { Look, Themes, Terminal, Behavior, Notifications, Shortcuts, Hosts, About }
+pub enum SettingsPage { Look, Themes, Terminal, Behavior, Notifications, Shortcuts, Server, Hosts, About }
 
 pub enum Msg {
     Do(settings.Action)
@@ -351,6 +356,10 @@ pub enum Msg {
     Form(HostPart)
     /// Ask the SSH agent for its keys.
     CheckAgent
+    AskServer(hosts.ServerStep)
+    CopyAddress
+    SignIn
+    RenameDevice
     OpenUrl(str)
     Rescan
     Retry(str)

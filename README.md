@@ -147,6 +147,10 @@ press Connect. Edit Host in the same menu changes its address, name and icon.
 Settings > Hosts lists every host. Drag one by the dots at its left to change the order. For hosts over SSH, choose there which
 agent has your keys: the desktop's own, 1Password, Bitwarden, GNOME Keyring or GnuPG.
 
+Settings > Server starts, stops and restarts the Rex server on your computer, and signs it in to Tailscale so that your other
+devices reach it. A server that was stopped starts without Tailscale, also after a reboot. To always have it on, start the
+server with the option `--tailscale`.
+
 ## Shortcuts
 
 They are the shortcuts of the official Windows app, except where Linux uses the keys for something else.

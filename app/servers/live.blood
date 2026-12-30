@@ -28,6 +28,9 @@ enum Purpose {
     Process(str)
     Status(str)
     Version
+    /// What the server on this computer says about itself, and about its Tailscale.
+    Server
+    Tailscale
     Own
     /// A file on its way.
     Upload
@@ -73,6 +76,9 @@ struct Live {
     check: Option<(u64, str, str)> = .None
     import: Option<u64> = .None
     agent: Option<u64> = .None
+    /// What is being done to the server on this computer, and a look at which version is installed.
+    server_job: Option<u64> = .None
+    server_look: Option<u64> = .None
     /// The SSH agent of the config that the host worker knows.
     agent_path: str = ""
     keys: Vec<KeyJob> = []
@@ -157,15 +163,19 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
             if u.m.host_ix(id) is .Some(h) && !(u.m.hosts[h].conn is .Waiting { .. }) { set_conn(mut u, id, .Connecting) }
         }
         .Connected { welcome, .. } => l.set_client(mut u, i, welcome.client_id)
-        .Bootstrapped { seq, json, .. } => l.on_bootstrap(mut u, i, seq, json)
+        .Bootstrapped { seq, json, .. } => { l.end_step(mut u, id); l.on_bootstrap(mut u, i, seq, json) }
         .Disconnected { fault, retry_ms, .. } => {
             let why = fault_text(fault)
-            set_conn(mut u, id, if retry_ms is .Some(ms) { .Waiting { retry_at_ns: now + ms * 1_000_000, why } } else { .Failed { why } })
+            l.end_step(mut u, id)
+            // Asked for, so nothing went wrong.
+            let ours = id == u.server.host && u.server.step is .Some(.Restart)
+            set_conn(mut u, id, if ours { .Connecting } else if retry_ms is .Some(ms) { .Waiting { retry_at_ns: now + ms * 1_000_000, why } } else { .Failed { why } })
             l.forget_calls(id)
         }
         .Server { seq, event, .. } => {
             if seq <= l.wires[i].seq { return }
             // The stream tells the owner only along with a new size.
+            if event is .TailscaleStatusChanged && id == u.server.host { l.ask_server(u) }
             if event is .Session { event: .BlockOwnerChanged(c), .. } && u.pane_ix(id, c.block_id) is .Some(k) { u.set_owner(k, c.owner.clone() ?? "") }
             let fx = u.m.apply_event(id, event)
             l.on_effects(mut u, mut w, move fx)
@@ -261,6 +271,7 @@ fn Live.on_bootstrap(mut l: Live, mut u: Ui, i: u64, seq: u64, json: str) {
     let fx = u.m.apply_bootstrap(id, boot)
     l.on_boot_effects(mut u, id, move fx)
     l.ask(id, "server.version", std.json.encode(rexapi.ServerVersionRequest {}), .Version)
+    if id == u.server.host { l.ask_server(u) }
     u.claim = true
     u.dirty = true
 }
@@ -442,7 +453,9 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     let text = match result {
         .Ok(t) => t.clone()
         .Err(e) => {
-            if why is .Asked | .Show(_) | .Then { .. } { u.toast = call_error(e); u.dirty = true }
+            if why is .Asked | .Show(_) | .Then { .. } | .Tailscale { u.toast = call_error(e); u.dirty = true }
+            // The switches show what was asked for.
+            if why is .Tailscale { u.server.sign_in = false; l.ask_server(u) }
             return
         }
     }
@@ -474,6 +487,9 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
         .Process(b) => if (try std.json.decode<rexapi.TerminalProcessResponse>(text)) is .Ok(r) { u.m.set_process(host, b, r.foreground) }
         .Status(b) => if (try std.json.decode<rexapi.TerminalProgramStatusResponse>(text)) is .Ok(r) { u.m.set_records(host, b, r.records) }
         .Version => if (try std.json.decode<rexapi.ServerVersionResponse>(text)) is .Ok(r) { u.m.set_version(host, r.rex_version) }
+        .Server => if host == u.server.host && (try std.json.decode<rexapi.ServerStatusResponse>(text)) is .Ok(r) { u.took_server(r) }
+        // The answers of all these calls look the same.
+        .Tailscale => if (try std.json.decode<rexapi.ServerTailscaleEnableResponse>(text)) is .Ok(r) { u.took_tailscale(r.tailscale) }
     }
 }
 
@@ -508,6 +524,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
                 u.m.steer(host, ses)
                 .Steer(ses)
             }
+            _ if method.starts_with("server.tailscale.") => .Tailscale
             _ => .Asked
         })
         .CloseLast(t) => if t is .Tab { host, session, .. } | .Pane { host, session, .. } {
@@ -543,6 +560,8 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         }
         .SaveHost { host, to } => l.save_host(mut u, mut w, host, to)
         .CheckAgent => l.check_agent(mut u, mut w)
+        .CheckServer => l.check_server(mut u, mut w)
+        .StepServer(step) => l.step_server(mut u, mut w, step)
         .TrustKey(id) => {
             let .Some(i) = l.keys.find_index({ k => k.host == id }) else { return }
             if l.keys[i].offer is .Some(offer) { l.keys[i].job = w.worker.trust_key(offer) }

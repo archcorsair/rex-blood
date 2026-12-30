@@ -7,13 +7,13 @@ pub const SETTINGS_H: f32 = 640.0
 const CARD_PAD: f32 = 12.0
 const CARD_R: f32 = 10.0
 
-fn page_name(p: SettingsPage) -> str { match p { .Look => "Appearance", .Themes => "Themes", .Terminal => "Terminal", .Behavior => "Behavior", .Notifications => "Notifications", .Shortcuts => "Shortcuts", .Hosts => "Hosts", .About => "About" } }
+fn page_name(p: SettingsPage) -> str { match p { .Look => "Appearance", .Themes => "Themes", .Terminal => "Terminal", .Behavior => "Behavior", .Notifications => "Notifications", .Shortcuts => "Shortcuts", .Server => "Server", .Hosts => "Hosts", .About => "About" } }
 
 /// The picture of a page and the color of its tile.
 priv fn page_tile(p: SettingsPage) -> (Icon, u32) {
     match p {
         .Look => (.Drop, 0x5B63C7), .Themes => (.Colors, 0xC2478A), .Terminal => (.Prompt, 0x23262E), .Behavior => (.Gear, 0x737985)
-        .Shortcuts => (.Keys, 0x2B8A86), .Notifications => (.Bell, 0xD64A44), .Hosts => (.Server, 0x7A54C4), .About => (.Info, 0x2F78C8)
+        .Shortcuts => (.Keys, 0x2B8A86), .Notifications => (.Bell, 0xD64A44), .Server => (.Server, 0xC96A24), .Hosts => (.Globe, 0x7A54C4), .About => (.Info, 0x2F78C8)
     }
 }
 
@@ -85,7 +85,7 @@ pub fn draw_settings(u: Ui, mut v: ui.View<Msg>) {
 /// The pages at the left, in groups.
 priv fn draw_nav(u: Ui, mut v: ui.View<Msg>, w: f32, h: f32, p: Palette) {
     // Each with the space before it.
-    let pages: [(SettingsPage, f32); 8] = [(.Look, 0.0), (.Themes, 0.0), (.Terminal, 12.0), (.Behavior, 0.0), (.Shortcuts, 0.0), (.Notifications, 0.0), (.Hosts, 12.0), (.About, 12.0)]
+    let pages: [(SettingsPage, f32); 9] = [(.Server, 0.0), (.Hosts, 0.0), (.Look, 12.0), (.Themes, 0.0), (.Terminal, 12.0), (.Behavior, 0.0), (.Shortcuts, 0.0), (.Notifications, 0.0), (.About, 12.0)]
     let y: f32 = 56.0
     // They move together in a low window.
     let low = h < 356.0
@@ -126,6 +126,7 @@ priv fn draw_page(u: Ui, mut v: ui.View<Msg>, page: SettingsPage, p: Palette, w:
         .Behavior => page_behavior(u, mut v, p, w)
         .Notifications => page_notifications(u, mut v, p, w)
         .Shortcuts => page_shortcuts(u, mut v, p, w)
+        .Server => page_server(u, mut v, p, w)
         .Hosts => page_hosts(u, mut v, p, w)
         .About => page_about(u, mut v, p, w)
     }
@@ -186,7 +187,7 @@ fn setting_box(u: Ui, mut v: ui.View<Msg>, key: str, note: str, w: f32, h: f32, 
     let r = setting_row(key)
     if !u.has_row(r, u.sought(), true) { return }
     let ends = card_top(u, mut v, r, w, p)
-    if key == "updates" { r.name = u.update_row().text }
+    if key == "updates" { r.name = u.update_row().text } else if key == "server" { r.name = u.server_row().text }
     // In a small window a wide control goes under the name.
     let under = w - control_w < 150.0 && control_w > 100.0
     let text_h = if under { if note.is_empty() { ROW_LOW } else { ROW_HIGH } } else { h }
@@ -215,6 +216,11 @@ priv fn row_lead(u: Ui, mut v: ui.View<Msg>, key: str, h: f32, p: Palette) -> f3
             let ground = p.pane
             at(mut v, "state", CARD_PAD + 26.0, y + 27.0, 22.0, 22.0, v.style(ui.Style { bg: .Some(ground), corners: .Circle })) { mut v => face_mark(u, mut v, now, 2.0, 2.0, now.tone.tint(p), ground) }
         }
+        return 56.0
+    }
+    if key == "server" {
+        let (ic, tone) = page_tile(.Server)
+        at(mut v, "lead", CARD_PAD, (h - 42.0) / 2.0, 42.0, 42.0, ui.StyleId.none()) { mut v => tone_tile(mut v, ic, tone, 42.0, 10.0) }
         return 56.0
     }
     let (ic, tone): (Icon, u32) = match key { "notify_waiting" => (.Mark, 0xE08A1E), "notify_failed" => (.Close, 0xD64A44), "notify_finished" => (.Check, 0x3C9A52), "notify_messages" => (.Lines, 0x3B7DD0), _ => { return 0.0 } }

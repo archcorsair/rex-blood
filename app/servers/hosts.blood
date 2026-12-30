@@ -311,6 +311,7 @@ fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event,
         }
         .NoRexHosts(why) => { l.import = .None; u.toast = sentence(why); u.dirty = true }
         .Agent(look) => if l.agent == .Some(job) { l.agent = .None; u.took_agent(look) }
+        .Server(news) => l.on_server_news(mut u, mut w, job, news)
     }
 }
 

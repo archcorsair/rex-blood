@@ -1,0 +1,67 @@
+/// Starting, stopping and restarting the Rex server on this computer.
+namespace app
+
+/// Which host of the list is the server on this computer.
+fn Live.find_server(l: Live, mut u: Ui) {
+    u.server.host = ""
+    u.server.shared = false
+    for x in l.wires {
+        if !x.endpoint.starts_with("unix://") { continue }
+        let path = x.endpoint[7..]
+        if l.ctx.local_sockets.any({ s => s == path }) { u.server.host = x.id.clone(); u.server.shared = hosts.is_shared_server(path); return }
+    }
+}
+
+/// Asks the server and the program on the disk about themselves.
+fn Live.check_server(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    l.ask_server(u)
+    if l.server_look is .None { l.server_look = .Some(w.worker.look_at_server()) }
+}
+
+fn Live.ask_server(mut l: Live, u: Ui) { if u.server_runs() { l.ask(u.server.host, "server.status", std.json.encode(rexapi.ServerStatusRequest {}), .Server) } }
+
+fn Live.step_server(mut l: Live, mut u: Ui, mut w: Wires, step: hosts.ServerStep) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    if l.server_job is .Some(_) || u.server.shared { return }
+    l.find_server(mut u)
+    let at = l.wire(u.server.host)
+    let here = l.ctx.local_endpoint().text()
+    let path: str = if at is .Some(i) { l.wires[i].endpoint[7..].clone() } else { here[7..].clone() }
+    let pid = if u.server_runs() { u.server.pid } else { 0i64 }
+    // A server that systemd starts for whoever connects would come back at once if we tried again.
+    if step is .Stop && at is .Some(i) { l.unplug(mut u, mut w, i); if u.m.host_ix(u.server.host) is .Some(h) { u.m.hosts[h].stopped = true } }
+    if step is .Restart { u.keep_tailscale() }
+    l.server_job = .Some(w.worker.step_server(path, step, pid))
+    u.server.step = .Some(step)
+    u.dirty = true
+}
+
+/// Ends a start or restart once the connection to the server is there, or can't be made.
+fn Live.end_step(l: Live, mut u: Ui, host: str) { if host == u.server.host && l.server_job is .None { u.server.step = .None } }
+
+fn Live.on_server_news(mut l: Live, mut u: Ui, mut w: Wires, job: u64, news: hosts.ServerNews) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    if !l.took_step(mut u, job, news) { return }
+    let id = u.server.host.clone()
+    if u.m.host_ix(id) is .Some(_) { l.reconnect(mut u, mut w, id) } else {
+        l.add_local(mut u, mut w)
+        l.find_server(mut u)
+        if u.m.host.is_empty() { u.m.show(u.server.host, "") }
+    }
+}
+
+/// Whether the server runs now and we have to connect to it.
+fn Live.took_step(mut l: Live, mut u: Ui, job: u64, news: hosts.ServerNews) -> bool {
+    let done = l.server_job == .Some(job)
+    if l.server_look == .Some(job) { l.server_look = .None } else if done { l.server_job = .None } else { return false }
+    u.server.installed = model.clean_line(news.installed)
+    u.server.looked = true
+    u.dirty = true
+    if !done { return false }
+    let .Some(step) = u.server.step else { return false }
+    let failed = !news.why.is_empty()
+    // A server that starts is ready once we are connected, which may have been quicker than this.
+    let there = u.m.host_ix(u.server.host) is .Some(h) && u.m.hosts[h].conn is .Online
+    if failed || there || step is .Stop { u.server.step = .None }
+    if failed { u.server.again = .None; u.toast = model.clean_line(sentence(news.why)) }
+    // One that could not be stopped still runs, and one that could not be started doesn't.
+    (step is .Stop) == failed
+}

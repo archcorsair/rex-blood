@@ -353,7 +353,7 @@ fn Film.story(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
     f.click()
     f.write_to("a1", "\x1b[H\x1b[2J${demo_screen("a1", true)}")
     f.rest(0.6)
-    f.go_id(sheet.child("nav1").child("box"), "Themes", 0.6)
+    f.go_id(sheet.child("nav3").child("box"), "Themes", 0.6)
     f.click()
     f.rest(0.6)
     for i in [3u64, 5, 7, 0] {

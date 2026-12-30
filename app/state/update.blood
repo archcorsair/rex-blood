@@ -39,6 +39,9 @@ pub enum Out {
     SaveHost { pub host: str, pub to: hosts.Details }
     /// Look which SSH agents are here, and ask the one in use for its keys.
     CheckAgent
+    /// Ask the server on this computer how it is, and which version is installed.
+    CheckServer
+    StepServer(hosts.ServerStep)
     /// Accept the key shown for this host.
     TrustKey(str)
     ImportHosts
@@ -180,10 +183,14 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .EditHost(h) => u.edit_host(h)
         .Form(part) => u.fill_host(move part)
         .CheckAgent => u.out.push(.CheckAgent)
+        .AskServer(step) => u.ask_server(step)
+        .CopyAddress => { let url = u.server_address(); u.copy_info(url, "Copied the address") }
+        .SignIn => u.sign_in()
+        .RenameDevice => u.ask_rename(.Tailnet)
         .OpenUrl(url) => u.out.push(.OpenUrl(url))
         .Rescan => if !u.scanning { u.scan_note = ""; u.out.push(.Rescan) }
-        .Retry(h) => { if !(u.overlay is .Settings) { u.close_overlay() }; u.out.push(.Reconnect(h)) }
-        .Page(p) => { u.settings_page = p; u.settings_query = ""; u.lit_setting = ""; u.reveal = true; if p is .Hosts { u.out.push(.CheckAgent) } }
+        .Retry(h) => { if !(u.overlay is .Settings) { u.close_overlay() }; u.reconnect(h) }
+        .Page(p) => { u.settings_page = p; u.settings_query = ""; u.lit_setting = ""; u.reveal = true; if p is .Hosts { u.out.push(.CheckAgent) }; if p is .Server { u.out.push(.CheckServer) } }
         .SettingsAt(p) => { u.settings_page = p; u.open(.Settings) }
         .Seek(q) => u.seek(q)
         .PickLine { level, row } => u.pick_line(level, row)
@@ -197,7 +204,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .Turn { key, val, text, from } => {
             let moves = u.cfg.animation
             let at = u.knob(key, from)
-            u.apply(.Set { key: key.clone(), val, text })
+            if key == SERVE || key == LIMIT { u.turn_tailscale(key, val == "true") } else { u.apply(.Set { key: key.clone(), val, text }) }
             u.blink = Blink { from_ns: u.now_ns }
             // The switch for Animations itself moves both ways.
             if !u.calm && (moves || u.cfg.animation) { u.slide = .Some(Slide { key, from: at, from_ns: u.now_ns }) }
@@ -227,9 +234,10 @@ pub fn Ui.open(mut u: Ui, move o: Overlay) {
         u.settings_query = ""
         u.lit_setting = ""
         if u.settings_page is .Hosts { u.out.push(.CheckAgent) }
+        u.out.push(.CheckServer)
     }
     let back = o is .Settings && was_there
-    u.on_settings = o is .EditHost { .. } || (was_there && o is .Confirm { .. } | .TrustKey { .. } | .Menu { of: .Choice(_), .. })
+    u.on_settings = o is .EditHost { .. } || (was_there && o is .Confirm { .. } | .Rename { .. } | .TrustKey { .. } | .Menu { of: .Choice(_), .. })
     if o is .AddHost { .. } { u.out.push(.Rescan) } else { u.leave_add() }
     u.overlay = match move o {
         // A menu opened by a button hangs from the pointer that pressed it.
@@ -475,7 +483,8 @@ fn Ui.label_of(u: Ui, t: Target) -> str {
             let .Some(h) = u.m.host_ix(host) else { return "" }
             if u.m.hosts[h].blocks.get_view(block) is .Some(b) { b.name() } else { "" }
         }
-        .Host(_) | .OtherTabs { .. } | .OtherPanes { .. } | .Window => ""
+        .Tailnet => u.device_name()
+        .Host(_) | .OtherTabs { .. } | .OtherPanes { .. } | .Window | .Server(_) => ""
     }
 }
 
@@ -486,7 +495,8 @@ fn Ui.rename(mut u: Ui, t: Target, text: str) {
         .Session { host, id } => call<rexapi.SessionSetLabelRequest>(mut u, host, rexapi.SessionSetLabelRequest { session_id: id.clone(), label })
         .Tab { host, session, id } => call<rexapi.SessionSetWindowLabelRequest>(mut u, host, rexapi.SessionSetWindowLabelRequest { session_id: session.clone(), window_id: .Some(id.clone()), label })
         .Pane { host, session, block } => call<rexapi.SessionSetBlockLabelRequest>(mut u, host, rexapi.SessionSetBlockLabelRequest { session_id: session.clone(), block_id: .Some(block.clone()), label })
-        .Host(_) | .OtherTabs { .. } | .OtherPanes { .. } | .Window => {}
+        .Tailnet => if label is .Some(name) { let at = u.server.host.clone(); call<rexapi.ServerTailscaleRenameRequest>(mut u, at, rexapi.ServerTailscaleRenameRequest { hostname: name }) }
+        .Host(_) | .OtherTabs { .. } | .OtherPanes { .. } | .Window | .Server(_) => {}
     }
 }
 
@@ -530,6 +540,7 @@ fn Ui.running(u: Ui, t: Target) -> (u64, str) {
                     .Session { host, id } => h.id == host && s.id == id
                     .Tab { host, session, id } => h.id == host && s.id == session && tab.id == id
                     .OtherTabs { host, session, .. } => h.id == host && s.id == session && others.contains(tab.id)
+                    .Server(_) => h.id == u.server.host
                     _ => false
                 }
                 for id in tab.blocks() {
@@ -551,12 +562,12 @@ fn Ui.running(u: Ui, t: Target) -> (u64, str) {
 }
 
 pub fn Ui.ask_close(mut u: Ui, t: Target) {
-    // A host is also removed from Settings, which stays under the question.
-    if !(t is .Host(_)) { u.close_overlay() }
+    // These are asked from Settings, which stay under the question.
+    if !(t is .Host(_) | .Tailnet) { u.close_overlay() }
     if t is .OtherTabs { .. } | .OtherPanes { .. } && u.others(t).is_empty() { return }
     let (n, name) = u.running(t)
     // A host doesn't come back with Undo Close, so it always asks.
-    let ask = t is .Host(_) || match u.cfg.confirm_close { .Always => true, .Never => false, .Auto => n > 0 }
+    let ask = t is .Host(_) | .Tailnet || match u.cfg.confirm_close { .Always => true, .Never => false, .Auto => n > 0 }
     if ask { u.open(.Confirm { what: t.clone(), running: n, name }) } else { u.close_now(t) }
 }
 
@@ -590,6 +601,8 @@ fn Ui.close_this(mut u: Ui, t: Target) {
         .OtherPanes { host, session, .. } => for b in u.others(t) { u.close_now(.Pane { host: host.clone(), session: session.clone(), block: b.clone() }) }
         .Host(id) => u.out.push(.DropHost(id.clone()))
         .Window => u.out.push(.Win(.Close))
+        .Server(step) => u.out.push(.StepServer(step))
+        .Tailnet => { let at = u.server.host.clone(); call<rexapi.ServerTailscaleLogoutRequest>(mut u, at, rexapi.ServerTailscaleLogoutRequest {}) }
     }
 }
 
@@ -689,7 +702,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .SwitchSession => u.toggle(u.pick(.Sessions, "")), .GoToTab => u.toggle(u.pick(.Tabs, "")), .ViewActivity => u.toggle(u.pick(.Activity, ""))
         .Activity => if u.cfg.tabs is .Side { u.toggle_watch() } else { u.toggle(u.pick(.Activity, "")) }
         .AddHost => u.toggle(.AddHost { url: "", problem: "" })
-        .Reconnect => { u.close_overlay(); if !host.is_empty() { u.out.push(.Reconnect(host)) } }
+        .Reconnect => { u.close_overlay(); if !host.is_empty() { u.reconnect(host) } }
         .Disconnect => { u.close_overlay(); if can_leave(host) { u.out.push(.Disconnect(host)) } else { u.toast = "The server on this computer can't be disconnected." } }
         .Commands => u.toggle(.Commands { query: "", sel: 0 })
         .Settings => u.toggle(.Settings)
@@ -750,6 +763,11 @@ fn Ui.toggle(mut u: Ui, move o: Overlay) {
         (.Settings, .Settings) => true, (.AddHost { .. }, .AddHost { .. }) => true, _ => false
     }
     if same { u.close_overlay() } else { u.open(move o) }
+}
+
+/// Connects to a host again. One whose server the person stopped needs the server first.
+fn Ui.reconnect(mut u: Ui, id: str) {
+    if u.m.host_ix(id) is .Some(h) && u.m.hosts[h].stopped { u.ask_server(.Start) } else { u.out.push(.Reconnect(id.clone())) }
 }
 
 fn Ui.ask_rename(mut u: Ui, t: Target) {

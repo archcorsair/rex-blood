@@ -27,6 +27,7 @@ pub fn State.switch_off(mut s: State, id: str) {
 pub fn State.set_conn(mut s: State, id: str, move c: Conn) -> bool {
     let .Some(h) = s.host_ix(id) else { return false }
     if s.hosts[h].conn == c { return false }
+    s.hosts[h].stopped = false
     s.hosts[h].conn = c
     true
 }

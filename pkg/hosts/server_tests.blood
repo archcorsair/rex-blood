@@ -1,0 +1,49 @@
+namespace hosts
+
+/// A `systemctl` that knows one unit with the process 7, and a `rex`. What they are asked to do goes into a file.
+priv layer FakeServer(file: str, units: str): Tools needs { std.sys.Fs } {
+    fn run(cmd: std.sys.Command, _stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
+        let said = std.text.join(cmd.args, " ")
+        if cmd.program == "systemctl" && units.is_empty() { fail std.sys.io(.NotFound, cmd.program) }
+        if said.starts_with("--user show") { return fake_out(0, units, "") }
+        if said == "version --json" { return fake_out(0, "{\"rex_version\": \"1.0.1\"}\n", "") }
+        let _ = std.sys.Fs.write(file, std.bytes.of_str("${std.sys.Fs.read_text(file) ?? ""}${cmd.program} $said\n")) ?? ()
+        if said.contains("unix:///bad") { fake_out(1, "", "Error: no room\ndetails\n") } else { fake_out(0, "", "") }
+    }
+}
+
+/// What was run for a step.
+priv fn did(t: TempCtx, units: str, path: str, step: ServerStep, pid: i64) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let file = "${t.dir}/log"
+    std.sys.Fs.write(file, std.bytes.of_str("")) ?? ()
+    let stop = std.tasks.CancelSource.new()
+    provide { FakeServer(file, units) } { let _ = try step_server(t.ctx, path, step, pid, stop) }
+    stop.close()
+    std.sys.Fs.read_text(file) ?? ""
+}
+
+test "a server that systemd runs is stopped and started by systemd, and any other by rex" {
+    provide { std.sys.Host, std.sys.Threads.Live } {
+        let t = temp_ctx()
+        t.ctx.runtime_dir = "${t.dir}/run"
+        t.ctx.rex = "rex"
+        let ctx = t.ctx.clone()
+        let (own, file) = ("${t.dir}/run/rex/server.sock", "${t.dir}/log")
+        let on = "MainPID=7\nId=rex.service\nActiveState=active\nUnitFileState=enabled\n\nId=rex.socket\nActiveState=inactive\nUnitFileState=disabled\n"
+        let off = "MainPID=0\nId=rex.service\nActiveState=inactive\nUnitFileState=disabled\n\nId=rex.socket\nActiveState=inactive\nUnitFileState=disabled\n"
+        let stop = std.tasks.CancelSource.new()
+        assert did(t, on, own, .Stop, 7) == "systemctl --user stop rex.service\n"
+        assert did(t, off, own, .Start, 0) == "rex -S unix://$own server start\n"
+        assert did(t, on, own, .Stop, 8) == "rex -S unix://$own server stop\n"
+        assert did(t, "", own, .Restart, 7) == "rex -S unix://$own server stop\nrex -S unix://$own server start\n"
+        // A stop that failed must not start a second server.
+        assert did(t, "", "/bad", .Restart, 0) == "rex -S unix:///bad server stop\n"
+        provide { FakeServer(file, "") } {
+            let r: Result<(), Refused> = try step_server(ctx, "/bad", .Stop, 0, stop)
+            assert r is .Err(e) && e.message == "Rex: no room"
+            assert installed_rex(ctx, stop) == "1.0.1"
+        }
+        stop.close()
+        std.sys.Fs.remove_tree(t.dir)?
+    }
+}

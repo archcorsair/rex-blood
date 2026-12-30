@@ -1,0 +1,169 @@
+/// The Rex server on this computer: what is known about it, and what its page in Settings has done.
+namespace app
+
+pub struct ServerView {
+    /// Its host in the list, or nothing while it is not there.
+    pub host: str = ""
+    /// All accounts of this computer share it, so it isn't stopped from here.
+    pub shared: bool = false
+    pub pid: i64 = 0
+    /// Since when it runs, in seconds since 1970.
+    pub since: u64 = 0
+    /// The version on the disk, and whether it was looked up.
+    pub installed: str = ""
+    pub looked: bool = false
+    /// What is being done to it.
+    pub step: Option<hosts.ServerStep> = .None
+    /// Its own Tailscale, if it can run that.
+    pub tail: Option<rexapi.TailscaleStatus> = .None
+    /// Open the page to sign in as soon as Tailscale names it.
+    pub sign_in: bool = false
+    /// Turns Tailscale on again after our restart, since a server forgets that when it stops.
+    pub again: Option<rexapi.ServerTailscaleEnableRequest> = .None
+}
+
+/// A switch of the page. It isn't in the config file: the server keeps it.
+const SERVE: str = "serve_tailscale"
+const LIMIT: str = "limit_tailscale"
+
+fn Ui.server_host(u: Ui) -> Option<u64> { if u.server.host.is_empty() { .None } else { u.m.host_ix(u.server.host) } }
+
+fn Ui.server_runs(u: Ui) -> bool { u.server_host() is .Some(h) && u.m.hosts[h].conn is .Online }
+
+/// Tailscale of the server on this computer, if that can be changed now and is not turned off.
+fn Ui.tailscale_on(u: Ui) -> bool { u.server_runs() && u.server.tail is .Some(t) && t.state != "disabled" }
+
+/// The address other devices reach the server at.
+fn Ui.server_address(u: Ui) -> str {
+    if !u.tailscale_on() { return "" }
+    if u.server.tail is .Some(t) && t.https is .Some(x) && x.state == "available" { model.clean_line(x.url ?? "") } else { "" }
+}
+
+/// The name of the server's device on the tailnet, which is the first part of its address.
+fn Ui.device_name(u: Ui) -> str {
+    let full: str = if u.server.tail is .Some(t) { model.clean_line(t.dns_name ?? "") } else { "" }
+    full[..full.find(".") ?? full.len()].clone()
+}
+
+/// The version that a restart would bring, if that is another one.
+fn Ui.server_waits(u: Ui) -> str {
+    if u.server.shared || u.server.installed.is_empty() { return "" }
+    if u.server_host() is .Some(h) && u.server_runs() && !u.m.hosts[h].version.is_empty() && u.m.hosts[h].version != u.server.installed { u.server.installed.clone() } else { "" }
+}
+
+/// What the first row of the page says.
+fn Ui.server_row(u: Ui) -> ToastFace {
+    let f = ToastFace { text: "Rex server" }
+    if u.server.step is .Some(s) {
+        return ToastFace { busy: true, text: match s { .Start => "Starting the server", .Stop => "Stopping the server", .Restart => "Restarting the server" }, note: match s { .Restart => "Your sessions come back in a moment", _ => "" } }
+    }
+    let .Some(h) = u.server_host() else {
+        if u.server.looked && u.server.installed.is_empty() { return ToastFace { text: "Rex isn't installed", note: "Install it to have sessions on this computer" } }
+        f.note = "Not running"
+        return f
+    }
+    let host = u.m.hosts[h].clone()
+    f.note = match host.conn {
+        .Online => {
+            let n = host.sessions.len()
+            let all: str = if n == 1 { "1 session" } else { "$n sessions" }
+            let long = span_text(u.server.since, u.wall)
+            if long.is_empty() { "Running, $all" } else { "Running for $long, $all" }
+        }
+        .Connecting => "Connecting"
+        .Failed { why } => if why.is_empty() { "Can't connect" } else { why.clone() }
+        .Off if !host.stopped => "Not connected"
+        .Off | .Waiting { .. } => "Not running"
+    }
+    f
+}
+
+/// How long something has gone on, in its two largest units.
+fn span_text(since: u64, now: u64) -> str {
+    if since == 0 || now < since { return "" }
+    let s = now - since
+    if s < 60 { "${s}s" } else if s < 3600 { "${s / 60}m" } else if s < 86400 { "${s / 3600}h ${s % 3600 / 60}m" } else { "${s / 86400}d ${s % 86400 / 3600}h" }
+}
+
+/// Starts the server, or asks first when that ends what runs in it.
+fn Ui.ask_server(mut u: Ui, step: hosts.ServerStep) {
+    if u.server.step is .Some(_) { return }
+    if step is .Start { u.out.push(.StepServer(step)); return }
+    let (running, name) = u.running(.Server(step))
+    u.open(.Confirm { what: .Server(step), running, name })
+}
+
+/// Remembers how the server is on Tailscale, for after a restart. It keeps the sign-in itself.
+fn Ui.keep_tailscale(mut u: Ui) {
+    u.server.again = .None
+    if !u.tailscale_on() { return }
+    let .Some(t) = u.server.tail.clone() else { return }
+    let name = u.device_name()
+    u.server.again = .Some(rexapi.ServerTailscaleEnableRequest { hostname: if name.is_empty() { .None } else { .Some(name) }, allow_tailnet_members: t.allow_tailnet_members, control_url: t.control_url, outbound: t.outbound })
+}
+
+/// Takes what the server says about itself.
+fn Ui.took_server(mut u: Ui, s: rexapi.ServerStatusResponse) {
+    let other = s.pid != u.server.pid
+    u.server.pid = s.pid
+    u.server.since = model.read_time(s.started_at)
+    u.dirty = true
+    let .Some(t) = s.tailscale else { u.server.tail = .None; return }
+    u.took_tailscale(t)
+    // The answer may still be from before the restart.
+    if !other { return }
+    let .Some(req) = std.mem.replace(mut u.server.again, .None) else { return }
+    if t.state != "disabled" { return }
+    call<rexapi.ServerTailscaleEnableRequest>(mut u, u.server.host.clone(), req)
+    u.server.tail = .Some(rexapi.TailscaleStatus { state: "starting", ..t.clone() })
+}
+
+fn Ui.took_tailscale(mut u: Ui, t: rexapi.TailscaleStatus) {
+    u.server.tail = .Some(t.clone())
+    u.dirty = true
+    if !u.server.sign_in { return }
+    if t.state != "needs_login" && t.state != "starting" { u.server.sign_in = false; return }
+    let url = t.auth_url ?? return
+    u.server.sign_in = false
+    u.out.push(.OpenUrl(url.clone()))
+}
+
+/// A switch of the Tailscale card. It shows the new position at once, and the server's answer puts it right.
+fn Ui.turn_tailscale(mut u: Ui, key: str, on: bool) {
+    let .Some(t) = u.server.tail.clone() else { return }
+    let host = u.server.host.clone()
+    if key == SERVE && !on {
+        call<rexapi.ServerTailscaleDisableRequest>(mut u, host, rexapi.ServerTailscaleDisableRequest {})
+        t.state = "disabled"
+    } else {
+        if key == LIMIT { t.allow_tailnet_members = !on }
+        // Left out, the server would take back what commands on it may reach.
+        call<rexapi.ServerTailscaleEnableRequest>(mut u, host, rexapi.ServerTailscaleEnableRequest { allow_tailnet_members: t.allow_tailnet_members, outbound: t.outbound })
+        if key == SERVE { t.state = "starting" }
+    }
+    u.server.tail = .Some(t)
+    u.dirty = true
+}
+
+/// Opens the page to sign in, which Tailscale names only after it was asked.
+fn Ui.sign_in(mut u: Ui) {
+    let .Some(t) = u.server.tail.clone() else { return }
+    if t.auth_url is .Some(url) { u.out.push(.OpenUrl(url.clone())); return }
+    u.server.sign_in = true
+    let host = u.server.host.clone()
+    call<rexapi.ServerTailscaleLoginRequest>(mut u, host, rexapi.ServerTailscaleLoginRequest {})
+    u.dirty = true
+}
+
+/// What the account's row says, and its button.
+fn Ui.account_row(u: Ui) -> (str, str) {
+    let .Some(t) = u.server.tail else { return ("", "") }
+    if t.error is .Some(e) && !e.is_empty() { return (model.clean_line(e), "") }
+    match t.state {
+        "needs_login" => (if u.server.sign_in { "Waiting for Tailscale" } else { "Not signed in" }, if u.server.sign_in { "" } else { "Sign In" })
+        "needs_machine_approval" => ("Waiting for an admin to approve this device", "Sign Out")
+        "running" => (if t.account is .Some(a) { "Signed in as ${model.clean_line(a.login_name)}" } else { "Signed in" }, "Sign Out")
+        "disabled" => ("", "")
+        _ => ("Starting", "")
+    }
+}

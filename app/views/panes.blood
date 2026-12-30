@@ -347,7 +347,7 @@ fn draw_empty(u: Ui, mut v: ui.View<Msg>) {
     let (line, note, act, label): (str, str, settings.Action, str) = if u.m.hosts.is_empty() {
         ("No hosts yet.", "Add this computer, a machine you reach over SSH, or one on your tailnet.", .AddHost, "Add Host")
     } else if host is .Some(h) && u.m.hosts[h].conn is .Off {
-        (conn_line(u.m.hosts[h], u.now_ns), "", .Reconnect, "Connect")
+        (conn_line(u.m.hosts[h], u.now_ns), "", .Reconnect, connect_word(u.m.hosts[h]))
     } else if host is .Some(h) && !(u.m.hosts[h].conn is .Online) {
         (conn_line(u.m.hosts[h], u.now_ns), "Its sessions appear here once it answers.", .Reconnect, "Try Now")
     } else { ("No tabs open.", "", .NewTab, "New Tab") }
@@ -366,7 +366,7 @@ fn draw_empty(u: Ui, mut v: ui.View<Msg>) {
 /// One plain sentence about a host's connection.
 fn conn_line(h: model.Host, now_ns: u64) -> str {
     match h.conn {
-        .Off => "${h.name} is not connected."
+        .Off => if h.stopped { "The Rex server is stopped." } else { "${h.name} is not connected." }
         .Connecting => "Connecting to ${h.name}."
         .Online => "${h.name} is connected."
         .Waiting { retry_at_ns, why } => {

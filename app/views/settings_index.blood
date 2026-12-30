@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 41] = [
+const SETTING_ROWS: [SettingRow; 48] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -44,6 +44,13 @@ const SETTING_ROWS: [SettingRow; 41] = [
     SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_finished", name: "A program finished", more: "done" }
     SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_messages", name: "Messages from programs", note: "Notifications a program sends itself" }
     SettingRow { page: .Notifications, group: "Activity", key: "idle_in_activity", name: "Idle programs in Activity", note: "Keep programs there that say they are idle" }
+    SettingRow { page: .Server, key: "server", name: "Rex server", more: "start stop restart running sessions" }
+    SettingRow { page: .Server, key: "server_version", name: "Rex version", more: "installed update" }
+    SettingRow { page: .Server, key: "server_address", name: "Remote address", more: "url copy tailscale" }
+    SettingRow { page: .Server, group: "Tailscale", key: "serve_tailscale", name: "Serve over Tailscale", note: "Your other devices reach this server until it stops", more: "tailnet remote" }
+    SettingRow { page: .Server, group: "Tailscale", key: "tailscale_account", name: "Tailscale account", more: "sign in out login" }
+    SettingRow { page: .Server, group: "Tailscale", key: "limit_tailscale", name: "Limit access to your account", note: "Off lets in everyone your tailnet's rules allow", more: "members share" }
+    SettingRow { page: .Server, group: "Tailscale", key: "tailscale_name", name: "Device name", more: "hostname rename" }
     SettingRow { page: .Hosts, group: "Other Computers", key: "import_hosts", name: "Import from Rex", note: "Adds the hosts saved in Rex on this computer" }
     SettingRow { page: .Hosts, group: "Other Computers", key: "new_server", name: "Set up a new server", note: "How to install Rex on another computer", more: "installation guide" }
     SettingRow { page: .Hosts, group: "SSH", key: "ssh_agent", name: "SSH agent", note: "Where ssh finds keys for ssh:// hosts" }
@@ -58,7 +65,7 @@ const SETTING_ROWS: [SettingRow; 41] = [
 ]
 
 /// The pages in the order a search shows them. The shortcuts are many, so they come last.
-const FOUND_PAGES: [SettingsPage; 8] = [.Look, .Themes, .Terminal, .Behavior, .Notifications, .Hosts, .About, .Shortcuts]
+const FOUND_PAGES: [SettingsPage; 9] = [.Server, .Hosts, .Look, .Themes, .Terminal, .Behavior, .Notifications, .About, .Shortcuts]
 
 fn setting_row(key: str) -> SettingRow {
     for r in SETTING_ROWS { if r.key == key { return r.clone() } }
@@ -79,6 +86,7 @@ fn Ui.finds(u: Ui, words: str) -> bool { has_words(std.text.ascii_lower_str(word
 fn Ui.has_row(u: Ui, r: SettingRow, want: str, notes: bool) -> bool {
     if r.key.starts_with("notify_") && !u.cfg.notifications { return false }
     if r.key == "check_updates" && !u.update.own { return false }
+    if r.page is .Server && !u.has_server_row(r.key) { return false }
     if r.key == "dark_theme" || r.key == "light_theme" { return !themes_found(r.key == "dark_theme", want).is_empty() }
     has_words(std.text.ascii_lower_str(if notes { "${r.words()} ${r.note}" } else { r.words() }), want)
 }

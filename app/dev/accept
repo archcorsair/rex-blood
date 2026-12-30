@@ -77,7 +77,7 @@ kwinctl key ctrl+shift+w; sleep 1
 # The font field, at its place in a window of the usual size in the middle of the screen.
 commands settings
 IFS=x read -r sw sh <<<"$SIZE"; ox=$(awk "BEGIN { print int($sw / ${SCALE:-1.5} / 2 - 620) }") oy=$(awk "BEGIN { print int($sh / ${SCALE:-1.5} / 2 - 390) }")
-kwinctl move $((ox + 324)) $((oy + 218)) click left; sleep 0.4
+kwinctl move $((ox + 324)) $((oy + 294)) click left; sleep 0.4
 kwinctl move $((ox + 847)) $((oy + 200)) click left; sleep 0.3
 kwinctl type Hack; sleep 0.7; kwinctl shot "$OUT/live-font.png"
 grep -q '^font = "Hack"' "$conf/config.toml" 2>/dev/null && say ok "the font field takes text" || say FAIL "the font field takes text"

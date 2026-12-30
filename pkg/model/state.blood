@@ -106,6 +106,8 @@ pub struct Host {
     /// The word for the icon the person chose, or nothing.
     pub icon: str = ""
     pub conn: Conn = .Off
+    /// The person stopped its server, which is why it is off.
+    pub stopped: bool = false
     pub api_revision: u64 = 0
     pub version: str = ""
     pub sessions: Vec<Session> = []
