@@ -4643,6 +4643,10 @@ static void sequences(void) {
 
     // Shift neither joins nor ends the sequence.
     press(APOSTROPHE); press(LSHIFT);
+    if (x11) {
+        assert(s.head != s.tail && s.inbox[s.head].kind == EV_MODS && s.inbox[s.head].mods == UI_MOD_SHIFT);
+        s.head = (s.head + 1u) % INBOX_CAP;
+    }
     hold(1u);
     press(E); typed(0xC9);
     hold(0u);

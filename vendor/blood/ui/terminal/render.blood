@@ -1748,7 +1748,7 @@ priv fn rn_emit_row<Msg>(
                     }
                 }
             }
-            if state.hover is .Some(hl) {
+            if state.link_shown && state.hover is .Some(hl) {
                 if hl.row == row_idx && hl.end_col > hl.start_col && hl.start_col < vis_cols {
                     let h_end: u64 = if hl.end_col > vis_cols { vis_cols } else { hl.end_col }
                     rn_emit_underline_span(mut v, bidi, hl.start_col, h_end, UnderlineStyle.Single, step_cw, ch, baseline_ratio, scale_factor, state.snap_theme.link_color, mut ul_buf, mut vec_prims)
@@ -3062,7 +3062,7 @@ pub fn view_pane<Msg>(state: PaneState, mut v: ui.View<Msg>) {
 
         let link_preview: Option<(str, ui.Justify)> = if state.overlay is .SafePaste(_) {
             .None
-        } else if state.hover is .Some(hover) {
+        } else if state.link_shown && state.hover is .Some(hover) {
             let max_cells = link_preview_max_cells(grid_w, cw, font_size_pt)
             let label = format_link_preview(hover.target, max_cells, method)
             if label.is_empty() {

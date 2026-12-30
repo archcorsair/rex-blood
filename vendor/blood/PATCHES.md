@@ -29,6 +29,8 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   `mailto:` addresses are links.
 - `ui/terminal`: `PaneState.set_view_size`, for an app that sizes the grid itself: without it the scrollbar's place for the pointer
   stayed where the pane's edge was at first. `PaneState.on_scrollbar` says when to show an arrow instead of a text cursor.
+- `ui/terminal`: `PaneState.link_shown`, true by default. While it is false, the link under the pointer has no underline and no
+  preview. On X11 a modifier alone now sends `EV_MODS`, as on Wayland (`x11_push_mods` in `x11_linux.c`).
 - `ui/terminal`: `PaneState.find_card`, true by default. An app that draws its own find bar sets it to false; the match
   highlights and scrollbar marks stay.
 

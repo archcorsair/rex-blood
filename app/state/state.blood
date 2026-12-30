@@ -466,6 +466,7 @@ pub fn style_pane(mut t: ui.terminal.PaneState, theme: ui.terminal.Theme, dark: 
     // The card shows through, so header and terminal are one surface.
     t.bg_alpha = 0.0
     t.find_card = false
+    t.link_shown = false
     t.dirty = true
 }
 

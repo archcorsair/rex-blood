@@ -1392,6 +1392,23 @@ static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
          | ((mods & XCB_MOD_MASK_4) ? MOD_SUPER : 0u);
 }
 
+// Says which modifiers are held once one goes down or up, as Wayland does. An event's own state is from before it.
+static void x11_push_mods(LinuxShell *s, uint8_t code, uint16_t state, bool down) {
+    if (s->no_key || !s->xkb_st) return;
+    bool from_core = false;
+    xkb_keysym_t sym = xkb_state_key_get_one_sym(s->xkb_st, code);
+    xkb_keysym_t core = x11_lookup_core_keysym(s, code, state, sym, &from_core);
+    if (from_core) sym = core;
+    uint16_t bit = 0;
+    if (sym == XKB_KEY_Control_L || sym == XKB_KEY_Control_R) bit = XCB_MOD_MASK_CONTROL;
+    else if (sym == XKB_KEY_Shift_L || sym == XKB_KEY_Shift_R) bit = XCB_MOD_MASK_SHIFT;
+    else if (sym == XKB_KEY_Alt_L || sym == XKB_KEY_Alt_R) bit = XCB_MOD_MASK_1;
+    else if (sym == XKB_KEY_Super_L || sym == XKB_KEY_Super_R) bit = XCB_MOD_MASK_4;
+    if (!bit) return;
+    uint16_t now = down ? (uint16_t)(state | bit) : (uint16_t)(state & ~bit);
+    ui_linux_push(s, (HostEvent){ .kind = EV_MODS, .mods = x11_pointer_mods(s, now), .t_ns = mono_ns() });
+}
+
 // Desktops say a new scale in the resources on the root window. The window keeps its size on the screen, which is
 // up to the window manager, and holds more or less.
 static void x11_follow_scale(LinuxShell *s) {
@@ -1461,12 +1478,14 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 } else {
                     key_down_repeat(s, kp->detail, is_rep);
                 }
+                x11_push_mods(s, kp->detail, kp->state, true);
             }
         } else if (type == XCB_KEY_RELEASE) {
             const xcb_key_release_event_t *kr = (const xcb_key_release_event_t *)ev;
             x11_repeat_record_release(
                 &s->x11_has_rel, &s->x11_last_rel_detail, &s->x11_last_rel_time,
                 s->no_key, synthetic, (uint8_t)kr->detail, (uint32_t)kr->time, (uint32_t)XCB_CURRENT_TIME);
+            x11_push_mods(s, kr->detail, kr->state, false);
         } else if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT) {
             s->x11_has_rel = false;
             compose_reset(s);

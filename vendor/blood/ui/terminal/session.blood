@@ -214,6 +214,9 @@ pub struct PaneState {
     /// Whether `view_pane` draws its own find card while `overlay` is `.Find`. An app with a find bar
     /// of its own sets this to `false` and keeps the match highlights and scrollbar marks.
     pub find_card: bool = true,
+    /// Whether the link under the pointer is underlined and its address shown. An app that opens links only
+    /// while a key is held sets this along with the key. `hover` is there either way.
+    pub link_shown: bool = true,
     /// Paths without a line number are links too. The app has to look whether the file is there, and to
     /// put those that aren't in `dead_link`.
     pub plain_paths: bool = false,

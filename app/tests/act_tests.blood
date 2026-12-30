@@ -451,7 +451,12 @@ test "a right press on a link opens our menu even if the program takes the mouse
         r.u.panes[i].term.term.feed_str("\x1b[9;1Hbusy $row")
         r.u.panes[i].term.snap_dirty = true
         r.u.panes[i].term.flush_snapshot()
+        assert !(r.u.cursor() is .Pointer)
+        // Ctrl is what opens it, so only that makes it look like a link.
+        r.send(ui.engine.HostEvent { kind: ui.engine.EV_MODS, mods: CTRL, ..at }, .None)
         assert (r.u.cursor() is .Pointer) == !links[row].is_empty()
+        r.send(ui.engine.HostEvent { kind: ui.engine.EV_MODS, mods: 0, ..at }, .None)
+        assert !(r.u.cursor() is .Pointer)
         r.send(ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: RIGHT, ..at }, .None)
         assert (r.u.overlay is .Menu { .. }) == !links[row].is_empty()
         if !links[row].is_empty() { assert r.u.menu_link == .Some(ui.terminal.LinkTarget.Url(links[row].clone())) }
