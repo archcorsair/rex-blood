@@ -18,14 +18,21 @@ pub struct News { pub host: str, pub block: str, pub msg: str, pub since_ns: u64
 /// Where a row or a title was when the order of the list changed.
 pub struct Moved { pub key: str, pub y: f32 }
 
+/// What a program's row says in the lines that make it higher, if anything.
+@derive(Eq)
+pub struct Says { pub key: str, pub state: model.Activity = .Idle, pub msg: str = "" }
+
+/// How high a row was when that changed, and what it said until then.
+pub struct Grown { pub was: Says, pub h: f32, pub since_ns: u64 }
+
 /// How long they take to their new places. By then less than a thousandth of the way is left.
 const REORDER_NS: u64 = 260_000_000
 
 priv fn watch_key(r: PickRow) -> str { if r.kind is .Group { "g:${r.name}" } else { "w:${r.host}:${r.block}" } }
 
 /// How much of the way to its new place a row still has to go: a spring as tight as the one of a dragged row.
-priv fn Ui.reorder_left(u: Ui) -> f32 {
-    let t = (u.now_ns - std.num.min(u.now_ns, u.moved_ns)).to_f32() / 1_000_000_000.0 * ROW_PACE
+priv fn Ui.reorder_left(u: Ui, since: u64) -> f32 {
+    let t = (u.now_ns - std.num.min(u.now_ns, since)).to_f32() / 1_000_000_000.0 * ROW_PACE
     (1.0 + t) * std.f32.exp(-t)
 }
 
@@ -51,6 +58,27 @@ fn Ui.tick_order(mut u: Ui, scene: ui.Scene<Msg>, rows: Vec<PickRow>, now: u64) 
     u.moved_ns = now
 }
 
+/// Notes how high a row is when it gets something to say or has nothing more, before it is drawn that way.
+fn Ui.tick_says(mut u: Ui, scene: ui.Scene<Msg>, rows: Vec<PickRow>, now: u64) {
+    let says: Vec<Says> = []
+    for r in rows {
+        if r.kind is .Group { continue }
+        let state = (r.status ?? (model.Activity.Idle, 0u64)).0
+        says.push(if state is .Working | .Blocked | .Error && !r.msg.is_empty() { Says { key: watch_key(r), state, msg: r.msg.clone() } } else { Says { key: watch_key(r) } })
+    }
+    if says == u.watch_says { return }
+    let old = std.mem.replace(mut u.watch_says, says)
+    if u.calm || !u.cfg.animation || !u.folds.is_empty() { u.grown = []; return }
+    for s in u.watch_says {
+        let .Some(i) = old.find_index({ x => x.key == s.key }) else { continue }
+        // Another message in the one line that runs by leaves the row as high as it was.
+        if old[i] == s || (old[i].state is .Working && s.state is .Working) { continue }
+        let r = scene.rect_of(watch_list().child(s.key)) ?? scene.rect_of(watch_list().child("moving").child("at:${s.key}").child("box")) ?? continue
+        u.grown.retain({ g => g.was.key != s.key })
+        u.grown.push(Grown { was: old[i].clone(), h: r.h, since_ns: now })
+    }
+}
+
 pub fn Ui.watch_shown(u: Ui) -> bool { u.watching && u.side_shown() }
 
 /// Switches between programs and sessions. A hidden sidebar comes back with the programs.
@@ -72,15 +100,17 @@ fn news_run(since: u64, now: u64, w: f32) -> (f32, u64) {
 }
 
 fn Ui.tick_watch(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
-    if !u.watch_shown() { u.news_ns = .None; u.watch_keys = []; u.moved = []; if !u.news.is_empty() { u.news = [] }; return }
+    if !u.watch_shown() { u.news_ns = .None; u.watch_keys = []; u.moved = []; u.watch_says = []; u.grown = []; if !u.news.is_empty() { u.news = [] }; return }
     if !u.moved.is_empty() {
         if now >= u.moved_ns + REORDER_NS { u.moved = [] }
         u.dirty = true
     }
+    if !u.grown.is_empty() { u.grown.retain({ g => now < g.since_ns + REORDER_NS }); u.dirty = true }
     if u.dirty {
         let next: Vec<News> = []
         let rows = activity_rows(u, "")
         u.tick_order(scene, rows, now)
+        u.tick_says(scene, rows, now)
         for r in rows {
             if !(r.status is .Some(s) && s.0 is .Working) || r.msg.is_empty() { continue }
             let since = now
@@ -119,7 +149,7 @@ fn draw_watch(u: Ui, mut v: ui.View<Msg>, w: f32) {
         let end = i + 1
         let tall: f32 = 0.0
         while end < rows.len() && !(rows[end].kind is .Group) {
-            if rows.get_view(end) is .Some(r) && !u.folds.is_empty() { tall += watch_shape(mut v, r, w).2 + SIDE_GAP }
+            if rows.get_view(end) is .Some(r) && !u.folds.is_empty() { tall += watch_shape(u, mut v, r, w).h + SIDE_GAP }
             end += 1
         }
         rows_under(u, mut v, "", head.name, w, tall) { mut v => for j in i + 1..end { if rows.get_view(j) is .Some(r) { watch_row(u, mut v, r, w); v.spacer("gap:${r.host}:${r.block}", .Fill, .Fixed { pt: SIDE_GAP }) } } }
@@ -128,7 +158,7 @@ fn draw_watch(u: Ui, mut v: ui.View<Msg>, w: f32) {
 
 /// The list while its rows are on their way to their new places. What wasn't there before fades in.
 priv fn draw_moving(u: Ui, mut v: ui.View<Msg>, rows: Vec<PickRow>, w: f32) {
-    let left = u.reorder_left()
+    let left = u.reorder_left(u.moved_ns)
     // Which row, how far it is from its place, that place, and how high it is.
     let spots: Vec<(u64, Option<f32>, f32, f32)> = []
     let tall: f32 = 0.0
@@ -137,7 +167,7 @@ priv fn draw_moving(u: Ui, mut v: ui.View<Msg>, rows: Vec<PickRow>, w: f32) {
         let .Some(r) = rows.get_view(i) else { continue }
         let title = r.kind is .Group
         if title { folded = u.is_folded("", r.name) } else if folded { continue }
-        let h = if title { WATCH_HEAD } else { watch_shape(mut v, r, w).2 }
+        let h = if title { WATCH_HEAD } else { watch_shape(u, mut v, r, w).h }
         let key = watch_key(r)
         let off: Option<f32> = .None
         for m in u.moved { if m.key == key { off = .Some((m.y - tall) * left) } }
@@ -160,26 +190,42 @@ priv fn draw_moving(u: Ui, mut v: ui.View<Msg>, rows: Vec<PickRow>, w: f32) {
 /// Where the text of a program's row starts.
 const WATCH_TEXT: f32 = TILE_W + 19.0
 
-/// What a program says in more than one line, whether it runs by in one, and how high its row is.
-priv fn watch_shape(mut v: ui.View<Msg>, r: PickRow, w: f32) -> (Vec<str>, bool, f32) {
-    let state = (r.status ?? (model.Activity.Idle, 0u64)).0
-    let lines: Vec<str> = if state is .Blocked | .Error && !r.msg.is_empty() { wrapped(mut v, r.msg, SMALL_PT, w - WATCH_TEXT - 30.0, NEWS_LINES) } else { [] }
-    let runs = state is .Working && !r.msg.is_empty()
+/// A program's row: what it says in more than one line, or in one that runs by, how high it is, and how much of what it says can
+/// be seen while it grows or shrinks, from 0 to 1.
+struct WatchShape { msg: str, lines: Vec<str>, runs: bool, h: f32, seen: f32 = 1.0 }
+
+priv fn watch_shape(u: Ui, mut v: ui.View<Msg>, r: PickRow, w: f32) -> WatchShape {
+    let now = watch_lines(mut v, (r.status ?? (model.Activity.Idle, 0u64)).0, r.msg, w)
+    let key = watch_key(r)
+    let .Some(i) = u.grown.find_index({ g => g.was.key == key }) else { return now }
+    let left = u.reorder_left(u.grown[i].since_ns)
+    let h = now.h + (u.grown[i].h - now.h) * left
+    let was = watch_lines(mut v, u.grown[i].was.state, u.grown[i].was.msg, w)
+    // What it said goes with the room for it.
+    if now.h == WATCH_ROW { return WatchShape { h, seen: left, ..was } }
+    WatchShape { h, seen: if was.h == WATCH_ROW { 1.0 - left } else { 1.0 }, ..now }
+}
+
+priv fn watch_lines(mut v: ui.View<Msg>, state: model.Activity, msg: str, w: f32) -> WatchShape {
+    let lines: Vec<str> = if state is .Blocked | .Error && !msg.is_empty() { wrapped(mut v, msg, SMALL_PT, w - WATCH_TEXT - 30.0, NEWS_LINES) } else { [] }
+    let runs = state is .Working && !msg.is_empty()
     let h = WATCH_ROW + (if runs { WATCH_NEWS } else if lines.is_empty() { 0.0 } else { lines.len().to_f32() * NEWS_LINE + 13.0 })
-    (lines, runs, h)
+    WatchShape { msg: msg.clone(), lines, runs, h }
 }
 
 /// A program: its pane's name, its session and how long ago it reported, and what it says while that matters.
-priv fn watch_row(u: Ui, mut v: ui.View<Msg>, r: PickRow, w: f32) {
+priv fn watch_row(u: Ui, mut v: ui.View<Msg>, row: PickRow, w: f32) {
     let p = u.pal
+    let shape = watch_shape(u, mut v, row, w)
+    let r = PickRow { msg: shape.msg.clone(), ..row.clone() }
     let key = "w:${r.host}:${r.block}"
     let hot = v.hover_within(v.scope_id().child(key))
     let ground = side_ground(p, if r.here { .On } else if hot { .Hot } else { .Plain })
     let (state, since) = r.status ?? (model.Activity.Idle, 0u64)
     let from = WATCH_TEXT
     let wide = w - from - 14.0
-    let (lines, runs, h) = watch_shape(mut v, r, w)
-    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { radius: 16.0, ..side_look(p, r.here, ground) }) }) { mut v =>
+    let (lines, runs, h) = (shape.lines.clone(), shape.runs, shape.h)
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { radius: 16.0, clip_children: u.grown.any({ g => g.was.key == key }), ..side_look(p, r.here, ground) }) }) { mut v =>
         v.on_click(.ShowPane { host: r.host.clone(), block: r.block.clone() })
         v.describe(if r.here { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "${r.name}, ${r.note}")
         at(mut v, "tiles", 9.0, 23.0 - TILE_H / 2.0 - 4.0, tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", [r.programs[0].clone()], r.act, p, ground) }
@@ -204,6 +250,7 @@ priv fn watch_row(u: Ui, mut v: ui.View<Msg>, r: PickRow, w: f32) {
                 for i in 0..lines.len() { at(mut v, "l$i", 8.0, 3.0 + i.to_f32() * NEWS_LINE, wide - 16.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", lines[i], "", wide - 16.0, SMALL_PT, ui.FACE_REGULAR, p.text, p.text_2, under) } }
             }
         }
+        if shape.seen < 1.0 { at(mut v, "veil", from, 46.0, wide, std.f32.max(0.0, h - 47.0), v.style(ui.Style { bg: .Some(ground.with_alpha(1.0 - shape.seen)) })) { mut v => v.decorative() } }
     }
 }
 

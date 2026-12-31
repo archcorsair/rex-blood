@@ -168,6 +168,9 @@ pub struct Ui {
     pub watch_keys: Vec<str> = []
     pub moved: Vec<Moved> = []
     pub moved_ns: u64 = 0
+    /// What each of its rows says under its name, and those that grow or shrink because of it.
+    pub watch_says: Vec<Says> = []
+    pub grown: Vec<Grown> = []
     /// Host and session of those whose tabs the sidebar hides.
     pub folded: Vec<(str, str)> = []
     pub folds: Vec<Folding> = []

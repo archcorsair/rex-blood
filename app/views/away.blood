@@ -30,7 +30,7 @@ priv fn here_row(u: Ui, scene: ui.Scene<Msg>) -> Option<ui.Rect> {
 /// Looks where the row is in the frame that was just drawn.
 fn Ui.look_away(mut u: Ui, scene: ui.Scene<Msg>) {
     // Rows on their way to another place say nothing yet.
-    if !u.moved.is_empty() || !u.folds.is_empty() { return }
+    if !u.moved.is_empty() || !u.grown.is_empty() || !u.folds.is_empty() { return }
     let now: Away = .None
     if u.side_shown() && u.lift is .None && scene.rect_of(here_list(u)) is .Some(all) && here_row(u, scene) is .Some(r) {
         now = if r.y + r.h < all.y + AWAY_LEFT { .Above } else if r.y > all.y + all.h - AWAY_LEFT { .Below } else { .None }
