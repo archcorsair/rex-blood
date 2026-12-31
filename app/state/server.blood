@@ -81,6 +81,8 @@ fn Ui.server_row(u: Ui) -> ToastFace {
         f.note = "Not running"
         return f
     }
+    let waits = u.server_waits()
+    if !waits.is_empty() { return ToastFace { text: "Rex $waits is ready", note: "Restart the server to use it" } }
     let host = u.m.hosts[h].clone()
     f.note = match host.conn {
         .Online => {

@@ -43,7 +43,7 @@ fn page_server(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     lead_row(u, mut v, "server", now, acts, w, p)
     let ver = u.server_version()
     let vw = line_width(mut v, ver, TEXT_PT, ui.FACE_REGULAR)
-    setting_box(u, mut v, "server_version", if waits.is_empty() { "" } else { "$waits is installed. Restart the server to use it" }, w, if waits.is_empty() { ROW_LOW } else { ROW_HIGH }, p, vw, 20.0) { mut v => title_line(mut v, "l", ver, "", vw, TEXT_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) }
+    setting_box(u, mut v, "server_version", "", w, ROW_LOW, p, vw, 20.0) { mut v => title_line(mut v, "l", ver, "", vw, TEXT_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) }
     let (copy, rename) = (row_button_w(mut v, "Copy"), row_button_w(mut v, "Rename"))
     setting_now(u, mut v, "server_address", u.server_address(), w, p, copy) { mut v => row_button(mut v, "b", "Copy", p, false, .CopyAddress) }
     let show = row_button_w(mut v, "Pair")
