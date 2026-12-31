@@ -455,8 +455,9 @@ test "resolve_kitty_snapshot slices U+10EEEE virtual placeholder runs and anchor
     // Virtual run draw comes first (z=-2).
     assert snap.draws[0u64].key_a == 7u32 && snap.draws[0u64].key_b == 3u32 && snap.draws[0u64].z_index == -2i32
     assert snap.draws[0u64].seq >= 0x8000_0000u32
-    assert kmt_approx(snap.draws[0u64].x_pt, 20.0) && kmt_approx(snap.draws[0u64].y_pt, 0.0)
-    assert kmt_approx(snap.draws[0u64].w_pt, 20.0) && kmt_approx(snap.draws[0u64].h_pt, 20.0)
+    // The 2:1 image is 40 by 20 in cells of 40 by 40, so its first row starts in the middle of the first cells.
+    assert kmt_approx(snap.draws[0u64].x_pt, 20.0) && kmt_approx(snap.draws[0u64].y_pt, 10.0)
+    assert kmt_approx(snap.draws[0u64].w_pt, 20.0) && kmt_approx(snap.draws[0u64].h_pt, 10.0)
     assert snap.draws[0u64].tex_key.sx == 2u32 && snap.draws[0u64].tex_key.sw == 4u32
     assert snap.draws[0u64].tex_key.sy == 0u32 && snap.draws[0u64].tex_key.sh == 2u32
 

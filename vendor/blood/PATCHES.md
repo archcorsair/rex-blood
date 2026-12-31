@@ -127,6 +127,9 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   everywhere (`ui/terminal/render.blood`). `vt.Cursor.chosen` (`vt/screen.blood`, `vt/ops.blood`) says that a program asked.
 - **Pictures at any scale.** `UI_HEADLESS_SCALE`, 1 to 8, sets the scale of a window without a desktop (`shell_linux.c`). `tools/film` draws
   the app at 6.
+- **Pictures in placeholder cells keep their proportions.** `km_emit_virtual_run` (`ui/terminal/kitty_media.blood`) fits the image into the
+  cells of a virtual placement and centers it, as kitty and Ghostty do. Upstream stretches it over all of them. Rex's viewer places
+  pictures this way.
 - **A closed hand.** `PointerCursor.Grabbing` (`host/abi.blood`, `ui_host_abi.h`, `wayland_linux.c`, `x11_linux.c`) while something is
   dragged. Linux only.
 - **Four arrows.** `PointerCursor.ResizeAll` (the same files), for where two dividers meet. Wayland's `all_resize` needs a newer protocol than

@@ -2875,25 +2875,38 @@ priv fn km_emit_virtual_run(
         return
     }
 
-    let sw64: u64 = src_w.to_u64()
-    let sh64: u64 = src_h.to_u64()
-    let tc64: u64 = total_cols.to_u64()
-    let tr64: u64 = total_rows.to_u64()
+    // The image keeps its proportions, in the middle of the cells it was given, as in kitty and Ghostty.
+    let box_w: f32 = total_cols.to_f32() * cw
+    let box_h: f32 = total_rows.to_f32() * ch
+    let fit: f32 = std.f32.min(box_w / src_w.to_f32(), box_h / src_h.to_f32())
+    if !(fit > 0.0) {
+        return
+    }
+    let fit_w: f32 = src_w.to_f32() * fit
+    let fit_h: f32 = src_h.to_f32() * fit
+    let off_x: f32 = (box_w - fit_w) / 2.0
+    let off_y: f32 = (box_h - fit_h) / 2.0
 
-    let ox0: u32 = (run.src_col.to_u64() * sw64 / tc64).to_u32()
-    let ox1_raw: u32 = (((run.src_col.to_u64() + vis_cols.to_u64()) * sw64 + tc64 - 1u64) / tc64).to_u32()
-    let ox0_c: u32 = km_min_u32(ox0, src_w - 1u32)
+    // The part of these cells it covers, from its own corner.
+    let ix0: f32 = std.f32.max(run.src_col.to_f32() * cw - off_x, 0.0)
+    let ix1: f32 = std.f32.min((run.src_col + vis_cols).to_f32() * cw - off_x, fit_w)
+    let iy0: f32 = std.f32.max(run.src_row.to_f32() * ch - off_y, 0.0)
+    let iy1: f32 = std.f32.min((run.src_row + vis_rows).to_f32() * ch - off_y, fit_h)
+    if ix1 - ix0 < 0.01 || iy1 - iy0 < 0.01 {
+        return
+    }
+
+    let ox0_c: u32 = km_min_u32(std.f32.floor(ix0 / fit + 0.001).to_u32(), src_w - 1u32)
+    let ox1_raw: u32 = std.f32.ceil(ix1 / fit - 0.001).to_u32()
     let ox1_c: u32 = km_min_u32(if ox1_raw > ox0_c { ox1_raw } else { ox0_c + 1u32 }, src_w)
-
-    let oy0: u32 = (run.src_row.to_u64() * sh64 / tr64).to_u32()
-    let oy1_raw: u32 = (((run.src_row.to_u64() + vis_rows.to_u64()) * sh64 + tr64 - 1u64) / tr64).to_u32()
-    let oy0_c: u32 = km_min_u32(oy0, src_h - 1u32)
+    let oy0_c: u32 = km_min_u32(std.f32.floor(iy0 / fit + 0.001).to_u32(), src_h - 1u32)
+    let oy1_raw: u32 = std.f32.ceil(iy1 / fit - 0.001).to_u32()
     let oy1_c: u32 = km_min_u32(if oy1_raw > oy0_c { oy1_raw } else { oy0_c + 1u32 }, src_h)
 
-    let raw_x: f32 = run.col.to_f32() * cw
-    let raw_y: f32 = run.row.to_f32() * ch
-    let dst_w: f32 = vis_cols.to_f32() * cw
-    let dst_h: f32 = vis_rows.to_f32() * ch
+    let raw_x: f32 = run.col.to_f32() * cw + ix0 + off_x - run.src_col.to_f32() * cw
+    let raw_y: f32 = run.row.to_f32() * ch + iy0 + off_y - run.src_row.to_f32() * ch
+    let dst_w: f32 = ix1 - ix0
+    let dst_h: f32 = iy1 - iy0
 
     let clipped: KmClipped = match km_clip_draw(
         raw_x,
