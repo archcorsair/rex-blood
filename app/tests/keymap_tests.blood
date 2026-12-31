@@ -147,3 +147,10 @@ test "keys are read as Rex spells them" {
     }
     for b in our_defaults() { assert rex_key(rex_spelling(b.chord)) == .Some(b.chord) }
 }
+
+test "an input method that takes back what it composed doesn't end the app" {
+    let r = Rig.open(true)
+    defer r.close()
+    for kind in [ui.engine.EV_PREEDIT, ui.engine.EV_COMMIT] { let _ = r.u.on_ime(ui.engine.HostEvent { kind, mods: 0, a: 0, b: 0, t_ns: 0 }, "") }
+    assert r.u.compose.is_empty()
+}

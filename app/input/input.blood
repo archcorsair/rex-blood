@@ -306,9 +306,11 @@ fn Ui.on_ime(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
         return false
     }
     // An input method passes plain letters on like this, and init.lua may have a use for one.
-    let first = std.text.decode_char(ime, 0)
     let copying = u.panes[i].copying is .Some(_) && u.seq.keys.is_empty()
-    if commit && !copying && u.past is .None && first.len > 0 && first.len == ime.len() && u.host_key(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: (first.c | 0u32).to_i32(), t_ns: ev.t_ns }) is .Taken { return false }
+    if commit && !copying && u.past is .None && !ime.is_empty() {
+        let first = std.text.decode_char(ime, 0)
+        if first.len > 0 && first.len == ime.len() && u.host_key(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: (first.c | 0u32).to_i32(), t_ns: ev.t_ns }) is .Taken { return false }
+    }
     let finding = u.panes[i].term.overlay is .Find(_)
     if u.panes[i].copying is .Some(_) && !finding { if commit { u.copy_mode_text(i, ime) }; return false }
     // The terminal would draw it at the shell's cursor. The find bar shows it where it will go.
