@@ -30,7 +30,6 @@ Something looks as if it should work, or another client did something this app c
 |---|---|---|---|
 | A tab or pane dragged out of the window gets a window of its own | mac/0.1.0-preview.16 | M | Dragging is in `app/input/carry.blood` |
 | List a host's port forwards and close them | mac/1.0.1 | M | The app forwards no ports, see the `localhost` links above |
-| Sounds when a program waits, fails or finishes | mac/0.1.0-preview.13 | M | No audio code |
 
 ## Large
 
