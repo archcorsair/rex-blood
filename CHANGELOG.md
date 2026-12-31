@@ -5,6 +5,8 @@ What people who use the app notice. Each section becomes the text of its release
 
 ## 0.0.4 - 2027-01-01
 
+Happy New Year! Thank you for using Rex Blood and telling me what breaks.
+
 ### New
 
 - **Quick terminal:** Press a shortcut anywhere and a terminal slides over your other windows, press it again and it's gone. Turn it on in `Settings > Behavior`
