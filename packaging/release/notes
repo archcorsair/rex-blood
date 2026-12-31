@@ -31,8 +31,8 @@ def git(*args):
 
 
 def section(name):
-    """The lines under `## name`, or nothing if there is no such heading."""
-    found = re.search(rf"^## {re.escape(name)}\n(.*?)(?=^## |\Z)", read("CHANGELOG.md"), re.M | re.S)
+    """The lines under `## name` or `## name - date`, or nothing if there is no such heading."""
+    found = re.search(rf"^## {re.escape(name)}(?: - [\d-]+)?\n(.*?)(?=^## |\Z)", read("CHANGELOG.md"), re.M | re.S)
     return found.group(1).strip() if found else ""
 
 

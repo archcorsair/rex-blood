@@ -8,7 +8,7 @@ What people who use the app notice. Each section becomes the text of its release
 ### New
 
 - **Resize panes in both directions at once:** Drag the point where the gaps between panes meet
-- **Read what's new in the app:** `What's New` shows what changed in each version. You can open it before you install an update
+- **Read what's new in the app:** `What's New` shows what changed in each version. You can read it before you install an update, and click the settings and actions it names
 - **Browse files next to your terminal:** `Open File Browser` starts in the folder of your pane, and opens files in a viewer. It needs Rex 1.1.0 or newer
 - **Get every change before its release:** Choose Tip in `Settings > About > Update channel`
 - **Check for updates every hour:** Choose Hourly in `Settings > About`
@@ -17,7 +17,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 - **Pictures keep their shape:** The file viewer no longer stretches them
 
-## 0.0.2
+## 0.0.2 - 2026-12-31
 
 ### New
 
@@ -33,7 +33,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Smoother Activity:** Programs in the sidebar slide to their new place, and rows grow and shrink smoothly
 - **See when a new Rex is ready:** `Settings > Server` says so at the top, next to the button that restarts the server
 
-## 0.0.1
+## 0.0.1 - 2026-12-30
 
 The first public release of Rex Blood, an unofficial Linux client for Rex terminal servers.
 

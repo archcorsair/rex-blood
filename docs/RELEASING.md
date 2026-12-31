@@ -90,6 +90,8 @@ The text of a release is its section in [CHANGELOG.md](../CHANGELOG.md). Collect
 
 - The headings are New, Changed and Fixed, in this order. Leave out the ones with nothing below them
 - A point starts with a few bold words and a colon. One or two sentences follow, about what people can do now, without a period at the end
+- Put the names of actions, settings and keys in backticks, exactly as the app has them: `` `Open File Browser` ``,
+  `` `Settings > About > Update channel` ``, `` `Ctrl+Shift+E` ``. In What's New a click on them does the action or opens the setting
 - Leave out what only developers notice
 - End the point with the pull request if there is one, as in `(#12)`, or `(#12, #15)`. The release then thanks its author. Merged pull
   requests that no point names are added by themselves
@@ -98,7 +100,9 @@ The downloads and the link to every change are added too. `packaging/release/not
 
 ### Make a release
 
-1. In one commit, rename `## Next` to the version, as in `## 0.0.2`, and put the same version into `packaging/VERSION`.
+1. In one commit, rename `## Next` to the version and the day in UTC, as in `## 0.0.2 - 2026-12-31`, and put the same version into
+   `packaging/VERSION`. What's New shows a picture above the version: draw one in `draw_cover` in `app/views/notes.blood`, or give
+   `coming` there no version, and it shows the app's icon.
 2. Push it to `master`, then its tag: `git tag -m 0.0.2 v0.0.2 && git push origin v0.0.2`
 3. When the Release run is green, open the draft on the releases page. Install its package and use it.
 4. Press Publish release. The Publish run takes about ten minutes. Wait until it is green.
