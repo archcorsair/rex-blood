@@ -138,9 +138,7 @@ fn tile(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, b: Badge,
         if program.is_empty() { return }
         let ink = ui.Color.from_rgb(b.ink, 1.0)
         center(mut v, "glyph") { mut v =>
-            if b.icon == .Letter {
-                txt(mut v, "l", std.text.ascii_upper_str(first_char(program)), 11.0, ui.FACE_SEMIBOLD, ink)
-            } else { icon(mut v, "ic", b.icon, 13.0, ink, 1.5) }
+            if b.icon == .Letter { v.text_box("l", std.text.ascii_upper_str(first_char(program)), .Fill, .Hug, middle_ink(mut v, 11.0, ui.FACE_SEMIBOLD, ink)) } else { icon(mut v, "ic", b.icon, 13.0, ink, 1.5) }
         }
     }
 }

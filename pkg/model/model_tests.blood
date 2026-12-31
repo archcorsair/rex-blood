@@ -186,6 +186,9 @@ test "a running program's title is the tab's name, a shell's is not" {
     let _ = s.apply_event("h", block_ev("b1", "title_changed", "{\"title\":\"Fix the tide alerts\",\"owner\":{\"pid\":1,\"name\":\"claude\"}}"))
     let _ = s.apply_event("h", block_ev("b1", "process_changed", "{\"foreground\":{\"pid\":2,\"user_id\":1,\"name\":\"zsh\",\"user\":\"mo\",\"cwd\":\"/home/mo/code\"}}"))
     assert first_title(s) == "zsh"
+    // npm says there what it runs, and is a script of Node.
+    let _ = s.apply_event("h", block_ev("b1", "process_changed", "{\"foreground\":{\"pid\":3,\"user_id\":1,\"name\":\"node\",\"argv0\":\"npm run dev\",\"user\":\"mo\",\"cwd\":\"/home/mo/code\"}}"))
+    assert s.hosts[0].blocks.get_cloned("b1") is .Some(b) && b.program() == "npm"
 }
 
 test "a blocked program raises its message and stays until answered" {

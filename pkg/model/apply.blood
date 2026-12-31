@@ -436,6 +436,9 @@ priv fn process_key(p: rexapi.Process) -> str {
     if !script.is_empty() { return move script }
     let first = base_name(line(p.argv0))
     if !first.is_empty() && !first.contains(" ") { return move first }
+    // Some programs put what they do there, such as "npm run dev".
+    let word = first.split(" ")[0].clone()
+    if is_known(word) { return move word }
     base_name(clean_line(p.name))
 }
 

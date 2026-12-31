@@ -9,7 +9,7 @@ pub enum Icon {
     // Settings: a menu to choose from, themes, tabs across the top, and something that waits for the person.
     UpDown, Colors, TopBar, Mark
     // Program glyphs.
-    Prompt, Spark, Star, Pi, Cloud, Block, Hex, Letter, Branch, Bolt, Peak, Boxes, Wheel, Bars, Snake, Cube, Key, Drum
+    Prompt, Spark, Star, Cloud, Block, Letter, Branch, Bolt, Peak, Boxes, Wheel, Bars, Cube, Key, Drum
     Page, Folder, Wave, Tunnel, Speed, Bun, Loop, Vee, En, Helix, Zed
     Transfers, ArrowUp, Picture, Bell, Muted
     /// Tailscale's logo: nine dots, of which four are bright.
@@ -18,9 +18,11 @@ pub enum Icon {
     Sky, MiniPc, Tower, Desktop, Phone, Grip
     /// The arrow of a title with rows under it: down, or to the right at 1.
     Turning(f32)
+    /// The sign of one program, see `program_icons.blood`.
+    Tool(Tool)
 }
 
-priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
 
 /// Draws `icon` in a `size` point square. `w` is the stroke width on the 16-unit grid.
 pub fn icon<M>(mut v: ui.View<M>, key: str, what: Icon, size: f32, ink: ui.Color, w: f32 = 1.25) {
@@ -47,6 +49,7 @@ fn eye_open<M>(mut v: ui.View<M>, key: str, size: f32, ink: ui.Color, ground: ui
 priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f32) {
     let st = ui.canvas.StrokeStyle { width: w * k, ink, caps: ui.CAP_ROUND }
     match what {
+        .Tool(t) => paint_tool(mut c, t, k, ink, st)
         .SplitRight => { frame(mut c, 2.0, 3.0, 12.0, 10.0, 2.0, st, k); seg(mut c, 8.0, 3.0, 8.0, 13.0, st, k) }
         .SplitDown => { frame(mut c, 2.0, 3.0, 12.0, 10.0, 2.0, st, k); seg(mut c, 2.0, 8.0, 14.0, 8.0, st, k) }
         .Float => {
@@ -238,10 +241,6 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f
                 }
             }
         }
-        .Pi => {
-            let fat = ui.canvas.StrokeStyle { width: 1.7 * k, ..st }
-            seg(mut c, 2.8, 4.4, 13.2, 4.4, fat, k); seg(mut c, 5.6, 4.4, 5.6, 12.6, fat, k); seg(mut c, 10.4, 4.4, 10.4, 12.6, fat, k)
-        }
         .Cloud => {
             // A cloud of six bumps with a prompt in it.
             for i in 0..6 {
@@ -256,7 +255,6 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f
             seg(mut c, 3.4, 3.2, 12.6, 3.2, fat, k); seg(mut c, 3.4, 12.8, 12.6, 12.8, fat, k)
             seg(mut c, 4.6, 2.0, 4.6, 14.0, fat, k); seg(mut c, 11.4, 2.0, 11.4, 14.0, fat, k)
         }
-        .Hex => hexagon(mut c, 8.0, 8.0, 5.8, st, k)
         .Letter => {}
         .Branch => {
             ring(mut c, 4.6, 3.8, 1.6, st, k); ring(mut c, 4.6, 12.2, 1.6, st, k); ring(mut c, 11.4, 5.4, 1.6, st, k)
@@ -289,10 +287,6 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f
             let fat = ui.canvas.StrokeStyle { width: 1.9 * k, ..st }
             seg(mut c, 3.6, 12.6, 3.6, 9.4, fat, k); seg(mut c, 6.6, 12.6, 6.6, 5.4, fat, k)
             seg(mut c, 9.6, 12.6, 9.6, 7.6, fat, k); seg(mut c, 12.6, 12.6, 12.6, 3.6, fat, k)
-        }
-        .Snake => {
-            c.arc(pt(6.6 * k, 5.4 * k), 2.6 * k, 0.6, 4.9, st); seg(mut c, 7.0, 2.8, 9.6, 2.8, st, k)
-            seg(mut c, 8.7, 6.9, 7.4, 9.2, st, k); c.arc(pt(9.4 * k, 10.6 * k), 2.6 * k, 3.7, 8.0, st); seg(mut c, 9.0, 13.2, 6.4, 13.2, st, k)
         }
         .Cube => {
             hexagon(mut c, 8.0, 8.0, 5.8, st, k)
@@ -375,12 +369,12 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f
     }
 }
 
-priv fn seg(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle, k: f32) {
+fn seg(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle, k: f32) {
     c.line(pt(x0 * k, y0 * k), pt(x1 * k, y1 * k), st)
 }
 
 /// A rounded rectangle's outline.
-priv fn frame(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, st: ui.canvas.StrokeStyle, k: f32) {
+fn frame(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, st: ui.canvas.StrokeStyle, k: f32) {
     let (x1, y1) = (x + w, y + h)
     c.line(pt((x + r) * k, y * k), pt((x1 - r) * k, y * k), st)
     c.line(pt((x + r) * k, y1 * k), pt((x1 - r) * k, y1 * k), st)
@@ -393,22 +387,22 @@ priv fn frame(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, r: f32, st: 
 }
 
 /// A quarter circle: 0 bottom right, 1 bottom left, 2 top left, 3 top right.
-priv fn corner(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, quarter: u64, st: ui.canvas.StrokeStyle, k: f32) {
+fn corner(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, quarter: u64, st: ui.canvas.StrokeStyle, k: f32) {
     let a = quarter.to_f32() * std.f32.HALF_PI
     c.arc(pt(x * k, y * k), r * k, a, a + std.f32.HALF_PI, st)
 }
 
-priv fn ring(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, st: ui.canvas.StrokeStyle, k: f32) {
+fn ring(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, st: ui.canvas.StrokeStyle, k: f32) {
     c.arc(pt(x * k, y * k), r * k, 0.0, std.f32.TAU, st)
 }
 
-priv fn dot(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color, k: f32) {
+fn dot(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, ink: ui.Color, k: f32) {
     // A round-capped stroke with almost no length is a filled, antialiased circle.
     let st = ui.canvas.StrokeStyle { width: r * 2.0 * k, ink, caps: ui.CAP_ROUND }
     c.line(pt((x - 0.01) * k, y * k), pt((x + 0.01) * k, y * k), st)
 }
 
-priv fn hexagon(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, st: ui.canvas.StrokeStyle, k: f32) {
+fn hexagon(mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32, st: ui.canvas.StrokeStyle, k: f32) {
     for i in 0..6 {
         let (s0, c0) = std.f32.sin_cos(i.to_f32() * std.f32.PI / 3.0 + std.f32.PI / 6.0)
         let (s1, c1) = std.f32.sin_cos((i + 1).to_f32() * std.f32.PI / 3.0 + std.f32.PI / 6.0)
@@ -421,52 +415,3 @@ priv const RAYS: [(f32, f32); 12] = [
     (6.7, 2.0), (5.9, -3.0), (6.4, 3.0), (6.0, -2.0), (6.6, 4.0), (5.8, 0.0)
     (6.7, -3.0), (6.0, 3.0), (6.3, -4.0), (6.6, 2.0), (5.9, 3.0), (6.4, -2.0)
 ]
-
-/// How a program's tile looks: its color, whether its glyph is dark, and the glyph.
-@derive(Copy)
-pub struct Badge { pub bg: u32, pub ink: u32 = 0xFFFFFF, pub icon: Icon }
-
-pub fn badge(program: str) -> Badge {
-    if model.is_shell(program) || program == "shell" { return Badge { bg: 0x4A505E, icon: .Prompt } }
-    match program {
-        "claude" => Badge { bg: 0xD0694A, icon: .Spark }
-        "codex" => Badge { bg: 0xF1F1F3, ink: 0x22242B, icon: .Cloud }
-        "opencode" => Badge { bg: 0x2B2D34, icon: .Block }
-        "gemini" => Badge { bg: 0x4C6FDB, icon: .Star }
-        "pi" => Badge { bg: 0x2B2D34, icon: .Pi }
-        "nvim" => Badge { bg: 0x3C8F4E, icon: .En }
-        "vim" | "vi" => Badge { bg: 0x2C7A43, icon: .Vee }
-        "hx" => Badge { bg: 0x5B4590, icon: .Helix }
-        "emacs" | "nano" => Badge { bg: 0x7A5BC0, icon: .Pencil }
-        "git" | "lazygit" | "tig" | "gh" => Badge { bg: 0x2F9E55, icon: .Branch }
-        "vite" => Badge { bg: 0x7C5CE6, icon: .Bolt }
-        "vercel" | "next" => Badge { bg: 0x24262D, icon: .Peak }
-        "docker" | "podman" => Badge { bg: 0x2E7FD6, icon: .Boxes }
-        "k9s" | "kubectl" | "helm" => Badge { bg: 0x3F66D9, icon: .Wheel }
-        "btop" | "htop" | "top" => Badge { bg: 0xA83A3A, icon: .Bars }
-        "python" | "ipython" => Badge { bg: 0x3A73A8, icon: .Snake }
-        "cargo" | "rustc" => Badge { bg: 0xB5562C, icon: .Gear }
-        "node" | "npm" | "pnpm" | "yarn" | "deno" => Badge { bg: 0x46873F, icon: .Hex }
-        "bun" => Badge { bg: 0xEADFC8, ink: 0x3A332A, icon: .Bun }
-        "turbo" => Badge { bg: 0xC4479B, icon: .Loop }
-        "go" => Badge { bg: 0x2A9DBE, icon: .Speed }
-        "zig" => Badge { bg: 0xC9781E, icon: .Zed }
-        "blood" | "make" | "cmake" | "ninja" => Badge { bg: 0xB23A48, icon: .Cube }
-        "terraform" => Badge { bg: 0x6E54C8, icon: .Cube }
-        "ssh" | "mosh" => Badge { bg: 0x3F7E8C, icon: .Key }
-        "psql" | "sqlite3" | "mysql" | "redis-cli" => Badge { bg: 0x34699A, icon: .Drum }
-        "less" | "man" | "viewer" => Badge { bg: 0x6B7280, icon: .Page }
-        "files" => Badge { bg: 0x3B82C4, icon: .Folder }
-        "audio" => Badge { bg: 0xB8477A, icon: .Wave }
-        "tunnel" => Badge { bg: 0x3F7E8C, icon: .Tunnel }
-        _ => Badge { bg: letter_color(program), icon: .Letter }
-    }
-}
-
-priv const LETTER_COLORS: [u32; 6] = [0x5B7CC4, 0x3F8F86, 0x9A6BB8, 0xB0703C, 0x5E8B45, 0xA8506A]
-
-priv fn letter_color(program: str) -> u32 {
-    let h: u64 = 7
-    for i in 0..program.len() { h = (h * 31 + program.byte(i).to_u64()) % 100_003 }
-    LETTER_COLORS[h % 6]
-}

@@ -1,0 +1,339 @@
+/// The tile of a program: its color and its sign, drawn on a 16-unit grid like the other icons. A sign follows the program's
+/// own logo as far as this size allows. The ones that are more than a few lines are in `program_shapes.blood`.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Tool {
+    // Agents.
+    Pi, Amp, Copilot, Cursor, Crush, Droid, Goose, Qwen, Kimi, Cline, Kilo, Kiro, Grok, Mistral, Ollama, Claw
+    // Languages, their tools and package managers.
+    Python, Uv, Jupyter, Node, Npm, Pnpm, Yarn, Deno, TypeScript, Ruby, Php, Lua, Java, Kotlin, Swift, DotNet, R, Julia, Elixir, Haskell, Flutter, Blood
+    // Other tools.
+    GitHub, Panes, Disk, Chat, Envelope, Note, Play, Package, Pacman, Mug, Flake, Smile, Ansible, Leaf, Duck, Layers, Feather
+}
+
+/// How a program's tile looks: its color, whether its glyph is dark, and the glyph.
+@derive(Copy)
+pub struct Badge { pub bg: u32, pub ink: u32 = 0xFFFFFF, pub icon: Icon }
+
+pub fn badge(program: str) -> Badge {
+    if model.is_shell(program) || program == "shell" { return Badge { bg: 0x4A505E, icon: .Prompt } }
+    match program {
+        "claude" => Badge { bg: 0xD0694A, icon: .Spark }
+        "codex" => Badge { bg: 0xF1F1F3, ink: 0x22242B, icon: .Cloud }
+        "opencode" => Badge { bg: 0x2B2D34, icon: .Block }
+        "gemini" => Badge { bg: 0x4C6FDB, icon: .Star }
+        "pi" => Badge { bg: 0x2B2D34, icon: .Tool(.Pi) }
+        "amp" => Badge { bg: 0xE5493B, icon: .Tool(.Amp) }
+        "copilot" => Badge { bg: 0x6E40C9, icon: .Tool(.Copilot) }
+        "cursor-agent" => Badge { bg: 0x24262D, icon: .Tool(.Cursor) }
+        "crush" => Badge { bg: 0x6B50FF, ink: 0xFFB8EC, icon: .Tool(.Crush) }
+        "droid" => Badge { bg: 0x24211F, ink: 0xF27B36, icon: .Tool(.Droid) }
+        "goose" => Badge { bg: 0xF1F1F3, ink: 0x22242B, icon: .Tool(.Goose) }
+        "qwen" => Badge { bg: 0x615CED, icon: .Tool(.Qwen) }
+        "kimi" => Badge { bg: 0x1D2B4F, icon: .Tool(.Kimi) }
+        "cline" => Badge { bg: 0x4B4F9E, icon: .Tool(.Cline) }
+        "kilo" => Badge { bg: 0xF3EE62, ink: 0x22242B, icon: .Tool(.Kilo) }
+        "kiro" => Badge { bg: 0x9046FF, icon: .Tool(.Kiro) }
+        "grok" => Badge { bg: 0x24262D, icon: .Tool(.Grok) }
+        "vibe" => Badge { bg: 0xF2581B, icon: .Tool(.Mistral) }
+        "ollama" => Badge { bg: 0xF1F1F3, ink: 0x22242B, icon: .Tool(.Ollama) }
+        "openclaw" => Badge { bg: 0xD9403A, icon: .Tool(.Claw) }
+        "aider" => Badge { bg: 0x2E8B3D, icon: .Letter }
+        "nvim" => Badge { bg: 0x3C8F4E, icon: .En }
+        "vim" | "vi" => Badge { bg: 0x2C7A43, icon: .Vee }
+        "hx" => Badge { bg: 0x5B4590, icon: .Helix }
+        "emacs" | "nano" | "micro" | "kak" => Badge { bg: 0x7A5BC0, icon: .Pencil }
+        "git" | "lazygit" | "tig" | "gitui" | "jj" | "lazyjj" | "jjui" => Badge { bg: 0x2F9E55, icon: .Branch }
+        "gh" => Badge { bg: 0x24292F, icon: .Tool(.GitHub) }
+        "tmux" => Badge { bg: 0x1F9440, icon: .Tool(.Panes) }
+        "zellij" => Badge { bg: 0x6E8F3C, icon: .Tool(.Panes) }
+        "screen" => Badge { bg: 0x5C6470, icon: .Tool(.Panes) }
+        "vite" => Badge { bg: 0x7C5CE6, icon: .Bolt }
+        "vitest" => Badge { bg: 0x5F8F1F, icon: .Bolt }
+        "supabase" => Badge { bg: 0x249B68, icon: .Bolt }
+        "vercel" | "next" => Badge { bg: 0x24262D, icon: .Peak }
+        "docker" | "podman" | "lazydocker" | "docker-compose" | "ctop" => Badge { bg: 0x2E7FD6, icon: .Boxes }
+        "k9s" | "kubectl" | "helm" | "minikube" | "kind" => Badge { bg: 0x3F66D9, icon: .Wheel }
+        "btop" | "htop" | "top" | "btm" | "gotop" | "glances" | "nvtop" | "atop" | "iotop" => Badge { bg: 0xA83A3A, icon: .Bars }
+        "ncdu" | "gdu" | "dua" | "dust" | "duf" => Badge { bg: 0x8A6A35, icon: .Tool(.Disk) }
+        "python" | "ipython" | "pip" | "poetry" | "pytest" | "ptpython" => Badge { bg: 0x3A73A8, icon: .Tool(.Python) }
+        "uv" | "uvx" => Badge { bg: 0xDE5FE9, ink: 0x2B1236, icon: .Tool(.Uv) }
+        "ruff" => Badge { bg: 0xD7FF64, ink: 0x2B1236, icon: .Letter }
+        "jupyter" | "jupyter-lab" | "jupyter-notebook" => Badge { bg: 0xE46E2E, icon: .Tool(.Jupyter) }
+        "cargo" | "rustc" => Badge { bg: 0xB5562C, icon: .Gear }
+        "node" => Badge { bg: 0x46873F, icon: .Tool(.Node) }
+        "npm" | "npx" => Badge { bg: 0xC53635, icon: .Tool(.Npm) }
+        "pnpm" => Badge { bg: 0xE8871E, icon: .Tool(.Pnpm) }
+        "yarn" => Badge { bg: 0x2C8EBB, icon: .Tool(.Yarn) }
+        "deno" => Badge { bg: 0xF1F1F3, ink: 0x22242B, icon: .Tool(.Deno) }
+        "bun" | "bunx" => Badge { bg: 0xEADFC8, ink: 0x3A332A, icon: .Bun }
+        "tsc" | "tsx" | "ts-node" => Badge { bg: 0x3178C6, icon: .Tool(.TypeScript) }
+        "turbo" => Badge { bg: 0xC4479B, icon: .Loop }
+        "ruby" | "irb" | "rails" | "bundle" | "rake" | "gem" => Badge { bg: 0xC0312B, icon: .Tool(.Ruby) }
+        "php" | "composer" | "artisan" => Badge { bg: 0x6C70AE, icon: .Tool(.Php) }
+        "perl" => Badge { bg: 0x39457E, icon: .Letter }
+        "lua" | "luajit" => Badge { bg: 0x2F3182, icon: .Tool(.Lua) }
+        "java" | "jshell" => Badge { bg: 0x4F7D9E, icon: .Tool(.Java) }
+        "kotlin" | "kotlinc" => Badge { bg: 0x7F52FF, icon: .Tool(.Kotlin) }
+        "swift" => Badge { bg: 0xEB5A32, icon: .Tool(.Swift) }
+        "dotnet" => Badge { bg: 0x512BD4, icon: .Tool(.DotNet) }
+        "R" | "radian" => Badge { bg: 0x276DC3, icon: .Tool(.R) }
+        "julia" => Badge { bg: 0x8553A8, icon: .Tool(.Julia) }
+        "elixir" | "iex" | "mix" => Badge { bg: 0x6E4A7E, icon: .Tool(.Elixir) }
+        "ghci" | "ghc" | "cabal" => Badge { bg: 0x5D4F85, icon: .Tool(.Haskell) }
+        "flutter" | "dart" => Badge { bg: 0x1C6FB8, icon: .Tool(.Flutter) }
+        "go" => Badge { bg: 0x2A9DBE, icon: .Speed }
+        "zig" => Badge { bg: 0xC9781E, icon: .Zed }
+        "blood" | "blood-dev" => Badge { bg: 0xB3202E, icon: .Tool(.Blood) }
+        "make" | "cmake" | "ninja" | "just" => Badge { bg: 0xB23A48, icon: .Cube }
+        "terraform" | "tofu" | "pulumi" => Badge { bg: 0x6E54C8, icon: .Cube }
+        "ansible" | "ansible-playbook" => Badge { bg: 0x24262D, icon: .Tool(.Ansible) }
+        "aws" => Badge { bg: 0x232F3E, ink: 0xFF9F1C, icon: .Tool(.Smile) }
+        "gcloud" => Badge { bg: 0x4078E0, icon: .Sky }
+        "az" => Badge { bg: 0x1272C4, icon: .Sky }
+        "wrangler" => Badge { bg: 0xE8741E, icon: .Sky }
+        "ssh" | "mosh" => Badge { bg: 0x3F7E8C, icon: .Key }
+        "curl" | "wget" | "rsync" | "scp" | "sftp" | "rclone" | "http" | "xh" => Badge { bg: 0x3F7E8C, icon: .Transfers }
+        "psql" | "pgcli" => Badge { bg: 0x34699A, icon: .Drum }
+        "mysql" | "mariadb" | "mycli" => Badge { bg: 0x2B7F92, icon: .Drum }
+        "sqlite3" | "litecli" => Badge { bg: 0x1679B8, icon: .Tool(.Feather) }
+        "redis-cli" | "valkey-cli" => Badge { bg: 0xC0352B, icon: .Tool(.Layers) }
+        "duckdb" => Badge { bg: 0x24262D, ink: 0xFFE93B, icon: .Tool(.Duck) }
+        "mongosh" => Badge { bg: 0x178F49, icon: .Tool(.Leaf) }
+        "fzf" | "rg" | "fd" | "grep" => Badge { bg: 0x5C6FB2, icon: .Search }
+        "yazi" | "ranger" | "lf" | "nnn" | "mc" | "broot" | "spf" => Badge { bg: 0x3B82C4, icon: .Folder }
+        "neomutt" | "mutt" | "aerc" => Badge { bg: 0x3E7CB8, icon: .Tool(.Envelope) }
+        "weechat" | "irssi" => Badge { bg: 0x3F8F86, icon: .Tool(.Chat) }
+        "cmus" | "ncmpcpp" | "rmpc" => Badge { bg: 0xB8477A, icon: .Tool(.Note) }
+        "spotify_player" | "spt" => Badge { bg: 0x1C9A4C, icon: .Tool(.Note) }
+        "mpv" | "ffmpeg" | "yt-dlp" => Badge { bg: 0x7A3FA0, icon: .Tool(.Play) }
+        "pacman" | "paru" | "yay" => Badge { bg: 0x24303F, ink: 0xFFD23F, icon: .Tool(.Pacman) }
+        "brew" => Badge { bg: 0xD08A2C, icon: .Tool(.Mug) }
+        "nix" | "nixos-rebuild" => Badge { bg: 0x4A6FB5, icon: .Tool(.Flake) }
+        "apt" | "apt-get" | "dnf" | "zypper" | "flatpak" | "snap" => Badge { bg: 0x9A6A3C, icon: .Tool(.Package) }
+        "less" | "man" | "bat" | "glow" | "journalctl" | "viewer" => Badge { bg: 0x6B7280, icon: .Page }
+        "files" => Badge { bg: 0x3B82C4, icon: .Folder }
+        "audio" => Badge { bg: 0xB8477A, icon: .Wave }
+        "tunnel" => Badge { bg: 0x3F7E8C, icon: .Tunnel }
+        _ => Badge { bg: letter_color(program), icon: .Letter }
+    }
+}
+
+priv const LETTER_COLORS: [u32; 6] = [0x5B7CC4, 0x3F8F86, 0x9A6BB8, 0xB0703C, 0x5E8B45, 0xA8506A]
+
+priv fn letter_color(program: str) -> u32 {
+    let h: u64 = 7
+    for i in 0..program.len() { h = (h * 31 + program.byte(i).to_u64()) % 100_003 }
+    LETTER_COLORS[h % 6]
+}
+
+fn paint_tool(mut c: ui.canvas.Ctx, what: Tool, k: f32, ink: ui.Color, st: ui.canvas.StrokeStyle) {
+    let fat = ui.canvas.StrokeStyle { width: 2.0 * k, ..st }
+    let (pi, half) = (std.f32.PI, std.f32.HALF_PI)
+    match what {
+        .Pi => cells(mut c, 2.0, 2.0, 3.0, ["###.", "#.#.", "##.#", "#..#"], ink, k)
+        .Amp => {
+            // Three corners behind each other, and the tail of the first.
+            let mid = ui.canvas.StrokeStyle { width: 1.55 * k, ..st }
+            path(mut c, [6.4, 2.4, 11.9, 3.9, 13.4, 9.4], mid, k)
+            path(mut c, [4.2, 4.7, 9.6, 6.2, 11.1, 11.6], mid, k)
+            path(mut c, [2.0, 7.0, 7.4, 8.4, 8.9, 13.9], mid, k); seg(mut c, 7.4, 8.4, 3.2, 12.8, mid, k)
+        }
+        .Cursor => { hexagon(mut c, 8.0, 8.0, 6.2, st, k); filled(mut c, [[32, 53, 128, 53, 80, 134, 80, 80]], ink, k) }
+        .Qwen => {
+            // A hexagon whose sides turn inward, like a shutter.
+            hexagon(mut c, 8.0, 8.0, 6.4, st, k)
+            for i in 0..6 {
+                let a = i.to_f32() * pi / 3.0 + pi / 6.0
+                let ((s, o), (s1, o1)) = (std.f32.sin_cos(a), std.f32.sin_cos(a + pi / 2.0))
+                seg(mut c, 8.0 + o * 6.4, 8.0 + s * 6.4, 8.0 + o1 * 2.6, 8.0 + s1 * 2.6, st, k)
+            }
+        }
+        .Kimi => {
+            seg(mut c, 4.0, 3.4, 4.0, 13.0, fat, k); seg(mut c, 4.2, 9.0, 9.4, 4.0, fat, k); seg(mut c, 6.6, 7.4, 10.8, 13.0, fat, k)
+            dot(mut c, 13.0, 3.6, 1.2, ink, k)
+        }
+        .Cline => {
+            frame(mut c, 3.2, 5.0, 9.6, 8.2, 2.6, st, k); dot(mut c, 8.0, 2.4, 1.2, ink, k); seg(mut c, 8.0, 3.0, 8.0, 5.0, st, k)
+            seg(mut c, 6.3, 8.2, 6.3, 10.0, st, k); seg(mut c, 9.7, 8.2, 9.7, 10.0, st, k); seg(mut c, 1.4, 8.4, 1.4, 10.0, st, k); seg(mut c, 14.6, 8.4, 14.6, 10.0, st, k)
+        }
+        .Kilo => cells(mut c, 3.2, 2.0, 2.4, ["#..#", "#.#.", "##..", "#.#.", "#..#"], ink, k)
+        .Mistral => cells(mut c, 2.0, 2.0, 2.4, ["#...#", "##.##", "#####", "#.#.#", "#...#"], ink, k)
+        .Uv => { path(mut c, [3.8, 3.2, 3.8, 9.6], fat, k); curve(mut c, 3.8, 9.6, 3.9, 12.6, 7.2, 12.6, fat, k); curve(mut c, 7.2, 12.6, 11.4, 12.4, 12.2, 8.6, fat, k); seg(mut c, 12.2, 3.2, 12.2, 12.8, fat, k) }
+        .Jupyter => {
+            for y in [6.4f32, 9.6] { let far = if y < 8.0 { -0.6f32 } else { 16.6f32 }; for in_ in [0.0f32, 1.0] { let by = if y < 8.0 { in_ } else { -in_ }; curve(mut c, 2.4, y, 8.0, far + by, 13.6, y, st, k) } }
+            dot(mut c, 13.4, 1.9, 1.0, ink, k); dot(mut c, 2.8, 2.6, 0.7, ink, k); dot(mut c, 3.4, 13.8, 1.2, ink, k)
+        }
+        .Npm => filled(mut c, [[30, 36, 130, 36, 130, 124, 115, 124, 115, 63, 82, 63, 82, 124, 30, 124]], ink, k)
+        .Pnpm => for y in 0..3 { for x in 0..3 { if y != 1 || x > 0 { let (px, py) = (2.2 + x.to_f32() * 4.1, 3.9 + y.to_f32() * 4.1); c.line(pt(px * k, py * k), pt((px + 3.4) * k, py * k), ui.canvas.StrokeStyle { width: 3.4 * k, ink }) } } }
+        .TypeScript => {
+            let mid = ui.canvas.StrokeStyle { width: 1.7 * k, ..st }
+            seg(mut c, 2.0, 4.2, 7.6, 4.2, mid, k); seg(mut c, 4.8, 4.2, 4.8, 12.4, mid, k)
+            curve(mut c, 13.6, 5.0, 12.6, 4.0, 11.4, 4.1, mid, k); curve(mut c, 11.4, 4.1, 9.2, 4.4, 9.5, 6.4, mid, k); curve(mut c, 9.5, 6.4, 9.9, 7.6, 11.6, 8.1, mid, k)
+            curve(mut c, 11.6, 8.1, 13.8, 8.8, 13.8, 10.4, mid, k); curve(mut c, 13.8, 10.4, 13.6, 12.5, 11.4, 12.5, mid, k); curve(mut c, 11.4, 12.5, 10.0, 12.4, 9.2, 11.4, mid, k)
+        }
+        .Php => {
+            path(mut c, [6.6, 3.8, 2.2, 8.0, 6.6, 12.2], st, k)
+            c.arc(pt(11.0 * k, 5.6 * k), 2.3 * k, pi, std.f32.TAU + half, st); seg(mut c, 11.0, 7.9, 11.0, 9.4, st, k); dot(mut c, 11.0, 12.2, 0.95, ink, k)
+        }
+        .Lua => { ring(mut c, 7.0, 9.0, 5.1, st, k); dot(mut c, 8.7, 7.3, 1.6, ink, k); dot(mut c, 13.4, 2.9, 1.6, ink, k) }
+        .Kotlin => filled(mut c, [[28, 28, 132, 28, 80, 80, 132, 132, 28, 132]], ink, k)
+        .DotNet => { let mid = ui.canvas.StrokeStyle { width: 1.8 * k, ..st }; dot(mut c, 2.6, 12.0, 1.1, ink, k); path(mut c, [5.8, 12.2, 5.8, 3.8, 12.8, 12.2, 12.8, 3.8], mid, k) }
+        .Julia => { dot(mut c, 8.0, 4.7, 2.7, ink, k); dot(mut c, 4.6, 10.9, 2.7, ink, k); dot(mut c, 11.4, 10.9, 2.7, ink, k) }
+        .Elixir => {
+            curve(mut c, 8.6, 1.6, 3.4, 6.2, 3.6, 10.0, st, k); curve(mut c, 8.6, 1.6, 9.0, 5.0, 11.4, 7.2, st, k)
+            c.arc(pt(8.0 * k, 10.0 * k), 4.4 * k, -0.68, pi, st)
+        }
+        .Haskell => {
+            path(mut c, [1.8, 3.4, 5.0, 8.0, 1.8, 12.6], st, k); path(mut c, [5.0, 3.4, 11.6, 12.6], st, k); seg(mut c, 8.2, 8.0, 5.0, 12.6, st, k)
+            seg(mut c, 11.0, 6.5, 14.4, 6.5, st, k); seg(mut c, 12.6, 9.3, 14.4, 9.3, st, k)
+        }
+        .Panes => { frame(mut c, 2.0, 2.6, 12.0, 10.8, 1.6, st, k); seg(mut c, 8.0, 2.6, 8.0, 11.0, st, k); seg(mut c, 8.0, 6.8, 14.0, 6.8, st, k); seg(mut c, 2.8, 12.0, 13.2, 12.0, fat, k) }
+        .Disk => { ring(mut c, 8.0, 8.0, 5.9, st, k); path(mut c, [8.0, 2.1, 8.0, 8.0, 13.2, 10.8], st, k); filled(mut c, [[84, 26, 110, 32, 132, 60, 134, 84, 128, 102, 84, 78]], ink, k) }
+        .Envelope => { frame(mut c, 1.8, 3.6, 12.4, 8.8, 1.5, st, k); path(mut c, [2.4, 4.6, 8.0, 9.0, 13.6, 4.6], st, k) }
+        .Play => { filled(mut c, [[46, 30, 130, 80, 46, 130]], ink, k); closed(mut c, [4.6, 3.0, 13.0, 8.0, 4.6, 13.0], st, k) }
+        .Package => { frame(mut c, 2.4, 5.6, 11.2, 8.0, 1.0, st, k); path(mut c, [2.4, 6.0, 4.4, 2.6, 11.6, 2.6, 13.6, 6.0], st, k); seg(mut c, 8.0, 2.6, 8.0, 8.6, st, k) }
+        .Pacman => { c.arc(pt(7.0 * k, 8.0 * k), 2.9 * k, 0.62, std.f32.TAU - 0.62, ui.canvas.StrokeStyle { width: 5.8 * k, ink }); dot(mut c, 13.4, 8.0, 1.0, ink, k) }
+        .Flake => for i in 0..6 {
+            let a = i.to_f32() * pi / 3.0 + pi / 6.0
+            let (s, o) = std.f32.sin_cos(a)
+            seg(mut c, 8.0, 8.0, 8.0 + o * 6.4, 8.0 + s * 6.4, st, k)
+            for turn in [-0.38f32, 0.38] { let (s1, o1) = std.f32.sin_cos(a + turn); seg(mut c, 8.0 + o * 3.8, 8.0 + s * 3.8, 8.0 + o1 * 5.8, 8.0 + s1 * 5.8, st, k) }
+        }
+        .Smile => { let mid = ui.canvas.StrokeStyle { width: 1.7 * k, ..st }; curve(mut c, 1.8, 6.6, 7.6, 12.8, 13.0, 8.0, mid, k); path(mut c, [10.4, 6.9, 13.8, 6.8, 13.4, 10.2], mid, k) }
+        .Ansible => { ring(mut c, 8.0, 8.0, 6.2, st, k); path(mut c, [5.4, 11.4, 8.0, 4.8, 10.8, 11.4, 6.6, 8.2], st, k) }
+        .Leaf => { curve(mut c, 8.0, 1.6, 14.4, 7.4, 8.0, 12.6, st, k); curve(mut c, 8.0, 1.6, 1.6, 7.4, 8.0, 12.6, st, k); seg(mut c, 8.0, 5.0, 8.0, 14.6, st, k) }
+        .Duck => { dot(mut c, 6.1, 8.0, 4.6, ink, k); seg(mut c, 13.1, 8.0, 13.5, 8.0, ui.canvas.StrokeStyle { width: 2.6 * k, ..st }, k) }
+        .Layers => {
+            filled(mut c, [[80, 20, 142, 50, 80, 80, 18, 50]], ink, k)
+            path(mut c, [2.0, 8.2, 8.0, 11.1, 14.0, 8.2], st, k); path(mut c, [2.0, 11.2, 8.0, 14.1, 14.0, 11.2], st, k)
+        }
+        .Droid => for i in 0..8 {
+            let (s, o) = std.f32.sin_cos(i.to_f32() * pi / 4.0)
+            let (s1, o1) = std.f32.sin_cos(i.to_f32() * pi / 4.0 + 0.55)
+            curve(mut c, 8.0 + o * 1.5, 8.0 + s * 1.5, 8.0 + o * 5.2, 8.0 + s * 5.2, 8.0 + o1 * 6.3, 8.0 + s1 * 6.3, st, k)
+        }
+        .Kiro => {
+            // A ghost.
+            c.arc(pt(8.0 * k, 6.8 * k), 4.8 * k, pi, std.f32.TAU, st)
+            path(mut c, [3.2, 6.8, 3.2, 13.6, 5.6, 12.0, 8.0, 13.8, 10.4, 12.0, 12.8, 13.6, 12.8, 6.8], st, k)
+            seg(mut c, 6.6, 6.4, 6.6, 8.2, st, k); seg(mut c, 9.8, 6.4, 9.8, 8.2, st, k)
+        }
+        .Node => {
+            hexagon(mut c, 8.0, 8.0, 6.6, st, k)
+            seg(mut c, 6.4, 5.8, 6.4, 9.6, st, k); curve(mut c, 6.4, 9.6, 6.3, 10.8, 4.9, 10.5, st, k)
+            path(mut c, [11.0, 6.1, 8.8, 6.1, 8.8, 8.0, 11.0, 8.4, 11.0, 10.3, 8.6, 10.3], st, k)
+        }
+        .Yarn => {
+            ring(mut c, 7.6, 7.4, 5.4, st, k)
+            curve(mut c, 2.8, 5.6, 7.4, 4.4, 11.4, 11.2, st, k); curve(mut c, 4.6, 3.2, 10.2, 3.2, 12.8, 9.0, st, k); curve(mut c, 2.4, 9.0, 5.6, 8.0, 7.8, 12.6, st, k)
+            curve(mut c, 9.4, 12.6, 12.0, 14.6, 14.6, 13.0, st, k)
+        }
+        .Ruby => {
+            closed(mut c, [4.8, 2.8, 11.2, 2.8, 14.2, 6.6, 8.0, 13.8, 1.8, 6.6], st, k); seg(mut c, 1.8, 6.6, 14.2, 6.6, st, k)
+            path(mut c, [4.8, 2.8, 5.6, 6.6, 8.0, 13.8, 10.4, 6.6, 11.2, 2.8], st, k); path(mut c, [5.6, 6.6, 8.0, 2.8, 10.4, 6.6], st, k)
+        }
+        .Java => {
+            seg(mut c, 2.8, 7.4, 11.2, 7.4, st, k); curve(mut c, 2.8, 7.4, 2.8, 13.6, 7.0, 13.6, st, k); curve(mut c, 11.2, 7.4, 11.2, 13.6, 7.0, 13.6, st, k)
+            c.arc(pt(11.0 * k, 9.4 * k), 2.0 * k, -half, half, st)
+            curve(mut c, 5.4, 5.4, 4.0, 3.6, 5.6, 1.8, st, k); curve(mut c, 8.4, 5.4, 7.0, 3.6, 8.6, 1.8, st, k)
+        }
+        .Chat => { frame(mut c, 2.0, 2.8, 12.0, 8.4, 2.4, st, k); path(mut c, [4.8, 11.2, 4.8, 14.2, 8.0, 11.2], st, k); for x in [5.2f32, 8.0, 10.8] { dot(mut c, x, 7.0, 0.8, ink, k) } }
+        .Note => { dot(mut c, 4.6, 12.2, 1.9, ink, k); dot(mut c, 11.2, 10.8, 1.9, ink, k); path(mut c, [6.0, 12.2, 6.0, 4.2, 12.6, 2.8, 12.6, 10.8], st, k); seg(mut c, 6.0, 5.0, 12.6, 3.6, fat, k) }
+        .Mug => {
+            frame(mut c, 3.0, 5.4, 7.2, 8.4, 1.2, st, k); c.arc(pt(10.2 * k, 9.4 * k), 2.6 * k, -half, half, st)
+            dot(mut c, 4.2, 4.6, 1.8, ink, k); dot(mut c, 6.8, 3.8, 2.0, ink, k); dot(mut c, 9.2, 4.6, 1.7, ink, k); seg(mut c, 5.5, 8.4, 5.5, 11.2, st, k); seg(mut c, 7.8, 8.4, 7.8, 11.2, st, k)
+        }
+        .Feather => {
+            curve(mut c, 4.0, 12.4, 14.0, 12.4, 13.6, 2.4, st, k); curve(mut c, 13.6, 2.4, 9.8, 2.2, 7.4, 4.0, st, k); curve(mut c, 5.4, 6.0, 3.6, 8.6, 4.0, 12.4, st, k)
+            seg(mut c, 2.2, 14.0, 10.0, 6.2, st, k)
+        }
+        .Ollama => {
+            // A llama from the front.
+            for by in [-1.0f32, 1.0] {
+                curve(mut c, 8.0 + 3.7 * by, 7.0, 8.0 + 4.4 * by, 1.4, 8.0 + 2.8 * by, 1.6, st, k); curve(mut c, 8.0 + 2.8 * by, 1.6, 8.0 + 1.5 * by, 1.9, 8.0 + 1.4 * by, 4.8, st, k)
+                curve(mut c, 8.0 + 3.7 * by, 7.0, 8.0 + 6.0 * by, 14.4, 8.0, 14.4, st, k); dot(mut c, 8.0 + 2.2 * by, 7.9, 0.8, ink, k)
+            }
+            seg(mut c, 6.6, 4.8, 9.4, 4.8, st, k); frame(mut c, 6.3, 9.4, 3.4, 2.4, 1.2, st, k)
+        }
+        .Claw => {
+            // A small round lobster with its claws up.
+            ring(mut c, 8.0, 9.8, 3.8, st, k)
+            for by in [-1.0f32, 1.0] {
+                dot(mut c, 8.0 + 1.5 * by, 9.2, 0.85, ink, k); seg(mut c, 8.0 + 1.7 * by, 13.6, 8.0 + 2.1 * by, 14.8, st, k)
+                seg(mut c, 8.0 + 3.2 * by, 7.8, 8.0 + 4.6 * by, 6.4, st, k)
+                c.arc(pt((8.0 + 5.0 * by) * k, 4.6 * k), 1.2 * k, -0.95, pi + 0.95, ui.canvas.StrokeStyle { width: 2.4 * k, ink })
+            }
+        }
+        _ => paint_shape(mut c, what, k, ink)
+    }
+}
+
+/// Lines from point to point, as x and y in turn.
+priv fn path(mut c: ui.canvas.Ctx, at: [f32], st: ui.canvas.StrokeStyle, k: f32) {
+    let i: u64 = 2
+    while i + 1 < at.len() { seg(mut c, at[i - 2], at[i - 1], at[i], at[i + 1], st, k); i += 2 }
+}
+
+/// A path that ends where it began.
+priv fn closed(mut c: ui.canvas.Ctx, at: [f32], st: ui.canvas.StrokeStyle, k: f32) {
+    path(mut c, at, st, k)
+    seg(mut c, at[at.len() - 2], at[at.len() - 1], at[0], at[1], st, k)
+}
+
+priv fn curve(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x: f32, y: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle, k: f32) {
+    c.quad_bezier(pt(x0 * k, y0 * k), pt(x * k, y * k), pt(x1 * k, y1 * k), st)
+}
+
+/// Squares of `size` in rows, where a # is one.
+priv fn cells(mut c: ui.canvas.Ctx, x: f32, y: f32, size: f32, rows: [str], ink: ui.Color, k: f32) {
+    // A little more than the row, so that no line shows between two of them.
+    let st = ui.canvas.StrokeStyle { width: (size + 0.2) * k, ink }
+    for r in 0..rows.len() {
+        let mid = (y + (r.to_f32() + 0.5) * size) * k
+        let from: u64 = 0
+        while from < rows[r].len() {
+            let to = from
+            while to < rows[r].len() && rows[r].byte(to) == '#' { to += 1 }
+            if to > from { c.line(pt((x + from.to_f32() * size) * k, mid), pt((x + to.to_f32() * size) * k, mid), st) }
+            from = to + 1
+        }
+    }
+}
+
+priv const STEP: f32 = 0.5
+
+/// Fills what lies within these rings of points, which are in tenths of a unit. The canvas has no filled shapes with smooth edges,
+/// so it is lines close to each other, which end a little early, and an outline over their ends.
+fn filled(mut c: ui.canvas.Ctx, rings: [[u8]], ink: ui.Color, k: f32) {
+    // Twice as wide as they are apart. A line thinner than a pixel would let the ground through.
+    let st = ui.canvas.StrokeStyle { width: STEP * 2.0 * k, ink }
+    let edge = ui.canvas.StrokeStyle { width: 0.8 * k, ink, caps: ui.CAP_ROUND }
+    let u = k / 10.0
+    for ring in rings {
+        let n = ring.len()
+        let i: u64 = 0
+        while i < n { c.line(pt(ring[i].to_f32() * u, ring[i + 1].to_f32() * u), pt(ring[(i + 2) % n].to_f32() * u, ring[(i + 3) % n].to_f32() * u), edge); i += 2 }
+    }
+    let y: f32 = STEP / 2.0
+    while y < 16.0 {
+        let hits: Vec<f32> = []
+        for ring in rings {
+            let n = ring.len()
+            let i: u64 = 0
+            while i < n {
+                let (x0, y0, x1, y1) = (ring[i].to_f32() / 10.0, ring[i + 1].to_f32() / 10.0, ring[(i + 2) % n].to_f32() / 10.0, ring[(i + 3) % n].to_f32() / 10.0)
+                if (y0 <= y) != (y1 <= y) { hits.push(x0 + (y - y0) / (y1 - y0) * (x1 - x0)) }
+                i += 2
+            }
+        }
+        hits.sort_by_key({ h => (h * 1000.0).to_i64() })
+        let i: u64 = 1
+        while i < hits.len() {
+            if hits[i] - hits[i - 1] > 0.5 { c.line(pt((hits[i - 1] + 0.2) * k, y * k), pt((hits[i] - 0.2) * k, y * k), st) }
+            i += 2
+        }
+        y += STEP
+    }
+}

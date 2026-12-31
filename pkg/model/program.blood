@@ -2,7 +2,7 @@
 namespace model
 
 // Process or reported app name, then the name people know it by.
-priv const KNOWN: [(str, str); 58] = [
+priv const KNOWN: [(str, str); 119] = [
     ("claude", "Claude Code"), ("claude-code", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode"),
     ("gemini", "Gemini"), ("pi", "Pi"), ("aider", "Aider"), ("nvim", "Neovim"), ("vim", "Vim"), ("vi", "Vi"),
     ("hx", "Helix"), ("helix", "Helix"), ("emacs", "Emacs"), ("nano", "nano"), ("git", "Git"), ("lazygit", "Lazygit"),
@@ -14,7 +14,21 @@ priv const KNOWN: [(str, str); 58] = [
     ("helm", "Helm"), ("terraform", "Terraform"), ("btop", "btop"), ("htop", "htop"), ("top", "top"), ("ssh", "SSH"),
     ("mosh", "Mosh"), ("psql", "PostgreSQL"), ("sqlite3", "SQLite"), ("redis-cli", "Redis"), ("mysql", "MySQL"),
     ("tmux", "tmux"), ("less", "less"), ("man", "man"),
+    ("amp", "Amp"), ("copilot", "GitHub Copilot"), ("cursor-agent", "Cursor"), ("crush", "Crush"), ("droid", "Droid"),
+    ("goose", "goose"), ("qwen", "Qwen Code"), ("kimi", "Kimi"), ("cline", "Cline"), ("kilo", "Kilo"), ("kiro", "Kiro"),
+    ("grok", "Grok"), ("vibe", "Mistral Vibe"), ("ollama", "Ollama"), ("openclaw", "OpenClaw"), ("auggie", "Auggie"),
+    ("micro", "micro"), ("gitui", "GitUI"), ("jj", "Jujutsu"), ("zellij", "Zellij"), ("lazydocker", "Lazydocker"),
+    ("yazi", "Yazi"), ("uv", "uv"), ("ruff", "Ruff"), ("pytest", "pytest"), ("poetry", "Poetry"), ("jupyter", "Jupyter"),
+    ("npx", "npx"), ("tsc", "TypeScript"), ("tsx", "tsx"), ("vitest", "Vitest"), ("irb", "IRB"), ("rails", "Rails"),
+    ("php", "PHP"), ("composer", "Composer"), ("perl", "Perl"), ("lua", "Lua"), ("java", "Java"), ("kotlin", "Kotlin"),
+    ("swift", "Swift"), ("dotnet", ".NET"), ("julia", "Julia"), ("elixir", "Elixir"), ("iex", "IEx"), ("mix", "Mix"),
+    ("ghci", "GHCi"), ("flutter", "Flutter"), ("dart", "Dart"), ("tofu", "OpenTofu"), ("pulumi", "Pulumi"),
+    ("ansible", "Ansible"), ("aws", "AWS CLI"), ("gcloud", "Google Cloud CLI"), ("az", "Azure CLI"),
+    ("wrangler", "Wrangler"), ("supabase", "Supabase"), ("duckdb", "DuckDB"), ("mongosh", "MongoDB"), ("brew", "Homebrew"),
+    ("nix", "Nix"), ("btm", "bottom"),
 ]
+
+fn is_known(name: str) -> bool { KNOWN.any({ k => k.0 == name }) }
 
 pub fn is_shell(name: str) -> bool {
     name == "bash" || name == "zsh" || name == "fish" || name == "sh" || name == "dash" || name == "ksh"
@@ -48,6 +62,9 @@ priv fn canonical(raw: str) -> str {
     let p = base_name(raw)
     if p == "claude-code" { return "claude" }
     if p == "helix" { return "hx" }
+    if p == "kimi-code" { return "kimi" }
+    if p == "kilocode" { return "kilo" }
+    if p.starts_with("kiro-cli") { return "kiro" }
     if p == "vc" { return "vercel" }
     if p.starts_with("python") { return "python" }
     p
