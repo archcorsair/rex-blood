@@ -213,9 +213,9 @@ fn Ui.took_update_tab(mut u: Ui, block: str) {
 }
 
 /// The last resort: the command, for a terminal of the person's own.
-priv fn Ui.copy_update(mut u: Ui) {
+priv fn Ui.copy_update(mut u: Ui, why: str = "No password dialog") {
     let c = updates.by_hand(u.cfg.update_channel is .Tip)
-    u.not_installed("No password dialog. Copied: $c")
+    u.not_installed("$why. Copied: $c")
     u.out.push(.Copy(c))
 }
 
@@ -300,7 +300,7 @@ fn Ui.take_update(mut u: Ui, news: updates.News) {
         .Notes { of, list } => if of == u.whats_new.of { u.whats_new = if list.is_empty() { Notes { of: of.clone(), why: "There are no release notes for this version" } } else { Notes { of: of.clone(), list: list.clone(), from_ns: u.now_ns } } }
         .NoNotes { of, why } => if of == u.whats_new.of { u.whats_new = Notes { of: of.clone(), why: plain_end(why) } }
         .Dismissed => { u.password_window(true); u.not_installed("") }
-        .NotAllowed => { u.password_window(true); u.copy_update() }
+        .NotAllowed => { u.password_window(true); u.copy_update("Password not accepted") }
         .NoDialog(words) => if u.update.step is .Installing { u.password_window(false); if !u.install_in_tab(words) { u.copy_update() } }
         .NotInstalled(why) => { u.password_window(true); u.not_installed(why) }
     }
