@@ -209,6 +209,10 @@ pub struct ServerDiagnosticsResponse {
     pub limits: Option<ServerDiagnosticsResponseLimits> = .None
     /// What is waiting to be sent or saved.
     pub queues: ServerDiagnosticsResponseQueues
+    /// The caches of validators and of schemas as JSON. Left out when neither has been used yet.
+    /// Older servers never send it.
+    @std.Json(omit_empty)
+    pub schemas: Option<ServerDiagnosticsResponseSchemas> = .None
     /// Memory and garbage collection, as the Go runtime reports them.
     pub runtime: ServerDiagnosticsResponseRuntime
     /// Memory, threads, files and CPU time, as the operating system reports them.
@@ -325,6 +329,29 @@ pub struct ServerDiagnosticsResponseQueues {
     /// Blocks whose state is being saved or is about to be. Left out when it is 0.
     @std.Json(omit_empty)
     pub saver_pending_blocks: Option<i64> = .None
+}
+
+/// The caches of validators and of schemas as JSON. Left out when neither has been used yet. Older
+/// servers never send it.
+@derive(Copy, std.Json)
+pub struct ServerDiagnosticsResponseSchemas {
+    /// Validators in memory, in the whole process. They check requests and answers against a
+    /// schema, and one schema can have two.
+    pub validators: i64
+    /// How many validators were built since the process started. One that is built again counts
+    /// again.
+    pub validators_built: u64
+    /// How many validators were dropped since the process started.
+    pub validators_dropped: u64
+    /// Schemas in memory as JSON, for block_creator.list and session.describe_block.
+    pub encoded: i64
+    /// The size of that JSON.
+    pub encoded_bytes: u64
+    /// How many schemas were encoded since the server started. One that is encoded again counts
+    /// again.
+    pub encoded_built: u64
+    /// How many of those were dropped since the server started.
+    pub encoded_dropped: u64
 }
 
 /// Memory and garbage collection, as the Go runtime reports them.

@@ -1267,7 +1267,8 @@ pub struct ClientProgram {
 /// - The connection doesn't need to be attached to `session_id`, because the server only passes it
 ///   on to the client.
 /// - Requests to one client wait in line, and the client answers them one at a time in the order
-///   they arrived. `timeout_ms` counts from when a request reaches the front of the line.
+///   they arrived. `timeout_ms` covers the time the server takes to check `args` and the time the
+///   client takes to answer. It doesn't cover the time the request waits in line.
 /// - A request without `client_id` or `action`, with an `action` longer than 256 bytes, with a
 ///   negative `timeout_ms`, or with `args` that aren't an object or don't match the action's schema
 ///   fails with `bad_request`. If `client_id` names no connected client, the call fails with
@@ -1280,7 +1281,8 @@ pub struct ClientProgram {
 /// - If the client is reconnecting, already has 16 requests waiting for it, or disconnects while
 ///   the request waits, the call fails with `client_unavailable`.
 /// - If the client doesn't answer in time, the call fails with `timeout`. The client isn't told, so
-///   it may still perform the action later.
+///   it may still perform the action later. If the time runs out while the server is still checking
+///   `args`, the client is never asked, and the error message says so.
 /// - When a request ends, the server sends a `client_performed` event with the outcome to
 ///   connections that called `session.attach_all` with `event_scope` set to `all`. A request that
 ///   names no connected client sends no event.
@@ -1308,8 +1310,9 @@ pub struct ClientPerformRequest {
     /// without the server checking it.
     @std.Json(omit_empty)
     pub block_id: Option<str> = .None
-    /// How long to wait for the answer, in milliseconds, once the client is sent the request.
-    /// Defaults to 10000. Values over 30000 count as 30000.
+    /// The time limit for the request, in milliseconds. It covers the time the server takes to
+    /// check args and the time the client takes to answer, but not the time the request waits for
+    /// earlier requests to the same client. Defaults to 10000. Values over 30000 count as 30000.
     @std.Json(omit_empty)
     pub timeout_ms: Option<i64> = .None
 }
