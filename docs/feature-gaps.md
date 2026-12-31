@@ -15,12 +15,6 @@ Something looks as if it should work, or another client did something this app c
 |---|---|---|---|
 | Open an `ssh://` host, or list the machines of your tailnet, without Tailscale on this computer | iPhone and iPad | L | The server's `/api/tailnet/dial` refuses port 22 and has no list of machines. `https://` hosts work, by their full address |
 
-## Small additions
-
-| What | Official apps since | Size | What it takes, and what is there now |
-|---|---|---|---|
-| Tabs that bounce while their program waits, with its message in place of the title | mac/0.1.0-preview.34 | S | Only a dot shows it |
-
 ## Large
 
 | What | Official apps since | Size | What it takes, and what is there now |
