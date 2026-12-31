@@ -47,7 +47,7 @@ Keep them that way: these are the parts that tests can run whole.
 | `views/` | What draws `Ui`. One file for each part of the window, and `widgets`, `icons` and `theme` for all of them |
 | `input/` | Keys, pointer and wheel, dragging, copy mode |
 | `servers/` | Between `Ui` and the servers: calls, answers, uploads, downloads, the list of hosts |
-| `desktop/` | Notifications, colors, links, what another start of the program hands over, the quick terminal's process and shortcut, the config file and themes on disk, the entry in the desktop's menu |
+| `desktop/` | Notifications, colors, links, what another start of the program hands over, how the windows find each other, the quick terminal's process and shortcut, the config file and themes on disk, the entry in the desktop's menu |
 | `demo/` | `--demo` with its made-up server, the scenes for screenshots, and the film |
 | `tests/` | Tests that need more than one of these |
 

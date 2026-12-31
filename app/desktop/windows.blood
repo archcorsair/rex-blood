@@ -1,0 +1,108 @@
+/// How the windows of one person know of each other. Each is a process of its own, and the session bus is where they meet: a
+/// window that was opened for a tab has a name there which it makes from that tab, and the windows for everything share one.
+/// The bus takes a name back when its process ends, however that happens, so no tab stays marked as open elsewhere.
+/// Without a bus every window is alone, as is the quick terminal.
+namespace app
+
+const TAB_NAME: str = "${APP_ID}.Tab.t"
+const MAIN_NAME: str = "${APP_ID}.Window"
+/// Names of windows beyond this many are left aside.
+const WINDOWS_MAX: u64 = 64
+
+// What one window asks another, always with the sign of a tab.
+const GO_TO_WINDOW: str = "go-to-window"
+const RESTORE_TAB: str = "restore-tab"
+const SHOW_TAB: str = "show-tab"
+
+priv fn digest(s: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s)))[..32].clone() }
+
+/// What a tab is called between windows. Only a window that has the tab too can tell which one it is. The host of `--host`
+/// counts, as it has the same ID whatever it is.
+fn Desktop.sign_of(d: Desktop, host: str, tab: str) -> str { digest("${d.given}\n$host\n$tab") }
+
+/// The name of the main windows, those that aren't for one tab. The one used last has it, and those of `--host` are on their own.
+fn Desktop.main_name(d: Desktop) -> str { if d.given.is_empty() { MAIN_NAME } else { "${MAIN_NAME}.h${digest(d.given)}" } }
+
+fn Desktop.ask_name(mut d: Desktop, member: str, name: str, flags: Option<u32>) {
+    let w = dbus.Writer.new()
+    w.text(name)
+    if flags is .Some(f) { w.u32(f) }
+    d.call(.Quiet, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: member.clone(), sig: if flags is .Some(_) { "su" } else { "s" } }, w)
+}
+
+/// Asks which windows there are, and to hear when one comes or goes.
+fn Desktop.watch_windows(mut d: Desktop) {
+    d.ask_name("AddMatch", "type='signal',sender='$DBUS',interface='$DBUS',member='NameOwnerChanged',arg0namespace='$APP_ID'", .None)
+    d.call(.Names, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "ListNames" }, dbus.Writer.new())
+}
+
+fn Desktop.note_window(mut d: Desktop, name: str, there: bool) {
+    if !name.starts_with(TAB_NAME) && !name.starts_with(MAIN_NAME) { return }
+    d.windows.retain({ w => w != name })
+    if there && d.windows.len() < WINDOWS_MAX { d.windows.push(name.clone()) }
+}
+
+/// Once a turn: has the name for this window's own tab, and finds the tabs of its hosts that other windows have.
+fn Desktop.follow_windows(mut d: Desktop, mut u: Ui) needs { std.sys.Net } {
+    let own: str = if !u.closing && u.m.apart is .Some(a) && !a.own.is_empty() { "$TAB_NAME${d.sign_of(a.host, a.own)}" } else { "" }
+    if own != d.own && d.fd is .Some(_) {
+        if !d.own.is_empty() { d.ask_name("ReleaseName", d.own.clone(), .None) }
+        // Behind the window that has it now, if that is about to let go of the tab.
+        if !own.is_empty() { d.ask_name("RequestName", own, .Some(0)) }
+        d.own = own.clone()
+        d.send()
+    }
+    let all: Vec<(str, str)> = []
+    if d.windows.any({ w => w.starts_with(TAB_NAME) && w != own }) {
+        for h in u.m.hosts { for s in h.sessions { for t in s.tabs {
+            let name = "$TAB_NAME${d.sign_of(h.id, t.id)}"
+            if name != own && d.windows.contains(name) { all.push((h.id.clone(), t.id.clone())) }
+        } } }
+    }
+    let main = d.windows.contains(d.main_name())
+    if u.m.elsewhere == all && u.main_there == main { return }
+    u.m.elsewhere = all
+    u.main_there = main
+    u.dirty = true
+}
+
+/// Asks another window for something about a tab, given as host and ID: the main one to show it, or else the one that has it.
+fn Desktop.ask_window(mut d: Desktop, at: (str, str), act: str, token: str) needs { std.sys.Net } {
+    let sign = d.sign_of(at.0, at.1)
+    let w = dbus.Writer.new()
+    w.text(act)
+    let args = w.open(1)
+    w.sig("s")
+    w.text(sign)
+    w.shut(args)
+    let more = w.open(8)
+    if !token.is_empty() { w.entry_text("activation-token", token) }
+    w.shut(more)
+    let main = act == SHOW_TAB
+    d.call(if main { .Give } else { .Quiet }, dbus.Target { dest: if main { d.main_name() } else { "$TAB_NAME$sign" }, path: APP_PATH, iface: APP_IFACE, member: "ActivateAction", sig: "sava{sv}" }, w)
+    d.send()
+    // The tab shows here from now on, whether or not the window that has it answers.
+    if act == RESTORE_TAB { d.note_window("$TAB_NAME$sign", false) }
+}
+
+/// What another window asks of this one. False when it is nothing we know, or about a tab that isn't ours to show or to give.
+fn Desktop.take_window(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
+    if m.iface != APP_IFACE || m.member != "ActivateAction" || m.body.len() != 3 { return false }
+    let (.Text(act), .List(args)) = (m.body[0].clone(), m.body[1].clone()) else { return false }
+    if args.len() != 1 { return false }
+    let .Text(sign) = args[0].clone() else { return false }
+    let token = text_entry(m.body[2], "activation-token")
+    if act == SHOW_TAB && u.m.apart is .None {
+        let found: Option<(str, str, str)> = .None
+        for h in u.m.hosts { if h.conn is .Online { for s in h.sessions { for t in s.tabs { if d.sign_of(h.id, t.id) == sign { found = .Some((h.id.clone(), s.id.clone(), t.id.clone())) } } } } }
+        let .Some((host, session, tab)) = found else { return false }
+        d.note_window("$TAB_NAME$sign", false)
+        u.close_overlay()
+        u.take_back(host, session, tab)
+        u.out.push(.Raise(token))
+        return true
+    }
+    if d.own != "$TAB_NAME$sign" { return false }
+    if act == GO_TO_WINDOW { u.out.push(.Raise(token)) } else if act == RESTORE_TAB { u.closing = true } else { return false }
+    true
+}

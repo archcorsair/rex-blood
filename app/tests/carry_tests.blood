@@ -138,6 +138,30 @@ test "a tab or pane let go outside the window asks for one of its own, and stays
     assert r.left.len() == 1 && r.left[0] is .TabWindow { tab, .. } && r.u.find_tab("1", tab) is .Some(t) && t.blocks() == ["a5"]
 }
 
+test "a tab that is open in another window takes no keys here, and can be brought back" {
+    let r = Rig.open(true)
+    defer r.close()
+    assert r.u.window_acts("1", "t1") == [.MoveTabToNewWindow] && r.u.here() == .Some(("1", "harbor", "t1"))
+    let shown = r.u.placement().panes.len()
+    r.u.m.elsewhere = [("1", "t1"), ("1", "t2")]
+    r.settle()
+    assert r.u.m.focused_block().is_empty() && r.u.placement().panes.is_empty() && r.u.window_acts("1", "t1") == [.GoToWindow, .RestoreTab]
+    let was = r.layout("harbor")
+    r.u.apply(.Do(.SplitRight))
+    r.settle()
+    assert r.layout("harbor") == was
+    r.u.apply(.Do(.GoToWindow))
+    r.settle()
+    assert r.u.m.shows_elsewhere() && r.left == [Out.GoToWindow { host: "1", tab: "t1", token: "" }]
+    r.left = []
+    r.u.apply(.Do(.RestoreTab))
+    r.settle()
+    assert r.left == [Out.TakeTab { host: "1", tab: "t1" }] && !r.u.m.shows_elsewhere() && r.u.placement().panes.len() == shown && r.u.m.elsewhere == [("1", "t2")]
+    // A tab that leaves makes room for one that has something to show here.
+    r.u.leave_tab("1", "harbor", "t1")
+    assert r.u.here() == .Some(("1", "harbor", "t3"))
+}
+
 test "a session dragged by its heading changes places, and the tab bar takes tabs and panes too" {
     let r = Rig.open(true)
     defer r.close()

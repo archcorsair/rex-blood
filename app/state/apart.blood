@@ -17,7 +17,15 @@ fn Ui.beside_tab(u: Ui, host: str, session: str, tab: str) -> Option<(str, str, 
     let s = u.m.hosts[h].session_ix(session)?
     let i = u.m.hosts[h].sessions[s].tab_ix(tab)?
     let n = u.m.hosts[h].sessions[s].tabs.len()
-    if n > 1 { return .Some((host.clone(), session.clone(), u.m.hosts[h].sessions[s].tabs[if i + 1 < n { i + 1 } else { i - 1 }].id.clone())) }
+    if n > 1 {
+        let k = if i + 1 < n { i + 1 } else { i - 1 }
+        // One that has a window too has nothing to show here.
+        for j in 0..n - 1 {
+            let at = if i + 1 + j < n { i + 1 + j } else { n - 2 - j }
+            if !u.m.is_elsewhere(host, u.m.hosts[h].sessions[s].tabs[at].id) { k = at; break }
+        }
+        return .Some((host.clone(), session.clone(), u.m.hosts[h].sessions[s].tabs[k].id.clone()))
+    }
     let best: Option<((str, str, str), u64)> = .None
     for x in u.m.hosts {
         if !(x.conn is .Online) { continue }
@@ -42,6 +50,52 @@ fn Ui.tab_to_window(mut u: Ui, host: str, session: str, tab: str) {
     u.dirty = true
     if !u.can_leave_tab(host, session, tab) { u.toast = "This is the only tab."; return }
     u.out.push(.TabWindow { host: host.clone(), session: session.clone(), tab: tab.clone(), token: "" })
+}
+
+/// What a window says about a tab that is open in another one.
+const ELSEWHERE: str = "This tab is open in another window."
+
+/// Whether this window was opened for the tab and still shows it.
+fn Ui.is_own(u: Ui, host: str, tab: str) -> bool { !tab.is_empty() && u.m.apart is .Some(a) && a.host == host && a.own == tab }
+
+/// What can be done about the window that a tab is in.
+fn Ui.window_acts(u: Ui, host: str, tab: str) -> Vec<settings.Action> {
+    if u.m.is_elsewhere(host, tab) { [.GoToWindow, .RestoreTab] } else if u.main_there && u.is_own(host, tab) { [.RestoreTab] } else { [.MoveTabToNewWindow] }
+}
+
+/// False for an action about windows that the tab on screen has no use for.
+fn Ui.fits_window(u: Ui, a: settings.Action) -> bool {
+    if !(a is .GoToWindow | .RestoreTab | .MoveTabToNewWindow) { return true }
+    let (host, _, tab) = u.here() ?? ("", "", "")
+    u.window_acts(host, tab).contains(a)
+}
+
+/// What bringing the tab back is called, which depends on where it is.
+fn Ui.restore_word(u: Ui, host: str, tab: str) -> str {
+    if u.m.is_elsewhere(host, tab) { "Restore to This Window" } else if u.is_own(host, tab) { "Restore to Main Window" } else { settings.action_title(.RestoreTab) }
+}
+
+fn Ui.go_to_window(mut u: Ui, host: str, tab: str) {
+    u.close_overlay()
+    u.dirty = true
+    if u.m.is_elsewhere(host, tab) { u.out.push(.GoToWindow { host: host.clone(), tab: tab.clone(), token: "" }) } else { u.toast = "This tab isn't in another window." }
+}
+
+/// Brings a tab back from its window, or sends this window's own tab back to the main one.
+fn Ui.restore_tab(mut u: Ui, host: str, session: str, tab: str) {
+    u.close_overlay()
+    u.dirty = true
+    if u.is_own(host, tab) { if u.main_there { u.out.push(.GiveTab("")) } else { u.toast = "There is no other window to go back to." }; return }
+    if !u.m.is_elsewhere(host, tab) { u.toast = "This tab isn't in another window."; return }
+    u.out.push(.TakeTab { host: host.clone(), tab: tab.clone() })
+    u.take_back(host, session, tab)
+}
+
+/// Shows a tab here that was in another window until now.
+fn Ui.take_back(mut u: Ui, host: str, session: str, tab: str) {
+    u.m.elsewhere.retain({ x => x.0 != host || x.1 != tab })
+    u.show_tab(host, session, tab)
+    u.claim = true
 }
 
 /// The tab has a window now. Another one takes its place here.

@@ -146,9 +146,12 @@ fn draw_strip(u: Ui, mut v: ui.View<Msg>, plan: BarPlan) {
 /// is, or dots if it doesn't say.
 fn tab_end(u: Ui, mut v: ui.View<Msg>, w: f32, h: f32, hot: bool, act: model.Activity, done: Option<u64>, what: Target) {
     let m = (h - 22.0) / 2.0
-    if what is .Tab { host, id, .. } && u.mute_w(host, id) > 0.0 {
+    if what is .Tab { host, id, .. } {
         let left: f32 = if hot || done is .Some(_) || act is .Working { 44.0 } else { 23.0 }
-        at(mut v, "mute", w - left - m, h / 2.0 - 7.0, 14.0, 14.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Muted, 14.0, u.pal.text_3) }
+        for g in u.tab_signs(host, id) {
+            at(mut v, if g == .Muted { "mute" } else { "window" }, w - left - m, h / 2.0 - 7.0, 14.0, 14.0, ui.StyleId.none()) { mut v => icon(mut v, "g", g, 14.0, u.pal.text_3) }
+            left += SIGN_W
+        }
     }
     if hot {
         let look = IconLook { size: 14.0, box: 22.0, ..quiet(u.pal) }
@@ -161,8 +164,21 @@ fn tab_end(u: Ui, mut v: ui.View<Msg>, w: f32, h: f32, hot: bool, act: model.Act
     }
 }
 
-/// The room for the crossed-out speaker of a muted tab.
-fn Ui.mute_w(u: Ui, host: str, tab: str) -> f32 { if u.muted.any({ m => m.0 == host && m.1 == tab }) { 20.0 } else { 0.0 } }
+/// What stands at the end of a tab's title, from the right: the crossed-out speaker of a muted one, and the windows of one that
+/// is open in another window.
+fn Ui.tab_signs(u: Ui, host: str, tab: str) -> Vec<Icon> {
+    let out: Vec<Icon> = []
+    if u.muted.any({ m => m.0 == host && m.1 == tab }) { out.push(.Muted) }
+    if u.m.is_elsewhere(host, tab) { out.push(.Windows) }
+    out
+}
+
+/// The room for them.
+fn Ui.signs_w(u: Ui, host: str, tab: str) -> f32 { u.tab_signs(host, tab).len().to_f32() * SIGN_W }
+const SIGN_W: f32 = 20.0
+
+/// What a screen reader says for a tab.
+fn Ui.tab_label(u: Ui, host: str, tab: str, title: str) -> str { if u.m.is_elsewhere(host, tab) { "$title, open in another window" } else { title.clone() } }
 
 priv fn draw_tab(u: Ui, mut v: ui.View<Msg>, h: u64, s: u64, i: u64, x: f32, w: f32, on: bool, hot: bool) {
     let p = u.pal
@@ -184,7 +200,7 @@ priv fn draw_tab(u: Ui, mut v: ui.View<Msg>, h: u64, s: u64, i: u64, x: f32, w: 
     })
     at(mut v, "t$i", x, 2.0, w, TAB_H - 4.0, st) { mut v =>
         v.on_click(Msg.ClickTab { host: host.id.clone(), session: ses.id.clone(), tab: tab.id.clone() })
-        v.describe(if on || picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title.text())
+        v.describe(if on || picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, u.tab_label(host.id, tab.id, title.text()))
         let programs = tab_programs(host, tab)
         let tw = tiles_width(programs.len() - 1)
         let in_h = TAB_H - 4.0
@@ -194,7 +210,7 @@ priv fn draw_tab(u: Ui, mut v: ui.View<Msg>, h: u64, s: u64, i: u64, x: f32, w: 
         if show_text {
             let done = host.tab_progress(tab)
             let working = act is .Working || done is .Some(_)
-            let tail: f32 = (if hot || working { 34.0 } else { 14.0 }) + u.mute_w(host.id, tab.id)
+            let tail: f32 = (if hot || working { 34.0 } else { 14.0 }) + u.signs_w(host.id, tab.id)
             let from = left + tw + 9.0
             let room = std.f32.max(8.0, w - from - tail)
             let ink = if on || picked { p.text } else if hot { ui.Color.mix_srgb(p.text_2, p.text, 0.5) } else { p.text_2 }

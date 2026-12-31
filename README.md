@@ -244,7 +244,10 @@ another pane. The gaps between panes, the edges of a floating pane and the sideb
 drag resizes in both directions. With the sidebar hidden, the empty part of the headers along the top moves the window
 
 Drop a tab or a pane outside the window and it opens in a window of its own. `Move Tab to New Window` in the tab's menu does the
-same. The tab stays in its session, so closing that window closes nothing in it
+same. The tab stays in its session, so closing that window closes nothing in it. Your other windows mark the tab and show two
+buttons in place of its panes: `Go to Window` brings its window to the front, and `Restore to This Window` closes that window and
+shows the tab here. Both are in the tab's menu and the command palette too, and `Restore to Main Window` sends the tab back from
+its own window. This needs a session bus, which every desktop has
 
 Files and folders move between panes too: drag one out of a file browser onto a terminal to type its path, or onto another file
 browser to copy it there. Hold it over a tab to open that tab first, also one of another host. Between hosts the files go through

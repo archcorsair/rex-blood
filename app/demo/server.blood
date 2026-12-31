@@ -442,7 +442,7 @@ pub fn run_demo(mut u: Ui, mut win: Win) needs { ui.WindowHost, ui.LinuxHost, st
         win.tick(mut u, now)
         for o in d.answer(mut u) {
             if o is .Win(.Close) { return }
-            if o is .TabWindow { .. } { u.toast = "The demo has only this window."; u.dirty = true }
+            if o is .TabWindow { .. } | .GoToWindow { .. } { u.toast = "The demo has only this window."; u.dirty = true }
             let _ = win.local(mut u, o.clone())
         }
         u.pump()

@@ -307,7 +307,7 @@ fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: mode
             if on { at(mut v, "on", 0.0, 0.0, w, SIDE_ROW, v.style(ui.Style { corners: .Capsule, ..side_look(p, on, ground) })) { mut v => v.decorative() } }
         }
         v.on_click(Msg.ClickTab { host: h.id.clone(), session: s.id.clone(), tab: t.id.clone() })
-        v.describe(if on || picked is .Some(_) { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title.text())
+        v.describe(if on || picked is .Some(_) { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, u.tab_label(h.id, t.id, title.text()))
         let programs = tab_programs(h, t)
         at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0 + (if programs.len() > 1 { 1.0 } else { 0.0 }), tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, true, u.tab_key(h.id, s.id, s.tabs.find_index({ x => x.id == t.id }) ?? s.tabs.len(), s.tabs.len())) }
         let done = h.tab_progress(t)
@@ -315,7 +315,7 @@ fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: mode
         // Titles line up whatever the number of tiles.
         let from: f32 = 9.0 + tiles_width(0) + 10.0
         let ty: f32 = if programs.len() > 1 { 8.0 } else { 7.0 }
-        let room = std.f32.max(8.0, w - from - (if hot || working { 36.0 } else { 14.0 }) - u.mute_w(h.id, t.id))
+        let room = std.f32.max(8.0, w - from - (if hot || working { 36.0 } else { 14.0 }) - u.signs_w(h.id, t.id))
         at(mut v, "title", from, ty - (u.cfg.sidebar_font_size - TEXT_PT) * 0.6, room, 20.0, ui.StyleId.none()) { mut v =>
             title_line(mut v, "l", title.main, title.sub, room, u.cfg.sidebar_font_size, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on || hot || picked is .Some(_) { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, if on { p.text_2 } else { p.text_3 }, ground)
         }

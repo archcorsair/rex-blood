@@ -356,6 +356,8 @@ pub struct Ui {
     /// Set in the quick terminal's own window, and for the others what is known of its shortcut.
     pub quick: Option<Quick> = .None
     pub quick_info: QuickInfo = QuickInfo {}
+    /// There is a window that isn't for one tab only, so a tab in a window of its own can go back there.
+    pub main_there: bool = false
     /// Start the program again once this window is closed.
     pub restart: bool = false
     pub past: KeysPast = .None
@@ -442,6 +444,9 @@ pub enum Msg {
     SendTab { host: str, session: str, tab: str, to: str }
     /// Show a tab in a window of its own.
     TabToWindow { host: str, session: str, tab: str }
+    /// For a tab that has one: go to that window, or bring the tab back from there.
+    GoToWindow { host: str, tab: str }
+    RestoreTab { host: str, session: str, tab: str }
     MarkTab { host: str, tab: str, unread: bool }
     MuteTab { host: str, tab: str }
     /// Put a session before another one of its host, or last.
@@ -749,6 +754,7 @@ pub fn Ui.geo(u: Ui) -> Geo {
 /// The panes and dividers of the tab on screen.
 pub fn Ui.placement(u: Ui) -> model.Placement {
     let .Some((h, s, t)) = u.m.current_tab() else { return model.Placement {} }
+    if u.m.shows_elsewhere() { return model.Placement {} }
     u.m.hosts[h].sessions[s].tabs[t].place(u.geo().panes, GAP)
 }
 

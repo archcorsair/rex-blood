@@ -116,6 +116,11 @@ pub enum Out {
     NewWindow
     /// The same for one tab, which leaves this window. The token lets the new one come to the front.
     TabWindow { pub host: str, pub session: str, pub tab: str, pub token: str }
+    /// Bring the window that has this tab to the front, or close it as the tab shows here again.
+    GoToWindow { pub host: str, pub tab: str, pub token: str }
+    TakeTab { pub host: str, pub tab: str }
+    /// Show this window's own tab in the main window, and close this one.
+    GiveTab(str)
     /// Another window, with made-up content.
     TryDemo
     /// Show or hide the quick terminal, with the desktop's token to come to the front. Its own window gets these from the bus.
@@ -214,6 +219,8 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .Fold { host, session } => u.fold(host, session)
         .SendTab { host, session, tab, to } => { u.close_overlay(); u.send_tab((host, session, tab), to) }
         .TabToWindow { host, session, tab } => u.tab_to_window(host, session, tab)
+        .GoToWindow { host, tab } => u.go_to_window(host, tab)
+        .RestoreTab { host, session, tab } => u.restore_tab(host, session, tab)
         .MarkTab { host, tab, unread } => { u.close_overlay(); u.mark_tab(host, tab, unread) }
         .MuteTab { host, tab } => {
             u.close_overlay()
@@ -808,6 +815,12 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
     let host = u.m.host.clone()
     let session = u.m.session.clone()
     if u.leaves_out(act) { u.close_overlay(); u.toast = "Not available in the quick terminal"; u.dirty = true; return }
+    if block.is_empty() && u.m.shows_elsewhere() && act is .SplitRight | .SplitDown | .SplitBest | .OpenFileBrowser | .FloatPane | .MinimizePane | .NextPane | .PreviousPane {
+        u.close_overlay()
+        u.toast = ELSEWHERE
+        u.dirty = true
+        return
+    }
     match act {
         .NewTab => {
             if u.m.current() is .None { if !host.is_empty() { u.new_session(host, "") }; return }
@@ -837,6 +850,8 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .MoveTabToSession => if u.here() is .Some(_) { u.toggle(u.pick(.Send, "")) }
         .MoveTabToNextSession | .MoveTabToPreviousSession => u.send_along(act == .MoveTabToNextSession)
         .MoveTabToNewWindow => if u.here() is .Some((h, s, t)) { u.tab_to_window(h, s, t) }
+        .GoToWindow => if u.here() is .Some((h, _, t)) { u.go_to_window(h, t) }
+        .RestoreTab => if u.here() is .Some((h, s, t)) { u.restore_tab(h, s, t) }
         .MarkUnread => { u.close_overlay(); u.mark_tabs() }
         .MuteTab => { u.close_overlay(); u.mute_tabs() }
         .SplitRight => { u.close_overlay(); u.split(block, false) }
@@ -1351,7 +1366,7 @@ pub fn Ui.command_rows(u: Ui, q: str) -> Vec<CommandRow> {
     let first: Vec<CommandRow> = []
     let rest: Vec<CommandRow> = []
     for a in settings.ACTIONS {
-        if a.key.is_empty() || a.act == .Commands || u.leaves_out(a.act) || (a.key.starts_with("tab_") && want.is_empty()) { continue }
+        if a.key.is_empty() || a.act == .Commands || u.leaves_out(a.act) || !u.fits_window(a.act) || (a.key.starts_with("tab_") && want.is_empty()) { continue }
         // By what it says now, and by its usual name.
         let t = std.text.ascii_lower_str("${u.title_of(a.act)} ${a.title}")
         if !has_words(t, want) { continue }

@@ -3,7 +3,7 @@
 /// Without a bus the app works the same, with its own defaults.
 namespace app
 
-enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Theme, Own, Keys, Quiet }
+enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Theme, Own, Keys, Names, Give, Quiet }
 
 struct Asked { serial: u32, what: BusAsk }
 
@@ -33,8 +33,12 @@ pub linear struct Desktop {
     icon: str = APP_ID
     /// The number on the app's icon.
     count: u32 = 0
-    /// Whether the window was in use when it last asked for the app's name on the bus.
-    named: Option<bool> = .None
+    /// The names on the bus that this window shares with others, and whether it was in use when it last asked for each.
+    named: Vec<(str, bool)> = []
+    /// The host of `--host`, the names of the windows there are, and the one this window has for its own tab.
+    given: str = ""
+    windows: Vec<str> = []
+    own: str = ""
     /// The answer of the window that got our errand.
     handed: Option<bool> = .None
     /// The shortcut of the quick terminal, in its own process only.
@@ -85,18 +89,18 @@ const APP_PATH: str = "/io/github/archcorsair/RexBlood"
 /// How long a window that already runs has to answer before we open one of our own.
 const HAND_OVER_NS: u64 = 3_000_000_000
 
-pub fn Desktop.open(uid: u32, quick: bool = false) -> Desktop needs { std.sys.Env, std.sys.Net, std.os.Libc } {
+pub fn Desktop.open(uid: u32, quick: bool = false, given: str = "") -> Desktop needs { std.sys.Env, std.sys.Net, std.os.Libc } {
     let path = dbus.socket_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
     let fd: Option<std.os.Fd> = if path.is_empty() { .None } else { try std.os.unix_connect_nonblocking(path) }
     let gnome = (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").split(":").contains("GNOME")
-    let d = Desktop { fd, has_bus: !path.is_empty(), gnome, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new() }
+    let d = Desktop { fd, has_bus: !path.is_empty(), gnome, given: given.clone(), inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new() }
     if d.fd is .None { return d }
     d.outbox.push_byte(0)
     d.outbox.push_str("AUTH EXTERNAL ")
     d.outbox.push_str(std.enc.hex_str(std.bytes.of_str("$uid")))
     d.outbox.push_str("\r\n")
     d.call(.Hello, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "Hello" }, dbus.Writer.new())
-    if quick { d.start_quick() }
+    if quick { d.start_quick() } else { d.watch_windows() }
     for rule in [
         "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'"
         "type='signal',interface='$REQUEST',member='Response'"
@@ -146,6 +150,7 @@ fn Desktop.hang_up(mut d: Desktop) needs { std.sys.Net } {
     if move std.mem.replace(mut d.fd, .None) is .Some(fd) { std.sys.Net.close_quiet(move fd) }
     d.outbox.clear()
     d.inbox.clear()
+    d.windows = []
 }
 
 /// Takes what arrived. Changes `u` when the desktop's look changed or a notification was clicked.
@@ -199,6 +204,8 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
                 .Theme => if failed { u.no_chooser() } else if m.body.len() > 0 && m.body[0] is .Text(path) { d.choosers.push(path.clone()) }
                 .Link(url) => if failed { u.out.push(.RunOpener(url.clone())) }
                 .HandOver => d.handed = .Some(!failed)
+                .Names => if !failed && m.body.len() > 0 && m.body[0] is .List(all) { for x in all { if x is .Text(name) { d.note_window(name, true) } } }
+                .Give => if failed { u.toast = "The main window can't show this tab right now."; u.dirty = true } else { u.closing = true }
                 .Own => d.handed = .Some(!failed && m.body == [dbus.Value.Num(1)])
                 .Keys => d.take_keys(if !failed && m.body.len() > 0 && m.body[0] is .Text(path) { path.clone() } else { "" })
                 _ => {}
@@ -211,6 +218,8 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
                 d.show_look(mut u)
             }
             if d.quick_signal(mut u, m) { return }
+            // Only the bus itself says who is there.
+            if m.member == "NameOwnerChanged" && m.sender == DBUS && m.body.len() == 3 && m.body[0] is .Text(name) { d.note_window(name, m.body[2] != dbus.Value.Text("")); return }
             if m.iface == REQUEST && m.member == "Response" {
                 let .Some(i) = d.choosers.find_index({ c => c == m.path }) else { return }
                 drop_at(mut d.choosers, i)
@@ -229,9 +238,9 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
         }
         .Call => {
             // Without the name nobody has a reason to call.
-            let ours = d.named is .Some(_) && m.iface == APP_IFACE && m.member == "Open" && m.body.len() == 2
+            let ours = d.named.any({ n => n.0 == APP_ID }) && m.iface == APP_IFACE && m.member == "Open" && m.body.len() == 2
             if ours { take_errands(mut u, m.body) }
-            let ours = ours || (d.keys is .Some(_) && take_quick(mut u, m))
+            let ours = ours || (if d.keys is .Some(_) { take_quick(mut u, m) } else { d.take_window(mut u, m) })
             d.serial += 1
             if d.outbox.len() < OUTBOX_MAX { d.outbox.push_bytes(dbus.answer(d.serial, m, if ours { "" } else { "org.freedesktop.DBus.Error.UnknownMethod" }).view_of()) }
         }
@@ -254,18 +263,16 @@ fn text_entry(v: dbus.Value, name: str) -> str {
     ""
 }
 
-/// Takes the app's name on the bus, where other starts of the program find this window. The one in use has it, and the
+/// Takes a name on the bus by which other processes find this window, such as the app's own. The one in use has it, and the
 /// others wait in line.
-pub fn Desktop.take_name(mut d: Desktop, active: bool) needs { std.sys.Net } {
-    if d.fd is .None || d.named == .Some(active) { return }
-    let new = d.named is .None
-    d.named = .Some(active)
+pub fn Desktop.take_name(mut d: Desktop, name: str, active: bool) needs { std.sys.Net } {
+    if d.fd is .None || d.named.contains((name.clone(), active)) { return }
+    let new = !d.named.any({ n => n.0 == name })
+    d.named.retain({ n => n.0 != name })
+    d.named.push((name.clone(), active))
     if !active && !new { return }
-    let w = dbus.Writer.new()
-    w.text(APP_ID)
     // Others may take it over, and a window in use takes it from them.
-    w.u32(if active { 3 } else { 1 })
-    d.call(.Quiet, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "RequestName", sig: "su" }, w)
+    d.ask_name("RequestName", name, .Some(if active { 3 } else { 1 }))
     d.send()
 }
 
@@ -427,7 +434,7 @@ fn chosen_file(body: Vec<dbus.Value>) -> Option<str> {
 }
 
 pub fn Desktop.close(move d: Desktop) needs { std.sys.Net } {
-    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, icon: _, named: _, handed: _, keys: _ } = move d
+    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, icon: _, named: _, given: _, windows: _, own: _, handed: _, keys: _ } = move d
     if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
 }
 
@@ -491,6 +498,11 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
             place.keep(u, st)
             if !start_window(place.given) { u.toast = "Can't start another window."; u.dirty = true }
         }
+        .GoToWindow { host, tab, token } => d.ask_window((host, tab), GO_TO_WINDOW, token)
+        .TakeTab { host, tab } => d.ask_window((host, tab), RESTORE_TAB, "")
+        .GiveTab(token) => if u.m.apart is .Some(a) { d.ask_window((a.host.clone(), a.own.clone()), SHOW_TAB, token) }
+        // It has one already.
+        .TabWindow { host, tab, token, .. } if u.m.is_elsewhere(host, tab) => d.ask_window((host, tab), GO_TO_WINDOW, token)
         .TabWindow { host, session, tab, token } => {
             place.keep(u, st)
             let with: Vec<str> = ["--tab", "$tab $session $host"]

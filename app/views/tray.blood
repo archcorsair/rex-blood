@@ -14,6 +14,7 @@ const CAPSULE_GAP: f32 = 6.0
 fn Ui.tray(u: Ui) -> Vec<Capsule> {
     let out: Vec<Capsule> = []
     let .Some((h, s, t)) = u.m.current_tab() else { return out }
+    if u.m.shows_elsewhere() { return out }
     let g = u.geo().panes
     let (left, right) = (g.x + TOAST_GAP, g.x + g.w - TOAST_GAP)
     let n: u64 = 0

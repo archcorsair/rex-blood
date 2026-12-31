@@ -25,6 +25,7 @@ struct Item {
 
 /// What an action is called right now. Two of them turn something on and off again, and some are about all selected tabs.
 fn Ui.title_of(u: Ui, a: settings.Action) -> str {
+    if a is .RestoreTab { let (host, _, tab) = u.here() ?? ("", "", ""); return u.restore_word(host, tab) }
     if a is .MuteTab | .MarkUnread | .CloseTab | .MoveTabLeft | .MoveTabRight | .MoveTabToSession | .MoveTabToNextSession | .MoveTabToPreviousSession { tab_word(u, a, u.meant()) } else { settings.action_title(a) }
 }
 
@@ -81,7 +82,14 @@ fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
                     let others: Vec<Item> = []
                     for o in h.sessions { if o.id != s.id { others.push(Item { title: session_name(o), msg: .SendTab { host: h.id.clone(), session: s.id.clone(), tab: id.clone(), to: o.id.clone() } }) } }
                     if !others.is_empty() { out.push(sub("Move to Session", move others)) }
-                    if !u.leaves_out(.MoveTabToNewWindow) { out.push(Item { title: settings.action_title(.MoveTabToNewWindow), hint: u.keys.hint(.MoveTabToNewWindow), msg: .TabToWindow { host: h.id.clone(), session: s.id.clone(), tab: id.clone() } }) }
+                    for a in u.window_acts(h.id, id) {
+                        if u.leaves_out(a) { continue }
+                        out.push(match a {
+                            .GoToWindow => Item { title: settings.action_title(a), hint: u.keys.hint(a), msg: .GoToWindow { host: h.id.clone(), tab: id.clone() } }
+                            .RestoreTab => Item { title: u.restore_word(h.id, id), hint: u.keys.hint(a), msg: .RestoreTab { host: h.id.clone(), session: s.id.clone(), tab: id.clone() } }
+                            _ => Item { title: settings.action_title(a), hint: u.keys.hint(a), msg: .TabToWindow { host: h.id.clone(), session: s.id.clone(), tab: id.clone() } }
+                        })
+                    }
                     out.push(gap())
                     out.push(Item { title: tab_word(u, .MarkUnread, [(h.id.clone(), s.id.clone(), id.clone())]), hint: u.hint(.MarkUnread), msg: .MarkTab { host: h.id.clone(), tab: id.clone(), unread: !u.tab_unread(h.id, id) } })
                     out.push(Item { title: tab_word(u, .MuteTab, [(h.id.clone(), s.id.clone(), id.clone())]), hint: u.hint(.MuteTab), msg: .MuteTab { host: h.id.clone(), tab: id.clone() } })
@@ -221,7 +229,9 @@ fn tab_lines(u: Ui) -> Vec<Item> {
             out.push(Item { title: u.m.hosts[h].tab_title(ses.tabs[i]).text(), hint: u.hint(go[i]), on: ses.tabs[i].id == ses.active_tab, msg: .ShowTab { host: u.m.host.clone(), session: ses.id.clone(), tab: ses.tabs[i].id.clone() } })
         }
         out.push(gap())
-        out.append_move(act_lines(u, [.Some(.RenameTab), .Some(.MoveTabLeft), .Some(.MoveTabRight), .Some(.MoveTabToSession), .Some(.MoveTabToNewWindow), .Some(.MarkUnread), .Some(.MuteTab), .None, .Some(.CloseTab)]))
+        out.append_move(act_lines(u, [.Some(.RenameTab), .Some(.MoveTabLeft), .Some(.MoveTabRight), .Some(.MoveTabToSession)]))
+        for a in u.window_acts(u.m.host, ses.active_tab) { out.append_move(act_lines(u, [.Some(a)])) }
+        out.append_move(act_lines(u, [.Some(.MarkUnread), .Some(.MuteTab), .None, .Some(.CloseTab)]))
         if ses.tabs.len() > 1 { out.push(act_item(u, .CloseOtherTabs, "")) }
     }
     out

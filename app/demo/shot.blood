@@ -123,7 +123,7 @@ fn set_scene(mut u: Ui, name: str) {
     // `theme:Nord`, for the website.
     if name.starts_with("theme:") { u.cfg.dark_theme = name.replace("theme:", ""); u.cfg.light_theme = u.cfg.dark_theme.clone() }
     match name {
-        "sidebar" | "card" | "marks" | "disconnected" | "host-menu" | "minimized-side" | "login-needed" => u.cfg.tabs = .Side
+        "sidebar" | "card" | "marks" | "disconnected" | "host-menu" | "minimized-side" | "login-needed" | "elsewhere-side" => u.cfg.tabs = .Side
         "buttons-left" => { u.chrome.left = [.Close, .Minimize, .Maximize]; u.chrome.right = [] }
         "desktop-title-bar" => u.chrome.client = false
         _ => {}
@@ -176,6 +176,11 @@ fn open_scene(mut u: Ui, name: str) {
             u.forward_ready("2", u.forwarded, 5173, "f1")
         }
         "marks" => { u.muted = [("1", "t2"), ("1", "t3")]; u.m.mark_unread("1", "a7") }
+        "elsewhere" | "elsewhere-side" => {
+            u.m.elsewhere = [("1", "t2")]
+            u.muted = [("1", "t2")]
+            u.show_tab("1", "harbor", "t2")
+        }
         "disconnected" => {
             for i in 1u64..3 { u.m.hosts[i].sessions = []; u.m.hosts[i].conn = .Off }
             u.folded.push(("", OFF_OPEN))

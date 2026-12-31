@@ -73,7 +73,8 @@ fn Ui.tick_motion(mut u: Ui, now: u64) {
     let still = u.calm || !u.cfg.animation
     let tab: str = ""
     let known: Vec<str> = []
-    if u.m.current_tab() is .Some((h, s, t)) {
+    // A tab that comes back from its own window is just there too.
+    if !u.m.shows_elsewhere() && u.m.current_tab() is .Some((h, s, t)) {
         let x = u.m.hosts[h].sessions[s].tabs.get_view(t)
         if x is .Some(x) { tab = "${u.m.host} ${x.id}"; known = x.blocks() }
     }

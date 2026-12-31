@@ -4,7 +4,7 @@ namespace settings
 @derive(Copy, Eq, Show)
 pub enum Action {
     NewTab, CloseTab, CloseOtherTabs, NextTab, PreviousTab, MoveTabLeft, MoveTabRight, RenameTab
-    MoveTabToSession, MoveTabToNextSession, MoveTabToPreviousSession, MoveTabToNewWindow, MarkUnread, MuteTab
+    MoveTabToSession, MoveTabToNextSession, MoveTabToPreviousSession, MoveTabToNewWindow, GoToWindow, RestoreTab, MarkUnread, MuteTab
     GoToTab, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, LastTab
     SplitRight, SplitDown, SplitBest, ClosePane, CloseOtherPanes, ZoomPane, FloatPane, MinimizePane, RenamePane
     FocusLeft, FocusRight, FocusUp, FocusDown, NextPane, PreviousPane, NavigateBack, NavigateForward
@@ -39,7 +39,7 @@ pub struct ActionInfo { pub act: Action, pub key: str, pub title: str, pub chord
 
 // The shortcuts of the Windows app, except where Linux has another use for the keys: programs get plain Ctrl+C, Ctrl+V and
 // Alt+Enter, desktops open a terminal with Ctrl+Alt+T, Ctrl+PgUp and Ctrl+PgDn change tabs, and Shift+Ins pastes the selection.
-pub const ACTIONS: [ActionInfo; 115] = [
+pub const ACTIONS: [ActionInfo; 117] = [
     ActionInfo { act: .NewTab, key: "new_tab", title: "New Tab", chords: "ctrl+shift+t" }
     ActionInfo { act: .CloseTab, key: "close_tab", title: "Close Tab", chords: "ctrl+alt+w" }
     ActionInfo { act: .CloseOtherTabs, key: "close_other_tabs", title: "Close Other Tabs", chords: "" }
@@ -52,6 +52,8 @@ pub const ACTIONS: [ActionInfo; 115] = [
     ActionInfo { act: .MoveTabToNextSession, key: "move_tab_to_next_session", title: "Move Tab to Next Session", chords: "" }
     ActionInfo { act: .MoveTabToPreviousSession, key: "move_tab_to_previous_session", title: "Move Tab to Previous Session", chords: "" }
     ActionInfo { act: .MoveTabToNewWindow, key: "move_tab_to_new_window", title: "Move Tab to New Window", chords: "" }
+    ActionInfo { act: .GoToWindow, key: "go_to_window", title: "Go to Window", chords: "" }
+    ActionInfo { act: .RestoreTab, key: "restore_tab", title: "Restore Tab", chords: "" }
     ActionInfo { act: .MarkUnread, key: "mark_unread", title: "Mark Tab as Unread", chords: "ctrl+alt+u" }
     ActionInfo { act: .MuteTab, key: "mute_tab", title: "Mute Tab", chords: "" }
     ActionInfo { act: .GoToTab, key: "go_to_tab", title: "Go to Tab", chords: "" }

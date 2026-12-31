@@ -145,6 +145,8 @@ pub struct State {
     /// The one session this window is for, by its label, or empty. Others stay out of the list.
     pub only: str = ""
     pub apart: Option<Apart> = .None
+    /// Host and ID of the tabs that have a window of their own right now, other than this one.
+    pub elsewhere: Vec<(str, str)> = []
 }
 
 /// Set in a window that was opened for one tab. All clients of a session share its active tab, so in this session such a window
@@ -186,9 +188,25 @@ pub fn State.current_tab(s: State) -> Option<(u64, u64, u64)> {
     if ses.tabs.is_empty() { .None } else { .Some((h, x, 0)) }
 }
 
+pub fn State.is_elsewhere(s: State, host: str, tab: str) -> bool { s.elsewhere.any({ x => x.0 == host && x.1 == tab }) }
+
+/// Whether a pane is in such a tab.
+pub fn State.has_elsewhere(s: State, host: str, block: str) -> bool {
+    let .Some(h) = s.host_ix(host) else { return false }
+    !s.elsewhere.is_empty() && s.hosts[h].sessions.any({ x => x.tabs.any({ t => s.is_elsewhere(host, t.id) && t.blocks().contains(block) }) })
+}
+
+/// Whether the tab on screen shows its panes in another window, and only says so here.
+pub fn State.shows_elsewhere(s: State) -> bool {
+    if s.elsewhere.is_empty() { return false }
+    let .Some((h, x, t)) = s.current_tab() else { return false }
+    s.is_elsewhere(s.host, s.hosts[h].sessions[x].tabs[t].id)
+}
+
 /// The pane that gets typing in the tab on screen, or empty.
 pub fn State.focused_block(s: State) -> str {
     let .Some((h, x, t)) = s.current_tab() else { return "" }
+    if s.shows_elsewhere() { return "" }
     s.hosts[h].sessions[x].tabs[t].focused.clone()
 }
 
