@@ -15,7 +15,7 @@ pub enum News {
     OnDisk(str)
     /// The person closed the question for the password.
     Dismissed
-    /// The password was wrong, or this person may not install anything.
+    /// This person may not install anything, and was not even asked for a password.
     NotAllowed
     /// The desktop has nothing that asks for the password in a window. These words install the update in a terminal, if it can ask there.
     NoDialog(Vec<str>)
@@ -122,7 +122,7 @@ priv fn read_disk(program: str) -> News needs { std.sys.Process } {
 }
 
 /// polkit's `pkexec` shows the desktop's question for the password. packaging/io.github.archcorsair.RexBlood.policy has its words.
-priv fn ask_and_install(program: str, stop: std.tasks.CancelSource, tip: bool) -> News needs { std.sys.Process } {
+priv fn ask_and_install(program: str, stop: std.tasks.CancelSource, tip: bool) -> News needs { std.sys.Clock, std.sys.Process } {
     let cmd = std.sys.command("pkexec")
     // Without a dialog it would ask in the terminal that started the app, and wait there unseen.
     cmd.args = ["--disable-internal-agent", program.clone(), "--update"]
@@ -130,6 +130,7 @@ priv fn ask_and_install(program: str, stop: std.tasks.CancelSource, tip: bool) -
     let how = std.sys.SpawnOptions.piped()
     how.stdin = .Null
     how.stdout = .Null
+    let from = std.sys.Clock.now()
     let child = std.sys.spawn_io(cmd, how) ?? { return .NoDialog(in_terminal(root_tool(), program, tip)) }
     let said = std.bytes.Bytes.new()
     let exit: std.sys.Exit = loop {
@@ -142,16 +143,21 @@ priv fn ask_and_install(program: str, stop: std.tasks.CancelSource, tip: bool) -
         let _ = child.read_stderr_within(mut said, 1_000_000) ?? 0
         match step { .Ok(.Some(e)) => break e, .Ok(.None) => {}, .Err(_) => { child.abort(); return .NotInstalled("The installation can't be watched.") } }
     }
+    let took = std.sys.Clock.now() - from
     while said.len() < 65_536 && (child.read_stderr_within(mut said, 100_000_000) ?? 0) > 0 {}
     child.abort()
     let text = std.text.from_utf8_lossy(said.view_of())
     match exit {
         .Code(0) => read_disk(program)
         .Code(126) => .Dismissed
-        .Code(127) => if nobody_asked(text) { .NoDialog(in_terminal(root_tool(), program, tip)) } else { .NotAllowed }
+        .Code(127) => if nobody_asked(text) { .NoDialog(in_terminal(root_tool(), program, tip)) } else if took < ASKED_NS { .NotAllowed } else { .Dismissed }
         _ => .NotInstalled(reason(text))
     }
 }
+
+/// KDE's password window says the same when it is canceled as after a wrong password, which it told the person itself. Without a
+/// window the refusal comes sooner than this.
+const ASKED_NS: u64 = 500_000_000
 
 /// Whether `pkexec` had no way to ask for the password: no agent, no polkit, or no right to ask. A wrong password ends with the
 /// same code. It says this in English everywhere.
