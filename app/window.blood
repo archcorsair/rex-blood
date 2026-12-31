@@ -28,6 +28,8 @@ struct Win {
     ime: ui.ImeCursor
     ime_block: str = ""
     look: WinLook
+    /// What the card says that is outside the window during a drag.
+    card: Option<ui.DragCard> = .None
 }
 
 /// What the window was set up with: the fonts from the config and the desktop, and whose title bar.
@@ -149,7 +151,7 @@ fn Win.handle(mut w: Win, mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool 
     }
     if down && ui.engine.button_from_mods(ev.mods) is .Right { u.right_on = menu_under(w.scene, u, x, y) }
     if down && w.press_chrome(mut u, ev) { return true }
-    if ui.drag_of(ev) is .Some(d) { w.on_drag(mut u, d); return true }
+    if ui.drag_of(ev) is .Some(d) { if d.own { w.on_guest(mut u, d) } else { w.on_drag(mut u, d) }; return true }
     if !carry_event(mut u, mut w.scene, ev) || !u.on_event(ev, ime) || passed { return true }
     let key_on: Option<ui.Rect> = if ev.kind == ui.engine.EV_KEY && u.overlay is .Settings { w.scene.rect_of(w.scene.focused()) } else { .None }
     if !w.sh.route_event_with(ev, mut w.scene, mut u, draw, on_msg) { return false }
@@ -177,6 +179,19 @@ fn Win.on_drag(w: Win, mut u: Ui, d: ui.DragOver) needs { ui.LinuxHost } {
     u.focus_pane(to)
     let cell: (u64, u64) = if u.pane_at(d.x, d.y) is .Some(p) { u.cell_at(p, d.x, d.y) } else { (0, 0) }
     u.out.push(.TakeDrop { host: u.m.host.clone(), session: u.m.session.clone(), block: to, cell })
+}
+
+/// Another window of the app drags its tab over this one, or drops it.
+fn Win.on_guest(mut w: Win, mut u: Ui, d: ui.DragOver) needs { ui.LinuxHost } {
+    match d.step {
+        .Over => { let takes = u.guest_over(mut w.scene, d.x, d.y); w.sh.take_drag(takes) }
+        .Left => u.guest_left()
+        .Dropped => {
+            let token = w.sh.dropped_own() ?? ""
+            w.sh.drag_done()
+            u.guest_dropped(token)
+        }
+    }
 }
 
 /// Something in the sidebar or the tab bar that a press can be about.

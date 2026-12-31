@@ -1001,6 +1001,11 @@ uint64_t blood_linux_window_control(uint64_t host, uint32_t op, int32_t a, int32
         s->dressed_w = 0u;
         return 1u;
     }
+    if (op == UI_CONTROL_CARD) {
+        if (s->kind == UI_SURFACE_XCB) x11_card_place(s, (float)a / 16.0f, (float)b / 16.0f);
+        else if (s->kind == UI_SURFACE_WAYLAND) wayland_card_place(s, (float)a / 16.0f, (float)b / 16.0f);
+        return 1u;
+    }
     if (s->kind == UI_SURFACE_XCB) return x11_window_control(s, op, a, b);
     return s->kind == UI_SURFACE_WAYLAND ? wayland_window_control(s, op, a, b) : 0u;
 }
@@ -1034,15 +1039,24 @@ void blood_linux_drag_answer(uint64_t host, uint32_t answer) {
 }
 
 uint64_t blood_linux_drag_start(uint64_t host, const uint8_t *files, uint64_t files_len, const uint8_t *text, uint64_t text_len,
-                                const uint8_t *label, uint64_t label_len, uint32_t face, uint32_t paper, uint32_t edge, uint32_t ink) {
+                                const uint8_t *label, uint64_t label_len, uint32_t face, uint32_t paper, uint32_t edge, uint32_t ink, uint32_t own) {
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0u;
     DragOffer offer = {
         .files = files, .text = text, .label = label, .files_len = files_len, .text_len = text_len, .label_len = label_len,
-        .face = face, .paper = paper, .edge = edge, .ink = ink,
+        .face = face, .paper = paper, .edge = edge, .ink = ink, .own = own != 0u,
     };
     if (s->kind == UI_SURFACE_XCB) return x11_drag_start(s, &offer);
     return s->kind == UI_SURFACE_WAYLAND ? wayland_drag_start(s, &offer) : 0u;
+}
+
+uint64_t blood_linux_card_show(uint64_t host, const uint8_t *label, uint64_t label_len, const uint8_t *note, uint64_t note_len,
+                               uint32_t face, uint32_t paper, uint32_t edge, uint32_t ink, uint32_t faint) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead) return 0u;
+    DragOffer look = { .label = label, .label_len = label_len, .note = note, .note_len = note_len, .face = face, .paper = paper, .edge = edge, .ink = ink, .faint = faint };
+    if (s->kind == UI_SURFACE_XCB) return x11_card_show(s, &look);
+    return s->kind == UI_SURFACE_WAYLAND ? wayland_card_show(s, &look) : 0u;
 }
 
 void blood_linux_drag_end(uint64_t host) {

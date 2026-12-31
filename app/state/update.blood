@@ -77,6 +77,9 @@ pub enum Out {
     /// Let other programs have files of this computer that are dragged out of the window, or end that drag.
     HandOut { pub paths: Vec<str>, pub label: str }
     EndDrag
+    /// This window's own tab, for a main window to take, and then the word it is known by to the other windows.
+    HandTab { pub host: str, pub tab: str, pub label: str }
+    TellTab { pub host: str, pub tab: str, pub token: str }
     /// Bring files here from another machine for that, and the next one of them.
     TakeOut { pub id: u64, pub from: FocusAt, pub items: Vec<DragItem> }
     TakeNext(u64)

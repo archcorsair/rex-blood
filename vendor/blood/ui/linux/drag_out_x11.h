@@ -1,4 +1,4 @@
-// Files dragged out of the window on X11 (XDND, versions 3 to 5). Included by x11_linux.c. The button that is down keeps
+// Files, or something for another window of the app, dragged out of the window on X11 (XDND, versions 3 to 5). Included by x11_linux.c. The button that is down keeps
 // the pointer with the window, so the app gets its moves and the release as ever. Here the other program under the pointer
 // is told, too.
 #pragma once
@@ -63,7 +63,8 @@ static void x11_out_moved(LinuxShell *s, X11ClipState *cs) {
     if (over != o->over) {
         x11_out_leave(s, cs);
         o->over = over;
-        if (over) x11_out_say(s, cs, X11_ENTER, (version < 5u ? version : 5u) << 24 | 1u, cs->atoms[X11_FILES], cs->atom_text_plain_utf8, cs->atom_utf8);
+        bool own = o->data && o->data->own;
+        if (over) x11_out_say(s, cs, X11_ENTER, (version < 5u ? version : 5u) << 24 | (own ? 0u : 1u), own ? cs->own_type : cs->atoms[X11_FILES], own ? 0u : cs->atom_text_plain_utf8, own ? 0u : cs->atom_utf8);
     }
     if (over) x11_out_place(s, cs);
 }
@@ -113,9 +114,58 @@ static bool x11_out_message(LinuxShell *s, X11ClipState *cs, const xcb_client_me
     return true;
 }
 
+// The card in a window of its own, which isn't shown yet. Square, as not every desktop lets a window be see-through.
+static xcb_window_t x11_card_make(LinuxShell *s, const DragOffer *look, uint16_t *w, uint16_t *h) {
+    const xcb_screen_t *scr = xcb_setup_roots_iterator(xcb_get_setup(s->xcb)).data;
+    DragCard card;
+    if (!scr || (scr->root_depth != 24u && scr->root_depth != 32u) || !drag_card_draw(s, look, 0.0f, 0.0f, drag_square, 1.0f, &card)) return XCB_WINDOW_NONE;
+    *w = (uint16_t)card.w;
+    *h = (uint16_t)card.h;
+    xcb_pixmap_t pix = xcb_generate_id(s->xcb);
+    xcb_gcontext_t gc = xcb_generate_id(s->xcb);
+    xcb_create_pixmap(s->xcb, scr->root_depth, pix, s->xroot, *w, *h);
+    xcb_create_gc(s->xcb, gc, pix, 0u, NULL);
+    for (uint32_t y = 0u; y < card.h; y++) {
+        xcb_put_image(s->xcb, XCB_IMAGE_FORMAT_Z_PIXMAP, pix, gc, *w, 1u, 0, (int16_t)y, 0u, scr->root_depth, card.w * 4u, (const uint8_t *)&card.px[y * card.w]);
+    }
+    xcb_window_t win = xcb_generate_id(s->xcb);
+    xcb_create_window(s->xcb, XCB_COPY_FROM_PARENT, win, s->xroot, 0, 0, *w, *h, 0u,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual, XCB_CW_BACK_PIXMAP | XCB_CW_OVERRIDE_REDIRECT, (uint32_t[2]){ pix, 1u });
+    xcb_free_gc(s->xcb, gc);
+    xcb_free_pixmap(s->xcb, pix);
+    free(card.px);
+    return win;
+}
+
+// As wayland_card_show and wayland_card_place.
+UI_LINUX_INTERNAL uint64_t x11_card_show(LinuxShell *s, const DragOffer *look) {
+    X11ClipState *cs = x11_clip_find(s);
+    if (!cs || !s->xcb) return 0u;
+    if (cs->chip.win) xcb_destroy_window(s->xcb, cs->chip.win);
+    cs->chip = (X11Chip){0};
+    if (look->label_len > 0u) cs->chip.win = x11_card_make(s, look, &cs->chip.w, &cs->chip.h);
+    xcb_flush(s->xcb);
+    return cs->chip.win != XCB_WINDOW_NONE;
+}
+
+UI_LINUX_INTERNAL void x11_card_place(LinuxShell *s, float x, float y) {
+    X11ClipState *cs = x11_clip_find(s);
+    if (!cs || !s->xcb || !cs->chip.win) return;
+    float k = effective_scale(s);
+    xcb_translate_coordinates_reply_t *r = xcb_translate_coordinates_reply(
+        s->xcb, xcb_translate_coordinates(s->xcb, s->xwin, s->xroot, (int16_t)lroundf(x * k), (int16_t)lroundf(y * k)), NULL);
+    if (!r) return;
+    int32_t at[2] = { r->dst_x - cs->chip.w / 2, r->dst_y - cs->chip.h / 2 };
+    free(r);
+    xcb_configure_window(s->xcb, cs->chip.win, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, at);
+    if (!cs->chip.shown) xcb_map_window(s->xcb, cs->chip.win);
+    cs->chip.shown = true;
+    xcb_flush(s->xcb);
+}
+
 UI_LINUX_INTERNAL uint64_t x11_drag_start(LinuxShell *s, const DragOffer *offer) {
     X11ClipState *cs = x11_offer_state(s);
-    if (!cs || cs->out.held || cs->drag_atoms[X11_DRAGGED] == XCB_ATOM_NONE || cs->atoms[X11_FILES] == XCB_ATOM_NONE) return 0u;
+    if (!cs || cs->out.held || cs->drag_atoms[X11_DRAGGED] == XCB_ATOM_NONE || (offer->own ? cs->own_type : cs->atoms[X11_FILES]) == XCB_ATOM_NONE) return 0u;
     DragData *data = drag_data_make(offer);
     if (!data) return 0u;
     x11_out_leave(s, cs);
@@ -126,26 +176,9 @@ UI_LINUX_INTERNAL uint64_t x11_drag_start(LinuxShell *s, const DragOffer *offer)
         cs->out = (X11DragOut){0};
         return 0u;
     }
-    xcb_atom_t types[4] = { cs->atoms[X11_FILES], cs->atom_text_plain_utf8, cs->atom_utf8, cs->atom_text_plain };
-    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, cs->drag_atoms[X11_TYPES], XCB_ATOM_ATOM, 32u, 4u, types);
-    const xcb_screen_t *scr = xcb_setup_roots_iterator(xcb_get_setup(s->xcb)).data;
-    DragCard card;
-    // Square, as not every desktop lets a window be see-through.
-    if (scr && (scr->root_depth == 24u || scr->root_depth == 32u) && drag_card_draw(s, offer, 0.0f, 0.0f, 0.0f, 1.0f, &card)) {
-        xcb_pixmap_t pix = xcb_generate_id(s->xcb);
-        xcb_gcontext_t gc = xcb_generate_id(s->xcb);
-        xcb_create_pixmap(s->xcb, scr->root_depth, pix, s->xroot, (uint16_t)card.w, (uint16_t)card.h);
-        xcb_create_gc(s->xcb, gc, pix, 0u, NULL);
-        for (uint32_t y = 0u; y < card.h; y++) {
-            xcb_put_image(s->xcb, XCB_IMAGE_FORMAT_Z_PIXMAP, pix, gc, (uint16_t)card.w, 1u, 0, (int16_t)y, 0u, scr->root_depth, card.w * 4u, (const uint8_t *)&card.px[y * card.w]);
-        }
-        cs->out.card = xcb_generate_id(s->xcb);
-        xcb_create_window(s->xcb, XCB_COPY_FROM_PARENT, cs->out.card, s->xroot, 0, 0, (uint16_t)card.w, (uint16_t)card.h, 0u,
-                          XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual, XCB_CW_BACK_PIXMAP | XCB_CW_OVERRIDE_REDIRECT, (uint32_t[2]){ pix, 1u });
-        xcb_free_gc(s->xcb, gc);
-        xcb_free_pixmap(s->xcb, pix);
-        free(card.px);
-    }
+    xcb_atom_t types[4] = { offer->own ? cs->own_type : cs->atoms[X11_FILES], cs->atom_text_plain_utf8, cs->atom_utf8, cs->atom_text_plain };
+    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, cs->drag_atoms[X11_TYPES], XCB_ATOM_ATOM, 32u, offer->own ? 1u : 4u, types);
+    cs->out.card = x11_card_make(s, offer, &(uint16_t){0}, &(uint16_t){0});
     xcb_query_pointer_reply_t *at = xcb_query_pointer_reply(s->xcb, xcb_query_pointer(s->xcb, s->xroot), NULL);
     if (at) x11_out_at(cs, at->root_x, at->root_y, XCB_CURRENT_TIME);
     free(at);

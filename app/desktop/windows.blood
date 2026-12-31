@@ -13,6 +13,8 @@ const WINDOWS_MAX: u64 = 64
 const GO_TO_WINDOW: str = "go-to-window"
 const RESTORE_TAB: str = "restore-tab"
 const SHOW_TAB: str = "show-tab"
+/// What a window tells all others: the sign of its tab, and the word that a drag with it holds.
+const TAB_DRAGGED: str = "TabDragged"
 
 priv fn digest(s: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s)))[..32].clone() }
 
@@ -33,6 +35,7 @@ fn Desktop.ask_name(mut d: Desktop, member: str, name: str, flags: Option<u32>) 
 /// Asks which windows there are, and to hear when one comes or goes.
 fn Desktop.watch_windows(mut d: Desktop) {
     d.ask_name("AddMatch", "type='signal',sender='$DBUS',interface='$DBUS',member='NameOwnerChanged',arg0namespace='$APP_ID'", .None)
+    d.ask_name("AddMatch", "type='signal',interface='$APP_ID',member='$TAB_DRAGGED'", .None)
     d.call(.Names, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "ListNames" }, dbus.Writer.new())
 }
 
@@ -85,6 +88,32 @@ fn Desktop.ask_window(mut d: Desktop, at: (str, str), act: str, token: str) need
     if act == RESTORE_TAB { d.note_window("$TAB_NAME$sign", false) }
 }
 
+/// Host, session and ID of the tab with this sign.
+fn Desktop.tab_signed(d: Desktop, u: Ui, sign: str) -> Option<(str, str, str)> {
+    for h in u.m.hosts { if h.conn is .Online { for s in h.sessions { for t in s.tabs { if d.sign_of(h.id, t.id) == sign { return .Some((h.id.clone(), s.id.clone(), t.id.clone())) } } } } }
+    .None
+}
+
+fn Desktop.tell_drag(mut d: Desktop, host: str, tab: str, token: str) needs { std.sys.Net } {
+    if !d.ready { return }
+    let w = dbus.Writer.new()
+    w.text(d.sign_of(host, tab))
+    w.text(token)
+    d.serial += 1
+    d.outbox.push_bytes(dbus.signal(d.serial, dbus.Target { dest: "", path: APP_PATH, iface: APP_ID, member: TAB_DRAGGED, sig: "ss" }, w).view_of())
+    d.send()
+}
+
+/// Another window drags its tab. Whoever says so, it takes the person to let go of it here before anything comes of it.
+fn Desktop.note_drag(d: Desktop, mut u: Ui, m: dbus.Message) {
+    u.guest_left()
+    u.coming = .None
+    if u.m.apart is .Some(_) || m.body.len() != 2 { return }
+    let (.Text(sign), .Text(token)) = (m.body[0].clone(), m.body[1].clone()) else { return }
+    if token.is_empty() || token.len() > 64 { return }
+    if d.tab_signed(u, sign) is .Some((host, session, tab)) { u.coming = .Some(Coming { host, session, tab, token }) }
+}
+
 /// What another window asks of this one. False when it is nothing we know, or about a tab that isn't ours to show or to give.
 fn Desktop.take_window(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
     if m.iface != APP_IFACE || m.member != "ActivateAction" || m.body.len() != 3 { return false }
@@ -93,9 +122,7 @@ fn Desktop.take_window(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
     let .Text(sign) = args[0].clone() else { return false }
     let token = text_entry(m.body[2], "activation-token")
     if act == SHOW_TAB && u.m.apart is .None {
-        let found: Option<(str, str, str)> = .None
-        for h in u.m.hosts { if h.conn is .Online { for s in h.sessions { for t in s.tabs { if d.sign_of(h.id, t.id) == sign { found = .Some((h.id.clone(), s.id.clone(), t.id.clone())) } } } } }
-        let .Some((host, session, tab)) = found else { return false }
+        let .Some((host, session, tab)) = d.tab_signed(u, sign) else { return false }
         d.note_window("$TAB_NAME$sign", false)
         u.close_overlay()
         u.take_back(host, session, tab)

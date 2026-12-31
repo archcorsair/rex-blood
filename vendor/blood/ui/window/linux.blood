@@ -14,7 +14,8 @@ pub extern service LinuxHost {
     priv fn offered_image(host: u64, dropped: u32, mut fd: [i32]) -> u64 = "blood_linux_offered_image"
     priv fn offered_text(host: u64, what: u32, mut out: [u8]) -> u64 = "blood_linux_offered_text"
     priv fn drag_answer(host: u64, answer: u32) = "blood_linux_drag_answer"
-    priv fn drag_start(host: u64, files: [u8], text: [u8], label: [u8], face: u32, paper: u32, edge: u32, ink: u32) -> u64 = "blood_linux_drag_start"
+    priv fn drag_start(host: u64, files: [u8], text: [u8], label: [u8], face: u32, paper: u32, edge: u32, ink: u32, own: u32) -> u64 = "blood_linux_drag_start"
+    priv fn card_show(host: u64, label: [u8], note: [u8], face: u32, paper: u32, edge: u32, ink: u32, faint: u32) -> u64 = "blood_linux_card_show"
     priv fn drag_end(host: u64) = "blood_linux_drag_end"
     priv fn draws_in_software() -> u64 = "blood_linux_draws_in_software"
     priv fn fixed_fonts(mut out: [u8]) -> u64 = "blood_linux_fixed_fonts"
@@ -81,6 +82,7 @@ priv const CONTROL_EDGE_CURSOR: u32 = 7
 priv const CONTROL_ZOOM: u32 = 8
 priv const CONTROL_SEE_THROUGH: u32 = 9
 priv const CONTROL_SHAPE: u32 = 10
+priv const CONTROL_CARD: u32 = 11
 
 /// `edge` as `xdg_toplevel.resize_edge` numbers it.
 priv fn window_edge_code(edge: ui.WindowEdge) -> i32 {
@@ -287,10 +289,15 @@ pub fn Window.offered_files(sh: ui.Window, from: ui.OfferFrom) -> Option<str> ne
 /// The text that was dropped on the window. Waits for the other program half a second at most.
 pub fn Window.dropped_text(sh: ui.Window) -> Option<str> needs { ui.LinuxHost } { offered_text(sh, TAKE_DROPPED_TEXT) }
 
+/// What another window of this app put into `DragOut.own`, once it was dropped here. Any program can say that it is one, so
+/// check it.
+pub fn Window.dropped_own(sh: ui.Window) -> Option<str> needs { ui.LinuxHost } { offered_text(sh, TAKE_DROPPED_OWN) }
+
 // As in linux/shell_linux.h.
 priv const TAKE_CLIPBOARD_FILES: u32 = 0
 priv const TAKE_DROPPED_FILES: u32 = 1
 priv const TAKE_DROPPED_TEXT: u32 = 2
+priv const TAKE_DROPPED_OWN: u32 = 3
 
 priv fn offered_text(sh: ui.Window, what: u32) -> Option<str> needs { ui.LinuxHost } {
     let handle = sh.core.host_handle()
@@ -311,7 +318,7 @@ pub enum DragStep { Over, Left, Dropped }
 /// Something another program drags over the window. Answer every `.Over` with `Window.take_drag`: only then
 /// can it be dropped there. Once a dropped thing has been read, call `Window.drag_done`.
 @derive(Copy, Eq, Show)
-pub struct DragOver { pub step: ui.DragStep, pub x: f32, pub y: f32, pub files: bool, pub image: bool, pub text: bool }
+pub struct DragOver { pub step: ui.DragStep, pub x: f32, pub y: f32, pub files: bool, pub image: bool, pub text: bool, pub own: bool }
 
 priv const EV_DRAG: u32 = 32
 
@@ -321,7 +328,7 @@ pub fn drag_of(ev: ui.engine.HostEvent) -> Option<ui.DragOver> {
     .Some(ui.DragOver {
         step: match ev.mods & 0xF { 0 => .Over, 2 => .Dropped, _ => .Left }
         x: ev.a.to_f32() / 16.0, y: ev.b.to_f32() / 16.0
-        files: (ev.mods & 0x10) != 0, image: (ev.mods & 0x20) != 0, text: (ev.mods & 0x40) != 0
+        files: (ev.mods & 0x10) != 0, image: (ev.mods & 0x20) != 0, text: (ev.mods & 0x40) != 0, own: (ev.mods & 0x80) != 0
     })
 }
 
@@ -354,8 +361,9 @@ pub fn Window.drag_done(sh: ui.Window) needs { ui.LinuxHost } {
 }
 
 /// Files to drag out of the window: a `text/uri-list`, the same as text, and the name on the card at the pointer, up to
-/// 256 bytes of it, with its colors.
-pub struct DragOut { pub files: str, pub text: str, pub label: str, pub face: u8, pub paper: ui.Color, pub edge: ui.Color, pub ink: ui.Color }
+/// 256 bytes of it, with its colors. With `own`, the drag holds only that, under a type that is the app's alone, so nothing
+/// but another window of it takes the drag.
+pub struct DragOut { pub files: str = "", pub text: str = "", pub own: str = "", pub label: str, pub face: u8, pub paper: ui.Color, pub edge: ui.Color, pub ink: ui.Color }
 
 /// Hands a drag with the left button over to the desktop, which lets other programs copy the files, never move them. Call
 /// it while the button is down. The app still gets a move for every place over its window, and the release: outside the
@@ -363,9 +371,29 @@ pub struct DragOut { pub files: str, pub text: str, pub label: str, pub face: u8
 pub fn Window.begin_drag(sh: ui.Window, d: ui.DragOut) -> bool needs { ui.LinuxHost } {
     let handle = sh.core.host_handle()
     if handle == 0 { return false }
-    let (files, text, label) = (ui.engine.shell_bytes(d.files), ui.engine.shell_bytes(d.text), ui.engine.shell_bytes(d.label))
-    ui.LinuxHost.drag_start(handle, files.view_of(), text.view_of(), label.view_of(), d.face.to_u32(), rgb_of(d.paper), rgb_of(d.edge), rgb_of(d.ink)) != 0
+    let own = !d.own.is_empty()
+    let (files, text, label) = (ui.engine.shell_bytes(if own { d.own } else { d.files }), ui.engine.shell_bytes(d.text), ui.engine.shell_bytes(d.label))
+    ui.LinuxHost.drag_start(handle, files.view_of(), text.view_of(), label.view_of(), d.face.to_u32(), rgb_of(d.paper), rgb_of(d.edge), rgb_of(d.ink), if own { 1 } else { 0 }) != 0
 }
+
+/// A card like that of `DragOut`, for a drag that stays the app's: `label`, up to 256 bytes of it, and up to 64 bytes of `note`
+/// after it in the color `faint`.
+@derive(Eq)
+pub struct DragCard { pub label: str, pub note: str = "", pub face: u8, pub paper: ui.Color, pub edge: ui.Color, pub ink: ui.Color, pub faint: ui.Color }
+
+/// Makes the card in place of the one there was, or takes it away. It shows once it has a place. `false` when there is none
+/// now, also because the desktop can't.
+pub fn Window.set_card(sh: ui.Window, c: Option<ui.DragCard>) -> bool needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle == 0 { return false }
+    let .Some(c) = c else { return ui.LinuxHost.card_show(handle, [], [], 0, 0, 0, 0, 0) != 0 }
+    let (label, note) = (ui.engine.shell_bytes(c.label), ui.engine.shell_bytes(c.note))
+    ui.LinuxHost.card_show(handle, label.view_of(), note.view_of(), c.face.to_u32(), rgb_of(c.paper), rgb_of(c.edge), rgb_of(c.ink), rgb_of(c.faint)) != 0
+}
+
+/// Puts the card's middle at a point, which may be outside the window: while a button is down, the desktop tells where the
+/// pointer is there too.
+pub fn Window.place_card(sh: ui.Window, x: f32, y: f32) needs { ui.LinuxHost } { let _ = window_control(sh, CONTROL_CARD, (x * 16.0).round().to_i32(), (y * 16.0).round().to_i32()) }
 
 priv fn rgb_of(c: ui.Color) -> u32 { (ui.linear_to_srgb_u8(c.r).to_u32() << 16) | (ui.linear_to_srgb_u8(c.g).to_u32() << 8) | ui.linear_to_srgb_u8(c.b).to_u32() }
 

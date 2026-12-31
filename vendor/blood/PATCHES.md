@@ -167,6 +167,15 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   release as before: with their place over its own window, outside it elsewhere. On Wayland each request is answered on a thread of
   its own, at most 16 at once and 2 seconds long, so a slow reader never holds up the window. `shm_image` in `frame_linux.h` was part
   of `shadow_draw`.
+- **A card outside the window, and drags between windows of the app.** `Window.set_card` and `place_card` (`ui/window/linux.blood`,
+  `blood_linux_card_show` in `shell_linux.c` and `UI_CONTROL_CARD`) show a card with a name at the pointer outside the window too, for a
+  drag that no other program hears of: a subsurface without input on Wayland (`drag_out_wayland.h`), an override-redirect window on X11
+  (`drag_out_x11.h`). `DragOut.own` gives the desktop a drag that offers only `application/x-APP_ID.drag`, and `DragOver.own` and
+  `Window.dropped_own` take it in another window of the same app ID (`UI_DRAG_OWN`, `UI_TAKE_DROPPED_OWN`). `drag_card_draw` takes the
+  card's shape and a note after its name.
+- **The shadow while a button is down.** KWin moves the pointer from the window to the subsurfaces of its shadow also with a button down,
+  so the app missed moves and the release on the strip that resizes the window. Such a pointer still counts as the window's
+  (`UiFrame.held` in `frame_linux.h`, `ptr_enter`, `ptr_leave` and `ptr_button` in `wayland_linux.c`).
 - **See-through windows.** `Style.see_through` and `PaintRect.see_through` (`QUAD_SEE_THROUGH`) mark what belongs to a window's own ground,
   and `Window.see_through` (`ui/window/linux.blood`, control 9 in `shell_linux.c`) says how opaque that is. Text, borders, shadows and
   every other quad stay solid. `ui_gpu_set_ground` in `wgpu_linux.c` blends the marked quads' alpha with a constant and multiplies the

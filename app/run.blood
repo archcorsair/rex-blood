@@ -199,6 +199,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         l.retry(mut u, mut w, now)
         u.set_wall((std.time.wall_ns() / 1_000_000_000).to_u64())
         win.tick(mut u, now)
+        win.follow_card(mut u)
         up.tick(mut u, now)
         if place.given.is_empty() { desk.take_name(APP_ID, u.active); quick.follow(mut u, mut desk, now) }
         if u.m.apart is .None { desk.take_name(desk.main_name(), u.active) }

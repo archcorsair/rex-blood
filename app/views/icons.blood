@@ -11,7 +11,7 @@ pub enum Icon {
     // Program glyphs.
     Prompt, Spark, Star, Cloud, Block, Letter, Branch, Bolt, Peak, Boxes, Wheel, Bars, Cube, Key, Drum
     Page, Folder, Wave, Tunnel, Speed, Bun, Loop, Vee, En, Helix, Zed
-    Transfers, ArrowUp, ArrowDown, Picture, Bell, Muted, Windows
+    Transfers, ArrowUp, ArrowDown, Picture, Bell, Muted, Windows, IntoWindow
     /// The menu of what it is on.
     More
     /// Tailscale's logo: nine dots, of which four are bright.
@@ -69,6 +69,12 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f
             corner(mut c, 12.0, 4.5, 2.0, 3, st, k)
             seg(mut c, 12.0, 2.5, 6.5, 2.5, st, k)
             corner(mut c, 6.5, 4.5, 2.0, 2, st, k)
+        }
+        .IntoWindow => {
+            // The frame is open where the arrow comes in.
+            seg(mut c, 7.5, 3.0, 4.0, 3.0, st, k); corner(mut c, 4.0, 5.0, 2.0, 2, st, k); seg(mut c, 2.0, 5.0, 2.0, 12.0, st, k); corner(mut c, 4.0, 12.0, 2.0, 1, st, k)
+            seg(mut c, 4.0, 14.0, 11.0, 14.0, st, k); corner(mut c, 11.0, 12.0, 2.0, 0, st, k); seg(mut c, 13.0, 12.0, 13.0, 8.5, st, k)
+            seg(mut c, 14.0, 2.0, 7.0, 9.0, st, k); seg(mut c, 7.0, 9.0, 7.0, 5.8, st, k); seg(mut c, 7.0, 9.0, 10.2, 9.0, st, k)
         }
         .Zoom => {
             seg(mut c, 3.0, 3.0, 6.5, 6.5, st, k); seg(mut c, 3.0, 3.0, 3.0, 6.0, st, k); seg(mut c, 3.0, 3.0, 6.0, 3.0, st, k)

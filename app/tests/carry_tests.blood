@@ -138,6 +138,41 @@ test "a tab or pane let go outside the window asks for one of its own, and stays
     assert r.left.len() == 1 && r.left[0] is .TabWindow { tab, .. } && r.u.find_tab("1", tab) is .Some(t) && t.blocks() == ["a5"]
 }
 
+test "a tab dragged out of its own window is the desktop's to carry, and only the word it holds brings it back" {
+    let r = Rig.open(true)
+    defer r.close()
+    let was = r.layout("harbor")
+    r.u.m.apart = .Some(model.Apart { host: "1", session: "harbor", own: "t1", want: "t1" })
+    r.u.main_there = true
+    r.settle()
+    r.pull(r.row("t:1:t1", 0.5), (-60.0, 300.0))
+    carry_tick(mut r.u, mut r.scene, r.t)
+    r.settle()
+    assert r.left.len() == 1 && r.left[0] is .HandTab { host: "1", tab: "t1", .. } && r.u.gone_out()
+    // Whether it was dropped there or Escape ended it, the desktop reports the end outside.
+    r.release(-1.0, -1.0)
+    assert !r.u.dragging() && r.left.len() == 1 && r.layout("harbor") == was
+    // The main window's side of it.
+    let q = Rig.open(true)
+    defer q.close()
+    q.u.m.elsewhere = [("1", "t1")]
+    q.u.leave_tab("1", "harbor", "t1")
+    q.settle()
+    let to = q.row("t:1:t3", 0.9)
+    assert !q.u.guest_over(mut q.scene, to.0, to.1)
+    q.u.coming = .Some(Coming { host: "1", session: "harbor", tab: "t1", token: "word" })
+    assert !q.u.guest_over(mut q.scene, 700.0, 400.0) && q.u.guest_over(mut q.scene, to.0, to.1)
+    q.u.guest_dropped("another")
+    q.settle()
+    assert !q.u.dragging() && q.left.is_empty() && q.layout("harbor") == was && q.u.m.is_elsewhere("1", "t1")
+    q.u.lift = .None
+    q.settle()
+    assert q.u.guest_over(mut q.scene, to.0, to.1)
+    q.u.guest_dropped("word")
+    q.settle()
+    assert q.left == [Out.TakeTab { host: "1", tab: "t1" }] && q.layout("harbor") == "a4 a5, a6, a1 a2 a3, a7" && q.u.here() == .Some(("1", "harbor", "t1"))
+}
+
 test "a tab that is open in another window takes no keys here, and can be brought back" {
     let r = Rig.open(true)
     defer r.close()

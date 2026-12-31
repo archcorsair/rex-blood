@@ -442,6 +442,7 @@ pub fn run_demo(mut u: Ui, mut win: Win) needs { ui.WindowHost, ui.LinuxHost, st
     loop {
         let now = std.sys.Clock.now()
         win.tick(mut u, now)
+        win.follow_card(mut u)
         for o in d.answer(mut u) {
             if o is .Win(.Close) { return }
             if o is .TabWindow { .. } | .GoToWindow { .. } { u.toast = "The demo has only this window."; u.dirty = true }

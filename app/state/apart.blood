@@ -58,6 +58,8 @@ const ELSEWHERE: str = "This tab is open in another window."
 /// Whether this window was opened for the tab and still shows it.
 fn Ui.is_own(u: Ui, host: str, tab: str) -> bool { !tab.is_empty() && u.m.apart is .Some(a) && a.host == host && a.own == tab }
 
+fn Ui.in_own(u: Ui) -> bool { u.m.apart is .Some(a) && !a.own.is_empty() }
+
 /// What can be done about the window that a tab is in.
 fn Ui.window_acts(u: Ui, host: str, tab: str) -> Vec<settings.Action> {
     if u.m.is_elsewhere(host, tab) { [.GoToWindow, .RestoreTab] } else if u.main_there && u.is_own(host, tab) { [.RestoreTab] } else { [.MoveTabToNewWindow] }

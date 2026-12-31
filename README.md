@@ -248,8 +248,9 @@ drag resizes in both directions. With the sidebar hidden, the empty part of the 
 Drop a tab or a pane outside the window and it opens in a window of its own. `Move Tab to New Window` in the tab's menu does the
 same. The tab stays in its session, so closing that window closes nothing in it. Your other windows mark the tab and show two
 buttons in place of its panes: `Go to Window` brings its window to the front, and `Restore to This Window` closes that window and
-shows the tab here. Both are in the tab's menu and the command palette too, and `Restore to Main Window` sends the tab back from
-its own window. This needs a session bus, which every desktop has
+shows the tab here. Both are in the tab's menu and the command palette too. From its own window, drag the tab back onto the tab
+bar or the sidebar of the main window, to the place it should have there, or click `Restore to Main Window` at the top. This needs a
+session bus, which every desktop has
 
 Files and folders move between panes too: drag one out of a file browser onto a terminal to type its path, or onto another file
 browser to copy it there. Hold it over a tab to open that tab first, also one of another host. Between hosts the files go through

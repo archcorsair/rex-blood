@@ -18,6 +18,8 @@ static const char *const x11_drag_names[X11_DRAG_ATOMS] = {
 // Says that things can be dropped on the window.
 static void x11_drag_open(LinuxShell *s, X11ClipState *cs) {
     x11_intern_all(s->xcb, x11_drag_names, cs->drag_atoms, X11_DRAG_ATOMS);
+    char own[DRAG_OWN_CAP];
+    cs->own_type = drag_own_type(s, own) ? intern(s->xcb, own) : XCB_ATOM_NONE;
     if (s->ignores_mouse || cs->drag_atoms[X11_AWARE] == XCB_ATOM_NONE) return;
     uint32_t version = 5u;
     xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, cs->drag_atoms[X11_AWARE], XCB_ATOM_ATOM, 32u, 1u, &version);
@@ -50,7 +52,7 @@ static void x11_drag_finish(LinuxShell *s, const X11ClipState *cs, X11Drag *d, b
 
 // Tells the app where a drag is and what it holds. One that holds nothing we can read stays unknown to it.
 static bool x11_drag_tell(LinuxShell *s, const X11Drag *d, uint32_t step) {
-    uint32_t has = (d->has.files ? UI_DRAG_FILES : 0u) | (d->has.image != 0 ? UI_DRAG_IMAGE : 0u) | (d->has.text != 0 ? UI_DRAG_TEXT : 0u);
+    uint32_t has = (d->has.files ? UI_DRAG_FILES : 0u) | (d->has.image != 0 ? UI_DRAG_IMAGE : 0u) | (d->has.text != 0 ? UI_DRAG_TEXT : 0u) | (d->has.own ? UI_DRAG_OWN : 0u);
     if (has != 0u) push_point(s, UI_EV_DRAG, step | has, d->x, d->y);
     return has != 0u;
 }

@@ -94,25 +94,30 @@
 #define UI_DRAG_FILES   0x10u
 #define UI_DRAG_IMAGE   0x20u
 #define UI_DRAG_TEXT    0x40u
+#define UI_DRAG_OWN     0x80u // from a window of this app
 // The app's answers to it.
 #define UI_DRAG_REFUSE 0u
 #define UI_DRAG_TAKE   1u
 #define UI_DRAG_DONE   2u
 // What the app lets be dragged out of its window: files as a list of addresses and as text, and the look of the card at
-// the pointer, with colors as 0xRRGGBB. Borrowed for the call.
+// the pointer, with colors as 0xRRGGBB. With `own`, `files` is something for the app's other windows and there is no text.
+// `note` is what the card says after the name, in the color `faint`. Borrowed for the call.
 typedef struct DragOffer {
-    const uint8_t *files, *text, *label;
-    uint64_t       files_len, text_len, label_len;
-    uint32_t       face, paper, edge, ink;
+    const uint8_t *files, *text, *label, *note;
+    uint64_t       files_len, text_len, label_len, note_len;
+    uint32_t       face, paper, edge, ink, faint;
+    bool           own;
 } DragOffer;
 // What wayland_offered_text and x11_offered_text read.
 #define UI_TAKE_CLIPBOARD_FILES 0u
 #define UI_TAKE_DROPPED_FILES   1u
 #define UI_TAKE_DROPPED_TEXT    2u
+#define UI_TAKE_DROPPED_OWN     3u
 // The one of blood_linux_window_control that both desktops share. The others are where they are done.
 #define UI_CONTROL_ZOOM 8u
 #define UI_CONTROL_SEE_THROUGH 9u
 #define UI_CONTROL_SHAPE 10u
+#define UI_CONTROL_CARD 11u
 // What it answers.
 #define UI_SEE_THROUGH_WINDOW  1u
 #define UI_SEE_THROUGH_BLUR    2u
@@ -195,6 +200,7 @@ typedef struct LinuxShell {
     uint32_t              ptr_serial;
     bool                  ptr_inside;
     uint8_t               ptr_buttons; // bit 0 left, bit 1 right, bit 2 middle
+    uint8_t               left_buttons; // what was down as the pointer left, until the end of that event
     struct wl_output     *wl_out[MAX_OUTPUTS];
     int32_t               out_x[MAX_OUTPUTS];
     int32_t               out_y[MAX_OUTPUTS];
@@ -405,6 +411,8 @@ UI_LINUX_INTERNAL uint64_t wayland_offered_text(LinuxShell *s, uint32_t what, ui
 UI_LINUX_INTERNAL void     wayland_drag_answer(LinuxShell *s, uint32_t answer);
 UI_LINUX_INTERNAL uint64_t wayland_drag_start(LinuxShell *s, const DragOffer *offer);
 UI_LINUX_INTERNAL void     wayland_drag_end(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t wayland_card_show(LinuxShell *s, const DragOffer *look);
+UI_LINUX_INTERNAL void     wayland_card_place(LinuxShell *s, float x, float y);
 UI_LINUX_INTERNAL uint64_t wayland_primary_write(LinuxShell *s, const uint8_t *text, size_t len);
 UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const uint8_t *token, size_t len);
 UI_LINUX_INTERNAL uint64_t wayland_activation_token(LinuxShell *s, uint8_t *out, uint64_t cap);
@@ -464,6 +472,8 @@ UI_LINUX_INTERNAL uint64_t x11_offered_text(LinuxShell *s, uint32_t what, uint8_
 UI_LINUX_INTERNAL void     x11_drag_answer(LinuxShell *s, uint32_t answer);
 UI_LINUX_INTERNAL uint64_t x11_drag_start(LinuxShell *s, const DragOffer *offer);
 UI_LINUX_INTERNAL void     x11_drag_end(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t x11_card_show(LinuxShell *s, const DragOffer *look);
+UI_LINUX_INTERNAL void     x11_card_place(LinuxShell *s, float x, float y);
 UI_LINUX_INTERNAL uint64_t x11_activate(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_window_control(LinuxShell *s, uint32_t op, int32_t a, int32_t b);
 UI_LINUX_INTERNAL uint64_t x11_zoom(LinuxShell *s, float next);

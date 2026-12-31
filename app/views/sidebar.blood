@@ -65,12 +65,14 @@ fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
 }
 
 const LEAD_W: f32 = 65.0
+/// With room for the way back of a tab in its own window, whether there is a main window now or not.
+fn Ui.lead_w(u: Ui) -> f32 { if u.in_own() { LEAD_W + ICON_GAP + ICON_BTN } else { LEAD_W } }
 
 /// The buttons at the window's upper left, in the same place whether the sidebar shows or not.
 fn draw_lead(u: Ui, mut v: ui.View<Msg>) {
     if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left) }
     let look = quiet(u.pal)
-    at(mut v, "lead", u.lead_x(), u.bar_mid() - ICON_BTN / 2.0, LEAD_W, ICON_BTN, ui.StyleId.none()) { mut v =>
+    at(mut v, "lead", u.lead_x(), u.bar_mid() - ICON_BTN / 2.0, u.lead_w(), ICON_BTN, ui.StyleId.none()) { mut v =>
         v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center }) { mut v =>
             menu_button(mut v, look)
             // The activity button's dot is here while that one is out of sight.
@@ -79,6 +81,7 @@ fn draw_lead(u: Ui, mut v: ui.View<Msg>) {
                 icon_button(mut v, "b", .Sidebar, news_label(news, if u.side_shown() { "Hide Sidebar" } else { "Show Sidebar" }), look, .Do(.ToggleSidebar))
                 news_dot(u, mut v, news, look)
             }
+            home_button(u, mut v, look)
         }
     }
 }

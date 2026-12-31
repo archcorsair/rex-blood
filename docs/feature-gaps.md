@@ -19,7 +19,6 @@ Something looks as if it should work, or another client did something this app c
 
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
-| Drag a tab back from its own window onto another window's tab bar | windows/0.1.1-preview.48 | M | Wayland tells no window what the pointer is over outside of it, so this needs a real drag and drop. `Restore to Main Window` in the tab's menu does it now, see `app/desktop/windows.blood` |
 | Copy Session Link, and pairing with a server by its `rex://pair` link | ios/1.0.3 | M | `rex://session` links open here. How Rex writes them is not documented, and a paired server is only reached over Superlogical Networking |
 
 ## Smaller or rarer

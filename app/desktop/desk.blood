@@ -220,6 +220,7 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
             if d.quick_signal(mut u, m) { return }
             // Only the bus itself says who is there.
             if m.member == "NameOwnerChanged" && m.sender == DBUS && m.body.len() == 3 && m.body[0] is .Text(name) { d.note_window(name, m.body[2] != dbus.Value.Text("")); return }
+            if m.iface == APP_ID && m.member == TAB_DRAGGED { d.note_drag(mut u, m); return }
             if m.iface == REQUEST && m.member == "Response" {
                 let .Some(i) = d.choosers.find_index({ c => c == m.path }) else { return }
                 drop_at(mut d.choosers, i)
@@ -500,6 +501,7 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
         }
         .GoToWindow { host, tab, token } => d.ask_window((host, tab), GO_TO_WINDOW, token)
         .TakeTab { host, tab } => d.ask_window((host, tab), RESTORE_TAB, "")
+        .TellTab { host, tab, token } => d.tell_drag(host, tab, token)
         .GiveTab(token) => if u.m.apart is .Some(a) { d.ask_window((a.host.clone(), a.own.clone()), SHOW_TAB, token) }
         // It has one already.
         .TabWindow { host, tab, token, .. } if u.m.is_elsewhere(host, tab) => d.ask_window((host, tab), GO_TO_WINDOW, token)

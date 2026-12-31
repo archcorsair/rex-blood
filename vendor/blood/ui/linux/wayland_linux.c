@@ -73,15 +73,20 @@ typedef struct WlClipOffer {
     int                   rank;
     int                   image; // the best kind of picture it offers, as in wl_clip_images, or 0
     bool                  files;
+    bool                  own;   // it is from a window of this app, for another one
 } WlClipOffer;
 
 // See drag_out_wayland.h.
+typedef struct WlCard {
+    struct wl_surface  *surf;
+    struct wp_viewport *vp;
+    struct wl_buffer   *image;
+    int32_t             w, h;
+} WlCard;
 typedef struct WlDragOut {
     struct wl_data_source *src;
     DragData              *data;
-    struct wl_surface     *icon;
-    struct wp_viewport    *icon_vp;
-    struct wl_buffer      *card;
+    WlCard                 card;
     bool                   held;   // the button is down, as far as the app knows
     bool                   over;   // it is over the app's own surface, which may have a shadow
     bool                   inside; // and inside its window
@@ -111,6 +116,11 @@ typedef struct WlClipState {
     // What is dragged out of the window.
     struct wl_shm                 *shm;
     WlDragOut                      out;
+    char                           own_type[DRAG_OWN_CAP];
+    // A card at a place outside the window too, for a drag that stays the app's.
+    WlCard                         chip;
+    struct wl_subsurface          *chip_sub;
+    bool                           chip_shown;
     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
     uint32_t                       last_serial;
     bool                           has_serial;
@@ -124,6 +134,7 @@ typedef struct WlClipState {
 } WlClipState;
 
 static void wl_out_forget(WlClipState *cs);
+static void wl_chip_drop(WlClipState *cs);
 static void wl_out_enter(WlClipState *cs, const struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y);
 static void wl_out_at(WlClipState *cs, wl_fixed_t x, wl_fixed_t y);
 static void wl_out_leave(WlClipState *cs);
@@ -160,6 +171,7 @@ static void wl_clip_destroy_slot(WlClipState *cs) {
     if (cs->drop.offer) { wl_data_offer_destroy(cs->drop.offer); cs->drop.offer = NULL; }
     free(cs->taken);
     wl_out_forget(cs);
+    wl_chip_drop(cs);
     if (cs->shm) { wl_shm_destroy(cs->shm); cs->shm = NULL; }
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer) {
@@ -256,6 +268,7 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
             wl_clip_record_mime(cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime);
             wl_clip_record_image(&cs->pending_offers[i].image, mime);
             if (strcmp(mime, WL_CLIP_FILES) == 0) cs->pending_offers[i].files = true;
+            if (cs->own_type[0] && strcmp(mime, cs->own_type) == 0) cs->pending_offers[i].own = true;
             return;
         }
     }
@@ -309,7 +322,7 @@ static void wl_clip_dd_offer(void *d, struct wl_data_device *dev, struct wl_data
 // Tells the app where a drag is and what it holds (see UI_EV_DRAG). A drag that holds nothing we can read
 // stays unknown to it.
 static void wl_clip_drag_tell(const WlClipState *cs, uint32_t step) {
-    uint32_t has = (cs->drag.files ? UI_DRAG_FILES : 0u) | (cs->drag.image != 0 ? UI_DRAG_IMAGE : 0u) | (cs->drag.rank != 0 ? UI_DRAG_TEXT : 0u);
+    uint32_t has = (cs->drag.files ? UI_DRAG_FILES : 0u) | (cs->drag.image != 0 ? UI_DRAG_IMAGE : 0u) | (cs->drag.rank != 0 ? UI_DRAG_TEXT : 0u) | (cs->drag.own ? UI_DRAG_OWN : 0u);
     if (has != 0u) push_point(cs->owner, UI_EV_DRAG, step | has, cs->drag_x, cs->drag_y);
 }
 
@@ -783,7 +796,8 @@ UI_LINUX_INTERNAL uint64_t wayland_set_cursor(LinuxShell *s, uint32_t kind) {
     return 1uLL;
 }
 
-// Over the shadow, whose surface `side` it is on, the pointer is outside the window: the app hears nothing.
+// Over the shadow, whose surface `side` it is on, the pointer is outside the window: the app hears nothing unless it holds
+// a button.
 static void frame_pointed(LinuxShell *s, wl_fixed_t x, wl_fixed_t y, int side) {
     struct UiFrame *f = s->frame;
     if (side >= 0) f->under = side;
@@ -795,25 +809,41 @@ static void frame_pointed(LinuxShell *s, wl_fixed_t x, wl_fixed_t y, int side) {
     (void)apply_cursor(s, s->cur_kind);
 }
 
+// The pointer is at this point of the window, or of the shadow under it.
+static void ptr_place(LinuxShell *s, wl_fixed_t x, wl_fixed_t y) {
+    double us = (double)ui_scale_of(s);
+    bool off = s->frame && s->frame->held;
+    s->ptr_x = (wl_fixed_to_double(x) + (off ? s->frame->off_x : 0)) / us;
+    s->ptr_y = (wl_fixed_to_double(y) + (off ? s->frame->off_y : 0)) / us;
+    push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+}
+
 static void ptr_enter(void *d, struct wl_pointer *p, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y) {
     (void)p;
     LinuxShell *s = d;
     int side = 0;
     if (frame_owns(s, sf, &side)) {
-        s->ptr_serial = ser;
-        frame_pointed(s, x, y, side);
-        return;
-    }
-    if (!sf || sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
+        struct UiFrame *f = s->frame;
+        f->held = s->left_buttons != 0u;
+        if (!f->held) {
+            s->ptr_serial = ser;
+            frame_pointed(s, x, y, side);
+            return;
+        }
+        FrameRect at, from;
+        f->under = side;
+        shadow_side(side, (int32_t)f->w, (int32_t)f->h, &at, &from);
+        f->off_x = at.x;
+        f->off_y = at.y;
+    } else if (!sf || sf != s->wl_surf || !ui_shell_core_is_visible(&s->core)) return;
     s->frame_edge = 0u;
     s->ptr_serial = ser;
     s->ptr_inside = true;
+    s->ptr_buttons |= s->left_buttons;
+    s->left_buttons = 0u;
     (void)apply_cursor(s, s->cur_kind);
-    double us = (double)ui_scale_of(s);
-    s->ptr_x = wl_fixed_to_double(x) / us;
-    s->ptr_y = wl_fixed_to_double(y) / us;
     // Report the entry point so hover and a wheel before motion hit what is under the pointer.
-    push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+    ptr_place(s, x, y);
 }
 static void ptr_scroll(LinuxShell *s);
 // Nothing is under a pointer that has left: the scene sees it move outside the window. As on macOS,
@@ -831,17 +861,19 @@ static void ptr_leave(void *d, struct wl_pointer *p, uint32_t ser, struct wl_sur
     (void)p; (void)ser;
     LinuxShell *s = d;
     if (s->frame_edge != 0u) { s->frame_edge = 0u; return; }
-    if (sf && sf != s->wl_surf) return;
+    bool held = s->frame && s->frame->held;
+    if (sf && sf != s->wl_surf && !held) return;
+    if (held) s->frame->held = false;
+    // KWin goes from the window to its shadow and back in one event, also with a button down.
+    uint8_t down = s->wl_seat_ver >= 5u ? s->ptr_buttons : 0u;
     pointer_left(s);
+    s->left_buttons = down;
 }
 static void ptr_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
     (void)p; (void)t;
     LinuxShell *s = d;
     if (s->frame_edge != 0u) { frame_pointed(s, x, y, -1); return; }
-    double us = (double)ui_scale_of(s);
-    s->ptr_x = wl_fixed_to_double(x) / us;
-    s->ptr_y = wl_fixed_to_double(y) / us;
-    push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+    ptr_place(s, x, y);
 }
 static inline bool wayland_button_code(uint32_t button, uint32_t *out) {
     switch (button) {
@@ -871,6 +903,15 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, 
         if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
         if (!pressed && btn == UI_BUTTON_LEFT) wl_out_released(s);
         push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (btn << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
+        struct UiFrame *f = s->frame;
+        if (f && f->held && s->ptr_buttons == 0u) {
+            // It is only the shadow again.
+            f->held = false;
+            double us = (double)ui_scale_of(s);
+            wl_fixed_t x = wl_fixed_from_double(s->ptr_x * us - f->off_x), y = wl_fixed_from_double(s->ptr_y * us - f->off_y);
+            pointer_left(s);
+            frame_pointed(s, x, y, f->under);
+        }
     } else if (state == WL_POINTER_BUTTON_STATE_PRESSED && button >= 0x113u && button <= 0x116u) {
         // BTN_SIDE and BTN_BACK, BTN_EXTRA and BTN_FORWARD: which pair a mouse sends is up to its maker.
         bool back = button == 0x113u || button == 0x116u;
@@ -910,7 +951,7 @@ static void ptr_scroll(LinuxShell *s) {
     if (s->axis.stopped || !s->axis.fine) s->axis_rest[0] = s->axis_rest[1] = 0.0;
     memset(&s->axis, 0, sizeof(s->axis));
 }
-static void ptr_frame(void *d, struct wl_pointer *p) { (void)p; ptr_scroll(d); }
+static void ptr_frame(void *d, struct wl_pointer *p) { (void)p; ((LinuxShell *)d)->left_buttons = 0u; ptr_scroll(d); }
 // A seat older than version 5 sends no frames.
 static void ptr_axis_done(LinuxShell *s) { if (s->wl_seat_ver < 5u) ptr_scroll(s); }
 static void ptr_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t axis, wl_fixed_t v) {
@@ -964,6 +1005,7 @@ static void release_wl_pointer(LinuxShell *s) {
     // An unplugged mouse sends no leave.
     if (s->ptr_inside) pointer_left(s);
     s->frame_edge = 0u;
+    if (s->frame) s->frame->held = false;
     if (s->cur_dev) { wp_cursor_shape_device_v1_destroy(s->cur_dev); s->cur_dev = NULL; }
     if (!s->wl_ptr) return;
     if (s->wl_seat_ver >= 3u) wl_pointer_release(s->wl_ptr);
@@ -1695,7 +1737,8 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
     int32_t init_rate = s->rep_rate, init_delay = s->rep_delay_ms;
     s->wl_dpy = wl_display_connect(NULL);
     if (!s->wl_dpy) return false;
-    (void)wl_clip_acquire(s);
+    WlClipState *clip = wl_clip_acquire(s);
+    if (clip && !drag_own_type(s, clip->own_type)) clip->own_type[0] = 0;
     s->wl_reg = wl_display_get_registry(s->wl_dpy);
     if (!s->wl_reg) goto fail;
     WaylandRegistry *reg = calloc(1, sizeof(*reg));
@@ -2302,7 +2345,7 @@ UI_LINUX_INTERNAL uint64_t wayland_offered_text(LinuxShell *s, uint32_t what, ui
         cs->taken = NULL;
         cs->taken_len = 0u;
         WlClipOffer o = wl_clip_offered(s, what != UI_TAKE_CLIPBOARD_FILES);
-        const char *mime = what == UI_TAKE_DROPPED_TEXT ? (o.rank != 0 ? o.mime : NULL) : o.files ? WL_CLIP_FILES : NULL;
+        const char *mime = what == UI_TAKE_DROPPED_OWN ? (o.own ? cs->own_type : NULL) : what == UI_TAKE_DROPPED_TEXT ? (o.rank != 0 ? o.mime : NULL) : o.files ? WL_CLIP_FILES : NULL;
         int from = o.offer && mime ? wl_clip_ask(s, o.offer, mime) : -1;
         if (from < 0) return 0u;
         cs->taken = wl_clip_read_fd(from, &cs->taken_len);
@@ -2331,7 +2374,7 @@ UI_LINUX_INTERNAL void wayland_drag_answer(LinuxShell *s, uint32_t answer) {
     bool yes = answer == UI_DRAG_TAKE;
     if (!cs->drag.offer || yes == cs->drag_ok) return;
     cs->drag_ok = yes;
-    const char *mime = cs->drag.files ? WL_CLIP_FILES : cs->drag.image != 0 ? wl_clip_images[cs->drag.image - 1] : cs->drag.mime;
+    const char *mime = cs->drag.own ? cs->own_type : cs->drag.files ? WL_CLIP_FILES : cs->drag.image != 0 ? wl_clip_images[cs->drag.image - 1] : cs->drag.mime;
     wl_data_offer_accept(cs->drag.offer, cs->drag_serial, yes ? mime : NULL);
     // Only ever a copy: after a move, the other program would delete its files.
     uint32_t act = yes ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY : WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;

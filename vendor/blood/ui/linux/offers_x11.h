@@ -35,6 +35,7 @@ static xcb_atom_t x11_text_atom(const X11ClipState *cs, int rank) {
 static void x11_offer_add(const X11ClipState *cs, X11Offer *o, xcb_atom_t type) {
     if (type == XCB_ATOM_NONE) return;
     if (type == cs->atoms[X11_FILES]) o->files = true;
+    if (type == cs->own_type) o->own = true;
     for (int i = X11_IMAGE_KINDS; i > o->image; i--) if (type == cs->atoms[X11_IMAGES + i - 1]) o->image = i;
     for (int i = 4; i > o->text; i--) if (type == x11_text_atom(cs, i)) o->text = i;
 }
@@ -204,7 +205,7 @@ UI_LINUX_INTERNAL uint64_t x11_offered_text(LinuxShell *s, uint32_t what, uint8_
     x11_take(cs, NULL, 0u);
     bool dropped = what != UI_TAKE_CLIPBOARD_FILES;
     X11Offer o = dropped ? cs->drop.has : cs->owns_sel ? (X11Offer){0} : x11_offer_of(s, cs, cs->atom_clipboard);
-    xcb_atom_t type = what == UI_TAKE_DROPPED_TEXT ? x11_text_atom(cs, o.text) : o.files ? cs->atoms[X11_FILES] : XCB_ATOM_NONE;
+    xcb_atom_t type = what == UI_TAKE_DROPPED_OWN ? (o.own ? cs->own_type : XCB_ATOM_NONE) : what == UI_TAKE_DROPPED_TEXT ? x11_text_atom(cs, o.text) : o.files ? cs->atoms[X11_FILES] : XCB_ATOM_NONE;
     if (type == XCB_ATOM_NONE || s->dead) return 0u;
     x11_fetch(s, cs, dropped ? cs->drag_atoms[X11_DRAGGED] : cs->atom_clipboard, type, dropped ? cs->drop.when : XCB_CURRENT_TIME);
     size_t len = 0u;

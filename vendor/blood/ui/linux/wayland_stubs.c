@@ -49,9 +49,15 @@ void blood_linux_drag_answer(uint64_t host, uint32_t answer) {
     (void)host; (void)answer;
 }
 uint64_t blood_linux_drag_start(uint64_t host, const uint8_t *files, uint64_t files_len, const uint8_t *text, uint64_t text_len,
-                                const uint8_t *label, uint64_t label_len, uint32_t face, uint32_t paper, uint32_t edge, uint32_t ink) {
+                                const uint8_t *label, uint64_t label_len, uint32_t face, uint32_t paper, uint32_t edge, uint32_t ink, uint32_t own) {
     (void)host; (void)files; (void)files_len; (void)text; (void)text_len; (void)label; (void)label_len;
-    (void)face; (void)paper; (void)edge; (void)ink;
+    (void)face; (void)paper; (void)edge; (void)ink; (void)own;
+    return 0;
+}
+uint64_t blood_linux_card_show(uint64_t host, const uint8_t *label, uint64_t label_len, const uint8_t *note, uint64_t note_len,
+                               uint32_t face, uint32_t paper, uint32_t edge, uint32_t ink, uint32_t faint) {
+    (void)host; (void)label; (void)label_len; (void)note; (void)note_len;
+    (void)face; (void)paper; (void)edge; (void)ink; (void)faint;
     return 0;
 }
 void blood_linux_drag_end(uint64_t host) {

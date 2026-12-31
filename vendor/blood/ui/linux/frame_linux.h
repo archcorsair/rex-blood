@@ -27,6 +27,9 @@ struct UiFrame {
     bool     shown, failed;
     uint32_t w, h;
     int      under; // which of the eight the pointer is on
+    // A button was pressed in the window and is still down, so the window hears of the pointer there too.
+    bool     held;
+    int32_t  off_x, off_y; // where that one's corner is
 };
 
 // How dark the shadow is at a point outside a window whose top left corner is the origin, `r` its corner

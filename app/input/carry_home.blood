@@ -1,0 +1,80 @@
+/// A dragged tab or pane outside the window, where a card follows the pointer, and a tab that goes back to the main window from
+/// one of its own. That window hands the drag to the desktop, and a main window takes it on its tab bar or sidebar. The drag
+/// holds nothing but a random word, which the windows tell each other over the session bus together with the tab.
+namespace app
+
+/// The tab that another window drags, as it said on the session bus.
+@derive(Eq)
+pub struct Coming { pub host: str, pub session: str, pub tab: str, pub token: str }
+
+/// Whether it is this window's own tab, all of it, and there is a main window to take it. It has no other place to go.
+fn Ui.goes_home(u: Ui, c: Carry) -> bool {
+    u.main_there && u.is_own(c.host, c.tab) && (c.load is .Tab || (c.load is .Pane(_) && u.panes_of(c) == 1))
+}
+
+/// Whether the app draws nothing at the pointer for a drag: there is a card outside the window, or another window's.
+fn Ui.load_hidden(u: Ui) -> bool { u.carded || u.gone_out() || u.has_guest() }
+
+/// What the card outside the window says.
+fn Ui.out_card(u: Ui) -> Option<ui.DragCard> {
+    let c = u.carry.clone()?
+    if !c.on || !(c.load is .Tab | .Pane(_)) || !u.outside() || u.given_out() || u.quick is .Some(_) || c.drop is .Float(_) { return .None }
+    let p = u.pal
+    .Some(ui.DragCard { label: card_label(u.load_name(c).0), note: if c.drop is .Window { NEW_WINDOW } else { "" }, face: ui.FACE_MEDIUM, paper: p.raised, edge: p.raised_edge, ink: p.text, faint: p.text_2 })
+}
+
+const NEW_WINDOW: str = "in a new window"
+
+/// Shows it, or takes it away.
+fn Win.follow_card(mut w: Win, mut u: Ui) needs { ui.LinuxHost } {
+    let want = u.out_card()
+    if want != w.card {
+        u.carded = w.sh.set_card(want)
+        w.card = want
+        u.dirty = true
+    }
+    if u.carded { w.sh.place_card(u.px, u.py) }
+}
+
+/// The desktop has the drag now, or can't take it.
+fn Ui.set_handed(mut u: Ui, handed: bool) { if u.carry is .Some(c) { u.carry = .Some(Carry { handed: .Some(handed), ..c.clone() }) } }
+
+fn Ui.has_guest(u: Ui) -> bool { u.carry is .Some(c) && !c.guest.is_empty() }
+
+/// Another window drags its tab over this one. Says whether it can be let go there.
+fn Ui.guest_over(mut u: Ui, mut scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    let on_bar = if u.side_shown() { x < u.geo().side.w } else { y < BAR_H }
+    let .Some(t) = u.coming.clone() else { return false }
+    if !on_bar || !(u.overlay is .None) || !u.m.is_elsewhere(t.host, t.tab) || (u.carry is .Some(_) && !u.has_guest()) { u.guest_left(); return false }
+    u.px = x
+    u.py = y
+    u.dirty = true
+    if u.carry is .None {
+        // As if its row had been taken by the middle.
+        let r = scene.rect_of(tab_row(t.host, t.tab)) ?? ui.Rect { x, y, w: 0.0, h: 0.0 }
+        let c = Carry { load: .Tab, host: t.host, session: t.session, tab: t.tab, x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, on: true, guest: t.token }
+        u.carry = .Some(c.clone())
+        if !u.watch_shown() { u.lift_row(scene, c) }
+    }
+    // Programs are in the order of what they do.
+    if !u.watch_shown() { u.aim(scene, x, y) }
+    true
+}
+
+/// It went on, or was let go where it can't be.
+fn Ui.guest_left(mut u: Ui) {
+    if !u.has_guest() { return }
+    u.carry = .None
+    u.land_row(false)
+    u.dirty = true
+}
+
+/// It was let go here, and this is the word it holds.
+fn Ui.guest_dropped(mut u: Ui, token: str) {
+    let .Some(c) = u.carry.clone() else { return }
+    if c.guest.is_empty() || token != c.guest { u.guest_left(); return }
+    u.carry = .None
+    u.coming = .None
+    u.restore_tab(c.host, c.session, c.tab)
+    u.let_go(c)
+}

@@ -66,6 +66,10 @@ pub struct Carry {
     pub float: Option<(str, model.Rect)> = .None
     /// Ctrl is held: a floating pane goes back into the layout.
     pub dock: bool = false
+    /// The desktop got this window's own tab to carry it to another window, or couldn't take it.
+    pub handed: Option<bool> = .None
+    /// The word of a drag that another window began.
+    pub guest: str = ""
 }
 
 pub fn Ui.dragging(u: Ui) -> bool { u.carry is .Some(c) && c.on }
@@ -87,7 +91,9 @@ fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
         return true
     }
     let .Some(c) = u.carry.clone() else { return true }
-    // The desktop may take the keyboard along with the files.
+    // A press here means the other window's drag ended without a word.
+    if !c.guest.is_empty() { if k == ui.engine.EV_DOWN { u.guest_left() }; return true }
+    // The desktop may take the keyboard along with the drag.
     if k == ui.engine.EV_BLUR { if !u.given_out() { u.stop_carry() }; return true }
     if k == ui.engine.EV_UP {
         if !left { return !c.on }
@@ -123,6 +129,7 @@ fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
 fn Ui.stop_carry(mut u: Ui) {
     let .Some(c) = std.mem.replace(mut u.carry, .None) else { return }
     if c.load is .Files(d) { u.end_out(d, false) }
+    if c.handed == .Some(true) { u.out.push(.EndDrag); if u.outside() { u.lift = .None } }
     if c.on { u.land_row(false); u.go_back(c) }
     u.dirty = true
 }
@@ -163,9 +170,9 @@ fn Ui.aim(mut u: Ui, scene: ui.Scene<Msg>, x: f32, y: f32) {
     let float = u.float_to(c, x, y)
     // A floating pane stops at the edges, unless Ctrl takes it out of the layer.
     let out = (c.float is .None || c.dock) && u.quick is .None && u.leaves(c, x, y)
-    let row: Option<RowSpot> = if u.lift is .Some(l) && l.land is .None { .Some(if out { l.from.clone() } else { aim_row(scene, u, l, x, y) }) } else { .None }
+    let row: Option<RowSpot> = if u.lift is .Some(l) && l.land is .None { .Some(if out || u.gone_out() { l.from.clone() } else { aim_row(scene, u, l, x, y) }) } else { .None }
     if row is .Some(to) { let drop = u.make_room(to); u.carry = .Some(Carry { drop: if out { .Window } else { drop }, ..c }); return }
-    let (drop, mark) = if float is .Some(to) { (Drop.Float(to), model.Rect {}) } else if out { (Drop.Window, model.Rect {}) } else if c.load is .Session | .Host { NO_DROP } else if c.load is .Files(d) { aim_files(scene, u, c, d, x, y) } else { aim_tab(scene, u, c, x, y) }
+    let (drop, mark) = if float is .Some(to) { (Drop.Float(to), model.Rect {}) } else if out { (Drop.Window, model.Rect {}) } else if u.gone_out() || c.load is .Session | .Host { NO_DROP } else if c.load is .Files(d) { aim_files(scene, u, c, d, x, y) } else { aim_tab(scene, u, c, x, y) }
     if c.float is .Some((layer, from)) { u.m.set_bounds(layer, float ?? from) }
     if drop == c.drop && mark == c.mark { return }
     u.carry = .Some(Carry { since_ns: if drop == c.drop { c.since_ns } else { u.now_ns }, drop, mark, ..c })
@@ -185,7 +192,7 @@ fn Ui.float_to(u: Ui, c: Carry, x: f32, y: f32) -> Option<model.Rect> {
 
 /// Whether a load let go here gets a window of its own. While a button is down, the desktop tells where the pointer is outside too.
 fn Ui.leaves(u: Ui, c: Carry, x: f32, y: f32) -> bool {
-    if !(c.load is .Tab | .Pane(_)) || (x > -OUTSIDE && y > -OUTSIDE && x < u.w + OUTSIDE && y < u.h + OUTSIDE) { return false }
+    if !(c.load is .Tab | .Pane(_)) || (x > -OUTSIDE && y > -OUTSIDE && x < u.w + OUTSIDE && y < u.h + OUTSIDE) || u.goes_home(c) { return false }
     (c.load is .Pane(_) && u.panes_of(c) > 1) || u.can_leave_tab(c.host, c.session, c.tab)
 }
 
@@ -266,6 +273,8 @@ fn step<T: rexapi.Method + std.Json>(req: T) -> (str, str) { (rexapi.Method.meth
 /// Moves the load to where it was let go.
 fn Ui.let_go(mut u: Ui, c: Carry) {
     if c.load is .Files(d) { u.let_files_go(c, d); return }
+    // Where the desktop had it, only another window can take it, and that one asks for the tab.
+    if c.handed == .Some(true) && u.outside() { u.lift = .None; u.go_back(c); return }
     let (host, from) = (c.host.clone(), c.session.clone())
     u.land_row(c.drop is .Slot { .. } | .Order(_))
     if c.drop is .Float(to) { if c.float is .Some((layer, _)) { u.place_layer(layer, to) }; return }
@@ -424,22 +433,27 @@ fn Ui.carry_wake(u: Ui) -> Option<u64> {
     if u.rests_on() is .Some(_) { .Some(c.since_ns + HOLD_NS) } else { .None }
 }
 
+/// What is dragged, by its name, and the programs in it.
+fn Ui.load_name(u: Ui, c: Carry) -> (str, Vec<str>) {
+    let .Some(h) = u.m.host_ix(c.host) else { return ("", []) }
+    let host = u.m.hosts.get_view(h)
+    let .Some(host) = host else { return ("", []) }
+    match c.load {
+        .Pane(b) => if host.blocks.get_view(b) is .Some(x) { (x.name(), [x.program()]) } else { ("", []) }
+        .Tab => if u.tab_of(c.host, c.session, c.tab) is .Some(t) { (host.tab_title(t).main, tab_programs(host, t)) } else { ("", []) }
+        .Session => (if host.session_ix(c.session) is .Some(s) { session_name(host.sessions[s]) } else { "" }, [])
+        .Host => (host.name.clone(), [])
+        .Files(_) => ("", [])
+    }
+}
+
 /// The dragged thing's name at the pointer.
 fn draw_carry(u: Ui, mut v: ui.View<Msg>, c: Carry) {
     if c.load is .Files(d) { draw_files(u, mut v, c, d); return }
     let p = u.pal
-    let .Some(h) = u.m.host_ix(c.host) else { return }
-    let host = u.m.hosts.get_view(h)
-    let .Some(host) = host else { return }
-    let programs: Vec<str> = []
-    let name: str = match c.load {
-        .Pane(b) => if host.blocks.get_view(b) is .Some(x) { programs.push(x.program()); x.name() } else { "" }
-        .Tab => if u.tab_of(c.host, c.session, c.tab) is .Some(t) { programs = tab_programs(host, t); host.tab_title(t).main } else { "" }
-        .Session => if host.session_ix(c.session) is .Some(s) { session_name(host.sessions[s]) } else { "" }
-        .Host => host.name.clone()
-        .Files(_) => ""
-    }
-    let sub: str = if c.drop is .Window { "in a new window" } else { "" }
+    let (name, programs) = u.load_name(c)
+    if name.is_empty() { return }
+    let sub: str = if c.drop is .Window { NEW_WINDOW } else { "" }
     let from: f32 = if programs.is_empty() { 14.0 } else { 9.0 + tiles_width(programs.len() - 1) + 8.0 }
     let room = std.f32.min(line_width(mut v, name, TEXT_PT, ui.FACE_MEDIUM), 220.0)
     if !sub.is_empty() { room += 6.0 + line_width(mut v, sub, TEXT_PT, ui.FACE_REGULAR) }

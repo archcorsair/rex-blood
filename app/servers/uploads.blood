@@ -77,6 +77,11 @@ fn Files.local(mut f: Files, mut l: Live, mut u: Ui, mut win: Win, move o: Out) 
                 u.dirty = true
             }
         }
+        .HandTab { host, tab, label } => {
+            // Other programs may see it, so it says nothing.
+            if (try std.Uuid.v4()) is .Ok(id) && win.sh.begin_drag(ui.DragOut { own: "$id", ..drag_look(label, u.pal) }) { return .Some(.TellTab { host, tab, token: "$id" }) }
+            u.set_handed(false)
+        }
         other => return .Some(other)
     }
     .None

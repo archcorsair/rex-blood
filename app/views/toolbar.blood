@@ -6,9 +6,10 @@ const TAB_MAX: f32 = 268.0
 const TAB_MIN: f32 = 46.0
 /// Below this width a tab shows only its tile.
 const TAB_TEXT_MIN: f32 = 92.0
-/// How wide the buttons at the right are. The session name opens the sessions, so they have none here.
+/// How wide the buttons at the right are. The session name opens the sessions, so they have none here. The way back of a tab in
+/// its own window keeps its room while there is no main window.
 fn actions_w(u: Ui) -> f32 {
-    let n: f32 = 0.0
+    let n: f32 = if u.in_own() { 1.0 } else { 0.0 }
     for a in settings.BAR_BUTTONS { if a != .SwitchSession && u.cfg.has_button(a) { n += 1.0 } }
     std.f32.max(0.0, n * 36.0 - 8.0)
 }
@@ -275,9 +276,15 @@ fn back_buttons(u: Ui, mut v: ui.View<Msg>) {
     icon_button(mut v, "forward", .Turning(1.0), "Navigate Forward", if u.next_visit(false) is .Some(_) { look } else { faint }, .Do(.NavigateForward))
 }
 
+/// Sends this window's own tab back.
+fn home_button(u: Ui, mut v: ui.View<Msg>, look: IconLook) {
+    if u.main_there && u.in_own() && u.m.apart is .Some(a) { icon_button(mut v, "home", .IntoWindow, "Restore to Main Window", look, .RestoreTab { host: a.host.clone(), session: a.session.clone(), tab: a.own.clone() }) }
+}
+
 fn draw_actions(u: Ui, mut v: ui.View<Msg>) {
     let look = quiet(u.pal)
     v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .End }) { mut v =>
+        home_button(u, mut v, look)
         if u.cfg.has_button(.Activity) { activity_button(u, mut v, look) }
         if u.cfg.has_button(.Commands) { icon_button(mut v, "commands", .Command, "Command Palette", look, .Do(.Commands)) }
         if u.cfg.has_button(.NewTab) { icon_button(mut v, "new", .Plus, "New Tab", look, .Do(.NewTab)) }

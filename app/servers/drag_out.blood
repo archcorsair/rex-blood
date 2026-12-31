@@ -27,8 +27,11 @@ fn files_out(paths: Vec<str>, label: str, p: Palette) -> ui.DragOut {
         // A path with a line break in it could end a line in a terminal.
         text.push(if model.clean_line(x) == x { x.clone() } else { url.clone() })
     }
-    ui.DragOut { files, text, label: label[..label.floor_char_boundary(std.num.min(label.len(), LABEL_MAX))].clone(), face: ui.FACE_MEDIUM, paper: p.raised, edge: p.raised_edge, ink: p.text }
+    ui.DragOut { files, text, ..drag_look(label, p) }
 }
+
+fn drag_look(label: str, p: Palette) -> ui.DragOut { ui.DragOut { label: card_label(label), face: ui.FACE_MEDIUM, paper: p.raised, edge: p.raised_edge, ink: p.text } }
+fn card_label(s: str) -> str { s[..s.floor_char_boundary(std.num.min(s.len(), LABEL_MAX))].clone() }
 
 /// Starts to bring dragged files here.
 fn Live.take_out(mut l: Live, mut u: Ui, mut w: Wires, id: u64, from: FocusAt, items: Vec<DragItem>) {

@@ -363,6 +363,9 @@ pub struct Ui {
     pub quick_info: QuickInfo = QuickInfo {}
     /// There is a window that isn't for one tab only, so a tab in a window of its own can go back there.
     pub main_there: bool = false
+    /// The tab that another window lets the desktop drag, and whether a card outside this one shows what is dragged here.
+    pub coming: Option<Coming> = .None
+    pub carded: bool = false
     /// What the desktop does for a see-through window. Known once the window asked to be one.
     pub sees: ui.SeeThrough = ui.SeeThrough {}
     /// Start the program again once this window is closed.
@@ -722,7 +725,7 @@ pub fn Ui.side_w(u: Ui) -> f32 { std.f32.min(u.cfg.sidebar_width, std.f32.max(se
 /// The middle of the buttons along the window's top. In the sidebar layout they line up with the panes' headers.
 pub fn Ui.bar_mid(u: Ui) -> f32 { if u.cfg.tabs is .Side { GAP + HEAD_H / 2.0 } else { BAR_H / 2.0 } }
 /// Where the buttons at the window's upper left end: the window's own, the main menu and the one for the sidebar.
-pub fn Ui.lead_end(u: Ui) -> f32 { u.lead_x() + LEAD_W }
+pub fn Ui.lead_end(u: Ui) -> f32 { u.lead_x() + u.lead_w() }
 pub fn Ui.lead_x(u: Ui) -> f32 { 10.0 + (if u.chrome.client { win_buttons_w(u.chrome.left.len()) } else { 0.0 }) }
 
 /// How much of a pane's header those buttons take at its left.

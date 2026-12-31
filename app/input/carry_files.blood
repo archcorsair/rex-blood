@@ -25,13 +25,16 @@ fn Ui.outside(u: Ui) -> bool { u.px < 0.0 || u.py < 0.0 || u.px >= u.w || u.py >
 
 /// Whether other programs have the drag now, and the desktop shows it.
 fn Ui.gone_out(u: Ui) -> bool { u.given_out() && u.outside() }
-fn Ui.given_out(u: Ui) -> bool { u.carry is .Some(c) && c.load is .Files(d) && d.out is .Given(_) }
+fn Ui.given_out(u: Ui) -> bool { u.carry is .Some(c) && (c.handed == .Some(true) || (c.load is .Files(d) && d.out is .Given(_))) }
 
-/// Offers dragged files to other programs once the pointer has left the window.
+/// Offers dragged files to other programs, and this window's own tab to the main one, once the pointer has left the window.
 fn Ui.hand_out(mut u: Ui) {
     let .Some(c) = u.carry.clone() else { return }
-    let .Files(d) = c.load else { return }
     if !c.on || !u.outside() { return }
+    let .Files(d) = c.load else {
+        if c.handed is .None && u.goes_home(c) { u.set_handed(true); u.out.push(.HandTab { host: c.host.clone(), tab: c.tab.clone(), label: u.load_name(Carry { load: .Tab, ..c }).0 }) }
+        return
+    }
     let from = FocusAt { host: c.host.clone(), session: c.session.clone(), block: d.block.clone() }
     let out: Leaving = match d.out {
         .No => if u.files_here(from) && d.items.all({ x => x.path.starts_with("/") }) {
@@ -171,7 +174,6 @@ fn Ui.files_hints(u: Ui, c: Carry, d: Dragged) -> (Vec<str>, u64) {
 /// The dragged files beside the pointer, and what letting go would do. It is as wide as the longest of those lines, so
 /// that it keeps its size.
 fn draw_files(u: Ui, mut v: ui.View<Msg>, c: Carry, d: Dragged) {
-    if u.gone_out() { return }
     let p = u.pal
     let one = d.items.len() == 1
     let name = d.label()
