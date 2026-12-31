@@ -49,7 +49,7 @@ Something looks as if it should work, or another client did something this app c
   shortcut hints while a modifier is held
 - Terminal: selection colors, cursor effects, a font size per pane, copies that a program sends through the server, programs that read the clipboard, touch screens, pinch and
   swipe
-- Windows and desktop: whole interface zoom, transparent background, tray icon
+- Windows and desktop: transparent background, tray icon
 - Hosts: proxies, web hosts that need a login, hosts shared with the `rex` command
 - Other: a box to write long messages in, another shell or a startup command for a tab, links for other apps
   after a question, network and graphics diagnostics, setup of agents,

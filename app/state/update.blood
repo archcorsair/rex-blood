@@ -837,6 +837,10 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
             let to: f32 = if act == .ResetText { settings.Config {}.font_size } else if act == .BiggerText { u.cfg.font_size + 1.0 } else { u.cfg.font_size - 1.0 }
             if to >= settings.FONT_MIN && to <= settings.FONT_MAX { u.apply(.Set { key: "font_size", val: num_text(to), text: false }) }
         }
+        .ZoomIn | .ZoomOut | .ResetZoom => {
+            let to = if act == .ResetZoom { settings.Config {}.zoom } else { settings.zoom_beside(u.cfg.zoom, act == .ZoomIn) }
+            if to != u.cfg.zoom { u.apply(.Set { key: "zoom", val: num_text(to), text: false }) }
+        }
         .Copy => { u.close_overlay(); u.in_pane(block, .Copy) }
         .Paste => { u.close_overlay(); if !block.is_empty() { u.out.push(.AskPaste { host, session, block, primary: false }) } }
         .PastePrimary => { u.close_overlay(); if !block.is_empty() { u.out.push(.AskPaste { host, session, block, primary: true }) } }

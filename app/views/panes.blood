@@ -329,6 +329,8 @@ fn draw_find(u: Ui, mut v: ui.View<Msg>, block: str, fb: ui.terminal.FindBar, r:
         let count: str = if fb.query.is_empty() { "" } else if fb.matches.is_empty() { "No matches" } else { "${fb.active + 1} of ${fb.matches.len()}" }
         let cw = line_width(mut v, count, SMALL_PT, ui.FACE_REGULAR)
         let tools: f32 = 26.0 * 4.0 + 8.0
+        // In a narrow pane the words need the room.
+        if f.w - 34.0 - cw - tools - 14.0 < 40.0 { count = ""; cw = 0.0 }
         let room = std.f32.max(20.0, f.w - 34.0 - cw - tools - 14.0)
         at(mut v, "q", 34.0, 9.0, room, 20.0, ui.StyleId.none()) { mut v =>
             let comp: str = if block == u.m.focused_block() { u.compose.clone() } else { "" }

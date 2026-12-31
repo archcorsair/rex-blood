@@ -101,6 +101,8 @@
 #define UI_TAKE_CLIPBOARD_FILES 0u
 #define UI_TAKE_DROPPED_FILES   1u
 #define UI_TAKE_DROPPED_TEXT    2u
+// The one of blood_linux_window_control that both desktops share. The others are where they are done.
+#define UI_CONTROL_ZOOM 8u
 
 // HostEvent.mods, as the Mac host sends them.
 #define MOD_PRIMARY 1u
@@ -372,6 +374,7 @@ UI_LINUX_INTERNAL int32_t  clamp_fp16(double v);
 UI_LINUX_INTERNAL void     push_point(LinuxShell *s, uint32_t kind, uint32_t mods, double x_pt, double y_pt);
 UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_window_control(LinuxShell *s, uint32_t op, int32_t a, int32_t b);
+UI_LINUX_INTERNAL uint64_t wayland_zoom(LinuxShell *s, float next);
 UI_LINUX_INTERNAL void wayland_dress(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_primary_read(LinuxShell *s, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL uint64_t wayland_offered_image(LinuxShell *s, bool dropped, int32_t *fd);
@@ -435,5 +438,6 @@ UI_LINUX_INTERNAL uint64_t x11_offered_text(LinuxShell *s, uint32_t what, uint8_
 UI_LINUX_INTERNAL void     x11_drag_answer(LinuxShell *s, uint32_t answer);
 UI_LINUX_INTERNAL uint64_t x11_activate(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_window_control(LinuxShell *s, uint32_t op, int32_t a, int32_t b);
+UI_LINUX_INTERNAL uint64_t x11_zoom(LinuxShell *s, float next);
 
 #endif // UI_LINUX_HAS_SHELL

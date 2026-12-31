@@ -20,7 +20,8 @@ enum {
 struct UiFrame {
     struct wl_subcompositor *sub;
     struct wl_shm           *shm;
-    struct wl_buffer        *image;
+    struct wl_buffer        *image, *old; // the one before stays until the desktop has the new one for sure
+    float    radius;
     struct { struct wl_surface *surf; struct wl_subsurface *sub; struct wp_viewport *vp; } side[8];
     bool     shown, failed;
     uint32_t w, h;
@@ -107,9 +108,21 @@ static bool frame_bind(LinuxShell *s, struct wl_registry *reg, uint32_t name, co
 
 static bool frame_make(LinuxShell *s, struct UiFrame *f) {
     if (f->failed) return false;
-    if (f->image) return true;
+    float radius = s->corner_pt * ui_scale_of(s);
+    if (f->image && f->radius == radius) return true;
+    if (f->image) {
+        struct wl_buffer *next = shadow_draw(f->shm, radius);
+        f->radius = radius;
+        if (!next) return true;
+        if (f->old) wl_buffer_destroy(f->old);
+        f->old = f->image;
+        f->image = next;
+        f->shown = false; // so that the eight get it
+        return true;
+    }
     f->failed = true;
-    if (!f->sub || !f->shm || !s->vp_mgr || !(f->image = shadow_draw(f->shm, s->corner_pt * ui_scale_of(s)))) return false;
+    f->radius = radius;
+    if (!f->sub || !f->shm || !s->vp_mgr || !(f->image = shadow_draw(f->shm, radius))) return false;
     for (int i = 0; i < 8; i++) {
         if (!(f->side[i].surf = wl_compositor_create_surface(s->wl_comp))) return false;
         f->side[i].vp = wp_viewporter_get_viewport(s->vp_mgr, f->side[i].surf);
@@ -188,6 +201,7 @@ static void frame_release(LinuxShell *s) {
         if (f->side[i].surf) wl_surface_destroy(f->side[i].surf);
     }
     if (f->image) wl_buffer_destroy(f->image);
+    if (f->old) wl_buffer_destroy(f->old);
     if (f->sub) wl_subcompositor_destroy(f->sub);
     if (f->shm) wl_shm_destroy(f->shm);
     free(f);

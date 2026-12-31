@@ -236,8 +236,13 @@ fn Ui.guide_part(u: Ui) -> f32 { part(u.guide.pop.at.x / 100.0) }
 /// How far up the toasts go to stay clear of the list.
 fn Ui.guide_up(u: Ui) -> f32 { if u.guide.welcome { 0.0 } else { u.guide_part() * (guide_plan(u).0 + TOAST_GAP) } }
 
+/// In a small window the card lies over the list, which waits.
 fn draw_guide(u: Ui, mut v: ui.View<Msg>) {
+    draw_guide_list(u, mut v)
     draw_lesson(u, mut v)
+}
+
+priv fn draw_guide_list(u: Ui, mut v: ui.View<Msg>) {
     let k = u.guide_part()
     if k <= 0.0 { return }
     let p = on_sheet(u.pal)
@@ -261,7 +266,7 @@ fn draw_guide(u: Ui, mut v: ui.View<Msg>) {
             at(mut v, "r$i", 0.0, GUIDE_TOP + row.to_f32() * GUIDE_ROW, w, GUIDE_ROW, ui.StyleId.none()) { mut v => guide_row(u, mut v, i, next == .Some(i), w, p) }
             row += 1
         }
-        if fit == LESSONS.len() { at(mut v, "foot", 16.0, h - 30.0, w - 32.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "In the main menu whenever you want it", "", w - 32.0, SMALL_PT, ui.FACE_REGULAR, p.text_3, p.text_3, p.sheet) } }
+        if h >= GUIDE_TOP + LESSONS.len().to_f32() * GUIDE_ROW + GUIDE_FOOT { at(mut v, "foot", 16.0, h - 30.0, w - 32.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "In the main menu whenever you want it", "", w - 32.0, SMALL_PT, ui.FACE_REGULAR, p.text_3, p.text_3, p.sheet) } }
     }
 }
 

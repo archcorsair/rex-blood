@@ -87,7 +87,9 @@ struct LastPlace { path: str, given: str, was: Place = Place {} }
 fn LastPlace.keep(p: LastPlace, u: Ui, st: ui.WindowState) needs { std.sys.Fs } {
     if !p.given.is_empty() { return }
     let full = st.maximized || st.fullscreen || st.is_tiled()
-    let next = Place { w: if full { p.was.w } else { u.w }, h: if full { p.was.h } else { u.h }, maximized: st.maximized, fullscreen: st.fullscreen, host: u.m.host.clone(), session: u.m.session.clone(), folded: u.folds_to_keep(), muted: u.mutes_to_keep(), welcome: u.guide.welcome, guide: u.guide.list, learned: u.guide.learned.clone() }
+    // As large as it is on the screen, whatever the zoom is the next time.
+    let k = u.cfg.zoom / 100.0
+    let next = Place { w: if full { p.was.w } else { u.w * k }, h: if full { p.was.h } else { u.h * k }, maximized: st.maximized, fullscreen: st.fullscreen, host: u.m.host.clone(), session: u.m.session.clone(), folded: u.folds_to_keep(), muted: u.mutes_to_keep(), welcome: u.guide.welcome, guide: u.guide.list, learned: u.guide.learned.clone() }
     let _ = write_file(p.path, next.text())
 }
 

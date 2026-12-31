@@ -73,6 +73,8 @@ pub struct Config {
     pub notify_messages: bool = true
     /// Programs that say they are idle stay in Activity.
     pub idle_in_activity: bool = true
+    /// How large the window draws everything, in percent.
+    pub zoom: f32 = 100.0
     pub sidebar_width: f32 = SIDE_W
     pub sidebar_font_size: f32 = 13.0
     /// Panes move to their place, and pop in and out.
@@ -89,10 +91,19 @@ pub const SIDE_MIN: f32 = 180.0
 pub const SIDE_MAX: f32 = 420.0
 pub const SIDE_FONT_MIN: f32 = 11.0
 pub const SIDE_FONT_MAX: f32 = 16.0
+/// What Zoom In and Zoom Out go through. The config file can have any size between the first and the last.
+pub const ZOOMS: [f32; 8] = [80.0, 90.0, 100.0, 110.0, 125.0, 150.0, 175.0, 200.0]
 pub const FONT_MIN: f32 = 6.0
 pub const FONT_MAX: f32 = 48.0
 pub const CURSOR_MIN: f32 = 0.5
 pub const CURSOR_MAX: f32 = 3.0
+
+/// The next larger or smaller zoom, or the same at the end.
+pub fn zoom_beside(now: f32, larger: bool) -> f32 {
+    let to = now
+    for z in ZOOMS { if larger && z > now { return z }; if !larger && z < now { to = z } }
+    to
+}
 
 pub struct Parsed { pub config: Config, pub problems: Vec<str> = [] }
 
@@ -227,6 +238,7 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "font_size" => set_num(mut c.font_size, val, FONT_MIN, FONT_MAX)
         "line_height" => set_num(mut c.line_height, val, 0.8, 2.0)
         "padding" => set_num(mut c.padding, val, 0.0, 64.0)
+        "zoom" => set_num(mut c.zoom, val, ZOOMS[0], ZOOMS[ZOOMS.len() - 1])
         "sidebar_width" => set_num(mut c.sidebar_width, val, SIDE_MIN, SIDE_MAX)
         "sidebar_font_size" => set_num(mut c.sidebar_font_size, val, SIDE_FONT_MIN, SIDE_FONT_MAX)
         "pane_headers" => set_bool(mut c.pane_headers, val)

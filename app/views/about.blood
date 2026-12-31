@@ -22,7 +22,7 @@ fn Ui.version_info(u: Ui) -> str {
 fn Ui.debug_info(u: Ui) -> str {
     let out = "Rex Blood ${app_version()}"
     if !u.system.is_empty() { out.push("\n${u.system}") }
-    out.push("\nWindow ${u.w.to_u64()} x ${u.h.to_u64()} at ${std.f32.round(u.scale * 100.0).to_u64()} %")
+    out.push("\nWindow ${u.w.to_u64()} x ${u.h.to_u64()} at ${std.f32.round(u.scale * 100.0).to_u64()} %${if u.cfg.zoom == 100.0 { "" } else { ", zoom ${num_text(u.cfg.zoom)} %" }}")
     for h in u.m.hosts {
         let what: str = if h.version.is_empty() { "Rex server" } else { "Rex server ${h.version}, API revision ${h.api_revision}," }
         out.push("\n$what ${way_to(h)}: ${conn_word(h, u.now_ns)}")

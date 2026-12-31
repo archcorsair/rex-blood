@@ -16,7 +16,7 @@ pub enum Action {
     Copy, Paste, PastePrimary, SelectAll, CopyMode, ClearScrollback, ResetTerminal, SendNextKey, RawInput
     PageUp, PageDown, HalfPageUp, HalfPageDown, ScrollTop, ScrollBottom, PreviousPrompt, NextPrompt
     BiggerText, SmallerText, ResetText
-    UndoClose, ToggleSidebar, ToggleTabLayout, Settings, FullScreen, NewWindow, CloseWindow
+    UndoClose, ToggleSidebar, ToggleTabLayout, Settings, FullScreen, ZoomIn, ZoomOut, ResetZoom, NewWindow, CloseWindow
     About, CheckForUpdates, WhatsNew, GettingStarted, ImportTheme, DismissNotice, CopyVersionInfo, CopyDebugInfo
 }
 
@@ -39,7 +39,7 @@ pub struct ActionInfo { pub act: Action, pub key: str, pub title: str, pub chord
 
 // The shortcuts of the Windows app, except where Linux has another use for the keys: programs get plain Ctrl+C, Ctrl+V and
 // Alt+Enter, desktops open a terminal with Ctrl+Alt+T, Ctrl+PgUp and Ctrl+PgDn change tabs, and Shift+Ins pastes the selection.
-pub const ACTIONS: [ActionInfo; 106] = [
+pub const ACTIONS: [ActionInfo; 109] = [
     ActionInfo { act: .NewTab, key: "new_tab", title: "New Tab", chords: "ctrl+shift+t" }
     ActionInfo { act: .CloseTab, key: "close_tab", title: "Close Tab", chords: "ctrl+alt+w" }
     ActionInfo { act: .CloseOtherTabs, key: "close_other_tabs", title: "Close Other Tabs", chords: "" }
@@ -126,6 +126,9 @@ pub const ACTIONS: [ActionInfo; 106] = [
     ActionInfo { act: .BiggerText, key: "bigger_text", title: "Increase Font Size", chords: "ctrl+plus ctrl+equal" }
     ActionInfo { act: .SmallerText, key: "smaller_text", title: "Decrease Font Size", chords: "ctrl+minus" }
     ActionInfo { act: .ResetText, key: "reset_text", title: "Reset Font Size", chords: "ctrl+0" }
+    ActionInfo { act: .ZoomIn, key: "zoom_in", title: "Zoom In", chords: "" }
+    ActionInfo { act: .ZoomOut, key: "zoom_out", title: "Zoom Out", chords: "" }
+    ActionInfo { act: .ResetZoom, key: "reset_zoom", title: "Reset Zoom", chords: "" }
     ActionInfo { act: .ToggleSidebar, key: "toggle_sidebar", title: "Toggle Sidebar", chords: "alt+slash" }
     ActionInfo { act: .ToggleTabLayout, key: "toggle_tab_layout", title: "Toggle Toolbar Layout", chords: "ctrl+shift+s" }
     ActionInfo { act: .Settings, key: "settings", title: "Settings", chords: "ctrl+comma ctrl+shift+comma" }

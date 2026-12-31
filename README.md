@@ -267,6 +267,7 @@ light_theme = "Default"
 app_icon = "crimson"        # blood red; or "sunset", the one it starts with
 sidebar_width = 250
 sidebar_font_size = 13      # 11 to 16
+zoom = 100                  # 80 to 200 percent: the size of everything in the window, terminals too
 pane_headers = true         # each pane's program and folder, above it
 desktop_title_bar = false   # true: the desktop's own title bar above the toolbar
 font = "JetBrains Mono"

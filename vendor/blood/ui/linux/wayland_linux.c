@@ -1853,6 +1853,36 @@ static void ptr_handed_over(LinuxShell *s) {
     }
 }
 
+// The window keeps its size on the screen, and comes to more or fewer points. Only one that would go below the app's
+// smallest size, which is in points, grows, if nothing but the app decides its size.
+UI_LINUX_INTERNAL uint64_t wayland_zoom(LinuxShell *s, float next) {
+    float was = ui_scale_of(s);
+    uint32_t w = s->surf_w ? s->surf_w : (uint32_t)fmaxf(roundf((float)s->w_pt * was), 1.0f);
+    uint32_t h = s->surf_h ? s->surf_h : (uint32_t)fmaxf(roundf((float)s->h_pt * was), 1.0f);
+    s->ui_scale = next;
+    if (s->state == 0u) {
+        w = (uint32_t)fmaxf((float)w, roundf(s->min_w_pt * next));
+        h = (uint32_t)fmaxf((float)h, roundf(s->min_h_pt * next));
+    }
+    // This commits, so it goes before anything that belongs to the next frame.
+    sync_wayland_min_size(s);
+    s->surf_w = w;
+    s->surf_h = h;
+    s->w_pt = wayland_points(s, w);
+    s->h_pt = wayland_points(s, h);
+    resize_gpu_for_shell(s);
+    push_size(s);
+    ui_linux_request_repaint(s);
+    // A press says where the pointer last moved to, and it is over something else now.
+    s->ptr_x *= (double)was / (double)next;
+    s->ptr_y *= (double)was / (double)next;
+    if (s->ptr_inside && s->frame_edge == 0u) push_point(s, EV_MOVE, xkb_mods(s->xkb_st), s->ptr_x, s->ptr_y);
+#if UI_LINUX_HAS_TEXT_INPUT
+    ti_sync(s);
+#endif
+    return 1u;
+}
+
 UI_LINUX_INTERNAL uint64_t wayland_window_control(LinuxShell *s, uint32_t op, int32_t a, int32_t b) {
     if (op == 7u) {
         if (a < 0 || a > 10 || a == 3 || a == 7) return 0u;

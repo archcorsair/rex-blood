@@ -128,7 +128,7 @@ fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
 }
 
 fn repeats(a: settings.Action) -> bool {
-    a is .NextTab | .PreviousTab | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane | .NavigateBack | .NavigateForward | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .FindNext | .FindPrevious | .PageUp | .PageDown | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .Paste | .PastePrimary
+    a is .NextTab | .PreviousTab | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane | .NavigateBack | .NavigateForward | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .FindNext | .FindPrevious | .PageUp | .PageDown | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .ZoomIn | .ZoomOut | .Paste | .PastePrimary
 }
 
 /// Which way a key moves in a list: the arrows, or Ctrl+J and Ctrl+K for hands that stay on the letters.

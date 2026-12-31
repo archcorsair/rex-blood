@@ -177,7 +177,7 @@ fn main_menu(u: Ui) -> Vec<Item> {
     ])))
     let look = act_lines(u, [
         .Some(.Commands), .Some(.Activity), .None, .Some(.ToggleSidebar), .Some(.FullScreen), .None
-        .Some(.BiggerText), .Some(.SmallerText), .Some(.ResetText), .None, .Some(.PreviousPrompt), .Some(.NextPrompt), .None
+        .Some(.BiggerText), .Some(.SmallerText), .Some(.ResetText), .None, .Some(.ZoomIn), .Some(.ZoomOut), .Some(.ResetZoom), .None, .Some(.PreviousPrompt), .Some(.NextPrompt), .None
     ])
     look.push(sub("Customize View", customize(u)))
     out.push(sub("View", move look))
@@ -258,7 +258,7 @@ fn menu_list(u: Ui) -> ui.Id { menu_root(u).child("sheet").child("box").child("b
 
 fn choices(key: str, now: str, all: [(str, str)]) -> Vec<Item> {
     let out: Vec<Item> = []
-    for c in all { out.push(Item { title: c.0.clone(), on: c.1 == now, msg: .Set { key: key.clone(), val: c.1.clone(), text: true } }) }
+    for c in all { out.push(Item { title: c.0.clone(), on: c.1 == now, msg: .Set { key: key.clone(), val: c.1.clone(), text: key != "zoom" } }) }
     out
 }
 

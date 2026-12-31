@@ -71,6 +71,7 @@ priv const CONTROL_MAXIMIZE: u32 = 4
 priv const CONTROL_MENU: u32 = 5
 priv const CONTROL_DECORATIONS: u32 = 6
 priv const CONTROL_EDGE_CURSOR: u32 = 7
+priv const CONTROL_ZOOM: u32 = 8
 
 /// `edge` as `xdg_toplevel.resize_edge` numbers it.
 priv fn window_edge_code(edge: ui.WindowEdge) -> i32 {
@@ -128,6 +129,15 @@ pub fn Window.set_decorations(sh: ui.Window, d: ui.WindowDecorations) -> bool ne
 /// view's own cursors have none for corners.
 pub fn Window.set_edge_cursor(sh: ui.Window, edge: Option<ui.WindowEdge>) -> bool needs { ui.LinuxHost } {
     window_control(sh, CONTROL_EDGE_CURSOR, match edge { .Some(e) => window_edge_code(e), .None => 0 }, 0)
+}
+
+/// Draws everything in the window `milli` thousandths as large, from 750 to 2000. `set_ui_scale` makes the window larger with
+/// it, but here it keeps its size and comes to other points, which the app hears as `EV_RESIZE`. It only grows where it would
+/// go below its smallest size.
+pub fn Window.zoom(mut sh: ui.Window, milli: i32) -> bool needs { ui.LinuxHost } {
+    let ok = window_control(sh, CONTROL_ZOOM, milli, 0)
+    if ok { sh.fontset_rev = sh.fontset_rev + 1 }
+    ok
 }
 
 /// Asks the desktop to bring the window to the front and give it the keyboard. `token` is the one the

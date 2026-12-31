@@ -9366,6 +9366,18 @@ int main(void) {
     assert(blood_linux_window_control(g_h, 7, XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT, 0) && sent.n == before);
     assert(blood_linux_window_control(g_h, 7, 0, 0) && sent.arg[1] == WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT);
 
+    // A zoom leaves the window its size, and the pointer over the same spot. Only its smallest size makes it grow.
+    (void)got();
+    uint32_t w = s.surf_w;
+    s.ptr_x = 100.0;
+    assert(blood_linux_window_control(g_h, 8, 2000, 0) && !blood_linux_window_control(g_h, 8, 700, 0) && got() == 0);
+    assert(blood_linux_window_control(g_h, 8, 1000, 0) && s.surf_w == w && s.w_pt == w && s.ptr_x == 200.0);
+    assert(got() == 2 && ev[0].kind == EV_RESIZE && ev[1].kind == EV_MOVE && ev[1].a == 200 * 16);
+    s.min_w_pt = (float)w;
+    assert(blood_linux_window_control(g_h, 8, 1250, 0) && s.surf_w == w);
+    s.state = 0u;
+    assert(blood_linux_window_control(g_h, 8, 2000, 0) && s.surf_w == 2u * w && s.w_pt == w);
+
     // Chords the app keeps arrive as keys.
     struct xkb_rule_names names = { .layout = "us" };
     s.xkb_map = xkb_keymap_new_from_names(s.xkb_ctx, &names, XKB_KEYMAP_COMPILE_NO_FLAGS);

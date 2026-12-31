@@ -15,6 +15,8 @@ struct Win {
     second: u64 = 0
     /// The control under the pointer, and when its name is due.
     hover: ui.Id = ui.Id.none()
+    /// The zoom changed, and nothing was drawn since.
+    zoomed: bool = false
     tip_ns: Option<u64> = .None
     /// An overlay's text field gets the caret once it has been drawn.
     focus_field: bool = false
@@ -28,10 +30,10 @@ struct Win {
 
 /// What the window was set up with: the fonts from the config and the desktop, and whose title bar.
 @derive(Eq)
-struct WinLook { font: str = "", style: str = "", desk: str = "", size: f32 = 0.0, line: f32 = 0.0, ligatures: bool = true, title_bar: bool = false }
+struct WinLook { font: str = "", style: str = "", desk: str = "", size: f32 = 0.0, line: f32 = 0.0, ligatures: bool = true, title_bar: bool = false, zoom: f32 = 100.0 }
 
 fn WinLook.of(u: Ui) -> WinLook {
-    WinLook { font: u.cfg.font.clone(), style: u.cfg.font_style.clone(), desk: u.desk_mono.clone(), size: u.cfg.font_size, line: u.cfg.line_height, ligatures: u.cfg.ligatures, title_bar: u.cfg.desktop_title_bar }
+    WinLook { font: u.cfg.font.clone(), style: u.cfg.font_style.clone(), desk: u.desk_mono.clone(), size: u.cfg.font_size, line: u.cfg.line_height, ligatures: u.cfg.ligatures, title_bar: u.cfg.desktop_title_bar, zoom: u.cfg.zoom }
 }
 
 /// Goes around the panes' own corners at the gap's distance.
@@ -50,7 +52,8 @@ fn Win.open(mut u: Ui, title: str) -> Win needs { ui.WindowHost, ui.LinuxHost } 
     w.scale = if w.sh.window_display() is .Some(d) { d.scale } else { 1.0 }
     // Without a GPU every frame costs several cores.
     if ui.draws_in_software() { u.drift_ns = 200_000_000 }
-    w.load_fonts(mut u)
+    w.look.title_bar = u.cfg.desktop_title_bar
+    w.follow(mut u)
     w.read_state(mut u)
     w
 }
@@ -65,24 +68,27 @@ fn Win.on(move sh: ui.Window, u: Ui) -> Win {
     }
 }
 
-/// Binds the configured font and measures a cell. Needed again when the font, its size or the
+/// Binds the configured font and measures a cell. Needed again when the font, its size, the zoom or the
 /// screen's scale changes.
 fn Win.load_fonts(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
     w.look = WinLook.of(u)
     if u.app_icons.sunset.is_none() { u.app_icons = load_app_icons(mut w.sh) }
     u.fonts = bind_fonts(mut w.sh, u.cfg, u.desk_mono)
     u.font_missing = !u.cfg.font.trim().is_empty() && u.fonts.fallback
-    u.scale = w.scale
-    u.fonts.cell = measure_cell(w.sh, u.cfg, u.fonts.mono, w.scale)
+    u.scale = w.scale * w.sh.ui_scale()
+    u.fonts.cell = measure_cell(w.sh, u.cfg, u.fonts.mono, u.scale)
     u.repaint()
 }
 
-/// Takes up settings that changed: the font, and whose title bar to show.
+/// Takes up settings that changed: the font, the zoom, and whose title bar to show.
 fn Win.follow(mut w: Win, mut u: Ui) needs { ui.WindowHost, ui.LinuxHost } {
     let now = WinLook.of(u)
     if w.look == now { return }
     if w.look.title_bar != now.title_bar { let _ = w.sh.set_decorations(decorations_for(u)); w.read_state(mut u) }
+    let zoomed = w.look.zoom != now.zoom && w.sh.zoom(std.f32.round(now.zoom * 10.0).to_i32())
     w.load_fonts(mut u)
+    // The next frame is laid out for the points the window has now.
+    if zoomed { w.zoomed = true; if !w.turn(mut u, 0) { u.out.push(.Win(.Close)) } }
 }
 
 /// Waits up to `wait_ms` for events and handles them. False once the window should close.
@@ -316,6 +322,8 @@ fn Win.paint(mut w: Win, mut u: Ui, now: u64) needs { ui.WindowHost, ui.LinuxHos
         w.first = false
         if !w.sh.has_pending_submit() { for i in u.shown() { u.panes[i].term.mark_presented() } }
         w.give_caret(mut u)
+        // Only now is it known what the pointer, which stood still, is over.
+        if w.zoomed { w.zoomed = false; w.scene.input_with(mut u, .Move { x: u.px, y: u.py }, draw, on_msg) }
         u.look_away(w.scene)
         if w.sh.has_cap(ui.CAP_A11Y) { let _ = w.sh.flush_a11y() }
     }

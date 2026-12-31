@@ -969,6 +969,12 @@ static void take_window_defaults(LinuxShell *s) {
 uint64_t blood_linux_window_control(uint64_t host, uint32_t op, int32_t a, int32_t b) {
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0u;
+    if (op == UI_CONTROL_ZOOM) {
+        if (a < 750 || a > 2000) return 0u;
+        float next = (float)a / 1000.0f;
+        if (fabsf(next - ui_scale_of(s)) < 0.0005f) return 1u;
+        return s->kind == UI_SURFACE_XCB ? x11_zoom(s, next) : s->kind == UI_SURFACE_WAYLAND ? wayland_zoom(s, next) : 0u;
+    }
     if (s->kind == UI_SURFACE_XCB) return x11_window_control(s, op, a, b);
     return s->kind == UI_SURFACE_WAYLAND ? wayland_window_control(s, op, a, b) : 0u;
 }

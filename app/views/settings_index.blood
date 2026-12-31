@@ -13,10 +13,11 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 61] = [
+const SETTING_ROWS: [SettingRow; 62] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
+    SettingRow { page: .Look, group: "Window", key: "zoom", name: "Zoom", note: "Size of everything in the window, terminals too", more: "interface scale bigger larger smaller percent" }
     SettingRow { page: .Look, group: "Window", key: "sidebar_font_size", name: "Sidebar text size", note: "Tabs and sessions in the sidebar", more: "font" }
     SettingRow { page: .Look, group: "Window", key: "desktop_title_bar", name: "Desktop title bar", note: "Show the desktop's own title bar above the toolbar", more: "window decorations" }
     SettingRow { page: .Look, group: "Panes", key: "pane_headers", name: "Pane headers", note: "Show each pane's program and folder" }
@@ -139,7 +140,7 @@ fn action_group(a: settings.Action) -> str {
         .Find | .FindNext | .FindPrevious | .Copy | .Paste | .PastePrimary | .SelectAll | .ClearScrollback | .CopyMode | .ResetTerminal | .SendNextKey | .RawInput => "Terminal"
         .PageUp | .PageDown | .HalfPageUp | .HalfPageDown | .ScrollTop | .ScrollBottom | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .ResetText => "Terminal"
         .InsertPath | .OpenFileBrowser | .GoToFolder | .GoToFavorite | .ToggleFavorite => "Folders"
-        .ToggleSidebar | .ToggleTabLayout | .FullScreen | .NewWindow | .CloseWindow => "Window"
+        .ToggleSidebar | .ToggleTabLayout | .FullScreen | .ZoomIn | .ZoomOut | .ResetZoom | .NewWindow | .CloseWindow => "Window"
         _ => "App"
     }
 }

@@ -150,4 +150,9 @@ To update: copy the new tag over these folders, reapply the list below, run ever
 - **The side buttons of a mouse.** They come as `EV_KEY` with `HOST_KEY_BACK` and `HOST_KEY_FORWARD` (`ui/window/core.blood`,
   `ui_host_abi.h`, `wayland_linux.c`, `x11_linux.c`), because a press has room for three buttons only. Linux only. Checked in
   `linux_shell_tests.blood`, where upstream expects nothing from them.
+- **Zoom.** `Window.zoom` (`ui/window/linux.blood`, control 8 in `shell_linux.c`, `wayland_zoom`, `x11_zoom`) sets the UI scale, 0.75 to 2,
+  of a window that keeps its size on the screen, so it comes to more or fewer points; `set_ui_scale` keeps the points and makes the window
+  larger. A window that would go below its smallest size grows, unless it is maximized, fullscreen or tiled. The pointer's place is reported
+  again, and the input method's. `x11_rescale` is what `x11_follow_scale` did, for both. `frame_linux.h` draws the shadow again when the
+  corners get another radius. Checked in `linux_shell_tests.blood`.
 - `ui/examples` is ours, not upstream's: a window with a text field and an echoing terminal pane, to look at in KWin.

@@ -277,6 +277,14 @@ fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
     match key {
         "font" => u.font_choices()
         "font_style" => u.style_choices()
+        "zoom" => {
+            let now = num_text(u.cfg.zoom)
+            let all: Vec<(str, str)> = []
+            for z in settings.ZOOMS { all.push(("${num_text(z)}%", num_text(z))) }
+            // The config file can have one that is none of these.
+            if !all.any({ c => c.1 == now }) { all.push(("$now%", now.clone())) }
+            (move now, move all)
+        }
         "confirm_close" => (match u.cfg.confirm_close { .Auto => "auto", .Always => "always", .Never => "never" }, [("Auto", "auto"), ("Always", "always"), ("Never", "never")])
         "closing_last_tab" => (match u.cfg.closing_last_tab { .CloseSession => "close_session", .KeepSession => "keep_session" }, [("Close session", "close_session"), ("Keep session", "keep_session")])
         "bold_bright" => (match u.cfg.bold_bright { .Off => "off", .Always => "always", .LightThemes => "light_themes", .DarkThemes => "dark_themes" }, [("Off", "off"), ("Always", "always"), ("Light themes", "light_themes"), ("Dark themes", "dark_themes")])
@@ -518,6 +526,7 @@ fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     pictures(u, mut v, "app_icon", match c.app_icon { .Sunset => "sunset", .Crimson => "crimson" }, [("Sunset", "sunset"), ("Crimson", "crimson")], w, p, 56.0, 56.0) { mut v, val => app_picture(u, mut v, if val == "sunset" { .Sunset } else { .Crimson }, 56.0) }
     let tw = std.f32.min(268.0, w - CARD_PAD * 2.0)
     setting(u, mut v, "tabs", w, p, tw) { mut v => segments(u, mut v, "tabs", if c.tabs is .Top { "top" } else { "sidebar" }, [("Across the top", "top"), ("In a sidebar", "sidebar")], tw, p, [], [.TopBar, .Sidebar]) }
+    choice(u, mut v, "zoom", w, p)
     setting(u, mut v, "sidebar_font_size", w, p, STEPPER_W) { mut v => stepper(mut v, "sidebar_font_size", "sidebar text size", c.sidebar_font_size, 1.0, settings.SIDE_FONT_MIN, settings.SIDE_FONT_MAX, " pt", p) }
     on_off(u, mut v, "desktop_title_bar", c.desktop_title_bar, w, p)
     on_off(u, mut v, "pane_headers", c.pane_headers, w, p)

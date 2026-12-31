@@ -1409,14 +1409,12 @@ static void x11_push_mods(LinuxShell *s, uint8_t code, uint16_t state, bool down
     ui_linux_push(s, (HostEvent){ .kind = EV_MODS, .mods = x11_pointer_mods(s, now), .t_ns = mono_ns() });
 }
 
-// Desktops say a new scale in the resources on the root window. The window keeps its size on the screen, which is
-// up to the window manager, and holds more or less.
-static void x11_follow_scale(LinuxShell *s) {
-    float next = x11_window_scaling(s, x11_read_display_scale(s->xcb, s->xroot));
-    if (next == s->scale || !s->xwin) return;
-    xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(s->xcb, xcb_get_geometry(s->xcb, s->xwin), NULL);
-    if (!g) return;
-    s->scale = next;
+// The window keeps its size on the screen, which is up to the window manager, and holds more or less.
+static bool x11_rescale(LinuxShell *s, float scale, float ui_scale) {
+    xcb_get_geometry_reply_t *g = s->xwin ? xcb_get_geometry_reply(s->xcb, xcb_get_geometry(s->xcb, s->xwin), NULL) : NULL;
+    if (!g) return false;
+    s->scale = scale;
+    s->ui_scale = ui_scale;
     x11_apply_min_size(s);
     uint32_t w = s->w_pt, h = s->h_pt;
     (void)x11_configure_size_pt(g->width, g->height, effective_scale(s), &w, &h);
@@ -1426,6 +1424,29 @@ static void x11_follow_scale(LinuxShell *s) {
     resize_gpu_for_shell(s);
     push_size(s);
     ui_linux_request_repaint(s);
+    return true;
+}
+
+// Desktops say a new scale in the resources on the root window.
+static void x11_follow_scale(LinuxShell *s) {
+    float next = x11_window_scaling(s, x11_read_display_scale(s->xcb, s->xroot));
+    if (next != s->scale) (void)x11_rescale(s, next, ui_scale_of(s));
+}
+
+// See wayland_zoom.
+UI_LINUX_INTERNAL uint64_t x11_zoom(LinuxShell *s, float next) {
+    if (!x11_rescale(s, s->scale, next)) return 0u;
+    float w = fmaxf((float)s->w_pt, ceilf(s->min_w_pt)), h = fmaxf((float)s->h_pt, ceilf(s->min_h_pt)), es = effective_scale(s);
+    // The window manager has the last word: the new size counts once it says so.
+    if (s->state == 0u && (w > (float)s->w_pt || h > (float)s->h_pt)) {
+        xcb_configure_window(s->xcb, s->xwin, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT,
+                             (uint32_t[2]){ x11_window_dim_px((uint32_t)w, es, 1u), x11_window_dim_px((uint32_t)h, es, 1u) });
+    }
+    xcb_query_pointer_reply_t *at = xcb_query_pointer_reply(s->xcb, xcb_query_pointer(s->xcb, s->xwin), NULL);
+    if (at && at->same_screen && at->win_x >= 0 && at->win_y >= 0 && at->win_x / es < (float)s->w_pt && at->win_y / es < (float)s->h_pt)
+        push_point(s, EV_MOVE, x11_pointer_mods(s, at->mask), at->win_x / es, at->win_y / es);
+    free(at);
+    return 1u;
 }
 
 static inline bool x11_button_code(uint8_t detail, uint32_t *out) {
