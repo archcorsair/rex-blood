@@ -382,10 +382,14 @@ fn draw_offline(u: Ui, mut v: ui.View<Msg>) -> f32 {
     let w = std.f32.min(g.w - 24.0, line_width(mut v, line, TEXT_PT, ui.FACE_REGULAR) + bw + (if busy { 34.0 } else { 40.0 }))
     if w < 40.0 { return 0.0 }
     let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.sheet), radius: 11.0, border: .Some(p.sheet_edge), border_w: 1.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if p.dark { 0.4 } else { 0.14 } })
-    at(mut v, "offline", std.f32.round(g.x + (g.w - w) / 2.0), g.y + g.h - u.tray_up() - 62.0, w, 46.0, st) { mut v =>
+    let (x, low) = (std.f32.round(g.x + (g.w - w) / 2.0), g.y + g.h - u.tray_up() - 62.0)
+    // Compose Input stays in sight, with its buttons.
+    let y = low
+    for pr in u.placement().panes { if u.draft_place(pr) is .Some(r) && r.x < x + w && x < r.x + r.w && r.y + r.h > low { y = std.f32.max(g.y + 8.0, std.f32.min(y, r.y - 54.0)) } }
+    at(mut v, "offline", x, y, w, 46.0, st) { mut v =>
         v.on_click(.Nothing)
         at(mut v, "t", 16.0, 12.0, w - bw - (if busy { 32.0 } else { 40.0 }) + 8.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", line, "", w - bw - 32.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.sheet) }
         if !busy { at(mut v, "b", w - bw - 9.0, 6.0, bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "go", retry_word(u.m.hosts[h]), p, false, .Do(.Reconnect)) } }
     }
-    std.f32.round(g.x + (g.w + w) / 2.0)
+    if y < low { 0.0 } else { std.f32.round(g.x + (g.w + w) / 2.0) }
 }

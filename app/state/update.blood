@@ -28,6 +28,8 @@ pub enum Out {
     /// Calls that each wait for the answer to the one before, as method and JSON. See `MADE_TAB`.
     Calls { pub host: str, pub calls: Vec<(str, str)> }
     Type { pub host: str, pub session: str, pub block: str, pub input: Typed }
+    /// A message from Compose Input, with Enter after it.
+    Submit { pub at: FocusAt, pub text: str }
     /// Connect to a URL the person typed or picked.
     AddHost { pub name: str, pub url: str }
     DropHost(str)
@@ -306,6 +308,8 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .ThemePart(part) => u.change_theme(move part)
         .FindCase(b) => if u.pane_ix(u.m.host, b) is .Some(i) { u.panes[i].term.toggle_find_case(); u.dirty = true }
         .FindClose(b) => u.in_pane(b, .CloseOverlay)
+        .SendDraft(b) => u.send_draft(b)
+        .CloseDraft(b) => u.close_draft(b)
         .Reopen(b) => if u.pane_ix(u.m.host, b) is .Some(i) { u.panes[i].forget(); u.dirty = true }
         .TakeOver => u.claim = true
         .ToHere => u.way_back = .Some(WayBack {})
@@ -939,10 +943,10 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
             let to = if act == .ResetZoom { settings.Config {}.zoom } else { settings.zoom_beside(u.cfg.zoom, act == .ZoomIn) }
             if to != u.cfg.zoom { u.apply(.Set { key: "zoom", val: num_text(to), text: false }) }
         }
-        .Copy => { u.close_overlay(); u.in_pane(block, .Copy) }
+        .Copy => { u.close_overlay(); if !(u.draft_of(host, block) is .Some(k) && u.copy_draft(k, false)) { u.in_pane(block, .Copy) } }
         .Paste => { u.close_overlay(); if !block.is_empty() { u.out.push(.AskPaste { host, session, block, primary: false }) } }
         .PastePrimary => { u.close_overlay(); if !block.is_empty() { u.out.push(.AskPaste { host, session, block, primary: true }) } }
-        .Find => { u.close_overlay(); u.compose = ""; u.in_pane(block, .OpenFind) }
+        .Find => { u.close_overlay(); u.close_draft(block); u.compose = ""; u.in_pane(block, .OpenFind) }
         .FindNext => if u.pane_ix(host, block) is .Some(i) { u.panes[i].term.find_next(1); u.dirty = true }
         .FindPrevious => if u.pane_ix(host, block) is .Some(i) { u.panes[i].term.find_next(-1); u.dirty = true }
         .PreviousPrompt => u.in_pane(block, .JumpPrompt(-1))
@@ -960,8 +964,9 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
             let key = u.keys.hint(.RawInput)
             u.toast = if u.past is .None { "Shortcuts work again." } else if key.is_empty() { "All keys go to the program." } else { "All keys go to the program. $key ends this." }
         }
-        .CopyMode => { u.close_overlay(); u.toggle_copy_mode(block) }
-        .SelectAll => { u.close_overlay(); u.select_all(block) }
+        .CopyMode => { u.close_overlay(); u.close_draft(block); u.toggle_copy_mode(block) }
+        .ComposeInput => u.toggle_draft(block)
+        .SelectAll => { u.close_overlay(); if u.draft_of(host, block) is .Some(k) { u.pick_draft(k) } else { u.select_all(block) } }
         .PageUp | .PageDown | .HalfPageUp | .HalfPageDown | .ScrollTop | .ScrollBottom => u.scroll(block, act)
     }
 }
@@ -1350,6 +1355,7 @@ pub fn safe_url(url: str) -> bool {
 pub fn Ui.paste(mut u: Ui, at: FocusAt, text: str) {
     if text.is_empty() { return }
     let FocusAt { host, session, block } = at.clone()
+    if u.draft_of(host, block) is .Some(k) { u.write_draft(k, text, .Other); return }
     let .Some(i) = u.pane_ix(host, block) else { return }
     if u.panes[i].term.overlay is .Find(_) { if host == u.m.host { u.in_pane(block, .Paste(text.clone())) }; return }
     let bracketed = u.panes[i].term.term.modes().bracketed_paste

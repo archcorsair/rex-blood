@@ -264,6 +264,11 @@ a folder from another host are left out
 Minimized floating panes wait in the lower right corner of their tab, also those you minimized in another client. Click one to
 bring it back
 
+`Compose Input` in the command palette opens a box over the pane to write a longer message in, for a coding agent for example.
+`Enter` sends it all at once, as if you had pasted it and pressed Enter. `Shift+Enter` starts a new line. `Escape` closes the box and
+keeps your text for that pane until you quit the app. Most other shortcuts close it too and then do what they always do. It has no
+shortcut of its own, because `Ctrl+Shift+E` opens the file browser here. Give it one in Settings under Shortcuts
+
 To change a shortcut, click it in Settings under Shortcuts and press other keys. A program in the terminal doesn't get the
 keys of a shortcut. To give them back, press `Backspace` there instead, or set it to nothing under `[keys]` in the config file:
 `split_right = ""`
@@ -415,6 +420,7 @@ copy is yours to edit. Saving in the editor changes nothing in the file but the 
 - Slanted text needs a font with a real italic, and emoji fonts in the COLRv1 and SVG formats are skipped
 - Arabic letters in a terminal are not joined
 - Shortcuts from `init.lua` don't work in copy mode
+- Compose Input takes text only. Files you drop still go to the terminal below it
 - When the Rex server restarts, terminals with a startup command that has arguments come back with your default shell
 - A change to Plasma's title bar buttons shows after you restart the app
 - Notifications make no sound on Plasma before 6.4

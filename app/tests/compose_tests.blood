@@ -1,0 +1,102 @@
+/// Compose Input: what is typed there never reaches the terminal by itself, and is never lost.
+namespace app
+
+fn Rig.types(mut r: Rig, s: str) { for c in s.chars() { r.char(c | 0u32, 0) } }
+
+test "a message is written in the box, kept while it is closed, and sent once" {
+    let r = Rig.open(false)
+    defer r.close()
+    let block = r.u.m.focused_block()
+    let i = r.u.pane_ix(r.u.m.host, block) ?? 0
+    let (size, cursor) = (r.u.panes[i].term.term.size(), r.u.panes[i].term.term.cursor())
+    r.u.run(.ComposeInput, "")
+    r.settle()
+    r.types("one")
+    r.key(ui.engine.HOST_KEY_ENTER, SHIFT)
+    r.types("two")
+    assert r.u.drafts[0].text == "one\ntwo"
+    assert r.u.panes[i].term.term.size() == size
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.drafting() is .None && r.u.drafts.len() == 1
+    r.u.run(.ComposeInput, "")
+    // Typing in one go is one step for Undo.
+    r.key(ui.engine.HOST_KEY_HOME, CTRL)
+    r.key(ui.engine.HOST_KEY_DOWN, SHIFT)
+    r.types("x")
+    assert r.u.drafts[0].text == "xtwo"
+    r.char('z', CTRL)
+    assert r.u.drafts[0].text == "one\ntwo"
+    // A shortcut works and closes the box.
+    r.char('P', CS)
+    assert r.u.overlay is .Commands { .. } && r.u.drafting() is .None
+    r.u.close_overlay()
+    r.u.run(.ComposeInput, "")
+    // The demo's shell echoes what it gets.
+    assert r.u.panes[i].term.term.cursor() == cursor
+    r.u.send_draft(block)
+    assert r.u.out.any({ o => o is .Submit { at, text } && at.block == block && text == "one\ntwo" })
+    assert r.u.drafts.is_empty()
+}
+
+test "the pointer selects in the box, also past its edge" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.run(.ComposeInput, "")
+    for i in 0..20 { r.u.write_draft(0, "row $i\n", .Type) }
+    r.settle()
+    let block = r.u.m.focused_block()
+    let pane = r.u.placement().panes.find_index({ p => p.block == block }) ?? 0
+    let b = r.u.draft_place(r.u.placement().panes[pane]) ?? model.Rect {}
+    let m = r.u.panes[0].term.metrics
+    r.press(b.x + DRAFT_PAD + m.cell_w * 2.0, b.y + DRAFT_PAD + m.cell_h * 0.5)
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: (b.x * 16.0).to_i32(), b: ((b.y - 5.0) * 16.0).to_i32(), t_ns: 0 }, .None)
+    let (from, end) = r.u.drafts[0].span()
+    assert end - from > 6
+    r.release(b.x, b.y - 5.0)
+    assert r.left.any({ o => o is .Select(s) && s == r.u.drafts[0].picked() })
+}
+
+test "a message that could not be sent or lost its pane comes back" {
+    let r = Rig.open(false)
+    defer r.close()
+    let at = FocusAt { host: r.u.m.host.clone(), session: r.u.m.session.clone(), block: r.u.m.focused_block() }
+    r.u.run(.ComposeInput, "")
+    r.types("later")
+    r.u.unsent(at, "first", "It failed.")
+    assert r.u.drafts.len() == 1 && r.u.drafts[0].text == "first\nlater" && r.u.drafts[0].open
+    // Offline it stays in the box.
+    r.u.m.hosts[0].conn = .Connecting
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.drafts.len() == 1 && r.u.drafts[0].open
+    r.u.m.hosts[0].conn = .Online
+    r.u.drop_pane(at.host, at.block)
+    assert r.u.drafts[0].lost
+    r.u.focus_pane("a2")
+    r.u.run(.ComposeInput, "")
+    assert r.u.drafts.len() == 1 && r.u.drafts[0].at.block == "a2" && r.u.drafts[0].text == "first\nlater"
+}
+
+test "rows break between words, and every place in them can be reached" {
+    let s = "the quick 漢字漢字 brown\n\nfoxjumpsoverit\t! "
+    for cols in [2u64, 3, 5, 8, 40] {
+        let d = Draft { at: FocusAt {}, text: s.clone() }
+        d.lay(cols, 3, "", true)
+        let at: u64 = 0
+        for i in 0..d.rows.len() {
+            let (from, end) = d.rows[i]
+            assert from == at && end >= from
+            at = if d.is_soft(i) { end } else { end + 1 }
+            assert d.byte_at(i, 0.0) == from
+            let (p, col) = (from, 0u64)
+            while p < end {
+                assert d.row_of(p) == i
+                if d.shown.byte(p) != ' ' && d.shown.byte(p) != '\t' { assert d.byte_at(i, d.col_of(i, p).to_f32()) == p }
+                let (next, w) = draft_cell(d.shown, p, col)
+                p = next
+                col += w
+            }
+        }
+        assert at == s.len() + 1
+    }
+    assert draft_rows("aa bb cc", 5) == [(0u64, 6u64), (6, 8)]
+}

@@ -69,7 +69,7 @@ const SEQ_HINT_NS: u64 = 600_000_000
 const TO_LUA: str = "client.key.forward"
 
 /// What Rex's own apps call our actions.
-priv const REX_NAMES: [(str, settings.Action); 78] = [
+priv const REX_NAMES: [(str, settings.Action); 79] = [
     ("client.tab.new", .NewTab), ("client.tab.close", .CloseTab), ("client.tab.close_others", .CloseOtherTabs), ("client.tab.rename", .RenameTab)
     ("client.tab.next", .NextTab), ("client.tab.previous", .PreviousTab), ("client.tab.move.backward", .MoveTabLeft), ("client.tab.move.forward", .MoveTabRight)
     ("client.tab.move_to_next_session", .MoveTabToNextSession), ("client.tab.move_to_previous_session", .MoveTabToPreviousSession)
@@ -84,7 +84,7 @@ priv const REX_NAMES: [(str, settings.Action); 78] = [
     ("client.host.add", .AddHost), ("client.host.connect", .Reconnect), ("client.host.disconnect", .Disconnect), ("client.host.forward_port", .ForwardPort), ("client.pair_device", .PairDevice)
     ("client.palette.toggle", .Commands), ("client.sidebar.activity.toggle", .Activity), ("pane.view_activity", .ViewActivity)
     ("client.find.open", .Find), ("client.find.next", .FindNext), ("client.find.previous", .FindPrevious)
-    ("pane.copy", .Copy), ("pane.paste", .Paste), ("pane.select_all", .SelectAll), ("pane.copy_mode.enter", .CopyMode)
+    ("pane.copy", .Copy), ("pane.paste", .Paste), ("pane.select_all", .SelectAll), ("pane.copy_mode.enter", .CopyMode), ("client.composer.open", .ComposeInput)
     ("pane.insert_path", .InsertPath), ("pane.go_to_directory", .GoToFolder)
     ("client.scroll.page_up", .PageUp), ("client.scroll.page_down", .PageDown), ("client.scroll.top", .ScrollTop), ("client.scroll.bottom", .ScrollBottom)
     ("client.prompt.previous", .PreviousPrompt), ("client.prompt.next", .NextPrompt)
@@ -336,7 +336,7 @@ fn Ui.host_key(mut u: Ui, ev: ui.engine.HostEvent) -> KeyTake {
         if got is .Odd(i) { u.cannot(h, i) }
         return .Taken
     }
-    if u.finding() && !(c.ctrl || c.alt || c.super_key) { return .Ours }
+    if (u.finding() || u.drafting() is .Some(_)) && !(c.ctrl || c.alt || c.super_key) { return .Ours }
     for n in 0..u.modes.len() {
         let mode = u.modes[u.modes.len() - 1 - n].0.clone()
         let got = u.keymaps[h].find(mode, [said.clone()], typed, "")

@@ -248,9 +248,10 @@ fn Win.local(mut w: Win, mut u: Ui, move o: Out) -> Option<Out> needs { ui.Windo
         .AskPaste { host, session, block, primary: true } => if w.sh.primary_read() is .Some(s) { u.paste(FocusAt { host, session, block }, s) }
         .AskPaste { host, session, block, .. } => {
             // Copied files come with their names or addresses as text too.
-            let finding = if u.pane_ix(host, block) is .Some(i) { u.panes[i].term.overlay is .Find(_) } else { false }
+            let writing = u.draft_of(host, block) is .Some(_)
+            let finding = writing || (if u.pane_ix(host, block) is .Some(i) { u.panes[i].term.overlay is .Find(_) } else { false })
             if !finding && u.takes_files(block) && w.sh.offered_files(.Clipboard) is .Some(list) && !file_urls(list).is_empty() { return .Some(.GiveFiles { host, session, block, list }) }
-            if w.sh.clipboard_read() is .Some(s) { u.paste(FocusAt { host, session, block }, s) } else { return .Some(.AskImage { host, session, block }) }
+            if w.sh.clipboard_read() is .Some(s) { u.paste(FocusAt { host, session, block }, s) } else if writing { u.toast = "There is no text to paste." } else { return .Some(.AskImage { host, session, block }) }
         }
         .AskSecret => if w.sh.clipboard_read() is .Some(s) { u.add_secret(s) }
         .ReadClip(a) => u.answer_clip(a, w.sh.clipboard_read() ?? "")
@@ -354,6 +355,7 @@ fn Win.stale(w: Win, u: Ui) -> bool {
 
 /// Draws if anything changed since the last frame.
 fn Win.paint(mut w: Win, mut u: Ui, now: u64) needs { ui.WindowHost, ui.LinuxHost } {
+    u.fit_drafts()
     if u.dirty || w.scene.wants_frame() { show_fonts(mut w.sh, w.scene, mut u) }
     let stale = w.stale(u)
     if !stale && (!w.scene.wants_frame() || (w.scene.only_drifts() && now - w.drawn_ns < u.drift())) { return }
@@ -417,7 +419,7 @@ fn Win.sync_ime(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
         // Ends a composition in the pane that lost the keyboard.
         if !w.ime_block.is_empty() { let _ = w.sh.set_ime_cursor(want); w.ime = want }
         w.ime_block = block.clone()
-        u.compose = ""
+        if !u.compose.is_empty() { u.compose = ""; u.dirty = true }
     }
     if block.is_empty() { return }
     let host = u.m.host.clone()
@@ -427,6 +429,7 @@ fn Win.sync_ime(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
         let b = u.body_of(p.rect)
         if u.panes[i].copying is .None { want = u.panes[i].term.ime_cursor(b.x, b.y) }
         if u.panes[i].term.overlay is .Find(_) && find_caret(w.scene, block) is .Some(r) { want = ui.ImeCursor.at(r, 0u32, 0u32) }
+        if u.draft_of(host, block) is .Some(k) && u.draft_caret(k, p) is .Some(r) { want = ui.ImeCursor.at(r, 0u32, 0u32) }
     }
     if want != w.ime { let _ = w.sh.set_ime_cursor(want); w.ime = want }
 }

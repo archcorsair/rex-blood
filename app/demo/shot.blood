@@ -64,7 +64,7 @@ pub fn fit_panes(mut u: Ui, now: u64) -> Vec<(u64, vt.GridSize)> {
             u.panes[i].term.flush_snapshot()
             out.push((i, size))
         }
-        u.panes[i].term.focused = u.active && pr.block == focus
+        u.panes[i].term.focused = u.active && pr.block == focus && u.draft_of(host, pr.block) is .None
     }
     out
 }
@@ -267,6 +267,10 @@ fn open_scene(mut u: Ui, name: str) {
         "find" => {
             u.apply(.Do(.Find))
             if u.pane_ix("1", "a1") is .Some(i) { u.panes[i].term.set_find_query("alerts") }
+        }
+        "compose" => {
+            u.apply(.Do(.ComposeInput))
+            u.paste(FocusAt { host: "1", block: u.m.focused_block() }, "Two things about the alerts page:\n\n- Quiet hours should follow the time zone of whoever gets the alert, not the zone of the harbor\n- Add a test for a boat that crosses midnight")
         }
         "settings" => u.settings_page = .Look
         "settings-themes" => u.settings_page = .Themes

@@ -4,7 +4,7 @@ namespace app
 
 /// Where a press landed. Its moves and release go to the same place.
 @derive(Eq, Show)
-pub enum Grab { None, Controls, Pane(str), Divider, SideEdge, FloatEdge, Elsewhere }
+pub enum Grab { None, Controls, Pane(str), Draft(str), Divider, SideEdge, FloatEdge, Elsewhere }
 
 /// A floating window being resized: which edge the press took, where, and the window's place then.
 pub struct Sizing { layer: str, edge: ui.WindowEdge, from: model.Rect, x: f32, y: f32 }
@@ -101,6 +101,8 @@ fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     if u.hushed() || u.held_on(ev) { return false }
     if !(u.overlay is .None) { return u.overlay_key(ev) }
     if u.seq.keys.is_empty() && !u.picked().is_empty() && ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE { u.clear_picks(); return false }
+    let writing = u.drafting()
+    if writing is .Some(k) && u.seq.keys.is_empty() && u.draft_key(k, ev) { return false }
     let past = u.past is .Next || (u.past is .All && !(u.shortcut(ev) is .Some(.RawInput)))
     if u.past is .Next { u.past = .None; u.toast = "" }
     let copying = u.pane_ix(u.m.host, u.m.focused_block()) is .Some(i) && u.panes[i].copying is .Some(_) && !u.finding()
@@ -115,9 +117,14 @@ fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     // F3 is the program's while there is nothing to find, and so are the keys that close a toast while there is none.
     if take is .Ours && u.shortcut(ev) is .Some(act) && (u.finding() || !(act is .FindNext | .FindPrevious)) && (u.has_toast() || !(act is .DismissNotice)) {
         // Holding a key repeats moving and scrolling, never opening or closing.
-        if !is_repeat(ev) || repeats(act) { u.run(act, "") }
+        if !is_repeat(ev) || repeats(act) {
+            // What it opens or does comes in the box's place.
+            if writing is .Some(k) && !beside_draft(act) { let b = u.drafts[k].at.block.clone(); u.close_draft(b) }
+            u.run(act, "")
+        }
         return false
     }
+    if writing is .Some(_) { return false }
     let block = u.m.focused_block()
     let host = u.m.host.clone()
     let .Some(i) = u.pane_ix(host, block) else { return false }
@@ -135,6 +142,11 @@ fn Ui.type_key(mut u: Ui, i: u64, ev: ui.engine.HostEvent, ke: vt.KeyEvent) {
     u.panes[i].term.handle_input(.Key(ke.clone()), ev.t_ns, mut acts)
     u.take_actions(i, move acts, .None)
     if !finding { u.clear_picks(); u.typed = true; u.type_into(block, typed_key(ev, ke)) }
+}
+
+/// What works with the box of Compose Input still open.
+fn beside_draft(a: settings.Action) -> bool {
+    a is .ComposeInput | .Copy | .Paste | .PastePrimary | .SelectAll | .DismissNotice | .PageUp | .PageDown | .HalfPageUp | .HalfPageDown | .ScrollTop | .ScrollBottom | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .ResetText | .BiggerTextAll | .SmallerTextAll | .ResetTextAll | .ZoomIn | .ZoomOut | .ResetZoom
 }
 
 fn repeats(a: settings.Action) -> bool {
@@ -287,6 +299,12 @@ fn Ui.on_ime(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
     let host = u.m.host.clone()
     let .Some(i) = u.pane_ix(host, block) else { return false }
     let commit = ev.kind == ui.engine.EV_COMMIT
+    if u.drafting() is .Some(k) && u.seq.keys.is_empty() {
+        u.compose = if commit || ev.mods == 0 { "" } else { draft_clean(ime) }
+        if commit { u.typed = true; u.write_draft(k, ime, .Type) }
+        u.draft_moved(k)
+        return false
+    }
     // An input method passes plain letters on like this, and init.lua may have a use for one.
     let first = std.text.decode_char(ime, 0)
     let copying = u.panes[i].copying is .Some(_) && u.seq.keys.is_empty()
@@ -351,10 +369,10 @@ fn resize_cursor(axes: Vec<model.Axis>) -> ui.PointerCursor {
     if both_ways(axes) { .ResizeAll } else if axes.contains(.Horizontal) { .ResizeEW } else { .ResizeNS }
 }
 
-/// Whether a point in a pane belongs to its terminal, not to its header or find bar.
+/// Whether a point in a pane belongs to its terminal, not to its header, find bar or Compose Input.
 fn Ui.in_body(u: Ui, pr: model.PaneRect, x: f32, y: f32) -> bool {
     let b = u.body_of(pr.rect)
-    if !b.contains(x, y) { return false }
+    if !b.contains(x, y) || (u.draft_place(pr) is .Some(r) && r.contains(x, y)) { return false }
     let host = u.m.host.clone()
     if u.pane_ix(host, pr.block) is .Some(i) && u.panes[i].term.overlay is .Find(_) {
         let f = find_rect(b.w)
@@ -386,6 +404,7 @@ fn Ui.on_move(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
         .SideEdge => { u.size_side(); return false }
         .FloatEdge => { u.size_float(); return false }
         .Pane(b) => { u.to_pane(b, ev); return false }
+        .Draft(b) => { u.drag_draft(b); return false }
         .Controls => return true
         .Elsewhere => return false
         .None => {}
@@ -481,7 +500,7 @@ fn Ui.follow_mouse(mut u: Ui, block: str) {
     if u.px < 0.0 { u.led = "" }
     if !u.active || block.is_empty() || block == u.led { return }
     u.led = block.clone()
-    if u.cfg.focus_follows_mouse && !u.finding() { u.focus_pane(block) }
+    if u.cfg.focus_follows_mouse && !u.finding() && u.drafting() is .None { u.focus_pane(block) }
 }
 
 fn Ui.set_over(mut u: Ui, block: str) {
@@ -553,6 +572,11 @@ fn Ui.on_down(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     let had = u.m.focused_block() == p.block
     u.focus_pane(p.block)
     if !u.in_body(p, u.px, u.py) {
+        if !(button is .Right) && u.draft_under(u.px, u.py) is .Some((k, true)) {
+            u.grab = if button is .Left { .Draft(p.block.clone()) } else { .Elsewhere }
+            if button is .Left { u.press_draft(k, ui.terminal.mods_from_host_for(ev.mods, .Other).shift) } else { u.run(.PastePrimary, p.block) }
+            return false
+        }
         u.grab = .Controls
         if button is .Right { u.open(.Menu { of: .Pane(p.block), x: u.px, y: u.py }) }
         return button is .Left
@@ -614,6 +638,7 @@ fn Ui.on_up(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
             }
             false
         }
+        .Draft(b) => { if u.draft_of(u.m.host, b) is .Some(k) && !u.drafts[k].picked().is_empty() { u.out.push(.Select(u.drafts[k].picked())) }; false }
         .Elsewhere => false
         _ => ui.engine.button_from_mods(ev.mods) is .Left
     }
@@ -642,6 +667,7 @@ fn Ui.on_wheel(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     if !(u.overlay is .None) { return true }
     let .Some(p) = u.pane_at(u.px, u.py) else { u.way_back = .None; return true }
     if lifted { return false }
+    if u.draft_under(u.px, u.py) is .Some((k, _)) { u.stop_glide(); u.wheel_draft(k, ev); return false }
     let m = ui.terminal.mods_from_host_for(ev.mods, .Other)
     if !m.ctrl && phase is .Began | .Changed { u.on_fingers(p.block, ev); return false }
     u.stop_glide()
@@ -749,6 +775,7 @@ pub fn Ui.cursor(u: Ui) -> ui.PointerCursor {
         let near = u.dividers_at(u.px, u.py)
         if !near.is_empty() { return resize_cursor(near.map({ d => d.axis })) }
     }
+    if u.grab is .Draft(_) || u.draft_under(u.px, u.py) is .Some((_, true)) { return if u.typed { .Hidden } else { .Text } }
     let .Some(p) = u.pane_at(u.px, u.py) else { return .Default }
     if !u.in_body(p, u.px, u.py) { return .Default }
     if u.typed { return .Hidden }

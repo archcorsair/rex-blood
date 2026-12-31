@@ -196,7 +196,7 @@ fn main_menu(u: Ui) -> Vec<Item> {
     if !u.others(.OtherPanes { host: u.m.host.clone(), session: u.m.session.clone(), block: u.m.focused_block() }).is_empty() { pane.push(act_item(u, .CloseOtherPanes, "")) }
     out.push(sub("Pane", move pane))
     out.push(sub("Edit", act_lines(u, [
-        .Some(.UndoClose), .None, .Some(.Copy), .Some(.Paste), .Some(.PastePrimary), .Some(.InsertPath), .Some(.SelectAll), .Some(.CopyMode), .None
+        .Some(.UndoClose), .None, .Some(.Copy), .Some(.Paste), .Some(.PastePrimary), .Some(.InsertPath), .Some(.ComposeInput), .Some(.SelectAll), .Some(.CopyMode), .None
         .Some(.Find), .Some(.FindNext), .Some(.FindPrevious), .None, .Some(.ClearScrollback), .Some(.ResetTerminal), .None, .Some(.SendNextKey), .Some(.RawInput)
     ])))
     let look = act_lines(u, [

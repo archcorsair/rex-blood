@@ -1,0 +1,529 @@
+/// Compose Input: a box over a terminal to write a message of several lines in, which goes to the program in one piece.
+/// What is written stays with its pane until it is sent or the app ends. It is never logged or kept on disk.
+namespace app
+
+/// What the person writes for a pane. `anchor` and `caret` are the ends of the selection, in bytes.
+pub struct Draft {
+    pub at: FocusAt
+    pub text: str = ""
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    pub open: bool = true
+    /// Its pane closed, so the next box takes the text.
+    pub lost: bool = false
+    /// The rows of `shown`, each with its first byte and the one after its last, and what they were made for.
+    pub rows: Vec<(u64, u64)> = []
+    pub shown: str = ""
+    /// How many bytes of it an input method still composes. They come before the caret and take the selection's place.
+    pub comp: u64 = 0
+    pub cols: u64 = 0
+    /// How many rows the box has, and the first one in it.
+    pub room: u64 = 1
+    pub top: u64 = 0
+    /// The column that Up and Down keep to.
+    pub want: Option<u64> = .None
+    pub past: Vec<DraftStep> = []
+    pub ahead: Vec<DraftStep> = []
+    /// What the last change was and when, since typing on is undone in one piece.
+    pub edit: DraftEdit = .Other
+    pub edit_ns: u64 = 0
+    pub press: DraftPress = DraftPress {}
+    /// What is left of a wheel's movement after whole rows.
+    pub wheel: f32 = 0.0
+}
+
+/// The last press on the text: when, where, and which one of a double or triple click.
+@derive(Copy)
+pub struct DraftPress { ns: u64 = 0, at: u64 = 0, nth: u64 = 0 }
+
+/// The text before a change.
+pub struct DraftStep { text: str, anchor: u64, caret: u64 }
+
+@derive(Copy, Eq)
+pub enum DraftEdit { Type, Delete, Other }
+
+/// The most a box takes, which every server takes in one message.
+const DRAFT_MAX: u64 = 256 * 1024
+/// How much Undo keeps, in steps and bytes.
+const DRAFT_STEPS: u64 = 100
+const DRAFT_PAST: u64 = 4 * 1024 * 1024
+/// After a pause this long, typing on is a step of its own.
+const DRAFT_PAUSE_NS: u64 = 1_500_000_000
+const DRAFT_ROWS: f32 = 8.0
+const DRAFT_TAB: u64 = 4
+const DRAFT_KEPT: str = "The pane closed. Compose Input still has your message."
+
+/// The box's distance from the pane's edges, the room around its text, and the row with the buttons.
+const DRAFT_GAP: f32 = 8.0
+const DRAFT_PAD: f32 = 10.0
+const DRAFT_FOOT: f32 = 44.0
+
+fn DraftStep.of(d: Draft) -> DraftStep { DraftStep { text: d.text.clone(), anchor: d.anchor, caret: d.caret } }
+
+fn Draft.span(d: Draft) -> (u64, u64) { (std.num.min(d.anchor, d.caret), std.num.max(d.anchor, d.caret)) }
+
+fn Draft.picked(d: Draft) -> str { let (a, b) = d.span(); d.text[a..b].clone() }
+
+/// The end of the cluster at a byte, and how many cells it takes in a row where it starts at `col`.
+fn draft_cell(s: str, at: u64, col: u64) -> (u64, u64) {
+    let n = s.len()
+    let b = s.byte(at)
+    if b == '\t' { return (at + 1, DRAFT_TAB - col % DRAFT_TAB) }
+    if b < 128 && (at + 1 == n || s.byte(at + 1) < 128) { return (at + 1, 1) }
+    let end = std.num.max(at + 1, std.text.cluster_bounded(s, at, n).end)
+    (end, std.num.max<u64>(1, ui.tokens.cluster_width_with(s, at, end, .Unicode)))
+}
+
+/// Breaks text into rows of `cols` cells, between words where there is one to break after. Spaces at a row's end stay on it.
+fn draft_rows(s: str, cols: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let (from, at, col, n) = (0u64, 0u64, 0u64, s.len())
+    // Where the row can end.
+    let brk: u64 = 0
+    while at < n {
+        let b = s.byte(at)
+        if b == '\n' { out.push((from, at)); at += 1; from = at; brk = at; col = 0; continue }
+        let (end, w) = draft_cell(s, at, col)
+        if b == ' ' || b == '\t' { at = end; brk = end; col = std.num.min(cols, col + w); continue }
+        if col + w > cols && at > from {
+            let cut = if brk > from { brk } else { at }
+            out.push((from, cut))
+            from = cut
+            at = cut
+            brk = cut
+            col = 0
+            continue
+        }
+        if w > 1 && at > from { brk = at }
+        col += w
+        at = end
+        if w > 1 { brk = at }
+    }
+    out.push((from, n))
+    out
+}
+
+/// The row a byte is in.
+fn Draft.row_of(d: Draft, at: u64) -> u64 {
+    let (low, high) = (0u64, d.rows.len())
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if d.rows[mid].0 <= at { low = mid } else { high = mid }
+    }
+    low
+}
+
+/// The column of a byte in its row.
+fn Draft.col_of(d: Draft, row: u64, at: u64) -> u64 {
+    if row >= d.rows.len() { return 0 }
+    let (p, end) = d.rows[row]
+    let col: u64 = 0
+    while p < std.num.min(at, end) { let (next, w) = draft_cell(d.shown, p, col); p = next; col += w }
+    std.num.min(col, d.cols)
+}
+
+/// The byte nearest to a place in a row, counted in cells.
+fn Draft.byte_at(d: Draft, row: u64, x: f32) -> u64 {
+    if row >= d.rows.len() { return d.shown.len() }
+    let (p, end) = d.rows[row]
+    let col: u64 = 0
+    let soft = d.is_soft(row)
+    while p < end {
+        let (next, w) = draft_cell(d.shown, p, col)
+        // The end of a row that goes on is the start of the next one.
+        if x < col.to_f32() + w.to_f32() / 2.0 || (soft && next >= end) { return p }
+        p = next
+        col += w
+    }
+    end
+}
+
+/// Whether a row goes on in the next one without a line break.
+fn Draft.is_soft(d: Draft, row: u64) -> bool { row + 1 < d.rows.len() && d.rows[row + 1].0 == d.rows[row].1 }
+
+/// Where the caret is in `shown`.
+fn Draft.caret_shown(d: Draft) -> u64 { if d.comp == 0 { d.caret } else { d.span().0 + d.comp } }
+
+/// Lays the text out for a box this big, and scrolls to the caret if `follow`.
+fn Draft.lay(mut d: Draft, cols: u64, room: u64, comp: str, follow: bool) {
+    let (a, b) = d.span()
+    d.shown = if comp.is_empty() { d.text.clone() } else { "${d.text[..a]}$comp${d.text[b..]}" }
+    d.comp = comp.len()
+    d.rows = draft_rows(d.shown, cols)
+    d.cols = cols
+    d.room = room
+    if follow { d.follow() }
+    d.top = std.num.min(d.top, d.rows.len() - std.num.min(d.rows.len(), room))
+}
+
+fn Draft.follow(mut d: Draft) {
+    let row = d.row_of(d.caret_shown())
+    if row < d.top { d.top = row }
+    if row >= d.top + d.room { d.top = row + 1 - d.room }
+}
+
+/// Notes the text as it is, for Undo. Typing on, and deleting on, are one step.
+fn Draft.keep(mut d: Draft, edit: DraftEdit, now: u64) {
+    let on = edit != .Other && edit == d.edit && now < d.edit_ns + DRAFT_PAUSE_NS && d.anchor == d.caret
+    d.edit = edit
+    d.edit_ns = now
+    d.ahead = []
+    if on && !d.past.is_empty() { return }
+    d.past.push(DraftStep.of(d))
+    let bytes: u64 = 0
+    for s in d.past { bytes += s.text.len() }
+    while d.past.len() > DRAFT_STEPS || (bytes > DRAFT_PAST && d.past.len() > 1) { bytes -= d.past[0].text.len(); drop_at(mut d.past, 0) }
+}
+
+/// Puts text in place of the selection.
+fn Draft.put(mut d: Draft, s: str, edit: DraftEdit, now: u64) {
+    d.keep(edit, now)
+    let (a, b) = d.span()
+    d.text = "${d.text[..a]}$s${d.text[b..]}"
+    d.caret = a + s.len()
+    d.anchor = d.caret
+    d.want = .None
+}
+
+/// One step back, or forward again.
+fn Draft.undo(mut d: Draft, back: bool) {
+    let was = DraftStep.of(d)
+    let s = if back { d.past.pop() ?? return } else { d.ahead.pop() ?? return }
+    if back { d.ahead.push(was) } else { d.past.push(was) }
+    d.text = s.text.clone()
+    d.anchor = s.anchor
+    d.caret = s.caret
+    d.edit = .Other
+    d.want = .None
+}
+
+fn Draft.go(mut d: Draft, to: u64, extend: bool) {
+    d.caret = to
+    if !extend { d.anchor = to }
+    d.edit = .Other
+    d.want = .None
+}
+
+/// The byte some rows further down or up, in the column the caret started from.
+fn Draft.rows_on(mut d: Draft, by: i64, extend: bool) {
+    let row = d.row_of(d.caret)
+    let col = d.want ?? d.col_of(row, d.caret)
+    let last = d.rows.len() - 1
+    let to: u64 = if by < 0 { row - std.num.min(row, (-by).to_u64()) } else { std.num.min(last, row + by.to_u64()) }
+    d.go(if by < 0 && row == 0 { 0 } else if by > 0 && row == last { d.text.len() } else { d.byte_at(to, col.to_f32()) }, extend)
+    d.want = .Some(col)
+}
+
+/// The first or last place in the caret's row.
+fn Draft.row_edge(d: Draft, end: bool) -> u64 {
+    let row = d.row_of(d.caret)
+    if end { d.byte_at(row, 1_000_000.0) } else { d.rows[row].0 }
+}
+
+/// Text from outside as a box takes it: lines end in \n, and there are no other control characters except tabs.
+fn draft_clean(s: str) -> str {
+    let out: str = ""
+    for c in s.replace("\r\n", "\n").replace("\r", "\n").chars() {
+        if c == '\n' || c == '\t' || !(c < 32 || (c >= 127 && c < 160)) { out.push_char(c) }
+    }
+    out
+}
+
+/// Where the box is inside a terminal area this big. Its size depends on nothing that is written.
+fn draft_rect(w: f32, h: f32, m: ui.terminal.CellMetrics, failed: bool) -> model.Rect {
+    // The note about a failed connection is at the bottom then.
+    let low = std.f32.max(0.0, h - (if failed { 50.0 } else { 0.0 }))
+    let rows = std.f32.max(1.0, std.f32.min(DRAFT_ROWS, std.f32.floor((low * 0.6 - DRAFT_FOOT - DRAFT_PAD) / std.f32.max(1.0, m.cell_h))))
+    let tall = std.f32.max(0.0, std.f32.min(rows * m.cell_h + DRAFT_PAD + DRAFT_FOOT, low - DRAFT_GAP))
+    model.Rect.new(DRAFT_GAP, low - tall - DRAFT_GAP, std.f32.max(0.0, w - DRAFT_GAP * 2.0), tall)
+}
+
+/// How many cells and rows of text a box has room for.
+fn draft_grid(r: model.Rect, m: ui.terminal.CellMetrics) -> (u64, u64) {
+    let cols = std.f32.floor((r.w - DRAFT_PAD * 2.0 - 2.0) / std.f32.max(1.0, m.cell_w))
+    let rows = std.f32.round((r.h - DRAFT_PAD - DRAFT_FOOT) / std.f32.max(1.0, m.cell_h))
+    (std.f32.max(2.0, cols).to_u64(), std.f32.max(1.0, rows).to_u64())
+}
+
+/// The open box of a pane.
+fn Ui.draft_of(u: Ui, host: str, block: str) -> Option<u64> { u.drafts.find_index({ d => d.open && d.at.block == block && d.at.host == host }) }
+/// The one that has the keyboard.
+fn Ui.drafting(u: Ui) -> Option<u64> { u.draft_of(u.m.host, u.m.focused_block()) }
+
+/// Where a pane's box is in the window.
+fn Ui.draft_place(u: Ui, pr: model.PaneRect) -> Option<model.Rect> {
+    let _ = u.draft_of(u.m.host, pr.block)?
+    let i = u.pane_ix(u.m.host, pr.block)?
+    let b = u.body_of(pr.rect)
+    let r = draft_rect(b.w, b.h, u.panes[i].term.metrics, u.panes[i].ended is .Failed)
+    .Some(model.Rect.new(b.x + r.x, b.y + r.y, r.w, r.h))
+}
+
+/// The box at a point, and whether the point is on its text.
+fn Ui.draft_under(u: Ui, x: f32, y: f32) -> Option<(u64, bool)> {
+    let p = u.pane_at(x, y)?
+    let r = u.draft_place(p)?
+    if !r.contains(x, y) { return .None }
+    .Some((u.draft_of(u.m.host, p.block)?, y < r.y + r.h - DRAFT_FOOT))
+}
+
+/// Lays out the open boxes on screen again whose pane has another size now, or whose text is another one.
+fn Ui.fit_drafts(mut u: Ui) {
+    if u.drafts.is_empty() { return }
+    for p in u.placement().panes { if u.draft_of(u.m.host, p.block) is .Some(k) { u.fit_draft(k, p, false) } }
+}
+
+fn Ui.fit_draft(mut u: Ui, k: u64, p: model.PaneRect, follow: bool) {
+    let (.Some(r), .Some(i)) = (u.draft_place(p), u.pane_ix(u.m.host, p.block)) else { return }
+    let (cols, room) = draft_grid(r, u.panes[i].term.metrics)
+    let comp: str = if p.block == u.m.focused_block() { u.compose.clone() } else { "" }
+    let (a, b) = u.drafts[k].span()
+    let long = u.drafts[k].text.len() + comp.len() - (if comp.is_empty() { 0 } else { b - a })
+    let same = u.drafts[k].cols == cols && u.drafts[k].room == room && u.drafts[k].comp == comp.len() && u.drafts[k].shown.len() == long
+    if same && !follow { return }
+    u.drafts[k].lay(cols, room, comp, true)
+    u.dirty = true
+}
+
+/// After a change in the box with the keyboard: lays it out and keeps the caret in sight.
+fn Ui.draft_moved(mut u: Ui, k: u64) {
+    let block = u.drafts[k].at.block.clone()
+    for p in u.placement().panes { if p.block == block { u.fit_draft(k, p, true) } }
+    u.dirty = true
+}
+
+/// Before a key or the pointer moves the caret: the rows are those of the text alone, without what an input method composes.
+fn Ui.ready_draft(mut u: Ui, k: u64) {
+    if !u.compose.is_empty() { u.compose = ""; u.draft_moved(k) } else { u.fit_drafts() }
+}
+
+/// Opens the box of a pane with what was written there, or closes it.
+fn Ui.toggle_draft(mut u: Ui, block: str) {
+    u.close_overlay()
+    let (host, session) = (u.m.host.clone(), u.m.session.clone())
+    if u.draft_of(host, block) is .Some(_) { u.close_draft(block); return }
+    let .Some(i) = u.pane_ix(host, block) else { u.toast = "There is no terminal here to write to."; return }
+    if u.panes[i].term.overlay is .Find(_) { u.in_pane(block, .CloseOverlay) }
+    u.end_copy_mode(i)
+    u.compose = ""
+    let at = FocusAt { host: host.clone(), session, block: block.clone() }
+    // What was written for a pane that is gone now moves here.
+    let gone = u.drafts.find_index({ d => d.lost || u.m.host_ix(d.at.host) is .None })
+    let k: u64 = if u.drafts.find_index({ d => d.at.host == host && d.at.block == block }) is .Some(k) { k } else if gone is .Some(k) { k } else { u.drafts.push(Draft { at: at.clone() }); u.drafts.len() - 1 }
+    u.drafts[k].at = at
+    u.drafts[k].open = true
+    u.drafts[k].lost = false
+    if u.toast == DRAFT_KEPT { u.toast = "" }
+    u.focus_pane(block)
+    u.draft_moved(k)
+}
+
+/// Closes a pane's box. What is written there stays.
+fn Ui.close_draft(mut u: Ui, block: str) {
+    let .Some(k) = u.draft_of(u.m.host, block) else { return }
+    u.drafts[k].open = false
+    u.drafts[k].edit = .Other
+    if u.drafts[k].text.is_empty() { drop_at(mut u.drafts, k) }
+    u.compose = ""
+    u.dirty = true
+}
+
+/// Keeps what was written for a pane that closed.
+fn Ui.lose_draft(mut u: Ui, host: str, block: str) {
+    let .Some(k) = u.drafts.find_index({ d => d.at.host == host && d.at.block == block }) else { return }
+    if u.drafts[k].text.is_empty() { drop_at(mut u.drafts, k); return }
+    if u.drafts[k].open { u.toast = DRAFT_KEPT; u.dirty = true }
+    u.drafts[k].open = false
+    u.drafts[k].lost = true
+}
+
+/// Why a pane takes no message now, or nothing.
+fn Ui.draft_stop(u: Ui, at: FocusAt) -> str {
+    let .Some(h) = u.m.host_ix(at.host) else { return "The host is not connected." }
+    if !(u.m.hosts[h].conn is .Online) { return "The host is not connected." }
+    let .Some(b) = u.block_of(at) else { return "The pane is closed." }
+    if b.exit_code is .Some(_) { "The program has ended." } else { "" }
+}
+
+/// Sends a pane's message with Enter after it, and closes the box. The text comes back if it can't be sent.
+fn Ui.send_draft(mut u: Ui, block: str) {
+    let .Some(k) = u.draft_of(u.m.host, block) else { return }
+    // The pane may have moved to another session meanwhile.
+    let at = FocusAt { session: u.m.session.clone(), ..u.drafts[k].at.clone() }
+    let why = u.draft_stop(at)
+    if !why.is_empty() { u.toast = why; u.dirty = true; return }
+    let text = u.drafts[k].text.clone()
+    if text.trim().is_empty() { return }
+    let n = text.len()
+    while n > 0 && text.byte(n - 1) == '\n' { n -= 1 }
+    drop_at(mut u.drafts, k)
+    u.compose = ""
+    u.scroll(block, .ScrollBottom)
+    u.out.push(.Submit { at, text: text[..n].clone() })
+    u.dirty = true
+}
+
+/// Puts a message back that didn't go out, before anything written since.
+fn Ui.unsent(mut u: Ui, at: FocusAt, text: str, why: str) {
+    u.toast = "$why Your message is still in Compose Input."
+    u.dirty = true
+    let k: u64 = if u.drafts.find_index({ d => d.at.host == at.host && d.at.block == at.block }) is .Some(k) { k } else { u.drafts.push(Draft { at: at.clone(), open: false }); u.drafts.len() - 1 }
+    let was = u.drafts[k].text.clone()
+    u.drafts[k].text = if was.is_empty() { text.clone() } else { "$text\n$was" }
+    u.drafts[k].past = []
+    u.drafts[k].ahead = []
+    let n = u.drafts[k].text.len()
+    u.drafts[k].go(n, false)
+    let .Some(i) = u.pane_ix(at.host, at.block) else { u.drafts[k].lost = u.block_of(at) is .None; return }
+    if u.panes[i].copying is .None && !(u.panes[i].term.overlay is .Find(_)) { u.drafts[k].open = true }
+    u.draft_moved(k)
+}
+
+/// Text that was typed, pasted or composed, for a box.
+fn Ui.write_draft(mut u: Ui, k: u64, s: str, edit: DraftEdit) {
+    let text = draft_clean(s)
+    if text.is_empty() { return }
+    let (a, b) = u.drafts[k].span()
+    if u.drafts[k].text.len() - (b - a) + text.len() > DRAFT_MAX { u.toast = "That is too large for Compose Input."; u.dirty = true; return }
+    u.drafts[k].put(text, edit, u.now_ns)
+    u.draft_moved(k)
+}
+
+/// What Copy and Cut do in a box. False if there is nothing to copy.
+fn Ui.copy_draft(mut u: Ui, k: u64, cut: bool) -> bool {
+    let s = u.drafts[k].picked()
+    if s.is_empty() { return false }
+    u.out.push(.Copy(s))
+    if cut { u.drafts[k].put("", .Other, u.now_ns); u.draft_moved(k) }
+    true
+}
+
+fn Ui.pick_draft(mut u: Ui, k: u64) {
+    let n = u.drafts[k].text.len()
+    u.drafts[k].go(n, true)
+    u.drafts[k].anchor = 0
+    u.dirty = true
+}
+
+/// A key for the box with the keyboard. False for one that may be a shortcut.
+fn Ui.draft_key(mut u: Ui, k: u64, ev: ui.engine.HostEvent) -> bool {
+    u.ready_draft(k)
+    if u.drafts[k].rows.is_empty() { return false }
+    let .Some(ke) = key_event(ev) else { return false }
+    let m = ke.mods
+    let plain = !m.ctrl && !m.alt && !m.super_key
+    let block = u.drafts[k].at.block.clone()
+    match ke.key {
+        .Escape if plain && !m.shift => { u.close_draft(block); return true }
+        .Enter if !m.shift && !m.alt && !m.super_key => { if !is_repeat(ev) { u.send_draft(block) }; return true }
+        .Enter if !m.ctrl && !m.super_key && m.shift != m.alt => { u.write_draft(k, "\n", .Other); return true }
+        .Tab if plain => { if !m.shift { u.write_draft(k, "\t", .Type) }; return true }
+        .Up | .Down | .PageUp | .PageDown if plain => {
+            let page = if ke.key is .PageUp | .PageDown { std.num.max<u64>(2, u.drafts[k].room) - 1 } else { 1 }
+            u.drafts[k].rows_on(if ke.key is .Up | .PageUp { -page.to_i64() } else { page.to_i64() }, m.shift)
+            u.draft_moved(k)
+            return true
+        }
+        .Home | .End if !m.alt && !m.super_key => {
+            let end = ke.key is .End
+            let to = if m.ctrl { if end { u.drafts[k].text.len() } else { 0 } } else { u.drafts[k].row_edge(end) }
+            u.drafts[k].go(to, m.shift)
+            u.draft_moved(k)
+            return true
+        }
+        _ => {}
+    }
+    if plain && !ke.text.is_empty() { u.typed = true; u.write_draft(k, ke.text, .Type); return true }
+    // Alt with an arrow goes to another pane, here as in the terminal.
+    if m.alt || m.super_key { return false }
+    let key: ui.KeyIn = if ev.kind == ui.engine.EV_TEXT { .Char { ch: ev.b.to_u32() } } else { ui.engine.mac_key(ev.a) }
+    match ui.edit_key(key, ui.engine.mac_mods(ev.mods)) {
+        .Pass => return false
+        .SelectAll => u.pick_draft(k)
+        .Copy => { let _ = u.copy_draft(k, false) }
+        .Cut => { let _ = u.copy_draft(k, true) }
+        .Paste => u.run(.Paste, "")
+        .Undo => { u.drafts[k].undo(true); u.draft_moved(k) }
+        .Redo => { u.drafts[k].undo(false); u.draft_moved(k) }
+        .Move { unit, right, extend } => {
+            let (a, b) = u.drafts[k].span()
+            let to = if a != b && !extend && unit is .Grapheme { if right { b } else { a } } else { draft_step(u.drafts[k].text, u.drafts[k].caret, right, unit) }
+            u.drafts[k].go(to, extend)
+            u.draft_moved(k)
+        }
+        .Delete { unit, right } => {
+            let (a, b) = u.drafts[k].span()
+            let to = if a != b { a } else { draft_step(u.drafts[k].text, a, right, unit) }
+            if a == b && to == a { return true }
+            let caret = a
+            u.drafts[k].keep(.Delete, u.now_ns)
+            if a == b { u.drafts[k].anchor = to; u.drafts[k].caret = caret }
+            let (from, end) = u.drafts[k].span()
+            let text = u.drafts[k].text.clone()
+            u.drafts[k].text = "${text[..from]}${text[end..]}"
+            u.drafts[k].caret = from
+            u.drafts[k].anchor = from
+            u.drafts[k].want = .None
+            u.draft_moved(k)
+        }
+    }
+    true
+}
+
+fn draft_step(s: str, from: u64, right: bool, unit: ui.CaretUnit) -> u64 { ui.edit_step(std.bytes.of_str(s).view_of(), 0, s.len(), from, right, unit) }
+
+/// The byte of a box's text at a point of the window.
+fn Ui.draft_byte(u: Ui, k: u64, x: f32, y: f32) -> u64 {
+    let block = u.drafts[k].at.block.clone()
+    let (.Some(p), .Some(i)) = (u.placement().panes.find_index({ p => p.block == block }), u.pane_ix(u.m.host, block)) else { return u.drafts[k].caret }
+    let .Some(r) = u.draft_place(u.placement().panes[p]) else { return u.drafts[k].caret }
+    let m = u.panes[i].term.metrics
+    // Above and below the box are the rows out of sight.
+    let row = u.drafts[k].top.to_i64() + std.f32.floor((y - r.y - DRAFT_PAD) / m.cell_h).to_i64()
+    let last = std.num.min(u.drafts[k].rows.len(), u.drafts[k].top + u.drafts[k].room + 1) - 1
+    let at = u.drafts[k].byte_at(std.num.min(last, std.num.max<i64>(0, row).to_u64()), (x - r.x - DRAFT_PAD) / m.cell_w)
+    std.num.min(at, u.drafts[k].text.len())
+}
+
+/// A press on the text: twice picks a word, three times a line. Twice after the end of a line picks it too.
+fn Ui.press_draft(mut u: Ui, k: u64, extend: bool) {
+    u.ready_draft(k)
+    let at = u.draft_byte(k, u.px, u.py)
+    let was = u.drafts[k].press
+    let nth: u64 = if u.now_ns < was.ns + DOUBLE_NS && was.at == at { was.nth % 3 + 1 } else { 1 }
+    u.drafts[k].press = DraftPress { ns: u.now_ns, at, nth }
+    u.drafts[k].go(at, extend)
+    let s = u.drafts[k].text.clone()
+    if nth == 2 && at < s.len() && s.byte(at) != '\n' {
+        let (a, b) = ui.edit_run(std.bytes.of_str(s).view_of(), 0, s.len(), at)
+        u.drafts[k].anchor = a
+        u.drafts[k].caret = b
+    } else if nth >= 2 {
+        let (a, b) = (at, at)
+        while a > 0 && s.byte(a - 1) != '\n' { a -= 1 }
+        while b < s.len() && s.byte(b) != '\n' { b += 1 }
+        u.drafts[k].anchor = a
+        u.drafts[k].caret = b
+    }
+    u.dirty = true
+}
+
+/// Selects up to the pointer.
+fn Ui.drag_draft(mut u: Ui, block: str) {
+    let .Some(k) = u.draft_of(u.m.host, block) else { return }
+    if u.drafts[k].press.nth > 1 { return }
+    u.ready_draft(k)
+    let at = u.draft_byte(k, u.px, u.py)
+    if at != u.drafts[k].caret { u.drafts[k].go(at, true); u.draft_moved(k) }
+}
+
+fn Ui.wheel_draft(mut u: Ui, k: u64, ev: ui.engine.HostEvent) {
+    let .Some(i) = u.pane_ix(u.m.host, u.drafts[k].at.block) else { return }
+    u.drafts[k].wheel -= ev.b.to_f32() / 16.0 / std.f32.max(1.0, u.panes[i].term.metrics.cell_h)
+    let by = std.f32.trunc(u.drafts[k].wheel)
+    if by == 0.0 { return }
+    u.drafts[k].wheel -= by
+    let most = u.drafts[k].rows.len() - std.num.min(u.drafts[k].rows.len(), u.drafts[k].room)
+    u.drafts[k].top = std.num.max<i64>(0, std.num.min(most.to_i64(), u.drafts[k].top.to_i64() + by.to_i64())).to_u64()
+    u.dirty = true
+}

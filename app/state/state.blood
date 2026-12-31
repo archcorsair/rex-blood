@@ -220,8 +220,10 @@ pub struct Ui {
     pub scanning: bool = false
     /// The typed address is being looked at.
     pub checking: bool = false
-    /// What an input method is composing for the find bar.
+    /// What an input method is composing for the find bar or Compose Input.
     pub compose: str = ""
+    /// What was written in Compose Input and not sent, for each pane.
+    pub drafts: Vec<Draft> = []
     /// Something about the saved hosts the person should know.
     pub hosts_note: str = ""
     /// The pane under the pointer, whose header shows its actions.
@@ -532,6 +534,8 @@ pub enum Msg {
     ThemePart(ThemePart)
     FindCase(str)
     FindClose(str)
+    SendDraft(str)
+    CloseDraft(str)
     /// Open a pane's stream again after it failed.
     Reopen(str)
     /// Give the panes on screen this window's sizes.

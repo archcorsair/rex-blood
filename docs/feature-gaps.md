@@ -34,7 +34,7 @@ Something looks as if it should work, or another client did something this app c
 - Terminal: selection colors, cursor effects, touch screens, pinch and swipe
 - Windows and desktop: tray icon
 - Hosts: forwarding ports of other machines a host reaches, proxies, web hosts that need a login, hosts shared with the `rex` command
-- Other: a box to write long messages in, links for other apps after a question, network and graphics diagnostics, setup of agents,
+- Other: files in Compose Input and its settings, links for other apps after a question, network and graphics diagnostics, setup of agents,
   microphone and speaker for another device
 
 ## Left out

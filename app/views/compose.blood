@@ -1,0 +1,81 @@
+/// The box of Compose Input, over the lower part of its terminal.
+namespace app
+
+/// The caret's place in the window, for an input method's list of candidates.
+fn Ui.draft_caret(u: Ui, k: u64, pr: model.PaneRect) -> Option<ui.Rect> {
+    let r = u.draft_place(pr)?
+    let i = u.pane_ix(u.m.host, pr.block)?
+    let d = u.drafts.get_view(k)?
+    let m = u.panes[i].term.metrics
+    let at = d.caret_shown()
+    let row = d.row_of(at)
+    if row < d.top || row >= d.top + d.room { return .None }
+    .Some(ui.Rect.new(r.x + DRAFT_PAD + d.col_of(row, at).to_f32() * m.cell_w, r.y + DRAFT_PAD + (row - d.top).to_f32() * m.cell_h, 1.5, m.cell_h))
+}
+
+fn draw_draft(u: Ui, mut v: ui.View<Msg>, block: str, i: u64, d: Draft, w: f32, h: f32) {
+    let p = on_sheet(u.pal)
+    let f = draft_rect(w, h, u.panes[i].term.metrics, u.panes[i].ended is .Failed)
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, bg: .Some(p.sheet), radius: 9.0, border: .Some(p.sheet_edge), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: if p.dark { 0.35 } else { 0.12 } })
+    at(mut v, "draft", f.x, f.y, f.w, f.h, st) { mut v =>
+        at(mut v, "text", 0.0, 0.0, f.w - 2.0, std.f32.max(0.0, f.h - DRAFT_FOOT), v.style(ui.Style { clip_children: true })) { mut v => draw_draft_text(u, mut v, block, u.panes[i].term, d, f.w) }
+        let why = u.draft_stop(d.at)
+        let ready = why.is_empty() && !d.text.trim().is_empty()
+        let send = line_width(mut v, "Send", TEXT_PT, ui.FACE_MEDIUM) + 28.0
+        let (hint, room) = (if why.is_empty() { "Shift+Enter for a new line" } else { why }, f.w - DRAFT_PAD * 2.0 - send - 42.0)
+        // Half a hint says nothing.
+        if line_width(mut v, hint, SMALL_PT, ui.FACE_REGULAR) <= room {
+            at(mut v, "hint", DRAFT_PAD, f.h - 31.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", hint, "", room, SMALL_PT, ui.FACE_REGULAR, p.text_3, p.text_3, p.sheet) }
+        }
+        at(mut v, "acts", f.w - send - 42.0, f.h - 39.0, send + 34.0, 32.0, ui.StyleId.none()) { mut v =>
+            v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
+                icon_button(mut v, "close", .Close, "Close and Keep Text", IconLook { size: 14.0, box: 26.0, ..quiet(p) }, .CloseDraft(block.clone()))
+                push_button(mut v, "send", "Send", p, ready, .SendDraft(block.clone()))
+            }
+        }
+    }
+}
+
+/// The rows in sight, on the terminal's grid and in its font.
+fn draw_draft_text(u: Ui, mut v: ui.View<Msg>, block: str, t: ui.terminal.PaneState, d: Draft, w: f32) {
+    let p = on_sheet(u.pal)
+    let m = t.metrics
+    let font = ui.Font { size_pt: t.font_size_pt, face: t.mono_face, explicit_face: true }
+    v.decorative()
+    let composing = d.comp > 0
+    let caret = d.caret_shown()
+    let (a, b) = if composing { (d.span().0, caret) } else { d.span() }
+    if d.shown.is_empty() { let _ = v.paint_text("Write a message", ui.PaintText { at: ui.Rect.new(DRAFT_PAD, DRAFT_PAD, w, m.cell_h), color: p.text_3, font }) }
+    for row in d.top..std.num.min(d.rows.len(), d.top + d.room) {
+        let (from, end) = d.rows[row]
+        let y = DRAFT_PAD + (row - d.top).to_f32() * m.cell_h
+        // A selected line break shows as half a cell.
+        if a < b && a <= end && b > from {
+            let x = d.col_of(row, std.num.max(a, from)).to_f32() * m.cell_w
+            let more = if b > end && !d.is_soft(row) { m.cell_w / 2.0 } else { 0.0 }
+            let wide = d.col_of(row, std.num.min(b, end)).to_f32() * m.cell_w - x + more
+            if wide > 0.0 {
+                let _ = v.paint_rect(if composing { ui.PaintRect { at: ui.Rect.new(DRAFT_PAD + x, y + m.cell_h - 1.0, wide, 1.0), fill: p.text_2 } } else { ui.PaintRect { at: ui.Rect.new(DRAFT_PAD + x, y, wide, m.cell_h), fill: ui.Color.over_srgb(p.sheet, p.accent, 0.35) } })
+            }
+        }
+        let (at, col) = (from, 0u64)
+        while at < end {
+            let (next, cells) = draft_cell(d.shown, at, col)
+            let s: view str = d.shown[at..next]
+            if s != " " && s != "\t" { let _ = v.paint_text(s, ui.PaintText { at: ui.Rect.new(DRAFT_PAD + col.to_f32() * m.cell_w, y, m.cell_w * (cells + 2).to_f32(), m.cell_h), color: p.text, font }) }
+            at = next
+            col += cells
+        }
+    }
+    let row = d.row_of(caret)
+    if u.active && block == u.m.focused_block() && row >= d.top && row < d.top + d.room {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(DRAFT_PAD + d.col_of(row, caret).to_f32() * m.cell_w - 0.5, DRAFT_PAD + (row - d.top).to_f32() * m.cell_h + 1.0, 1.5, m.cell_h - 2.0), fill: p.accent })
+    }
+    // Where the rows in sight are among all.
+    if d.rows.len() > d.room {
+        let (tall, all) = (d.room.to_f32() * m.cell_h, d.rows.len().to_f32())
+        let bar = std.f32.max(12.0, tall * d.room.to_f32() / all)
+        let y = DRAFT_PAD + (tall - bar) * d.top.to_f32() / (all - d.room.to_f32())
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 7.0, y, 3.0, bar), fill: p.text_3.with_alpha(0.6), radius: 1.5 })
+    }
+}

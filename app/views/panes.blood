@@ -57,6 +57,7 @@ fn draw_pane(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on:
                 if u.glow is .Some(g) && g.host == u.m.host && g.block == b.id { draw_glow(u, mut v, i, g, r.w - 2.0, r.h - 2.0 - hh, bg) }
                 if u.panes[i].copying is .Some(m) { draw_copy_mode(u, mut v, i, m, r.w - 2.0) }
                 if u.panes[i].term.overlay is .Find(fb) { draw_find(u, mut v, b.id, fb, r) }
+                if u.draft_of(u.m.host, b.id) is .Some(k) { draw_draft(u, mut v, b.id, i, u.drafts[k], r.w - 2.0, r.h - 2.0 - hh) }
             } else if !b.unavailable.is_empty() {
                 v.col("why", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v => para(mut v, "t", b.unavailable, TEXT_PT, p.text_2) }
             } else if !b.creator.is_empty() && !b.terminal {

@@ -7,6 +7,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### New
 
+- **Compose Input:** Write a message over several lines in a box over your terminal and send it in one go. Open it from the command palette or give it a shortcut in `Settings > Shortcuts`. Press `Escape` and your text waits there for you
 - **Quick terminal:** Press a shortcut anywhere and a terminal slides over your other windows, press it again and it's gone. Turn it on in `Settings > Behavior`
 - **Import color themes:** Add a theme from Ghostty or iTerm in `Settings > Themes`, or drop its file into `~/.config/rex-blood/themes`. Edit the file and the colors change right away
 - **Theme editor:** Make a theme your own in `Settings > Themes`: duplicate one, pick its colors and watch your terminals change as you go. You can rename and delete your themes there too

@@ -24,6 +24,8 @@ enum Purpose {
     Emptied(str)
     /// A move of focus in this session.
     Steer(str)
+    /// A message from Compose Input, which goes back there if the server didn't take it.
+    Submitted { at: FocusAt, text: str }
     /// More of the text that the program in this pane copied. `nth` counts the copies, and `got` is what is here.
     Copied { session: str, block: str, id: u64, nth: u64, got: str }
     View(str)
@@ -229,6 +231,7 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
             let ours = id == u.server.host && u.server.step is .Some(.Restart)
             if ours { u.start_melt(id) }
             set_conn(mut u, id, if ours { .Connecting } else if retry_ms is .Some(ms) { .Waiting { retry_at_ns: now + ms * 1_000_000, why } } else { .Failed { why } })
+            l.return_messages(mut u, id)
             l.forget_calls(id)
             u.drop_asks(id, "")
             // This computer's own Tailscale is gone, but the server's is there.
@@ -397,6 +400,11 @@ fn Live.show_wanted(mut l: Live, mut u: Ui) {
 /// Whether the person has stayed where they were.
 fn Want.holds(w: Want, u: Ui) -> bool { w.since == (if w.made { u.moves } else { u.touches }) }
 
+/// Gives messages back that a connection which is gone may not have delivered.
+fn Live.return_messages(l: Live, mut u: Ui, id: str) {
+    for x in l.waiting { if x.host == id && x.why is .Submitted { at, text } { u.unsent(at, text, call_error(.Lost)) } }
+}
+
 /// Nothing will answer what was asked over a connection that is gone.
 fn Live.forget_calls(mut l: Live, id: str) {
     l.waiting.retain({ x => x.host != id })
@@ -520,6 +528,7 @@ fn Ui.place_of(u: Ui, host: str, block: str) -> (str, str, str) {
 
 pub fn Ui.drop_pane(mut u: Ui, host: str, block: str) {
     if u.pane_ix(host, block) is .Some(i) { drop_at(mut u.panes, i); u.dirty = true }
+    u.lose_draft(host, block)
 }
 
 fn call_error(e: link.CallError) -> str {
@@ -539,6 +548,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     let why = l.waiting[i].why.clone()
     drop_at(mut l.waiting, i)
     if why is .Steer(ses) { for f in u.m.steered(host, ses) { if f is .FetchView { session, .. } { l.ask_view(host, session) } } }
+    if why is .Submitted { at, text } { if result is .Err(e) { u.unsent(at, text, call_error(e)) }; return }
     if why is .Copied { session, block, id, nth, got } { l.took_copy(mut u, host, session, block, id, nth, got.clone(), result); return }
     if why is .Upload { u.upload_over(call, result); return }
     if why is .Dropped(first) { l.took_drop(mut u, first, result); return }
@@ -598,7 +608,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     }
     u.dirty = true
     match why {
-        .Asked | .Own | .Upload | .Dropped(_) | .Placed { .. } | .Dragging { .. } | .Download | .Fetch { .. } | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Copied { .. } | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        .Asked | .Own | .Upload | .Dropped(_) | .Placed { .. } | .Dragging { .. } | .Download | .Fetch { .. } | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Submitted { .. } | .Copied { .. } | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
         // A new tab and a new split both name their panes.
         .Made => if (try std.json.decode<rexapi.SessionNewSplitResponse>(text)) is .Ok(r) && r.block_ids is .Some(all) && !all.is_empty() && all[0] is .Some(b) { u.m.turn_to(model.clean_line(b)) }
         .Show(since) => {
@@ -693,6 +703,15 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         }
         .TakeOut { id, from, items } => l.take_out(mut u, mut w, id, from, items)
         .TakeNext(id) => l.take_next(mut u, mut w, id)
+        .Submit { at, text } => {
+            let .Some(i) = l.wire(at.host) else { u.unsent(at, text, call_error(.Offline)); return }
+            if u.m.host_ix(at.host) is .Some(h) && u.m.hosts[h].api_revision >= wire.Feature.TerminalInput.since().to_u64() {
+                let parts: Vec<rexapi.TerminalInputRequestPart> = [rexapi.TerminalInputRequestPart { paste: .Some(text.clone()) }, rexapi.TerminalInputRequestPart { key: .Some("enter") }]
+                l.call(mut w, at.host, rexapi.TerminalInputRequest.METHOD, std.json.encode(rexapi.BlockCall { session_id: at.session.clone(), block_id: at.block.clone(), args: rexapi.TerminalInputRequest { parts: .Some(parts) } }), .Submitted { at: at.clone(), text })
+                return
+            }
+            for x in [Typed.Paste(text), .Key { key: "enter", mods: "", used: "", text: "\r", unshifted: 0, repeat: false }] { let _ = w.client.send(.Input { host: l.wires[i].num, session: at.session.clone(), block: at.block.clone(), input: wire_input(x) }) }
+        }
         .CancelUpload { host, call } => {
             l.waiting.retain({ x => x.call != call })
             l.to_send.retain({ x => x.call != call })
@@ -835,8 +854,8 @@ fn Live.sync_panes(mut l: Live, mut u: Ui, mut w: Wires, now: u64) {
         let m = u.panes[k].term.metrics
         let grid = m.grid_for(body.w, body.h)
         u.panes[k].used_ns = now
-        // In copy mode the program gets no keys, and its hollow cursor says so.
-        u.panes[k].term.focused = u.active && pr.block == focus && u.panes[k].copying is .None
+        // In copy mode and Compose Input the program gets no keys, and its hollow cursor says so.
+        u.panes[k].term.focused = u.active && pr.block == focus && u.panes[k].copying is .None && u.draft_of(host, pr.block) is .None
         if !online || grid.rows == 0 || grid.cols == 0 { continue }
         let size = wire.Size {
             cols: grid.cols.to_u32(), rows: grid.rows.to_u32()
