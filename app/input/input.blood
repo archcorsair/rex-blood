@@ -39,6 +39,8 @@ pub fn Ui.on_event(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
         u.active = k == ui.engine.EV_FOCUS
         u.dirty = true
         if u.active { u.claim = true } else { u.release_grab(); u.recording = .None }
+        // Rex may have been installed or started meanwhile.
+        if u.active && u.guide.welcome { u.out.push(.CheckServer) }
         u.led = ""
         u.see()
         u.sync_focus()
@@ -130,6 +132,7 @@ fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     if u.recording is .Some(r) { u.record_key(r.act, ev); return false }
     if ev.kind == ui.engine.EV_KEY {
         let list = u.overlay is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Menu { .. }
+        if u.overlay is .Welcome && ev.a == ui.engine.HOST_KEY_ESCAPE { u.leave_welcome(false); return false }
         if ev.a == ui.engine.HOST_KEY_ESCAPE {
             if u.overlay is .Settings && !u.settings_query.is_empty() { u.seek("") } else if !u.step_menu(false) { u.step_back() }
             return false
@@ -169,6 +172,8 @@ fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
         if page is .Some(l) { u.apply(.List(l)); return false }
     }
     if picker && u.shortcut(ev) is .Some(.NewSession) { if !is_repeat(ev) { u.run(.NewSession, "") }; return false }
+    // The first page has the window to itself.
+    if u.overlay is .Welcome { return true }
     // The shortcut that opened it closes it, or opens another one. Alt with a letter comes as text.
     if u.shortcut(ev) is .Some(act) && act is .Commands | .SwitchSession | .GoToTab | .Activity | .ViewActivity | .AddHost | .PairDevice | .Settings | .InsertPath | .GoToFolder | .GoToFavorite | .CheckForUpdates | .WhatsNew | .DismissNotice {
         if !is_repeat(ev) { u.run(act, "") }
@@ -471,6 +476,8 @@ fn Ui.on_down(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     u.claim = true
     u.touches += 1
     if u.recording is .Some(_) { u.recording = .None; u.dirty = true }
+    // The window is still on its way to its place.
+    if u.guide.left_ns is .Some(_) { u.grab = .Elsewhere; return false }
     // A second button while one is held changes nothing.
     if !(u.grab is .None) { return u.grab is .Controls }
     let button = ui.engine.button_from_mods(ev.mods)

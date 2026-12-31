@@ -82,6 +82,7 @@ fn demo_notes() -> Vec<updates.Release> {
     [
         updates.Release { version: "0.0.3", lines: [
             updates.Line { kind: .Heading, text: "New" }
+            point("Get shown around", "`Getting Started` in the main menu points out what's worth knowing first")
             point("Resize panes in both directions at once", "Drag the point where the gaps between panes meet")
             point("Read what's new in the app", "`What's New` shows what changed in each version. You can open it before you install an update")
             point("Browse files next to your terminal", "`Open File Browser` starts in the folder of your pane, and opens files in a viewer")
@@ -360,6 +361,8 @@ fn echo(mut u: Ui, host: str, block: str, input: Typed) {
 pub fn run_demo(mut u: Ui, mut win: Win) needs { ui.WindowHost, ui.LinuxHost, std.sys.Clock } {
     let d = Demo {}
     load_demo(mut u, std.sys.Clock.now())
+    // Whoever opens the demo is here to look around.
+    u.guide.list = true
     loop {
         let now = std.sys.Clock.now()
         win.tick(mut u, now)

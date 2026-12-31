@@ -17,7 +17,7 @@ pub enum Action {
     PageUp, PageDown, ScrollTop, ScrollBottom, PreviousPrompt, NextPrompt
     BiggerText, SmallerText, ResetText
     UndoClose, ToggleSidebar, ToggleTabLayout, Settings, FullScreen, NewWindow, CloseWindow
-    About, CheckForUpdates, WhatsNew, DismissNotice, CopyVersionInfo, CopyDebugInfo
+    About, CheckForUpdates, WhatsNew, GettingStarted, DismissNotice, CopyVersionInfo, CopyDebugInfo
 }
 
 /// The buttons a person can hide, in the toolbar and in a pane's header.
@@ -38,7 +38,7 @@ pub struct ActionInfo { pub act: Action, pub key: str, pub title: str, pub chord
 
 // The shortcuts of the Windows app, except where Linux has another use for the keys: programs get plain Ctrl+C, Ctrl+V and
 // Alt+Enter, desktops open a terminal with Ctrl+Alt+T, Ctrl+PgUp and Ctrl+PgDn change tabs, and Shift+Ins pastes the selection.
-pub const ACTIONS: [ActionInfo; 99] = [
+pub const ACTIONS: [ActionInfo; 100] = [
     ActionInfo { act: .NewTab, key: "new_tab", title: "New Tab", chords: "ctrl+shift+t" }
     ActionInfo { act: .CloseTab, key: "close_tab", title: "Close Tab", chords: "ctrl+alt+w" }
     ActionInfo { act: .CloseOtherTabs, key: "close_other_tabs", title: "Close Other Tabs", chords: "" }
@@ -126,6 +126,7 @@ pub const ACTIONS: [ActionInfo; 99] = [
     ActionInfo { act: .About, key: "about", title: "About Rex Blood", chords: "" }
     ActionInfo { act: .CheckForUpdates, key: "check_for_updates", title: "Check for Updates", chords: "alt+shift+u" }
     ActionInfo { act: .WhatsNew, key: "whats_new", title: "What's New", chords: "" }
+    ActionInfo { act: .GettingStarted, key: "getting_started", title: "Getting Started", chords: "" }
     ActionInfo { act: .DismissNotice, key: "dismiss_notice", title: "Dismiss Notice", chords: "ctrl+shift+period" }
     ActionInfo { act: .CopyVersionInfo, key: "copy_version_info", title: "Copy Version Info", chords: "" }
     ActionInfo { act: .CopyDebugInfo, key: "copy_debug_info", title: "Copy Debug Info", chords: "" }

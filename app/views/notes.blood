@@ -13,8 +13,8 @@ const LEAD_PT: f32 = 14.0
 
 /// A piece of a paragraph, and what a click on it does.
 @derive(Copy, Eq)
-priv enum PieceKind { Plain, Key, Code, Page(SettingsPage), Row(u64), Act(settings.Action) }
-priv struct Piece { text: str, kind: PieceKind, x: f32, y: f32, w: f32 }
+enum PieceKind { Plain, Key, Code, Page(SettingsPage), Row(u64), Act(settings.Action) }
+struct Piece { text: str, kind: PieceKind, x: f32, y: f32, w: f32 }
 
 fn Ui.moves(u: Ui) -> bool { !u.calm && u.cfg.animation }
 
@@ -36,9 +36,9 @@ priv fn Ui.notes_secs(u: Ui) -> f32 {
     (u.now_ns - std.num.min(u.now_ns, u.whats_new.from_ns)).to_f32() / 1_000_000_000.0
 }
 
-priv fn part(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
-priv fn eased(x: f32) -> f32 { let k = part(x); k * k * (3.0 - 2.0 * k) }
-priv fn landed(x: f32) -> f32 { let k = 1.0 - part(x); 1.0 - k * k * k }
+fn part(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+fn eased(x: f32) -> f32 { let k = part(x); k * k * (3.0 - 2.0 * k) }
+fn landed(x: f32) -> f32 { let k = 1.0 - part(x); 1.0 - k * k * k }
 
 /// It is as large as Settings, and as large while GitHub is being asked, so nothing moves when the text comes.
 fn draw_notes(u: Ui, mut v: ui.View<Msg>) {
@@ -154,7 +154,7 @@ priv fn draw_release(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, lea
 priv fn rise(t: f32, i: u64) -> (f32, f32) { let k = landed((t - 0.05 - std.f32.min(i.to_f32(), 9.0) * 0.035) / 0.32); ((1.0 - k) * 12.0, k) }
 priv fn mixed(p: Palette, ink: ui.Color, k: f32) -> ui.Color { ui.Color.over_srgb(p.pane, ink, k) }
 
-priv fn lines_of(all: Vec<Piece>) -> f32 { if all.is_empty() { 0.0 } else { all[all.len() - 1].y / NOTE_LINE + 1.0 } }
+fn lines_of(all: Vec<Piece>) -> f32 { if all.is_empty() { 0.0 } else { all[all.len() - 1].y / NOTE_LINE + 1.0 } }
 
 /// What a word in `code` stands for.
 priv fn meant(s: str) -> PieceKind {
@@ -172,7 +172,7 @@ priv fn meant(s: str) -> PieceKind {
 }
 
 /// Breaks a paragraph into lines `room` wide.
-priv fn lay(u: Ui, mut v: ui.View<Msg>, text: str, room: f32, pt: f32, face: u8) -> Vec<Piece> {
+fn lay(u: Ui, mut v: ui.View<Msg>, text: str, room: f32, pt: f32, face: u8) -> Vec<Piece> {
     let out: Vec<Piece> = []
     if text.is_empty() { return out }
     let font = ui.Font.sized(pt, face)
@@ -221,7 +221,7 @@ priv fn piece_width(mut v: ui.View<Msg>, s: str, kind: PieceKind, pt: f32) -> f3
     match kind { .Plain => line_width(mut v, s, pt, ui.FACE_REGULAR), .Key | .Code => line_width(mut v, s, SMALL_PT, ui.FACE_MEDIUM) + 11.0, _ => line_width(mut v, s, TEXT_PT, ui.FACE_MEDIUM) }
 }
 
-priv fn draw_pieces(mut v: ui.View<Msg>, key: str, all: Vec<Piece>, top: f32, pt: f32, face: u8, ink: ui.Color, seen: f32, p: Palette) {
+fn draw_pieces(mut v: ui.View<Msg>, key: str, all: Vec<Piece>, top: f32, pt: f32, face: u8, ink: ui.Color, seen: f32, p: Palette) {
     for i in 0..all.len() {
         let s = all[i].text.clone()
         let (x, y, w) = (all[i].x + 4.0, top + all[i].y, all[i].w)

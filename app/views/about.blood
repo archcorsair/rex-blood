@@ -9,7 +9,7 @@ const LICENSE_URL: str = "https://github.com/archcorsair/rex-blood/blob/master/L
 fn app_version() -> str { if COMMIT.len() < 7 { VERSION.clone() } else { "$VERSION (${COMMIT[..7]})" } }
 
 /// How a host is reached. Its name and address are nobody's business in a bug report.
-priv fn way_to(h: model.Host) -> str { match h.kind { .Local => "on this computer", .Ssh => "over SSH", .Tailscale => "over Tailscale", .Web => "over HTTPS" } }
+fn way_to(h: model.Host) -> str { match h.kind { .Local => "on this computer", .Ssh => "over SSH", .Tailscale => "over Tailscale", .Web => "over HTTPS" } }
 
 /// What Copy Version Info copies.
 fn Ui.version_info(u: Ui) -> str {
@@ -50,6 +50,7 @@ fn page_about(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     setting_box(u, mut v, "app_version", setting_row("app_version").note, w, ROW_HIGH, p, vw, 20.0) { mut v => title_line(mut v, "l", ver, "", vw, TEXT_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) }
     let show = row_button_w(mut v, "Show")
     setting(u, mut v, "whats_new", w, p, show) { mut v => row_button(mut v, "b", "Show", p, false, .Do(.WhatsNew)) }
+    setting(u, mut v, "getting_started", w, p, show) { mut v => row_button(mut v, "b", "Show", p, false, .Welcome) }
     // Whoever made another package delivers its updates.
     if u.update.own { choice(u, mut v, "check_updates", w, p) }
     if u.update.has_tip { choice(u, mut v, "update_channel", w, p) }

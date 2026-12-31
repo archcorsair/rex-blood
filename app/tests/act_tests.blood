@@ -595,8 +595,8 @@ test "arrow keys walk a menu past its lines, and Enter picks" {
     let r = Rig.open(false)
     defer r.close()
     r.u.apply(.Open(.Menu { of: .Main, x: 8.0, y: 40.0 }))
-    for _ in 0..6 { r.key(ui.engine.HOST_KEY_UP, 0) }
-    // Close Window, then About Rex Blood, What's New, Check for Updates, Command Palette and Settings before the separator.
+    for _ in 0..7 { r.key(ui.engine.HOST_KEY_UP, 0) }
+    // Close Window, then About Rex Blood, Getting Started, What's New, Check for Updates, Command Palette and Settings before the separator.
     r.key(ui.engine.HOST_KEY_ENTER, 0)
     assert r.u.overlay is .Settings
 }
@@ -1038,4 +1038,57 @@ test "a name can be typed at once in a dialog over Settings" {
         assert r.scene.rect_of(field_id(r.u)) is .Some(_)
         r.u.close_overlay()
     }
+}
+
+// A renamed button would leave a lesson without its card, and nothing else would say so.
+test "every lesson of the guide points at its button, and doing it is enough" {
+    for side in [false, true] {
+        let r = Rig.open(side)
+        defer r.close()
+        r.u.calm = true
+        r.u.guide.list = true
+        for l in LESSONS {
+            if l.of is .Phone { continue }
+            r.u.apply(.Lesson(l.of))
+            r.settle()
+            guide_tick(mut r.u, r.scene, r.t)
+            let .Some(p) = r.u.guide.pointer else { assert l.key == "a card"; return }
+            assert p.title != "Main Menu" && p.spring.to.w > 1.0
+            let to = p.spring.to
+            if l.of is .Commands | .Activity { r.click(to.x + to.w / 2.0, to.y + to.h / 2.0); assert r.u.guide.learned.contains(l.key) }
+            r.u.close_overlay()
+        }
+        r.u.apply(.Do(.OpenFileBrowser))
+        assert r.u.guide.learned.contains("files")
+        r.u.apply(.Lesson(.Phone))
+        assert r.u.overlay is .Settings && r.u.settings_page is .Server
+    }
+}
+
+test "the first page is left only with a server that answers, unless with Escape" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.calm = true
+    r.u.server.looked = true
+    r.u.server.installed = "1.1.0"
+    r.u.server.host = "1"
+    r.u.out.push(.StepServer(.Stop))
+    r.settle()
+    for h in mut r.u.m.hosts { h.conn = .Off }
+    r.u.open_welcome()
+    r.settle()
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    // Enter was Start Server here, and the page waits for its answer.
+    assert r.u.guide.welcome && r.u.server_runs()
+    // Its shortcuts would act on an app that isn't there yet.
+    let tabs = r.tabs()
+    r.char('T', CS)
+    assert r.tabs() == tabs
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert !r.u.guide.welcome && r.u.guide.list && r.u.overlay is .None
+    r.u.guide.list = false
+    r.u.open_welcome()
+    r.settle()
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert !r.u.guide.welcome && !r.u.guide.list
 }

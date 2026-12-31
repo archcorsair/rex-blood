@@ -87,6 +87,8 @@ pub enum Overlay {
     Pair
     /// What changed in each version of the app. The text is in `Ui.whats_new`..
     Notes
+    /// The first page. `Ui.guide` has what is on it.
+    Welcome
     /// Text that would run commands or hide something, held until the person says yes.
     Paste { pub host: str, pub session: str, pub block: str, pub text: str, pub lines: u64, pub odd: bool }
 }
@@ -285,6 +287,7 @@ pub struct Ui {
     pub toast: str = ""
     pub update: Updates = Updates {}
     pub whats_new: Notes = Notes {}
+    pub guide: Guide = Guide {}
     pub server: ServerView = ServerView {}
     /// Start the program again once this window is closed.
     pub restart: bool = false
@@ -412,6 +415,12 @@ pub enum Msg {
     NotesPage(u64)
     NotesRow(str)
     NotesDo(settings.Action)
+    /// Open the first page, and leave it, for the list of things to try if true.
+    Welcome
+    LeaveWelcome(bool)
+    /// Show what this is about, or stop showing it.
+    Lesson(Lesson)
+    TryDemo
     /// Search Settings for this.
     Seek(str)
     /// A line of the open menu, or of a submenu that deep.

@@ -78,6 +78,8 @@ pub enum Out {
     FullScreen
     /// Start the program again on this session.
     NewWindow
+    /// Another window, with made-up content.
+    TryDemo
     /// Ask GitHub for the newest version of the app, and install it.
     FindUpdate
     InstallUpdate
@@ -207,6 +209,10 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .NotesPage(i) => u.read_notes(i)
         .NotesRow(key) => u.show_setting(key)
         .NotesDo(a) => { u.close_overlay(); u.run(a, "") }
+        .Welcome => u.open_welcome()
+        .LeaveWelcome(around) => u.leave_welcome(around)
+        .Lesson(l) => u.show_lesson(l)
+        .TryDemo => u.out.push(.TryDemo)
         .Seek(q) => u.seek(q)
         .PickLine { level, row } => u.pick_line(level, row)
         .Set { key, val, text } => {
@@ -247,6 +253,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
 }
 
 pub fn Ui.open(mut u: Ui, move o: Overlay) {
+    if o is .Commands { .. } { u.learned(.Commands) } else if o is .Switcher { list: .Activity, .. } { u.learned(.Activity) } else if o is .Pair { u.learned(.Phone) }
     let field = o is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Rename { .. } | .AddHost { .. } | .EditHost { .. } | .Menu { of: .Main, .. }
     let was_there = u.overlay is .Settings || u.on_settings
     if o is .Settings && !was_there {
@@ -286,7 +293,8 @@ pub fn Ui.close_overlay(mut u: Ui) {
     if u.overlay is .Pair { u.drop_link() }
     u.recording = .None
     u.on_settings = false
-    if !(u.overlay is .None) { u.overlay = .None; u.dirty = true }
+    // What was opened from the first page leads back to it.
+    if u.guide.welcome { u.overlay = .Welcome; u.dirty = true } else if !(u.overlay is .None) { u.overlay = .None; u.dirty = true }
 }
 
 fn Ui.set_query(mut u: Ui, q: str) {
@@ -365,6 +373,7 @@ fn Ui.accept(mut u: Ui) {
         .TrustKey { .. } => {}
         // The same goes for a device that asks.
         .Notes => u.step_back()
+        .Welcome => { let all = u.welcome_buttons(); if !all.is_empty() { u.apply(all[0].1.clone()) } }
         .Pair => if !u.pair.linked || !(u.pair.step is .Request { .. }) { u.step_back() }
         _ => {}
     }
@@ -664,6 +673,7 @@ fn Ui.split(mut u: Ui, block: str, down: bool) {
     let .Some((host, _, _)) = u.here() else { u.run(.NewTab, ""); return }
     let cwd = if u.block(block) is .Some(b) { b.cwd.clone() } else { "" }
     let layout = u.shell_layout(host, cwd)
+    u.guide.split = true
     u.put_beside(block, down, layout)
 }
 
@@ -678,6 +688,7 @@ priv fn Ui.browse(mut u: Ui, block: str) {
     let .Some((host, _, _)) = u.here() else { return }
     let old = if u.m.host_ix(host) is .Some(h) { u.m.hosts[h].api_revision < wire.Feature.BlockAvailability.since().to_u64() } else { true }
     if old { u.toast = "The file browser needs Rex 1.1.0 or newer."; u.dirty = true; return }
+    u.learned(.Files)
     let cwd = if u.block(block) is .Some(b) { b.cwd.clone() } else { "" }
     let rest: str = if cwd.is_empty() { "" } else { ",\"options\":{\"working_dir\":${std.json.encode(cwd)}}" }
     u.put_beside(block, u.is_tall(block), "{\"block\":{\"flavor\":\"${model.BROWSER_FLAVOR}\"$rest}}")
@@ -761,6 +772,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .About => if u.overlay is .Settings && u.settings_page is .About { u.close_overlay() } else { u.apply(.SettingsAt(.About)) }
         .CheckForUpdates => u.check_for_updates()
         .WhatsNew => if u.overlay is .Notes { u.step_back() } else { u.open_notes() }
+        .GettingStarted => u.toggle_guide()
         .DismissNotice => { if u.overlay is .Commands { .. } { u.close_overlay() }; u.apply(.CloseUpdate); u.apply(.CloseToast) }
         .CopyVersionInfo => u.copy_info(u.version_info(), "Version info copied.")
         .CopyDebugInfo => u.copy_info(u.debug_info(), "Debug info copied.")
@@ -896,6 +908,7 @@ fn step_of(d: model.Direction) -> (f32, f32) {
 
 fn Ui.set_border(mut u: Ui, b: model.Border, ratio: f32) {
     let _ = u.m.set_ratio(b.split, ratio)
+    u.learned(.Panes)
     u.dirty = true
     let (host, session) = (u.m.host.clone(), u.m.session.clone())
     call<rexapi.SessionResizePaneRequest>(mut u, host, rexapi.SessionResizePaneRequest {

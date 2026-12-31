@@ -337,6 +337,7 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
             place.keep(u, st)
             if !start_window(place.given) { u.toast = "Can't start another window."; u.dirty = true }
         }
+        .TryDemo => if !start_app(["--demo"]) { u.toast = "Can't start another window."; u.dirty = true }
         .OpenConfig => {
             cfg.start_file()
             if !run_opener(cfg.path) { u.toast = "Can't open ${cfg.path}."; u.dirty = true }

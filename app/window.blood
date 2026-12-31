@@ -106,7 +106,7 @@ fn Win.turn(mut w: Win, mut u: Ui, wait_ms: u64) -> bool needs { ui.WindowHost, 
     }
     if n > 0 {
         let _ = w.sh.set_cursor(u.cursor())
-        let edge: Option<ui.WindowEdge> = if u.grab is .None && u.overlay is .None { edge_at(u.w, u.h, w.state, u.px, u.py) } else { .None }
+        let edge: Option<ui.WindowEdge> = if u.grab is .None && u.overlay is .None | .Welcome { edge_at(u.w, u.h, w.state, u.px, u.py) } else { .None }
         if edge is .None { edge = u.held_edge() }
         if edge != w.edge { let _ = w.sh.set_edge_cursor(edge); w.edge = edge }
     }
@@ -272,6 +272,8 @@ fn Win.tick(mut w: Win, mut u: Ui, now: u64) {
     u.tick_heads(now)
     u.tick_blink(now)
     u.tick_watch(w.scene, now)
+    u.tick_welcome(now)
+    guide_tick(mut u, w.scene, now)
     way_back_tick(mut u, mut w.scene, now)
     // The list has its new rows once they were drawn.
     if !u.dirty { pick_tick(mut u, mut w.scene) }
@@ -378,6 +380,7 @@ fn Win.rest(w: Win, u: Ui, now: u64) -> u64 {
     if u.blink_wake(now) is .Some(at) { until = std.num.min(until, at) }
     if u.news_ns is .Some(at) { until = std.num.min(until, at) }
     if u.motion.on || !u.folds.is_empty() || u.gliding() || u.glow is .Some(_) || u.melt is .Some(_) || u.slide is .Some(_) || !u.moved.is_empty() || !u.grown.is_empty() || u.popping() { until = std.num.min(until, now + FRAME_NS) }
+    if u.guiding() { until = std.num.min(until, now + FRAME_NS) }
     if u.update_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.pair_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.way_back is .Some(_) { until = std.num.min(until, now + FRAME_NS) }

@@ -65,6 +65,7 @@ fn gnome_buttons(text: str) -> (Vec<WinButton>, Vec<WinButton>) {
 
 /// Whether a point is on the empty part of the title bar.
 fn Win.on_empty_bar(w: Win, u: Ui, x: f32, y: f32) -> bool {
+    if u.overlay is .Welcome { return y < BAR_H && !inside(w.scene, welcome_id().child("bar").child("wl").child("box"), x, y) && !inside(w.scene, welcome_id().child("bar").child("wr").child("box"), x, y) }
     let g = u.geo()
     let taken: Vec<ui.Id> = if u.cfg.tabs is .Side {
         let buttons = [root_id().child("wl").child("box"), root_id().child("wr").child("box"), lead_btn("menu"), lead_btn("toggle")]
@@ -93,12 +94,12 @@ fn Win.on_empty_bar(w: Win, u: Ui, x: f32, y: f32) -> bool {
 
 /// A press on the window's edge or the empty title bar. True when it was one.
 fn Win.press_chrome(mut w: Win, mut u: Ui, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost, ui.LinuxHost } {
-    if !u.chrome.client || !(u.overlay is .None) { return false }
+    if !u.chrome.client || !(u.overlay is .None | .Welcome) { return false }
     let (x, y) = point_of(ev)
     let button = ui.engine.button_from_mods(ev.mods)
     if button is .Left && edge_at(u.w, u.h, w.state, x, y) is .Some(e) { return w.sh.begin_resize(e) }
     if w.state.fullscreen || !w.on_empty_bar(u, x, y) { return false }
-    let pane = u.pane_at(x, y)
+    let pane: Option<model.PaneRect> = if u.overlay is .Welcome { .None } else { u.pane_at(x, y) }
     match button {
         .Left => {
             if pane is .Some(p) { u.focus_pane(p.block) }

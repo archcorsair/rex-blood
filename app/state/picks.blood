@@ -93,6 +93,7 @@ fn Ui.move_tabs(mut u: Ui, right: bool) {
             }
         }
     }
+    if !calls.is_empty() { u.learned(.Tabs) }
     for c in calls { call<rexapi.SessionMoveWindowRequest>(mut u, c.0, rexapi.SessionMoveWindowRequest { session_id: c.1.clone(), window_id: .Some(c.2.clone()), before_window_id: c.3.clone() }) }
 }
 

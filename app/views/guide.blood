@@ -1,0 +1,396 @@
+/// The first page, the list of things to try, and the card that points at one of them.
+namespace app
+
+/// The page comes piece by piece. When it goes, the app on it grows into the real one.
+const WELCOME_NS: u64 = 1_600_000_000
+const LEAVE_NS: u64 = 520_000_000
+const WELCOME_W: f32 = 372.0
+/// Narrower windows have no room for the app beside the text.
+const WELCOME_WIDE: f32 = 900.0
+
+const GUIDE_W: f32 = 318.0
+const GUIDE_ROW: f32 = 40.0
+const GUIDE_TOP: f32 = 46.0
+const GUIDE_FOOT: f32 = 36.0
+const LESSON_W: f32 = 292.0
+
+fn guide_box() -> ui.Id { root_id().child("guide").child("box") }
+fn lesson_box() -> ui.Id { root_id().child("lesson").child("box") }
+fn welcome_id() -> ui.Id { root_id().child("welcome").child("box") }
+
+/// Where the app on the first page is, and how much smaller than the window. It has the window's layout, and goes on past its edge.
+/// On a screen where smaller text would lose its shape it has its full size, and goes on past the lower edge too.
+priv fn show_place(u: Ui) -> (f32, f32, f32) {
+    let x = welcome_x(u) + WELCOME_W + 76.0
+    if u.scale < 1.5 { return (x, 92.0, 1.0) }
+    let k = std.f32.clamp((u.h - 184.0) / u.h, 0.62, 0.86)
+    (x, std.f32.round(u.h * (1.0 - k) / 2.0), k)
+}
+
+priv fn welcome_x(u: Ui) -> f32 { if u.w >= WELCOME_WIDE { 72.0 } else { std.f32.round(std.f32.max(20.0, (u.w - WELCOME_W) / 2.0)) } }
+
+/// Keeps the app on the first page like the one around it, and splits its panes one after the other.
+fn Ui.tick_welcome(mut u: Ui, now: u64) {
+    if u.guide.left_ns is .Some(t) {
+        if now >= t + LEAVE_NS { u.guide.left_ns = .None; u.guide.show = [] }
+        u.dirty = true
+        return
+    }
+    if !u.guide.welcome { return }
+    if u.guide.came_ns == 0 { u.guide.came_ns = now; u.dirty = true }
+    let t = now - std.num.min(now, u.guide.came_ns)
+    if u.moves() && t < WELCOME_NS { u.dirty = true }
+    if u.w < WELCOME_WIDE { u.guide.show = []; return }
+    let all = std.mem.replace(mut u.guide.show, [])
+    let new = all.is_empty()
+    let d = u.on_stage(all.pop() ?? Stage { w: u.w, h: u.h })
+    let look = new || d.cfg != u.cfg || d.desk_dark != u.desk_dark || d.desk_accent != u.desk_accent
+    let panes: u64 = if !u.moves() || t >= 1_050_000_000 { 3 } else if t >= 650_000_000 { 2 } else { 1 }
+    let there = if new { 0u64 } else { d.placement().panes.len() }
+    let sized = d.w != u.w || d.h != u.h
+    d.w = u.w
+    d.h = u.h
+    d.now_ns = now
+    if look {
+        d.cfg = u.cfg.clone()
+        d.desk_dark = u.desk_dark
+        d.desk_accent = u.desk_accent
+        // Every pane has to fill its screen again, in the other colors.
+        load_demo(mut d, now)
+        d.panes.retain({ x => x.block == "a1" || x.block == "a2" || x.block == "a3" })
+    }
+    if look || there != panes { show_panes(mut d, panes) }
+    if look || sized || there != panes {
+        let resized = fit_panes(mut d, now)
+        redraw(mut d, resized, now)
+        for p in mut d.panes { p.term.snap_dirty = true; p.term.flush_snapshot() }
+        u.dirty = true
+    }
+    d.tick_motion(now)
+    if d.motion.on { u.dirty = true }
+    let Ui { m, panes, motion, w, h, cfg, desk_dark, desk_accent, .. } = move d
+    u.guide.show = [Stage { m: move m, panes: move panes, motion: move motion, w, h, cfg: move cfg, desk_dark, desk_accent }]
+}
+
+/// The app that the first page shows, around what is kept of it.
+priv fn Ui.on_stage(u: Ui, move s: Stage) -> Ui {
+    let Stage { m, panes, motion, w, h, cfg, desk_dark, desk_accent } = move s
+    let d = Ui {
+        m: move m, panes: move panes, motion: move motion, cfg: move cfg, desk_dark, desk_accent, fonts: u.fonts, app_icons: u.app_icons, keys: u.keys.clone()
+        chrome: Chrome { client: true, left: u.chrome.left.clone(), right: u.chrome.right.clone() }, active: true, calm: u.calm, now_ns: u.now_ns, wall: DEMO_NOW, ..Ui.new(w, h)
+    }
+    d.repaint()
+    d
+}
+
+/// The first panes of the demo's tab, as if they were being split.
+priv fn show_panes(mut d: Ui, n: u64) {
+    let full = demo_state().hosts[0].sessions[0].tabs[0].layers.clone()
+    if n < 3 && full[0].nodes.len() == 5 {
+        let all = full[0].nodes.clone()
+        full[0].nodes = if n == 1 { [all[1].clone()] } else { [model.Node.Split { id: "s1", axis: .Horizontal, ratio: 0.5, before: 1, after: 2 }, all[1].clone(), all[3].clone()] }
+    }
+    d.m.hosts[0].sessions[0].tabs[0].layers = full
+}
+
+/// Whether the page or the list moves, or has to start.
+fn Ui.guiding(u: Ui) -> bool {
+    if u.guide.left_ns is .Some(_) || !u.guide.pop.rests() || (u.guide.pop.to.x > 0.0) != u.guide.list { return true }
+    if u.guide.pointer is .Some(x) && (!x.spring.rests() || u.now_ns < x.from_ns + 200_000_000) { return true }
+    if u.moves() && u.now_ns < u.guide.learned_ns + 300_000_000 { return true }
+    u.guide.welcome && (u.guide.came_ns == 0 || (u.moves() && u.now_ns < u.guide.came_ns + WELCOME_NS) || u.guide.show.any({ d => d.motion.on }))
+}
+
+/// The page's share of its way in, for the piece that comes as number `i`: how much of it shows, and how far below its place it is.
+priv fn piece_in(u: Ui, i: f32) -> (f32, f32) {
+    if !u.moves() { return (1.0, 0.0) }
+    if u.guide.came_ns == 0 && u.guide.left_ns is .None { return (0.0, 14.0) }
+    let k = landed(((u.now_ns - std.num.min(u.now_ns, u.guide.came_ns)).to_f32() / 1_000_000_000.0 - 0.05 - i * 0.07) / 0.45)
+    (k, (1.0 - k) * 14.0)
+}
+
+fn draw_welcome(u: Ui, mut v: ui.View<Msg>) {
+    let p = Palette { pane: u.pal.ground, ..u.pal }
+    at(mut v, "welcome", 0.0, 0.0, u.w, u.h, v.style(ui.Style { clip_children: true })) { mut v =>
+        if !u.guide.show.is_empty() { draw_show(u, mut v, u.on_stage(u.guide.show[0].clone()), p) }
+        // The app in the picture is not there to use.
+        v.stack("back", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.ground.with_alpha(0.0)) }) }) { mut v => v.decorative() }
+        draw_welcome_text(u, mut v, p, 1.0)
+        if u.chrome.client {
+            v.stack("bar", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: BAR_H }, style: v.style(ui.Style { overlay: true }) }) { mut v =>
+                win_buttons(u, mut v, "wl", 8.0, BAR_H / 2.0, u.chrome.left)
+                win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, BAR_H / 2.0, u.chrome.right)
+            }
+        }
+    }
+}
+
+/// How far the page has gone, from 0 to 1.
+priv fn Ui.gone_part(u: Ui) -> f32 { if u.guide.left_ns is .Some(t) { (u.now_ns - std.num.min(u.now_ns, t)).to_f32() / LEAVE_NS.to_f32() } else { 1.0 } }
+
+/// The page on its way out. The real window starts where the one on the page is, and grows to its place while its own content
+/// shows through. Both have the same layout, so it looks like one window that comes forward.
+fn draw_leaving(u: Ui, mut v: ui.View<Msg>, app: |Ui, mut ui.View<Msg>| -> ()) {
+    let p = Palette { pane: u.pal.ground, ..u.pal }
+    let t = u.gone_part()
+    let shown = !u.guide.show.is_empty()
+    let from: (f32, f32, f32) = if shown { show_place(u) } else { (0.0, 16.0, 1.0) }
+    let k = eased(t)
+    let (x, y, size) = (from.0 * (1.0 - k), from.1 * (1.0 - k), from.2 + (1.0 - from.2) * k)
+    // The other content is gone before the window arrives.
+    let old = if shown { 1.0 - eased(t / 0.62) } else { 0.0 }
+    let new = if shown { 1.0 } else { eased(t / 0.8) }
+    let st = v.style(ui.Style {
+        bg: .Some(p.ground), radius: WINDOW_R, clip_children: true, opacity: new, group_opacity: new < 1.0
+        shadow_blur: 48.0, shadow_dy: 18.0, shadow_alpha: (if p.dark { 0.5 } else { 0.2 }) * (1.0 - k)
+        scale: size, anchor_x: 0.0, anchor_y: 0.0
+    })
+    at(mut v, "coming", x, y, u.w, u.h, st) { mut v => app(u, mut v) }
+    if old > 0.0 {
+        let d = u.on_stage(u.guide.show[0].clone())
+        at(mut v, "show", x, y, d.w, d.h, v.style(ui.Style { overlay: true, bg: .Some(p.ground), radius: WINDOW_R, clip_children: true, opacity: old, group_opacity: true, scale: size, anchor_x: 0.0, anchor_y: 0.0 })) { mut v => draw(d, mut v) }
+    }
+    let words = 1.0 - eased(t / 0.36)
+    if words > 0.0 { draw_welcome_text(u, mut v, p, words) }
+    v.stack("back", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.ground.with_alpha(0.0)) }) }) { mut v => v.decorative() }
+}
+
+priv fn draw_show(u: Ui, mut v: ui.View<Msg>, d: Ui, p: Palette) {
+    let (x, y, small) = show_place(u)
+    let (k, down) = piece_in(u, 2.0)
+    let st = v.style(ui.Style {
+        bg: .Some(p.ground), radius: WINDOW_R, clip_children: true, opacity: k, group_opacity: k < 1.0
+        shadow_blur: 48.0, shadow_dy: 18.0, shadow_alpha: if p.dark { 0.5 } else { 0.2 }, scale: small, anchor_x: 0.0, anchor_y: 0.0
+    })
+    at(mut v, "show", x, y + down, d.w, d.h, st) { mut v => draw(d, mut v) }
+}
+
+/// A piece of the text, which comes as number `i`.
+priv fn piece(u: Ui, mut v: ui.View<Msg>, w: f32, key: str, i: f32, y: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    let (k, down) = piece_in(u, i)
+    at(mut v, key, 0.0, y + down, w, h, v.style(ui.Style { opacity: k, group_opacity: k < 1.0 })) { mut v => body(mut v) }
+}
+
+const WELCOME_TEXT: str = "Your terminals run on a Rex server, so they keep running when you close this window."
+
+priv fn draw_welcome_text(u: Ui, mut v: ui.View<Msg>, p: Palette, left: f32) {
+    let w = std.f32.min(WELCOME_W, u.w - 40.0)
+    // A low window has room for less.
+    let (mark, words) = (u.h >= 480.0, u.h >= 400.0)
+    let lines = std.f32.ceil(v.measure_text(WELCOME_TEXT, ui.Font.sized(15.0, ui.FACE_REGULAR)) * 1.06 / w)
+    let high = (if mark { 88.0 } else { 0.0 }) + 38.0 + (if words { 10.0 + lines * 22.0 } else { 0.0 }) + 26.0 + CONTROL_H * 2.0 + 12.0 + 28.0 + 20.0 + 18.0 + 32.0
+    let y = std.f32.round((u.h - high) / 2.0)
+    let x = welcome_x(u) - (1.0 - left) * 28.0
+    at(mut v, "text", std.f32.max(0.0, x), y, w, high, v.style(ui.Style { overlay: true, opacity: left, group_opacity: left < 1.0 })) { mut v =>
+        let y: f32 = 0.0
+        if mark { piece(u, mut v, w, "mark", 0.0, y, 72.0) { mut v => at(mut v, "m", 0.0, 0.0, 72.0, 72.0, ui.StyleId.none()) { mut v => app_picture(u, mut v, u.cfg.app_icon, 72.0) } }; y += 88.0 }
+        piece(u, mut v, w, "name", 0.5, y, 38.0) { mut v => title_line(mut v, "t", "Rex Blood", "", w, 30.0, ui.FACE_SEMIBOLD, p.text, p.text_2, p.ground) }
+        y += 38.0
+        if words {
+            piece(u, mut v, w, "words", 1.0, y + 10.0, lines * 22.0) { mut v => para(mut v, "t", WELCOME_TEXT, 15.0, p.text_2) }
+            y += 10.0 + lines * 22.0
+        }
+        y += 26.0
+        let c = u.cfg.clone()
+        piece(u, mut v, w, "tabs", 2.0, y, CONTROL_H) { mut v => welcome_choice(u, mut v, "Tabs", "tabs", if c.tabs is .Top { "top" } else { "sidebar" }, [("Top", "top"), ("Sidebar", "sidebar")], 176.0, p) }
+        y += CONTROL_H + 12.0
+        let scheme: str = match c.scheme { .Auto => "auto", .Light => "light", .Dark => "dark" }
+        piece(u, mut v, w, "look", 2.5, y, CONTROL_H) { mut v => welcome_choice(u, mut v, "Appearance", "appearance", scheme, [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")], 228.0, p) }
+        y += CONTROL_H + 28.0
+        let (mark, line) = u.welcome_line()
+        piece(u, mut v, w, "server", 3.5, y, 20.0) { mut v =>
+            if mark is .Busy { at(mut v, "busy", 0.0, 4.0, 12.0, 12.0, ui.StyleId.none()) { mut v => spinner(mut v, "s", 12.0, u.calm, p.text) } } else {
+                at(mut v, "dot", 2.0, 6.0, 8.0, 8.0, v.style(ui.Style { bg: .Some(if mark is .Good { ToastTone.News.tint(p) } else { p.warn }), corners: .Circle })) { mut v => v.decorative() }
+            }
+            at(mut v, "line", 21.0, 0.0, w - 21.0, 20.0, ui.StyleId.none()) { mut v =>
+                v.describe_live_polite()
+                title_line(mut v, "t", line, "", w - 21.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.ground)
+            }
+        }
+        y += 38.0
+        piece(u, mut v, w, "go", 4.0, y, 32.0) { mut v =>
+            v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+                let all = u.welcome_buttons()
+                for i in 0..all.len() { push_button(mut v, all[i].0, all[i].0, p, i == 0, all[i].1.clone()) }
+            }
+        }
+    }
+}
+
+priv fn welcome_choice(u: Ui, mut v: ui.View<Msg>, name: str, key: str, val: str, choices: [(str, str)], w: f32, p: Palette) {
+    at(mut v, "name", 0.0, (CONTROL_H - 20.0) / 2.0, 100.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", 100.0, TEXT_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.ground) }
+    at(mut v, "pick", 104.0, 0.0, w, CONTROL_H, ui.StyleId.none()) { mut v => segments(u, mut v, key, val, choices, w, p) }
+}
+
+/// How high the list is, and how many of its rows fit. In a low window it has the ones that are left to try.
+priv fn guide_plan(u: Ui) -> (f32, u64) {
+    let room = u.geo().panes.h - TOAST_GAP * 2.0 - GUIDE_TOP
+    let all = LESSONS.len()
+    if room >= all.to_f32() * GUIDE_ROW + GUIDE_FOOT { return (GUIDE_TOP + all.to_f32() * GUIDE_ROW + GUIDE_FOOT, all) }
+    let n = std.num.min<u64>(all, (std.f32.max(0.0, room - 8.0) / GUIDE_ROW).to_u64())
+    (GUIDE_TOP + n.to_f32() * GUIDE_ROW + 8.0, n)
+}
+
+fn Ui.guide_part(u: Ui) -> f32 { part(u.guide.pop.at.x / 100.0) }
+
+/// How far up the toasts go to stay clear of the list.
+fn Ui.guide_up(u: Ui) -> f32 { if u.guide.welcome { 0.0 } else { u.guide_part() * (guide_plan(u).0 + TOAST_GAP) } }
+
+fn draw_guide(u: Ui, mut v: ui.View<Msg>) {
+    draw_lesson(u, mut v)
+    let k = u.guide_part()
+    if k <= 0.0 { return }
+    let p = on_sheet(u.pal)
+    let g = u.geo().panes
+    let (h, fit) = guide_plan(u)
+    let w = std.f32.min(GUIDE_W, g.w - TOAST_GAP * 2.0)
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: u.guide.list, bg: .Some(p.sheet), radius: 12.0, border: .Some(p.sheet_edge), border_w: 1.0
+        shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: if p.dark { 0.4 } else { 0.14 }, opacity: k, group_opacity: k < 1.0
+    })
+    at(mut v, "guide", std.f32.round(g.x + g.w - TOAST_GAP - w), g.y + g.h - TOAST_GAP - h + (1.0 - k) * 18.0, w, h, st) { mut v =>
+        v.on_click(.Nothing)
+        at(mut v, "title", 16.0, 14.0, w - 60.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Getting Started", "", w - 60.0, 14.0, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
+        at(mut v, "close", w - 36.0, 11.0, 26.0, 26.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Close, "Close Getting Started", IconLook { size: 14.0, box: 26.0, ..quiet(p) }, .Do(.GettingStarted)) }
+        let next = LESSONS.find_index({ x => !u.guide.learned.contains(x.key) })
+        let row = 0u64
+        for i in 0..LESSONS.len() {
+            // Without room for all, the ones already done go first.
+            let left = LESSONS.len() - i
+            if row >= fit || (u.guide.learned.contains(LESSONS[i].key) && left > fit - row) { continue }
+            at(mut v, "r$i", 0.0, GUIDE_TOP + row.to_f32() * GUIDE_ROW, w, GUIDE_ROW, ui.StyleId.none()) { mut v => guide_row(u, mut v, i, next == .Some(i), w, p) }
+            row += 1
+        }
+        if fit == LESSONS.len() { at(mut v, "foot", 16.0, h - 30.0, w - 32.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "In the main menu whenever you want it", "", w - 32.0, SMALL_PT, ui.FACE_REGULAR, p.text_3, p.text_3, p.sheet) } }
+    }
+}
+
+priv fn guide_row(u: Ui, mut v: ui.View<Msg>, i: u64, next: bool, w: f32, p: Palette) {
+    let l = LESSONS[i]
+    let done = u.guide.learned.contains(l.key)
+    let here = u.guide.at == .Some(l.of)
+    let last = done && u.guide.learned.len() > 0 && u.guide.learned[u.guide.learned.len() - 1] == l.key
+    // The tick of the one just done pops in.
+    let k = if last && u.moves() { landed((u.now_ns - std.num.min(u.now_ns, u.guide.learned_ns)).to_f32() / 260_000_000.0) } else { 1.0 }
+    let st = v.style(ui.Style { bg: .Some(if done { p.accent } else { p.sheet }), corners: .Circle, border: .Some(if done { p.accent } else { p.text_3 }), border_w: 1.5, scale: 0.5 + 0.5 * k })
+    at(mut v, "tick", 16.0, (GUIDE_ROW - 18.0) / 2.0, 18.0, 18.0, st) { mut v => if done { center(mut v, "c") { mut v => icon(mut v, "g", .Check, 12.0, p.on_accent, 2.0) } } }
+    let word: str = if here { "Hide" } else if done { "Again" } else { "Show Me" }
+    let bw = row_button_w(mut v, word)
+    let tw = w - 45.0 - bw - 20.0
+    at(mut v, "name", 45.0, (GUIDE_ROW - 20.0) / 2.0, tw, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", l.title, "", tw, TEXT_PT, ui.FACE_REGULAR, if done { p.text_3 } else { p.text }, p.text_2, p.sheet) }
+    at(mut v, "go", w - bw - 12.0, (GUIDE_ROW - CONTROL_H) / 2.0, bw, CONTROL_H, ui.StyleId.none()) { mut v => row_button(mut v, "b", word, p, next && !here, .Lesson(l.of)) }
+}
+
+/// What a lesson points at now, with what the card says about it.
+priv struct Aim { at: model.Rect, title: str, text: str }
+
+/// The shortcut that does the same, if there is one.
+priv fn Ui.keys_too(u: Ui, a: settings.Action) -> str { let k = u.keys.hint(a); if k.is_empty() { "" } else { " `$k` does it too" } }
+
+priv fn aim(u: Ui, scene: ui.Scene<Msg>, l: Lesson) -> Option<Aim> {
+    let (_, _, t) = u.m.current_tab()?
+    let block = u.m.focused_block()
+    let head = drawn(scene, title_id(block)) ?? drawn(scene, pane_box(block)) ?? return .None
+    match l {
+        .Commands => if bar_button(u, scene, "commands") is .Some(r) {
+            .Some(Aim { at: r, title: "Command Palette", text: "Every action and setting is in here. Type a part of its name.${u.keys_too(.Commands)}" })
+        } else { .Some(Aim { at: menu_place(u, scene)?, title: "Main Menu", text: "Choose `${settings.action_title(.Commands)}`. Every action and setting is in there" }) }
+        .Panes => {
+            if u.guide.split && u.placement().dividers.len() > 0 {
+                return .Some(Aim { at: u.placement().dividers[0].rect, title: "Drag this gap", text: "It resizes the panes beside it. Where gaps meet, you can drag in both directions" })
+            }
+            let r = drawn(scene, head_btn(block, "sr")) ?? drawn(scene, head_btn(block, "sd")) ?? head
+            .Some(Aim { at: r, title: "Split this pane", text: "A new terminal opens beside it, in the same folder.${u.keys_too(.SplitRight)}" })
+        }
+        .Tabs => {
+            let (h, s, _) = u.m.current_tab()?
+            if u.m.hosts[h].sessions[s].tabs.len() < 2 {
+                return .Some(Aim { at: bar_button(u, scene, "new") ?? menu_place(u, scene)?, title: "Open a second tab", text: "Then there is a place to move it to.${u.keys_too(.NewTab)}" })
+            }
+            let id = if u.side_shown() { tab_row(u.m.host, u.m.hosts[h].sessions[s].tabs[t].id) } else { strip_tab(t) }
+            .Some(Aim { at: drawn(scene, id)?, title: "Drag this tab", text: if u.side_shown() { "Drop it at another place in the list, or in another session" } else { "Drop it at another place in the row" } })
+        }
+        .Activity => if bar_button(u, scene, "activity") is .Some(r) {
+            .Some(Aim { at: r, title: "Activity", text: "See what each program is doing. A dot means that one is done or waits for you" })
+        } else { .Some(Aim { at: menu_place(u, scene)?, title: "Activity", text: "`${settings.action_title(.Activity)}` lists what each program is doing, and which ones wait for you" }) }
+        .Files => .Some(Aim { at: head, title: "Browse files", text: "It starts in the folder of this pane. Right-click here and choose `${settings.action_title(.OpenFileBrowser)}`" })
+        .Phone => .None
+    }
+}
+
+/// A button of the toolbar, or of the sidebar's top.
+priv fn bar_button(u: Ui, scene: ui.Scene<Msg>, key: str) -> Option<model.Rect> { drawn(scene, if u.side_shown() { side_btn(key) } else { bar_part("acts").child("r").child(key) }) }
+
+priv fn drawn(scene: ui.Scene<Msg>, id: ui.Id) -> Option<model.Rect> {
+    let r = scene.rect_of(id)?
+    if r.w < 1.0 || r.h < 1.0 { .None } else { .Some(model.Rect.new(r.x, r.y, r.w, r.h)) }
+}
+
+priv fn menu_place(u: Ui, scene: ui.Scene<Msg>) -> Option<model.Rect> { drawn(scene, if u.cfg.tabs is .Side { lead_btn("menu") } else { bar_part("menu") }) }
+
+/// Moves the list and the pointer on.
+fn guide_tick(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
+    let still = !u.moves()
+    let to = model.Rect { x: if u.guide.list && u.guide.left_ns is .None { 100.0 } else { 0.0 } }
+    if u.guide.pop.to != to || !u.guide.pop.rests() {
+        let secs = if u.guide.pop.rests() { 0.0 } else { std.num.min(now - std.num.min(now, u.guide.pop_ns), STEP_MAX_NS).to_f32() / 1_000_000_000.0 }
+        u.guide.pop = if still { Spring.still(to) } else { (Spring { to, ..u.guide.pop }).step(secs, POP_IN) }
+        u.dirty = true
+    }
+    u.guide.pop_ns = now
+    if !still && now < u.guide.learned_ns + 300_000_000 { u.dirty = true }
+    let was = u.guide.pointer.clone()
+    // While the person does it, the card is out of the way.
+    let busy = !(u.overlay is .None) || u.dragging() || u.grab is .Divider || !u.guide.list
+    let next: Option<Aim> = if u.guide.at is .Some(l) && !busy { aim(u, scene, l) } else { .None }
+    let .Some(a) = next else {
+        if was is .Some(_) { u.guide.pointer = .None; u.dirty = true }
+        return
+    }
+    let x = if was is .Some(old) {
+        let secs = if old.spring.rests() { 0.0 } else { std.num.min(now - std.num.min(now, old.last_ns), STEP_MAX_NS).to_f32() / 1_000_000_000.0 }
+        Pointer { spring: if still { Spring.still(a.at) } else { (Spring { to: a.at, ..old.spring }).step(secs) }, title: a.title, text: a.text, from_ns: old.from_ns, last_ns: now }
+    } else {
+        // It closes in on the thing.
+        let from = model.Rect.new(a.at.x - 22.0, a.at.y - 22.0, a.at.w + 44.0, a.at.h + 44.0)
+        Pointer { spring: if still { Spring.still(a.at) } else { Spring { at: from, to: a.at } }, title: a.title, text: a.text, from_ns: now, last_ns: now }
+    }
+    if !x.spring.rests() || was is .None || (was is .Some(old) && (old.title != x.title || old.text != x.text || old.spring != x.spring)) || (!still && now < x.from_ns + 200_000_000) { u.dirty = true }
+    u.guide.pointer = .Some(x)
+}
+
+/// The ring around the thing, and the card beside it. A click on the thing goes through the ring.
+priv fn draw_lesson(u: Ui, mut v: ui.View<Msg>) {
+    let .Some(x) = u.guide.pointer.clone() else { return }
+    let sheet = on_sheet(u.pal)
+    let p = Palette { pane: sheet.sheet, ..sheet }
+    let k = if u.moves() { part((u.now_ns - std.num.min(u.now_ns, x.from_ns)).to_f32() / 160_000_000.0) } else { 1.0 }
+    let r = x.spring.at
+    for i in 0..2u64 {
+        let out: f32 = if i == 0 { 7.0 } else { 3.0 }
+        let st = v.style(ui.Style {
+            overlay: true, blocks_input: false, radius: std.f32.min(8.0 + out, (std.f32.min(r.w, r.h) + out * 2.0) / 2.0)
+            border: .Some(p.accent.with_alpha(k * (if i == 0 { 0.28 } else { 1.0 }))), border_w: if i == 0 { 4.0 } else { 2.0 }
+        })
+        at(mut v, "ring$i", std.f32.max(0.0, r.x - out), std.f32.max(0.0, r.y - out), r.w + out * 2.0, r.h + out * 2.0, st) { mut v => v.decorative() }
+    }
+    let to = x.spring.to
+    let w = std.f32.min(LESSON_W, u.w - 16.0)
+    let text = lay(u, mut v, x.text, w - 32.0, TEXT_PT, ui.FACE_REGULAR)
+    let h = 13.0 + 22.0 + lines_of(text) * NOTE_LINE + 12.0
+    // Beside something as high as half the window, else below it, or above it where there is no room.
+    let tall = to.h > u.h / 2.0
+    let below = r.y + r.h + 14.0
+    let cx = if tall { if to.x + to.w + 14.0 + w <= u.w - 8.0 { r.x + r.w + 14.0 } else { r.x - 14.0 - w } } else { r.x + r.w / 2.0 - w / 2.0 }
+    let cy = if tall { r.y + r.h / 3.0 } else if to.y + to.h + 14.0 + h <= u.h - 8.0 { below } else { r.y - 14.0 - h }
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(p.sheet), radius: 11.0, border: .Some(p.sheet_edge), border_w: 1.0
+        shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: if p.dark { 0.45 } else { 0.16 }, opacity: k, group_opacity: k < 1.0
+    })
+    at(mut v, "lesson", std.f32.clamp(cx, 8.0, std.f32.max(8.0, u.w - w - 8.0)), std.f32.clamp(cy, 8.0, std.f32.max(8.0, u.h - h - 8.0)), w, h, st) { mut v =>
+        v.on_click(.Nothing)
+        v.describe_live_polite()
+        at(mut v, "t", 16.0, 12.0, w - 32.0, 21.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", x.title, "", w - 32.0, 14.0, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
+        at(mut v, "p", 12.0, 35.0, w - 24.0, h - 41.0, ui.StyleId.none()) { mut v => draw_pieces(mut v, "w", text, 0.0, TEXT_PT, ui.FACE_REGULAR, p.text_2, 1.0, p) }
+    }
+}

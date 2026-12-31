@@ -14,6 +14,12 @@ fn Live.find_server(l: Live, mut u: Ui) {
 
 /// Asks the server and the program on the disk about themselves.
 fn Live.check_server(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+    // Rex may have been set up since the first page came.
+    if u.guide.welcome && u.server.host.is_empty() {
+        l.add_local(mut u, mut w)
+        l.find_server(mut u)
+        if u.m.host.is_empty() && !u.server.host.is_empty() { u.m.show(u.server.host, "") }
+    }
     l.ask_server(u)
     if l.server_look is .None { l.server_look = .Some(w.worker.look_at_server()) }
 }

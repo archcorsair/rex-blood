@@ -83,6 +83,7 @@ pub fn Ui.watch_shown(u: Ui) -> bool { u.watching && u.side_shown() }
 
 /// Switches between programs and sessions. A hidden sidebar comes back with the programs.
 fn Ui.toggle_watch(mut u: Ui) {
+    u.learned(.Activity)
     u.close_overlay()
     u.watching = !u.watch_shown()
     u.sidebar_open = true

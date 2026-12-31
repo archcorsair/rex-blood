@@ -130,10 +130,12 @@ fn url_of_path(path: str) -> str {
 fn run_opener(what: str) -> bool needs { std.sys.Process } { run_beside("command -v xdg-open >/dev/null || exit 9; xdg-open \"$$1\" >/dev/null 2>&1 &", [what.clone()]) }
 
 /// Starts this program once more, for another window. An update may have moved the file it came from.
-fn start_window(host: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+fn start_window(host: str) -> bool needs { std.sys.Process, std.sys.Fs } { start_app(if host.is_empty() { [] } else { ["--host", host.clone()] }) }
+
+fn start_app(with: Vec<str>) -> bool needs { std.sys.Process, std.sys.Fs } {
     let me = (std.sys.Fs.resolve("/proc/self/exe") ?? "rex-blood").replace(" (deleted)", "")
     let args: Vec<str> = [me]
-    if !host.is_empty() { args.push("--host"); args.push(host.clone()) }
+    args.append_move(with.clone())
     run_beside("app=$$1; shift; [ -x \"$$app\" ] || app=rex-blood; command -v \"$$app\" >/dev/null || exit 9; \"$$app\" \"$$@\" >/dev/null 2>&1 &", args)
 }
 
@@ -150,7 +152,11 @@ fn run_beside(script: str, args: Vec<str>) -> bool needs { std.sys.Process } {
 
 /// Where the window was when it closed.
 @derive(Eq, Show)
-struct Place { w: f32 = 1240.0, h: f32 = 780.0, maximized: bool = false, host: str = "", session: str = "", folded: Vec<(str, str)> = [], muted: Vec<(str, str)> = [] }
+struct Place {
+    w: f32 = 1240.0, h: f32 = 780.0, maximized: bool = false, host: str = "", session: str = "", folded: Vec<(str, str)> = [], muted: Vec<(str, str)> = []
+    /// The first page was still there, and the list of things to try with those that were done.
+    welcome: bool = false, guide: bool = false, learned: Vec<str> = []
+}
 
 /// How many folded sessions and hosts, and muted tabs, to remember. Those of a host that never came back would pile up.
 const FOLDED_MAX: u64 = 200
@@ -170,6 +176,9 @@ fn Place.parse(text: str) -> Place {
             // The session comes first, as its id has no spaces. A folded host has none.
             "folded" => add_pair(mut p.folded, val)
             "muted" => add_pair(mut p.muted, val)
+            "welcome" => p.welcome = val == "true"
+            "guide" => p.guide = val == "true"
+            "learned" => for x in LESSONS { if x.key == val && !p.learned.contains(val) { p.learned.push(val.clone()) } }
             _ => {}
         }
     }
@@ -184,6 +193,9 @@ priv fn add_pair(mut to: Vec<(str, str)>, val: str) {
 fn Place.text(p: Place) -> str {
     let out = "width=${std.f32.round(p.w).to_u64()}\nheight=${std.f32.round(p.h).to_u64()}\nmaximized=${p.maximized}\nhost=${model.clean_line(p.host)}\nsession=${model.clean_line(p.session)}\n"
     for f in p.folded { out = "${out}folded=${model.clean_line(f.1)} ${model.clean_line(f.0)}\n" }
+    if p.welcome { out.push("welcome=true\n") }
+    if p.guide { out.push("guide=true\n") }
+    for l in p.learned { out.push("learned=$l\n") }
     for m in p.muted { out = "${out}muted=${model.clean_line(m.1)} ${model.clean_line(m.0)}\n" }
     out
 }

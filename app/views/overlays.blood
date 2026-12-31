@@ -15,7 +15,7 @@ fn draw_overlay(u: Ui, mut v: ui.View<Msg>) {
 
 priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
     match u.overlay {
-        .None => {}
+        .None | .Welcome => {}
         .Commands { query, sel } => draw_commands(u, mut v, query, sel)
         .Switcher { query, sel, list } => draw_picker(u, mut v, query, sel, list)
         .Paths { what, query, sel } => draw_paths(u, mut v, what, query, sel)
@@ -343,6 +343,7 @@ fn Ui.away_host(u: Ui) -> Option<u64> {
 
 /// A strip over the panes while the host is away. The last screen stays readable behind it. Gives back where it ends.
 fn draw_offline(u: Ui, mut v: ui.View<Msg>) -> f32 {
+    if u.guide.welcome { return 0.0 }
     let .Some(h) = u.away_host() else { return 0.0 }
     let p = on_sheet(u.pal)
     let line = conn_line(u.m.hosts[h], u.now_ns)

@@ -1,0 +1,133 @@
+/// Getting to know the app: the first page, which covers the window, and a list of things to try that points at them.
+namespace app
+
+@derive(Copy, Eq, Show)
+pub enum Lesson { Commands, Panes, Tabs, Activity, Files, Phone }
+
+/// Their names in the file that remembers what was tried, and in the list.
+struct LessonInfo { of: Lesson, key: str, title: str }
+
+const LESSONS: [LessonInfo; 6] = [
+    LessonInfo { of: .Commands, key: "commands", title: "Find any action" }
+    LessonInfo { of: .Panes, key: "panes", title: "Split and resize panes" }
+    LessonInfo { of: .Tabs, key: "tabs", title: "Move a tab" }
+    LessonInfo { of: .Activity, key: "activity", title: "See what needs you" }
+    LessonInfo { of: .Files, key: "files", title: "Browse files beside a pane" }
+    LessonInfo { of: .Phone, key: "phone", title: "Pair your phone" }
+]
+
+fn lesson_key(l: Lesson) -> str {
+    for x in LESSONS { if x.of == l { return x.key.clone() } }
+    ""
+}
+
+/// What a lesson points at: where it is, or was a moment ago, and what the card beside it says.
+pub struct Pointer { pub spring: Spring, pub title: str, pub text: str, pub from_ns: u64, pub last_ns: u64 }
+
+/// What is kept of the app that the first page shows. A `Ui` can't have another one in it.
+pub struct Stage {
+    pub m: model.State = model.State {}, pub panes: Vec<Pane> = [], pub motion: Moves = Moves {}, pub w: f32, pub h: f32
+    /// What it was painted with.
+    pub cfg: settings.Config = settings.Config {}, pub desk_dark: bool = true, pub desk_accent: Option<u32> = .None
+}
+
+pub struct Guide {
+    /// The first page is over the window. Dialogs opened from it lead back to it.
+    pub welcome: bool = false
+    /// Since when it is there, once it was drawn, and since when it fades away.
+    pub came_ns: u64 = 0
+    pub left_ns: Option<u64> = .None
+    /// The app with made-up content, which the page shows.
+    pub show: Vec<Stage> = []
+    /// The list is open.
+    pub list: bool = false
+    pub pop: Spring = Spring.still(model.Rect {})
+    pub pop_ns: u64 = 0
+    /// The lessons that are done, and when the last one was.
+    pub learned: Vec<str> = []
+    pub learned_ns: u64 = 0
+    /// The lesson that shows where to click, and whether its pane was split.
+    pub at: Option<Lesson> = .None
+    pub split: bool = false
+    pub pointer: Option<Pointer> = .None
+}
+
+/// What the first page says about the server.
+@derive(Copy, Eq, Show)
+pub enum ServerMark { Good, Bad, Busy }
+
+fn Ui.open_welcome(mut u: Ui) {
+    u.close_overlay()
+    u.guide = Guide { welcome: true, learned: u.guide.learned.clone() }
+    u.open(.Welcome)
+    u.out.push(.CheckServer)
+}
+
+/// Goes on to the app, and to the list if `around`.
+fn Ui.leave_welcome(mut u: Ui, around: bool) {
+    if !u.guide.welcome { return }
+    u.guide.welcome = false
+    u.close_overlay()
+    if u.moves() { u.guide.left_ns = .Some(u.now_ns) } else { u.guide.show = [] }
+    if around { u.guide.learned = []; u.guide.list = true }
+    // A page without a terminal is no place to start.
+    let .Some(h) = u.host_that_answers() else { return }
+    let id = u.m.hosts[h].id.clone()
+    if u.m.host != id { u.m.show(id, "") }
+    if u.m.hosts[h].sessions.is_empty() { u.run(.NewTab, "") }
+}
+
+/// The host on screen if it is connected, or else the first one that is.
+fn Ui.host_that_answers(u: Ui) -> Option<u64> {
+    if u.m.host_ix(u.m.host) is .Some(h) && u.m.hosts[h].conn is .Online { return .Some(h) }
+    u.m.hosts.find_index({ h => h.conn is .Online })
+}
+
+/// The first page's line about the server.
+fn Ui.welcome_line(u: Ui) -> (ServerMark, str) {
+    if u.server.step is .Some(.Start) | .Some(.Restart) { return (.Busy, "Rex server starting") }
+    if u.server_runs() { return (.Good, "Rex server connected") }
+    if u.host_that_answers() is .Some(h) { return (.Good, "Connected to ${u.m.hosts[h].name} ${way_to(u.m.hosts[h])}") }
+    if u.server_host() is .Some(h) && u.m.hosts[h].conn is .Connecting { return (.Busy, "Rex server connecting") }
+    for h in u.m.hosts { if h.conn is .Connecting { return (.Busy, "Connecting to ${h.name}") } }
+    if !u.server.looked { return (.Busy, "Looking for the Rex server") }
+    if u.server_host() is .None && u.server.installed.is_empty() { return (.Bad, "Rex not installed") }
+    (.Bad, "Rex server disconnected")
+}
+
+/// Its buttons, the one that Enter presses first.
+fn Ui.welcome_buttons(u: Ui) -> Vec<(str, Msg)> {
+    match u.welcome_line().0 {
+        .Good => [("Show Me Around", .LeaveWelcome(true)), ("Start", .LeaveWelcome(false))]
+        .Busy => []
+        .Bad => if u.server_host() is .None && u.server.installed.is_empty() {
+            [("How to Install", .OpenUrl(GUIDE_URL)), ("Add Host", .Do(.AddHost)), ("Try the Demo", .TryDemo)]
+        } else { [("Start Server", .AskServer(.Start)), ("Add Host", .Do(.AddHost))] }
+    }
+}
+
+/// Opens the list, or closes it. Without a server there is nothing to point at yet.
+fn Ui.toggle_guide(mut u: Ui) {
+    if u.host_that_answers() is .None { u.open_welcome(); return }
+    u.close_overlay()
+    u.guide.list = !u.guide.list
+    u.guide.at = .None
+    u.dirty = true
+}
+
+fn Ui.show_lesson(mut u: Ui, l: Lesson) {
+    u.guide.split = false
+    u.guide.at = if u.guide.at == .Some(l) { .None } else { .Some(l) }
+    // This one is in Settings, which marks it.
+    if l is .Phone { u.guide.at = .None; u.show_setting("pair_device") }
+    u.dirty = true
+}
+
+/// The person did what a lesson is about, in whatever way.
+fn Ui.learned(mut u: Ui, l: Lesson) {
+    if !u.guide.list { return }
+    let key = lesson_key(l)
+    if u.guide.at == .Some(l) { u.guide.at = .None }
+    if !u.guide.learned.contains(key) { u.guide.learned.push(key); u.guide.learned_ns = u.now_ns }
+    u.dirty = true
+}

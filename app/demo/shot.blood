@@ -75,6 +75,7 @@ pub fn run_shot(move o: ShotOptions) -> u8 needs { ui.WindowHost } {
     u.fonts = bind_fonts(mut sh, u.cfg.font, "")
     u.app_icons = load_app_icons(mut sh)
     u.fonts.cell = measure_cell(sh, u.cfg, u.fonts.mono, o.scale)
+    u.scale = o.scale
     u.keys = settings.Keymap.build([])
     set_scene(mut u, o.scene)
     load_state(mut u, if o.scene.starts_with("theme:") { themes_state() } else { demo_state() }, 1_000_000_000)
@@ -97,6 +98,8 @@ fn shoot(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut u: Ui, paint: |Ui, mut
     scene.prefer(.Instant)
     u.land_toasts()
     for i in 0..3 {
+        u.tick_welcome(u.now_ns)
+        guide_tick(mut u, scene, u.now_ns)
         for p in mut u.panes { p.term.flush_snapshot(); if p.term.has_pending_media_sync() { p.term.sync_gpu_media(mut sh) } }
         scene.invalidate()
         let kind = scene.step_host_with(u, mut sh, paint)
@@ -212,6 +215,27 @@ fn open_scene(mut u: Ui, name: str) {
         "whats-new" => { u.calm = true; u.apply(.Do(.WhatsNew)); u.take_update(.Notes { of: VERSION, list: demo_notes() }) }
         "whats-new-before" => { open_scene(mut u, "whats-new"); u.read_notes(1) }
         "whats-new-update" => { u.update = Updates { own: true }; u.take_update(.Newest { version: "0.0.3", way: .Install }); u.calm = true; u.apply(.Do(.WhatsNew)); u.take_update(.Notes { of: "0.0.3", list: demo_notes() }); u.apply(.CloseUpdate) }
+        "welcome" => { u.calm = true; u.open_welcome() }
+        "welcome-side" => { u.cfg.tabs = .Side; open_scene(mut u, "welcome") }
+        "welcome-stopped" => { u.server.looked = true; u.server.installed = "1.1.0"; for h in mut u.m.hosts { h.conn = .Off }; open_scene(mut u, "welcome") }
+        "welcome-starting" => { open_scene(mut u, "welcome-stopped"); u.server.step = .Some(.Start) }
+        "welcome-other" => { u.m.hosts[0].conn = .Off; u.m.hosts[0].stopped = true; open_scene(mut u, "welcome") }
+        "welcome-none" => { u.m.hosts = []; u.m.host = ""; u.server = ServerView { looked: true }; open_scene(mut u, "welcome") }
+        "welcome-leaving" => {
+            open_scene(mut u, "welcome")
+            u.tick_welcome(u.now_ns)
+            u.calm = false
+            u.now_ns += 3_000_000_000
+            u.apply(.LeaveWelcome(true))
+            u.now_ns += LEAVE_NS * 2 / 5
+        }
+        "guide" => { u.calm = true; u.guide.list = true; u.guide.learned = ["commands"]; u.apply(.Lesson(.Panes)) }
+        "guide-gap" => { open_scene(mut u, "guide"); u.guide.split = true }
+        "guide-commands" | "guide-tabs" | "guide-activity" | "guide-files" => {
+            u.calm = true
+            u.guide.list = true
+            for l in LESSONS { if name == "guide-${l.key}" { u.apply(.Lesson(l.of)) } }
+        }
         "whats-new-waits" => u.apply(.Do(.WhatsNew))
         "whats-new-away" => { u.apply(.Do(.WhatsNew)); u.take_update(.NoNotes { of: VERSION, why: "Can't reach GitHub." }) }
         "settings-hosts" | "edit-host" => {

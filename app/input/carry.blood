@@ -293,6 +293,7 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
         }
     }
     u.out.push(.Calls { host, calls })
+    if c.load is .Tab { u.learned(.Tabs) }
 }
 
 /// The call that puts a pane on one side of another.

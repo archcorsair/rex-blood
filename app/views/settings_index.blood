@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 52] = [
+const SETTING_ROWS: [SettingRow; 53] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -59,6 +59,7 @@ const SETTING_ROWS: [SettingRow; 52] = [
     SettingRow { page: .About, key: "updates", name: "Updates", more: "version install restart" }
     SettingRow { page: .About, key: "app_version", name: "Rex Blood", note: "An unofficial client for Rex servers", more: "version commit" }
     SettingRow { page: .About, key: "whats_new", name: "What's new", note: "What changed in each version", more: "release notes changelog history" }
+    SettingRow { page: .About, key: "getting_started", name: "Getting started", note: "The first page, and a guide to the app", more: "onboarding welcome tutorial tour help" }
     SettingRow { page: .About, key: "check_updates", name: "Check for updates", note: "Asks GitHub for the newest version", more: "hourly daily weekly never automatic" }
     SettingRow { page: .About, key: "update_channel", name: "Update channel", note: "Tip has every change before it is released", more: "release tip nightly beta prerelease" }
     SettingRow { page: .About, group: "Help", key: "version_info", name: "Version", note: "Copy client and server versions to clipboard", more: "info" }
