@@ -7,6 +7,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### New
 
+- **Go back and forward between panes:** `Navigate Back` returns to the pane you were in before, in any tab, session or host. Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or the side buttons of your mouse
 - **More settings:** Sidebar text size, cursor thickness, bright colors for bold text, and opening Rex Blood at login
 - **Count on the app icon:** See in your taskbar or dock how many tabs need you
 - **Waiting tabs first:** Switching to a session opens the tab that waits for you

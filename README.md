@@ -190,6 +190,7 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Ctrl+Tab, Ctrl+Shift+1 to 8, Ctrl+Shift+9 | Next tab, go to that tab, go to the last tab. Alt with the number works too |
 | Alt+D, Alt+Shift+D, Ctrl+Shift+D | Split right, split down, split the longer side |
 | Alt+arrow, Alt+], Alt+[ | Move to the pane beside, the next, the previous |
+| Ctrl+Alt+[, Ctrl+Alt+] | Back to the pane you were in before, in any tab, session or host, and forward again. The side buttons of a mouse do the same, unless the program under the pointer uses the mouse. With Shift they always do |
 | Alt+Shift+arrow, Ctrl+Alt+Shift+arrow | Swap the pane with its neighbor, move its border |
 | Ctrl+Shift+W, Ctrl+Shift+R | Close pane, undo close |
 | Ctrl+Shift+Enter, Ctrl+Alt+Enter | Zoom the pane, float it |

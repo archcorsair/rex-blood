@@ -110,6 +110,9 @@
 #define UI_KEY_END        0xF72B
 #define UI_KEY_PAGE_UP    0xF72C
 #define UI_KEY_PAGE_DOWN  0xF72D
+// The side buttons of a mouse, pressed. Linux only.
+#define UI_KEY_BACK       0xF748
+#define UI_KEY_FORWARD    0xF749
 
 // UI_EV_A11Y_ACTION mods values (pkg/ui/shell_core.blood's A11Y_ACT_*).
 #define UI_A11Y_ACT_PRESS 1u

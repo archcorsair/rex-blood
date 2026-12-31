@@ -151,7 +151,7 @@ fn main_menu(u: Ui) -> Vec<Item> {
     out.push(sub("Tab", tab_lines(u)))
     let pane = act_lines(u, [
         .Some(.SplitRight), .Some(.SplitDown), .Some(.SplitBest), .Some(.OpenFileBrowser), .None, .Some(.ZoomPane), .Some(.FloatPane), .None
-        .Some(.NextPane), .Some(.PreviousPane)
+        .Some(.NextPane), .Some(.PreviousPane), .Some(.NavigateBack), .Some(.NavigateForward)
     ])
     pane.push(sub("Focus Pane", act_lines(u, [.Some(.FocusLeft), .Some(.FocusRight), .Some(.FocusUp), .Some(.FocusDown)])))
     pane.push(sub("Move Pane", act_lines(u, [.Some(.MovePaneLeft), .Some(.MovePaneRight), .Some(.MovePaneUp), .Some(.MovePaneDown)])))

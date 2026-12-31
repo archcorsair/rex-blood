@@ -2737,13 +2737,20 @@ static void check_x11(void) {
     assert(sc.kind == EV_SCROLL && sc.mods == UI_MOD_OPT && sc.b == 24 * 16);
     assert(mv.t_ns == sc.t_ns);
 
-    // Wheel release, the buttons after the wheels', and ignores_mouse emit nothing.
+    // Wheel release, a side button's release, and ignores_mouse emit nothing.
     send_x11(&s, XCB_BUTTON_RELEASE, 4, 0, 100, 100);
     send_x11(&s, XCB_BUTTON_RELEASE, 5, 0, 100, 100);
     send_x11(&s, XCB_BUTTON_RELEASE, 6, 0, 100, 100);
     send_x11(&s, XCB_BUTTON_RELEASE, 7, 0, 100, 100);
-    send_x11(&s, XCB_BUTTON_PRESS, 8, 0, 100, 100);
+    send_x11(&s, XCB_BUTTON_RELEASE, 8, 0, 100, 100);
     assert(s.head == s.tail);
+    // The side buttons come as keys.
+    send_x11(&s, XCB_BUTTON_PRESS, 8, XCB_MOD_MASK_SHIFT, 100, 100);
+    send_x11(&s, XCB_BUTTON_PRESS, 9, 0, 100, 100);
+    HostEvent back = pop_ev(&s), forward = pop_ev(&s);
+    assert(s.head == s.tail);
+    assert(back.kind == EV_KEY && back.a == UI_KEY_BACK && back.mods == UI_MOD_SHIFT);
+    assert(forward.kind == EV_KEY && forward.a == UI_KEY_FORWARD && forward.mods == 0u);
     s.ignores_mouse = true;
     send_x11(&s, XCB_BUTTON_PRESS, 4, 0, 100, 100);
     assert(s.head == s.tail);

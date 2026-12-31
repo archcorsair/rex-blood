@@ -1523,6 +1523,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 if (x11_button_code(bp->detail, &btn)) {
                     if (!x11_chrome_pressed(cs, bp, btn, type == XCB_BUTTON_PRESS)) push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),
                         bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+                } else if (type == XCB_BUTTON_PRESS && (bp->detail == 8 || bp->detail == 9)) {
+                    ui_linux_push(s, (HostEvent){ .kind = EV_KEY, .mods = x11_pointer_mods(s, bp->state), .a = bp->detail == 8 ? UI_KEY_BACK : UI_KEY_FORWARD, .t_ns = mono_ns() });
                 } else if (type == XCB_BUTTON_PRESS && bp->detail >= 4 && bp->detail <= 7) {
                     // EV_SCROLL carries no point; emit EV_MOVE first with the same timestamp so
                     // the wheel hits the event's logical position with no tick in between.

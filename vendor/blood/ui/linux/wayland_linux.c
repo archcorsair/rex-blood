@@ -838,6 +838,10 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, 
         uint8_t bit = (uint8_t)(1u << btn);
         if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
         push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (btn << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
+    } else if (state == WL_POINTER_BUTTON_STATE_PRESSED && button >= 0x113u && button <= 0x116u) {
+        // BTN_SIDE and BTN_BACK, BTN_EXTRA and BTN_FORWARD: which pair a mouse sends is up to its maker.
+        bool back = button == 0x113u || button == 0x116u;
+        ui_linux_push(s, (HostEvent){ .kind = EV_KEY, .mods = xkb_mods(s->xkb_st), .a = back ? UI_KEY_BACK : UI_KEY_FORWARD, .t_ns = mono_ns() });
     }
 }
 // One EV_SCROLL a frame, both axes in it. Wayland scrolls down and right by positive amounts; the

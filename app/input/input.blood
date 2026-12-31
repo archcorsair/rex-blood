@@ -28,6 +28,7 @@ pub fn Ui.on_event(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
     let k = ev.kind
     u.now_ns = std.num.max(u.now_ns, ev.t_ns)
     if k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT || k == ui.engine.EV_DOWN { u.stop_glide() }
+    if k == ui.engine.EV_KEY && (ev.a == ui.engine.HOST_KEY_BACK || ev.a == ui.engine.HOST_KEY_FORWARD) { u.on_side_button(ev); return false }
     if k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT { return u.on_key(ev) }
     if k == ui.engine.EV_PREEDIT || k == ui.engine.EV_COMMIT { return u.on_ime(ev, ime) }
     if k == ui.engine.EV_MOVE || k == ui.engine.EV_MODS || k == ui.engine.EV_BLUR { u.show_links(k != ui.engine.EV_BLUR && ui.terminal.mods_from_host_for(ev.mods, .Other).ctrl) }
@@ -124,7 +125,7 @@ fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
 }
 
 fn repeats(a: settings.Action) -> bool {
-    a is .NextTab | .PreviousTab | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .FindNext | .FindPrevious | .PageUp | .PageDown | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .Paste | .PastePrimary
+    a is .NextTab | .PreviousTab | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane | .NavigateBack | .NavigateForward | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .FindNext | .FindPrevious | .PageUp | .PageDown | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .Paste | .PastePrimary
 }
 
 /// Which way a key moves in a list: the arrows, or Ctrl+J and Ctrl+K for hands that stay on the letters.
@@ -556,6 +557,17 @@ fn Ui.on_down(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     u.grab = .Pane(p.block.clone())
     u.to_pane(p.block, ev)
     false
+}
+
+/// The mouse's buttons for back and forward. Over a program that wants the mouse they do nothing, except with Shift.
+fn Ui.on_side_button(mut u: Ui, ev: ui.engine.HostEvent) {
+    u.claim = true
+    u.touches += 1
+    if !(u.overlay is .None) || !(u.grab is .None) { return }
+    if u.pane_at(u.px, u.py) is .Some(p) && u.in_body(p, u.px, u.py) && u.pane_ix(u.m.host, p.block) is .Some(i) {
+        if !(u.panes[i].term.term.modes().mouse_tracking is .None) && !ui.terminal.mods_from_host_for(ev.mods, .Other).shift { return }
+    }
+    u.run(if ev.a == ui.engine.HOST_KEY_BACK { .NavigateBack } else { .NavigateForward }, "")
 }
 
 fn Ui.on_up(mut u: Ui, ev: ui.engine.HostEvent) -> bool {

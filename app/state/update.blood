@@ -137,6 +137,7 @@ pub fn Ui.pump(mut u: Ui) {
         u.dirty = true
     }
     u.sync_focus()
+    u.note_visit()
 }
 
 pub fn Ui.apply(mut u: Ui, move msg: Msg) {
@@ -766,6 +767,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .RenamePane => if !block.is_empty() { u.ask_rename(.Pane { host, session, block }) }
         .FocusLeft => u.focus_toward(.Left), .FocusRight => u.focus_toward(.Right), .FocusUp => u.focus_toward(.Up), .FocusDown => u.focus_toward(.Down)
         .NextPane | .PreviousPane => { u.close_overlay(); u.step_pane(act == .NextPane) }
+        .NavigateBack | .NavigateForward => u.navigate(act == .NavigateBack)
         .MovePaneLeft => u.move_pane(block, .Left), .MovePaneRight => u.move_pane(block, .Right), .MovePaneUp => u.move_pane(block, .Up), .MovePaneDown => u.move_pane(block, .Down)
         .ResizePaneLeft => u.resize_pane(block, .Left), .ResizePaneRight => u.resize_pane(block, .Right), .ResizePaneUp => u.resize_pane(block, .Up), .ResizePaneDown => u.resize_pane(block, .Down)
         .BalanceSplits => { u.close_overlay(); if u.layer_of(block) is .Some(l) { for b in l.even_borders() { u.set_border(b, b.ratio) } } }
@@ -866,6 +868,49 @@ fn Ui.step_pane(mut u: Ui, next: bool) {
     let n = all.len()
     let at = all.find_index({ b => b == u.m.focused_block() }) ?? 0
     if n > 1 { u.focus_pane(all[if next { (at + 1) % n } else if at == 0 { n - 1 } else { at - 1 }]) }
+}
+
+/// How many visits Navigate Back can go through.
+const VISITS_MAX: u64 = 100
+
+/// Notes the pane on screen as a new visit, however it got there. What was ahead is dropped, as in a browser.
+fn Ui.note_visit(mut u: Ui) {
+    let at = (u.m.host.clone(), u.m.focused_block())
+    if at.1.is_empty() { return }
+    if u.visit < u.visits.len() {
+        let was = u.visits[u.visit].clone()
+        if was == at { return }
+        // The pane that takes the place of a closed one is nowhere new. What a host that is away had may come back.
+        let gone = u.m.host_ix(was.0) is .Some(h) && u.m.hosts[h].conn is .Online && !u.can_visit(was)
+        if gone { u.visits[u.visit] = at; return }
+        u.visits.truncate(u.visit + 1)
+        if u.visits.len() == VISITS_MAX { drop_at(mut u.visits, 0) }
+    }
+    u.visits.push(at)
+    u.visit = u.visits.len() - 1
+}
+
+/// Whether a pane is still there to look at. A minimized one is on no screen.
+fn Ui.can_visit(u: Ui, at: (str, str)) -> bool {
+    let .Some(h) = u.m.host_ix(at.0) else { return false }
+    u.m.hosts[h].sessions.any({ s => s.tabs.any({ t => t.layers.any({ l => !l.minimized && l.blocks().contains(at.1) }) }) })
+}
+
+/// Goes to the pane that was on screen before this one, or after it, past those that are closed.
+fn Ui.navigate(mut u: Ui, back: bool) {
+    let here = (u.m.host.clone(), u.m.focused_block())
+    let at = u.visit
+    // Nothing is on screen, as on a host that is away. The last pane that was is one step back.
+    if back && here.1.is_empty() && !u.visits.is_empty() { at += 1 }
+    while if back { at > 0 } else { at + 1 < u.visits.len() } {
+        at = if back { at - 1 } else { at + 1 }
+        let to = u.visits[at].clone()
+        if to == here || !u.can_visit(to) { continue }
+        u.visit = at
+        u.go_to(to.0, to.1)
+        return
+    }
+    u.toast = if back { "There is no pane to go back to." } else { "There is no pane to go forward to." }
 }
 
 /// The tiled layer or the floating window a pane is in.

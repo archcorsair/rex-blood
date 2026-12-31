@@ -117,6 +117,9 @@ pub const HOST_KEY_HOME: i32 = 63273
 pub const HOST_KEY_END: i32 = 63275
 pub const HOST_KEY_PAGE_UP: i32 = 63276
 pub const HOST_KEY_PAGE_DOWN: i32 = 63277
+/// The side buttons of a mouse, pressed. Linux only.
+pub const HOST_KEY_BACK: i32 = 63304
+pub const HOST_KEY_FORWARD: i32 = 63305
 
 /// Reconstructs the 64-bit `ui.Id` packed into `EV_A11Y_ACTION`'s `(a, b)` low/high 32-bit halves.
 @budget(max_heap_allocs: 0)

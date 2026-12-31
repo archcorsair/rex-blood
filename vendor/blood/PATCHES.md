@@ -142,4 +142,7 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   instead, which copy mode does.
 - **Where a selection is.** `PaneState.selection_rects` (`ui/terminal/render.blood`) gives the rectangles a selection takes up on
   screen, so the app can light it up when it is copied.
+- **The side buttons of a mouse.** They come as `EV_KEY` with `HOST_KEY_BACK` and `HOST_KEY_FORWARD` (`ui/window/core.blood`,
+  `ui_host_abi.h`, `wayland_linux.c`, `x11_linux.c`), because a press has room for three buttons only. Linux only. Checked in
+  `linux_shell_tests.blood`, where upstream expects nothing from them.
 - `ui/examples` is ours, not upstream's: a window with a text field and an echoing terminal pane, to look at in KWin.

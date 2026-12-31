@@ -246,6 +246,9 @@ pub struct Ui {
     pub over_controls: bool = false
     /// Host, session and block that were told they have the keyboard.
     pub typing_in: FocusAt = FocusAt {}
+    /// The panes that were on screen, each with its host, oldest first, and which of them is now. Navigate Back and Forward go along it.
+    pub visits: Vec<(str, str)> = []
+    pub visit: u64 = 0
     /// Counts what the person did, and how often they went to another tab, session or pane, so an
     /// answer that comes late never takes them away.
     pub touches: u64 = 0

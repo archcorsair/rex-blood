@@ -1,7 +1,7 @@
 // Drives a headless KWin for tests: screenshots, pointer, wheel, keys, output scale. Built and run by ./run.
 //   kwinctl shot out.png | frame out.png | move X Y | down BTN | up BTN | click [ctrl+shift+]BTN | wheel [ctrl+]DX DY
 //           key [ctrl+shift+]NAME | hold MODS | release MODS | type TEXT | scale S | sleep MS      (several commands run in order)
-// `shot` waits for a still screen, `frame` doesn't. Coordinates are logical compositor coordinates. BTN is left, middle or right.
+// `shot` waits for a still screen, `frame` doesn't. Coordinates are logical compositor coordinates. BTN is left, middle, right, back or forward.
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <fcntl.h>
@@ -54,7 +54,8 @@ static void connect_wayland(void) {
 }
 
 static uint32_t button(const char *n) {
-    return !strcmp(n, "left") ? BTN_LEFT : !strcmp(n, "right") ? BTN_RIGHT : !strcmp(n, "middle") ? BTN_MIDDLE : (die("unknown button"), 0u);
+    return !strcmp(n, "left") ? BTN_LEFT : !strcmp(n, "right") ? BTN_RIGHT : !strcmp(n, "middle") ? BTN_MIDDLE
+         : !strcmp(n, "back") ? BTN_SIDE : !strcmp(n, "forward") ? BTN_EXTRA : (die("unknown button"), 0u);
 }
 
 static uint32_t ascii_key(char c, bool *shift) {

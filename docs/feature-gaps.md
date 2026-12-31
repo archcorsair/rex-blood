@@ -31,7 +31,6 @@ Something looks as if it should work, or another client did something this app c
 
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
-| Go back and forward through visited panes | mac/0.1.0-preview.35 | M | `server.focus_history.reverse` |
 | A tab or pane dragged out of the window gets a window of its own | mac/0.1.0-preview.16 | M | Dragging is in `app/input/carry.blood` |
 | List a host's port forwards and close them | mac/1.0.1 | M | The app forwards no ports, see the `localhost` links above |
 | Font list with styles and ligatures | mac/0.1.0-preview.25 | M | The font is a typed name |
@@ -52,7 +51,7 @@ Something looks as if it should work, or another client did something this app c
 
 ## Smaller or rarer
 
-- Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, a filter by host, preview pictures of tabs, tab
+- Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, buttons for back and forward, a filter by host, preview pictures of tabs, tab
   numbers and shortcut hints while a modifier is held
 - Terminal: selection colors, cursor effects, a font size per pane, copies that a program sends through the server, programs that read the clipboard, touch screens, pinch and
   swipe
