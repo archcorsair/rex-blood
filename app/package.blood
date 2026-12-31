@@ -20,5 +20,6 @@ Package {
         Dep { name: "ui.tokens" }
         Dep { name: "vt" }
         Dep { name: "image", source: .Blood }
+        Dep { name: "tar", source: .Blood }
     ]
 }

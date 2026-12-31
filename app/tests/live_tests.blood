@@ -222,3 +222,40 @@ test "until the server is signed in to Tailscale, signing in is all its page off
     assert r.u.out.contains(.OpenUrl("https://login.example.com/a"))
     for key in rest { assert !r.u.has_server_row(key) }
 }
+
+test "a dropped folder sends links as links, and stops when a file is not the one it looked at" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rexblood")?
+        defer dir.close_quiet()
+        let home = dir.path().clone()
+        std.sys.Fs.make_dir_all("$home/box/in/empty")?
+        std.sys.Fs.write("$home/secret", std.bytes.of_str("secret"))?
+        std.sys.Fs.write("$home/box/in/ü 'x'\n", std.bytes.of_str("hello"))?
+        std.sys.Fs.symlink("$home/secret", "$home/box/out")?
+        let d = Delivery { at: FocusAt {}, parcels: [Parcel { call: 1, name: "box", folder: true, root: "$home/box", entries: [ParcelEntry { path: "", depth: 0 }] }] }
+        d.look_on(0)?
+        assert d.files == 5 && d.bytes == 5
+        d.parcels[0].tar = .Some(tar.Writer.with_options(tar.Options.raw()))
+        let bytes = d.parcels[0].read_on()?
+        assert d.parcels[0].whole
+        let (r, seen) = (tar.Reader.with_options(tar.Options.raw()), Map.new<str, str>())
+        r.push(bytes.view_of())
+        r.finish()
+        let last = ""
+        loop {
+            match r.next()? {
+                .Entry { header } => { last = header.path.clone(); seen.insert(last.clone(), header.link.clone()) }
+                .Data { at, len } => seen.insert(last.clone(), std.bytes.to_str(r.buffer()[at..at + len])?)
+                .End | .NeedMore => break
+                .EntryEnd => {}
+            }
+        }
+        assert seen.len() == 5 && seen.lookup("box/out") == .Some("$home/secret") && seen.lookup("box/in/ü 'x'\n") == .Some("hello")
+        // Something else is in its place now.
+        std.sys.Fs.rename("$home/box/in/ü 'x'\n", "$home/moved")?
+        std.sys.Fs.symlink("$home/secret", "$home/box/in/ü 'x'\n")?
+        d.parcels[0].next = 0
+        d.parcels[0].tar = .Some(tar.Writer.with_options(tar.Options.raw()))
+        assert (try d.parcels[0].read_on()) is .Err(_)
+    }
+}

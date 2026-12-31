@@ -32,6 +32,11 @@ pub enum Command {
     /// `Call`, unless it is canceled.
     Upload { host: u32, session: str, block: str, call: u64, name: str, data: Vec<u8>, batch: Option<Batch> = .None }
     CancelUpload { host: u32, call: u64 }
+    /// Opens the place that a terminal keeps for something dropped on it, as its answer names it. The bytes follow with
+    /// `.Feed`, `size` of them or so. The rest is as for `.Upload`.
+    SendDrop { host: u32, session: str, block: str, call: u64, ref: str, size: u64 }
+    /// More bytes for a `.SendDrop`. Nothing follows the `last` ones.
+    Feed { host: u32, call: u64, data: Vec<u8>, last: bool }
     /// Type, click or paste. Input goes out in order, and is dropped while the host is offline.
     Input { host: u32, session: str, block: str, input: Input }
 }

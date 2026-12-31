@@ -180,8 +180,8 @@ fn open_scene(mut u: Ui, name: str) {
         }
         "uploads" => {
             let at = u.m.focused_block()
-            for x in [("rex-clipboard-22E7C787-0B3C-4CBC-936A-D0A001D0E9A8.png", UploadState.Going), ("rex-clipboard-6F1B9C52-7D0E-4A53-9C1F-5E2A7B8D4410.png", UploadState.Failed("The connection dropped.")), ("rex-clipboard-223CC2A3-CECB-45E2-8178-F3F5527CA304.jpg", UploadState.Done)] {
-                u.uploads.push(Upload { host: u.m.host.clone(), block: at.clone(), call: u.uploads.len(), name: x.0.clone(), size: 100, done: 42, state: x.1.clone() })
+            for x in [("tide-tables", UploadState.Going), ("rex-clipboard-22E7C787-0B3C-4CBC-936A-D0A001D0E9A8.png", UploadState.Going), ("rex-clipboard-6F1B9C52-7D0E-4A53-9C1F-5E2A7B8D4410.png", UploadState.Failed("The connection dropped.")), ("rex-clipboard-223CC2A3-CECB-45E2-8178-F3F5527CA304.jpg", UploadState.Done)] {
+                u.uploads.push(Upload { host: u.m.host.clone(), block: at.clone(), call: u.uploads.len(), name: x.0.clone(), size: 100, done: 42, state: x.1.clone(), folder: x.0 == "tide-tables" })
             }
             u.apply(.Open(.Uploads(at)))
         }

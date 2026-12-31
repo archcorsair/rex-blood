@@ -201,7 +201,7 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Ctrl+1, Ctrl+2, Ctrl+3 | In the open list: sessions, panes, activity |
 | Ctrl+J, Ctrl+K | Move down and up in any list, like the arrow keys |
 | Ctrl+Alt+U | Mark the tab as unread, to come back to it later. The next visit clears the mark |
-| Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste. A pasted image is uploaded and its path typed. Copied files are uploaded too, or just their paths typed when the terminal is on this computer. Dropping files, images or text on a terminal does the same |
+| Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste. A pasted image is uploaded and its path typed. Copied files and folders are uploaded too, or just their paths typed when the terminal is on this computer. At a shell's prompt they go into the folder it is in, and one whose name is taken gets a number. Folders, and the shell's own folder, need Rex 1.1.0 or newer. Dropping files, images or text on a terminal does the same |
 | Ctrl+Shift+M | Copy mode, see below |
 | Ctrl+Shift+I | Insert a path: a list of the files and folders there. Tab completes |
 | Ctrl+Shift+E | Open Rex's file browser beside the pane, in the pane's folder. Enter opens a file in a viewer. It needs Rex 1.1.0 or newer |

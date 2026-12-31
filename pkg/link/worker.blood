@@ -140,7 +140,7 @@ priv fn obey(mut w: Worker, serial: u64, move command: Command) needs { std.sys.
         return
     }
     let .Some(i) = at else {
-        if command is .Call { call, .. } | .Upload { call, .. } {
+        if command is .Call { call, .. } | .Upload { call, .. } | .SendDrop { call, .. } {
             hub_emit(mut w.hub, serial, 64, .Reply { host: id, call, seq: 0, result: .Err(.Offline) })
         }
         return
@@ -167,6 +167,8 @@ priv fn command_host(c: Command) -> u32 {
         .Resize { host, .. } => host,
         .Upload { host, .. } => host,
         .CancelUpload { host, .. } => host,
+        .SendDrop { host, .. } => host,
+        .Feed { host, .. } => host,
         .Input { host, .. } => host,
     }
 }
@@ -198,6 +200,8 @@ priv fn host_obey(mut h: Host, mut hub: Hub, move command: Command) needs { std.
         .Input { session, block, input, .. } => host_input(mut h, mut hub, session, block, input),
         .Upload { session, block, call, name, data, batch, .. } => host_upload(mut h, mut hub, call, session, block, name, move data, batch)?,
         .CancelUpload { call, .. } => upload_cancel(mut h, mut hub, call),
+        .SendDrop { session, block, call, ref, size, .. } => host_send_drop(mut h, mut hub, call, session, block, ref, size)?,
+        .Feed { call, data, last, .. } => upload_more(mut h, call, move data, last),
         .OpenTerminal { session, block, size, .. } => {
             for p in mut h.panes {
                 if p.block != block { continue }

@@ -1,0 +1,216 @@
+/// Files and folders dropped on a terminal of a server that decides itself where they go: the folder of the shell
+/// at its prompt, or that of its uploads while a program runs. Each one goes there as a tar, read a bit at a time.
+namespace app
+
+/// The most that is sent of what came together, and how deep its folders go.
+const DROP_FILES_MAX: u64 = 100_000
+const DROP_BYTES_MAX: u64 = 10_737_418_240
+const DROP_DEPTH_MAX: u64 = 64
+/// How many files and folders one turn of the loop looks at, so that the window keeps drawing.
+const LOOK_STEP: u64 = 500
+/// How much of a file may be on its way before more of it is read.
+const READ_AHEAD: u64 = 8_388_608
+
+/// What came together. The server keeps all of it or nothing, and takes one after the other.
+struct Delivery { at: FocusAt, parcels: Vec<Parcel>, files: u64 = 0, bytes: u64 = 0, asked: bool = false }
+
+struct Parcel {
+    call: u64, name: str, folder: bool
+    /// Where it is on this computer.
+    root: str
+    /// Itself, and what is in it, each folder before what it holds. The first `looked` of them were looked at.
+    entries: Vec<ParcelEntry>, looked: u64 = 0, size: u64 = 0
+    /// Where the server takes it, once it said so.
+    ref: str = ""
+    /// What is read next: an entry, and where in its file.
+    next: u64 = 0, byte: u64 = 0
+    tar: Option<tar.Writer> = .None, read: u64 = 0, whole: bool = false
+}
+
+/// `path` goes on from the parcel's, for which it is empty. One without `info` is left out.
+struct ParcelEntry { path: str, depth: u64, info: Option<std.sys.Stat> = .None }
+
+/// Why a parcel can't be sent.
+struct Unsent { call: u64, why: str }
+
+/// Takes what was dropped or pasted. Later turns of the loop do the rest.
+fn Live.drop_files(mut l: Live, mut u: Ui, at: FocusAt, paths: Vec<str>) needs { std.sys.Fs, std.sys.Random } {
+    let good: Vec<(str, str, bool)> = []
+    for x in paths {
+        let path = std.path.normalize(x)
+        let name = std.path.file_name(path) ?? ""
+        // What a link leads to is sent, under the name of the link.
+        let root = std.sys.Fs.resolve(path) ?? ""
+        let odd = false
+        for c in name.chars() { if c < 32 || c == 127 { odd = true } }
+        let why: str = if odd { "Its name has a line break or another control character." } else {
+            match try std.sys.Fs.lstat(root) {
+                .Err(_) => "It can't be read."
+                .Ok(st) => match st.kind { .Dir | .File => { good.push((name.clone(), root.clone(), st.kind is .Dir)); "" }, _ => "It is not a file or folder." }
+            }
+        }
+        if !why.is_empty() { u.upload_failed(l.list_upload(mut u, at, model.clean_line(name), 0, ""), why) }
+    }
+    if good.is_empty() { return }
+    let id = std.Uuid.v4() ?? std.Uuid.nil()
+    let parcels: Vec<Parcel> = []
+    for x in good {
+        let call = l.list_upload(mut u, at, model.clean_line(x.0), 0, if good.len() == 1 { "" } else { "$id" }, x.2)
+        parcels.push(Parcel { call, name: x.0.clone(), folder: x.2, root: x.1.clone(), entries: [ParcelEntry { path: "", depth: 0 }] })
+    }
+    l.drops.push(Delivery { at: at.clone(), parcels })
+}
+
+/// Moves every drop on by a step. Says whether there is more to do at once.
+fn Live.send_drops(mut l: Live, mut u: Ui, mut w: Wires) -> bool needs { std.sys.Fs } {
+    let busy = false
+    let i: u64 = 0
+    while i < l.drops.len() {
+        // One that is off the list was canceled, or failed along with another.
+        let over = l.drops[i].parcels.any({ x => !x.whole && !u.uploads.any({ y => y.call == x.call && y.state is .Going }) })
+        if over || l.drops[i].parcels.all({ x => x.whole }) { drop_at(mut l.drops, i); continue }
+        busy = try { l.send_drop(mut u, mut w, i)? } catch {
+            Unsent { call, why } => {
+                u.out.push(.CancelUpload { host: l.drops[i].at.host.clone(), call })
+                u.upload_failed(call, why)
+                true
+            }
+        } || busy
+        i += 1
+    }
+    busy
+}
+
+fn Live.send_drop(mut l: Live, mut u: Ui, mut w: Wires, i: u64) -> bool needs { std.sys.Fs } fails { Unsent } {
+    let at = l.drops[i].at.clone()
+    let .Some(wire) = l.wire(at.host) else { fail Unsent { call: l.drops[i].parcels[0].call, why: "The host is not connected." } }
+    if l.drops[i].parcels.find_index({ x => x.looked < x.entries.len() }) is .Some(k) {
+        l.drops[i].look_on(k)?
+        for x in mut u.uploads { if x.call == l.drops[i].parcels[k].call { x.size = l.drops[i].parcels[k].size } }
+        return true
+    }
+    if !l.drops[i].asked {
+        l.drops[i].asked = true
+        let items: Vec<rexapi.DropItem> = []
+        for x in l.drops[i].parcels {
+            let size: Option<i64> = if x.folder { .None } else if x.entries[0].info is .Some(st) { .Some(st.len.to_i64()) } else { .None }
+            items.push(rexapi.DropItem { kind: if x.folder { "directory" } else { "file" }, name: .Some(x.name.clone()), size })
+        }
+        let ask = rexapi.BlockCall { session_id: at.session.clone(), block_id: at.block.clone(), args: rexapi.TerminalDropRequest { items: .Some(items) } }
+        l.call(mut w, at.host, rexapi.TerminalDropRequest.METHOD, std.json.encode(ask), .Dropped(l.drops[i].parcels[0].call))
+        return false
+    }
+    // The server reads them in this order, so one starts when all of the one before it is on its way.
+    let k = l.drops[i].parcels.find_index({ x => !x.whole }) ?? return false
+    let call = l.drops[i].parcels[k].call
+    if l.drops[i].parcels[k].ref.is_empty() { return false }
+    if l.drops[i].parcels[k].tar is .None {
+        if l.waiting.count({ x => x.why is .Upload }) >= SENT_AT_ONCE { return false }
+        l.drops[i].parcels[k].tar = .Some(tar.Writer.with_options(tar.Options.raw()))
+        l.waiting.push(Waiting { call, host: at.host.clone(), why: .Upload })
+        let _ = w.client.send(.SendDrop { host: l.wires[wire].num, session: at.session.clone(), block: at.block.clone(), call, ref: l.drops[i].parcels[k].ref.clone(), size: l.drops[i].parcels[k].size })
+    }
+    let gone: u64 = if u.uploads.find_index({ x => x.call == call }) is .Some(n) { u.uploads[n].done } else { 0 }
+    if l.drops[i].parcels[k].read >= gone + READ_AHEAD { return false }
+    let data = l.drops[i].parcels[k].read_on()?
+    l.drops[i].parcels[k].read += data.len()
+    let _ = w.client.send(.Feed { host: l.wires[wire].num, call, data, last: l.drops[i].parcels[k].whole })
+    true
+}
+
+/// The server said where it takes what was dropped, or why not.
+fn Live.took_drop(mut l: Live, mut u: Ui, call: u64, result: Result<str, link.CallError>) {
+    let .Some(i) = l.drops.find_index({ x => x.parcels[0].call == call }) else { return }
+    let text = match result { .Ok(t) => t.clone(), .Err(e) => { u.upload_failed(call, call_error(e)); return } }
+    let answer = std.json.decode<rexapi.TerminalDropResponse>(text) ?? rexapi.TerminalDropResponse {}
+    for x in answer.send ?? [] { if x.item >= 0 && x.item.to_u64() < l.drops[i].parcels.len() { l.drops[i].parcels[x.item.to_u64()].ref = x.ref.clone() } }
+    if l.drops[i].parcels.any({ x => x.ref.is_empty() }) { u.upload_failed(call, "The server did not take it.") }
+}
+
+/// Looks at more of what is in parcel `k`. Links are sent as links, and devices, pipes and sockets left out.
+fn Delivery.look_on(mut d: Delivery, k: u64) needs { std.sys.Fs } fails { Unsent } {
+    let call = d.parcels[k].call
+    for _ in 0..LOOK_STEP {
+        let n = d.parcels[k].looked
+        if n >= d.parcels[k].entries.len() { return }
+        d.parcels[k].looked += 1
+        let (path, depth) = (d.parcels[k].entries[n].path.clone(), d.parcels[k].entries[n].depth)
+        let at = "${d.parcels[k].root}$path"
+        let st = std.sys.Fs.lstat(at) ?? {
+            // It went away since its folder was read.
+            if n > 0 { continue }
+            fail d.parcels[k].unsent(path, "can't be read")
+        }
+        match st.kind {
+            .Other => continue
+            .Symlink => {}
+            .File => { if !can_read(at) { fail d.parcels[k].unsent(path, "can't be read") }; d.bytes += st.len; d.parcels[k].size += st.len }
+            .Dir => {
+                if depth >= DROP_DEPTH_MAX { fail Unsent { call, why: "Its folders go deeper than $DROP_DEPTH_MAX levels." } }
+                let list = std.sys.Fs.list_lossless(at) ?? { fail d.parcels[k].unsent(path, "can't be read") }
+                if !list.invalid.is_empty() { fail d.parcels[k].unsent(path, "has a file whose name is not valid text") }
+                for x in list.entries { d.parcels[k].entries.push(ParcelEntry { path: "$path/${x.name}", depth: depth + 1 }) }
+            }
+        }
+        d.files += 1
+        // Every one has a header.
+        d.parcels[k].size += 512
+        d.parcels[k].entries[n].info = .Some(st)
+        if d.files > DROP_FILES_MAX || d.parcels[k].entries.len() > DROP_FILES_MAX { fail Unsent { call, why: "That is over 100,000 files, the most that is sent at once." } }
+        if d.bytes > DROP_BYTES_MAX { fail Unsent { call, why: "That is over 10 GB, the most that is sent at once." } }
+    }
+}
+
+fn Parcel.unsent(p: Parcel, path: str, what: str) -> Unsent {
+    let name: str = if path.is_empty() { "It" } else { model.clean_line("${p.name}$path") }
+    Unsent { call: p.call, why: "$name $what." }
+}
+
+/// The next piece of its tar.
+fn Parcel.read_on(mut p: Parcel) -> Vec<u8> needs { std.sys.Fs } fails { Unsent } {
+    let out: Vec<u8> = []
+    let .Some(pack) = move std.mem.replace(mut p.tar, .None) else { return out }
+    for _ in 0..LOOK_STEP {
+        if p.next >= p.entries.len() || out.len() >= READ_STEP { break }
+        let path = p.entries[p.next].path.clone()
+        let .Some(st) = p.entries[p.next].info.clone() else { p.next += 1; continue }
+        let at = "${p.root}$path"
+        let head = tar.Header { path: "${p.name}$path", mode: (st.mode & 0o777).to_u32(), mtime: st.modified.ns / 1_000_000_000 }
+        let ends = true
+        let packed: Result<(), tar.Error> = match st.kind {
+            .Dir => try pack.write_entry(tar.Header { kind: .Directory, ..head }, [], mut out)
+            .Symlink => {
+                let link = std.sys.Fs.read_link(at) ?? { fail p.unsent(path, "changed or went away") }
+                try pack.write_entry(tar.Header { kind: .Symlink, link, ..head }, [], mut out)
+            }
+            _ => {
+                let piece = p.read_piece(at, st) ?? { fail p.unsent(path, "changed or went away") }
+                let first = p.byte == 0
+                p.byte += piece.len()
+                ends = p.byte == st.len
+                try {
+                    if first { pack.begin_entry(tar.Header { size: st.len, ..head }, mut out)? }
+                    pack.write_data(piece.view_of(), mut out)?
+                    if ends { pack.end_entry(mut out)? }
+                }
+            }
+        }
+        if packed is .Err(_) { fail p.unsent(path, "can't be sent") }
+        if ends { p.byte = 0; p.next += 1 }
+    }
+    if p.next < p.entries.len() { p.tar = .Some(move pack); return out }
+    if (try pack.finish(mut out)) is .Err(_) { fail p.unsent("", "can't be sent") }
+    p.whole = true
+    out
+}
+
+/// Reads on in the file at `at`, if it is still as it was when it was looked at.
+fn Parcel.read_piece(p: Parcel, at: str, was: std.sys.Stat) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(at, .ReadNonBlockNoFollow) ?? return .None
+    let want = std.num.min(READ_STEP, was.len - p.byte)
+    let data = std.bytes.Bytes.new()
+    let same = match try std.sys.Fs.stat_fd(fd) { .Ok(is) => is.inode == was.inode && is.dev == was.dev && is.len == was.len && is.modified.ns == was.modified.ns, .Err(_) => false }
+    let got: u64 = if same { std.sys.Fs.read_at(fd, p.byte, want, mut data) ?? 0 } else { 0 }
+    std.sys.Fs.close_quiet(move fd)
+    if same && got == want { .Some(data.into_vec()) } else { .None }
+}

@@ -41,6 +41,8 @@ enum Purpose {
     Own
     /// A file on its way.
     Upload
+    /// Where the server takes what was dropped. The number is that of the first upload.
+    Dropped(u64)
     /// What is in a folder, for the path lists.
     Listing { dir: str, prefix: str }
     /// Whether a folder is there, to open a tab in it.
@@ -76,6 +78,7 @@ struct Live {
     later: Vec<Later> = []
     /// Files for terminals on other machines.
     to_send: Vec<ToSend> = []
+    drops: Vec<Delivery> = []
     /// Terminals whose block is gone, to close.
     closed: Vec<(str, str)> = []
     /// The session to show again once its host has answered.
@@ -455,6 +458,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     drop_at(mut l.waiting, i)
     if why is .Steer(ses) { for f in u.m.steered(host, ses) { if f is .FetchView { session, .. } { l.ask_view(host, session) } } }
     if why is .Upload { u.upload_over(call, result); return }
+    if why is .Dropped(first) { l.took_drop(mut u, first, result); return }
     if why is .Routes { l.took_routes(mut u, result); return }
     if why is .Route { listed, host } { l.took_route(mut u, result, listed, host); return }
     if why is .Listing { dir, prefix } { u.took_listing(dir, prefix, listing_of(result)); return }
@@ -496,7 +500,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     }
     u.dirty = true
     match why {
-        .Asked | .Own | .Upload | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        .Asked | .Own | .Upload | .Dropped(_) | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
         .Show(since) => {
             let session = model.clean_line(text_field(text, "session_id"))
             if !session.is_empty() { l.want = .Some(Want { host, session, since, made: true }) }

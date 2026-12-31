@@ -11,7 +11,12 @@ priv const UPLOAD_PATIENCE: u64 = 300 * SECOND
 
 priv struct Upload {
     call: u64
-    data: Vec<u8>
+    /// The bytes from `base` on, and whether they are the last ones.
+    data: Vec<u8> = []
+    base: u64 = 0
+    whole: bool = false
+    /// All of it, as far as is known.
+    size: u64
     /// The first message for its connection, once the server gave a ticket.
     greeting: Vec<u8> = []
     stream: Option<wire.Terminal> = .None
@@ -45,11 +50,34 @@ priv fn host_upload(mut h: Host, mut hub: Hub, call: u64, session: str, block: s
             if !(e is .TooLarge { .. }) { fail wire_fault(e) }
             refused = .Some(.TooLarge)
         } else {
-            h.uploads.push(Upload { call, data })
+            h.uploads.push(Upload { call, size: data.len(), data, whole: true })
         }
     }
-    if move refused is .Some(why) {
-        host_emit(mut h, mut hub, 0, .Reply { host: h.id, call, seq: 0, result: .Err(why) })
+    if move refused is .Some(why) { upload_unsent(mut h, mut hub, call, why) }
+}
+
+priv fn upload_unsent(mut h: Host, mut hub: Hub, call: u64, why: CallError) {
+    host_emit(mut h, mut hub, 0, .Reply { host: h.id, call, seq: 0, result: .Err(why.clone()) })
+}
+
+priv fn host_send_drop(mut h: Host, mut hub: Hub, call: u64, session: str, block: str, ref: str, size: u64) fails { Fault } {
+    if !(h.step is .Ready) { upload_unsent(mut h, mut hub, call, .Offline); return }
+    if h.pending.len() >= MAX_CALLS || h.uploads.len() >= MAX_UPLOADS { upload_unsent(mut h, mut hub, call, .Busy); return }
+    let payload = std.json.encode(rexapi.DataConnectRequest { session_id: session.clone(), block_id: block.clone(), data_ref_id: ref.clone(), subprotocol: .Some(wire.BYTES_SUBPROTOCOL) })
+    if host_send(mut h, mut hub, rexapi.DataConnectRequest.method(), payload, hub.now + ANSWER_LIMIT, .Upload { call })? is .Some(e) { fail wire_fault(e) }
+    h.uploads.push(Upload { call, size })
+}
+
+priv fn upload_more(mut h: Host, call: u64, move data: Vec<u8>, last: bool) {
+    for u in mut h.uploads {
+        if u.call != call { continue }
+        // What was sent makes room for what comes.
+        let left = u.data.slice(u.sent - u.base, u.data.len())
+        left.append_move(move data)
+        u.data = move left
+        u.base = u.sent
+        u.whole = last
+        return
     }
 }
 
@@ -115,25 +143,27 @@ priv fn upload_tick(mut h: Host, i: u64, mut hub: Hub) needs { std.sys.Net, std.
 /// Hands the connection as much as it should hold, and tells the UI how far the file is.
 priv fn upload_feed(mut h: Host, i: u64, mut hub: Hub) fails { Fault } {
     let key = h.uploads[i].conn
-    let size = h.uploads[i].data.len()
+    let size = h.uploads[i].size
+    let have = h.uploads[i].base + h.uploads[i].data.len()
     let waiting = hub_backlog(hub, key)
     let gone = h.uploads[i].sent - std.num.min(h.uploads[i].sent, waiting)
     if gone > h.uploads[i].gone {
         h.uploads[i].gone = gone
         h.uploads[i].due = hub.now + UPLOAD_PATIENCE
     }
-    while !h.uploads[i].ended && hub_backlog(hub, key) < UPLOAD_AHEAD {
-        let from = h.uploads[i].sent
-        let to = std.num.min(from + wire.BYTES_MESSAGE_MAX, size)
-        if to > from { hub_send_binary(mut hub, key, h.uploads[i].data[from..to])? }
+    while !h.uploads[i].ended && (h.uploads[i].sent < have || h.uploads[i].whole) && hub_backlog(hub, key) < UPLOAD_AHEAD {
+        let (from, base) = (h.uploads[i].sent, h.uploads[i].base)
+        let to = std.num.min(from + wire.BYTES_MESSAGE_MAX, have)
+        if to > from { hub_send_binary(mut hub, key, h.uploads[i].data[from - base..to - base])? }
         h.uploads[i].sent = to
-        if to == size {
+        if to == have && h.uploads[i].whole {
             hub_send_binary(mut hub, key, [])?
             h.uploads[i].ended = true
         }
     }
-    hub_hungry(mut hub, key, !h.uploads[i].ended)
-    if h.uploads[i].gone - h.uploads[i].told >= std.num.max(size / 50, wire.BYTES_MESSAGE_MAX) {
+    hub_hungry(mut hub, key, h.uploads[i].sent < have)
+    // Whoever reads a `.SendDrop` waits for this to go on.
+    if h.uploads[i].gone - h.uploads[i].told >= std.num.clamp(size / 50, wire.BYTES_MESSAGE_MAX, UPLOAD_AHEAD) {
         h.uploads[i].told = h.uploads[i].gone
         host_emit(mut h, mut hub, 0, .Uploading { host: h.id, call: h.uploads[i].call, done: h.uploads[i].gone })
     }

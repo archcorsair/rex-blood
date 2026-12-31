@@ -36,6 +36,9 @@ pub enum Feature {
     /// The server connects programs on its computer to its tailnet. The oldest revision seen with it: 31 lacks it,
     /// and none in between was tried.
     TailnetDial
+    /// `com.superlogical.terminal.drop`, which also takes folders. 1.1.0-preview.1 brought it. The oldest revision seen
+    /// with it: 31 lacks it.
+    TerminalDrop
 }
 
 /// The first API revision with `f`.
@@ -53,5 +56,6 @@ pub fn Feature.since(f: Feature) -> u32 {
         .TerminalInput => 35,
         .BlockAvailability => 64,
         .TailnetDial => 69,
+        .TerminalDrop => 69,
     }
 }

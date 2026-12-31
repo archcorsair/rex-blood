@@ -161,6 +161,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         let _ = cfg.look(mut u, now)
         l.follow_agent(mut u, mut w)
         files.read_on(mut l, mut u, mut w, mut win)
+        let sending = l.send_drops(mut u, mut w)
         l.show_wanted(mut u)
         l.retry(mut u, mut w, now)
         u.set_wall((std.time.wall_ns() / 1_000_000_000).to_u64())
@@ -201,7 +202,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         l.ask_more(mut w)
         win.paint(mut u, now)
         let done = std.sys.Clock.now()
-        let rest = if more || files.reading is .Some(_) { 0u64 } else { std.num.min(std.num.min(std.num.min(win.rest(u, done), l.rest(done)), desk.rest(done)), (cfg.looked_ns + CONFIG_LOOK_NS - std.num.min(done, cfg.looked_ns + CONFIG_LOOK_NS)) / 1_000_000 + 1) }
+        let rest = if more || sending || files.reading is .Some(_) { 0u64 } else { std.num.min(std.num.min(std.num.min(win.rest(u, done), l.rest(done)), desk.rest(done)), (cfg.looked_ns + CONFIG_LOOK_NS - std.num.min(done, cfg.looked_ns + CONFIG_LOOK_NS)) / 1_000_000 + 1) }
         if !win.turn(mut u, rest) { break }
     }
     files.close()
