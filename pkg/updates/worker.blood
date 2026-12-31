@@ -122,7 +122,8 @@ priv fn read_disk(program: str) -> News needs { std.sys.Process } {
 /// polkit's `pkexec` shows the desktop's question for the password. packaging/io.github.archcorsair.RexBlood.policy has its words.
 priv fn ask_and_install(program: str, stop: std.tasks.CancelSource, tip: bool) -> News needs { std.sys.Process } {
     let cmd = std.sys.command("pkexec")
-    cmd.args = [program.clone(), "--update"]
+    // Without a dialog it would ask in the terminal that started the app, and wait there unseen.
+    cmd.args = ["--disable-internal-agent", program.clone(), "--update"]
     if tip { cmd.args.push("--tip") }
     let how = std.sys.SpawnOptions.piped()
     how.stdin = .Null

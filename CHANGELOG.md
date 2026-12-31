@@ -42,6 +42,10 @@ What people who use the app notice. Each section becomes the text of its release
 - **`rex open` and `rex do`:** Open links and files from any host on your computer, and control the app from a script. Turn on Remote Control in `Settings > Behavior` first
 - **Transparent background:** Let your desktop show through the window, with or without blur, in `Settings > Appearance`. Text, colors and menus stay solid
 
+### Fixed
+
+- **Installing an update no longer loads forever:** On desktops without a password dialog the app kept waiting for a password. Now it tells you and copies the command to run instead
+
 ## 0.0.3 - 2026-12-31
 
 ### New
