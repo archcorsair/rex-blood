@@ -287,6 +287,7 @@ fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
             (move now, move all)
         }
         "confirm_close" => (match u.cfg.confirm_close { .Auto => "auto", .Always => "always", .Never => "never" }, [("Auto", "auto"), ("Always", "always"), ("Never", "never")])
+        "clipboard_read" => (match u.cfg.clipboard_read { .Ask => "ask", .Allow => "allow", .Deny => "deny" }, [("Ask", "ask"), ("Allow", "allow"), ("Deny", "deny")])
         "closing_last_tab" => (match u.cfg.closing_last_tab { .CloseSession => "close_session", .KeepSession => "keep_session" }, [("Close session", "close_session"), ("Keep session", "keep_session")])
         "quick_terminal_edge" => (match u.cfg.quick_terminal_edge { .Top => "top", .Bottom => "bottom", .Left => "left", .Right => "right" }, [("Top", "top"), ("Bottom", "bottom"), ("Left", "left"), ("Right", "right")])
         "quick_terminal_host" => {
@@ -620,6 +621,7 @@ fn page_terminal(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     on_off(u, mut v, "cursor_blink", c.cursor_blink, w, p)
     on_off(u, mut v, "copy_on_select", c.copy_on_select, w, p)
     on_off(u, mut v, "programs_may_copy", c.programs_may_copy, w, p)
+    choice(u, mut v, "clipboard_read", w, p)
     choice(u, mut v, "startup_command", w, p)
     let odd = settings.command_words(c.startup_command, "") is .None
     setting_now(u, mut v, "startup_custom", if odd { "The end of a quote is missing" } else { setting_row("startup_custom").note }, w, p, words_w) { mut v => words(mut v, "startup_command", "Your default shell", c.startup_command, words_w, p) }

@@ -1,0 +1,87 @@
+/// Programs in terminals that use this computer's clipboard. Only the one in the pane in use can, as in the Rex apps, so nothing
+/// replaces or reads in the background what the person copied. None of that text is ever logged.
+namespace app
+
+/// A program that asks to read the clipboard. `pick` is the one it named and `bel` how its question ended: the answer repeats both.
+@derive(Eq, Show)
+pub struct ClipAsk { host: str, session: str, block: str, pick: str, bel: bool, since_ns: u64 }
+
+/// The longest text a program can copy, which is what X11 takes, and the longest it can read, which has to fit into one message.
+const COPY_MAX: u64 = 4_194_304
+const READ_MAX: u64 = 524_288
+/// How long a question waits to be shown. Neovim gives up after as long, and a late answer would end up in its shell.
+const CLIP_WAIT_NS: u64 = 10_000_000_000
+
+/// Whether this is the pane with the keyboard, in the window with the keyboard.
+fn Ui.in_use(u: Ui, host: str, block: str) -> bool { u.active && host == u.m.host && block == u.m.focused_block() }
+
+/// Takes what the program in a pane wants of the clipboard.
+fn Ui.take_clips(mut u: Ui, host: str, block: str, move acts: Vec<ui.terminal.PaneAction>) {
+    if !u.in_use(host, block) { return }
+    let ask: Option<ClipAsk> = .None
+    for a in move acts {
+        match move a {
+            .CopyText(s) => if u.cfg.programs_may_copy { u.out.push(.Copy(s)) }
+            // The mouse selection, by the name it has in xterm. The Rex apps have one clipboard for them all.
+            .OscExt(.Clipboard { data: .Some(b64), .. }) => if u.cfg.programs_may_copy && copied_text(b64.view_of()) is .Some(s) { u.out.push(.Copy(s)) }
+            // One answer is enough for a program that asks many times at once.
+            .OscExt(.Clipboard { selection, data: .None, term }) => ask = .Some(ClipAsk { host: host.clone(), session: u.m.session.clone(), block: block.clone(), pick: selection, bel: term is .Bel, since_ns: u.now_ns })
+            _ => {}
+        }
+    }
+    let .Some(a) = ask else { return }
+    if !(u.block(block) is .Some(b) && b.creator == model.TERMINAL) { return }
+    match u.cfg.clipboard_read {
+        .Allow => u.out.push(.ReadClip(a))
+        .Deny => u.answer_clip(a, "")
+        // After a no, a program that keeps asking gets the same answer until the person does something else.
+        .Ask => if u.clip_no == .Some((host.clone(), block.clone(), u.touches)) { u.answer_clip(a, "") } else if !(u.overlay is .Clip) { u.clip_ask = .Some(a) }
+    }
+}
+
+priv fn copied_text(b64: [u8]) -> Option<str> {
+    let bytes = std.enc.base64_decode_vec(b64, .Standard) ?? return .None
+    let text = std.bytes.to_str(bytes.view_of()) ?? return .None
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+/// Opens the question once nothing else is open and the person has stopped typing, and forgets one whose pane is not in use any more.
+fn Ui.tick_clip(mut u: Ui, now: u64) {
+    let .Some(a) = u.clip_ask.clone() else { return }
+    let here = a.host == u.m.host && a.block == u.m.focused_block() && u.m.host_ix(a.host) is .Some(h) && u.m.hosts[h].conn is .Online
+    if u.overlay is .Clip {
+        if here { return }
+        u.clip_ask = .None
+        u.close_overlay()
+        // What the person was about to press must not go to the terminal behind it.
+        u.hush_ns = u.key_ns + ANSWER_NS
+        return
+    }
+    if !here || !u.active || now >= a.since_ns + CLIP_WAIT_NS { u.clip_ask = .None } else if u.clip_wake() is .Some(at) && now >= at { u.open(.Clip) }
+}
+
+fn Ui.clip_wake(u: Ui) -> Option<u64> {
+    if u.clip_ask is .None || !(u.overlay is .None) || !(u.grab is .None) || u.dragging() { return .None }
+    .Some(u.key_ns + ANSWER_NS)
+}
+
+/// The person's yes or no to the open question.
+fn Ui.decide_clip(mut u: Ui, yes: bool) {
+    // It has only just come up, so what the person does was meant for something else.
+    if u.now_ns < u.opened_ns + ANSWER_NS { return }
+    let ask = std.mem.replace(mut u.clip_ask, .None)
+    u.close_overlay()
+    let .Some(a) = ask else { return }
+    if yes { u.out.push(.ReadClip(a)); return }
+    u.clip_no = .Some((a.host.clone(), a.block.clone(), u.touches))
+    u.answer_clip(a, "")
+}
+
+/// Gives a program the text it asked for. Without any it gets an empty answer, so that it doesn't wait for one.
+pub fn Ui.answer_clip(mut u: Ui, a: ClipAsk, text: str) {
+    let fits = text.len() <= READ_MAX
+    if !fits { u.toast = "The program can't read the clipboard: the text is over 512 KB."; u.dirty = true }
+    let data: str = if fits { std.enc.base64_str(std.bytes.of_str(text).view_of(), .Standard) } else { "" }
+    let end: str = if a.bel { "\x07" } else { "\x1b\\" }
+    block_call<rexapi.TerminalWriteRequest>(mut u, a.host, a.session, a.block, rexapi.TerminalWriteRequest { data: "\x1b]52;${a.pick};$data$end" })
+}

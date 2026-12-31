@@ -52,6 +52,8 @@ pub enum Out {
     CancelLogin(str)
     /// Read the clipboard into the open question of a login.
     AskSecret
+    /// Read it for a program that may.
+    ReadClip(ClipAsk)
     ImportHosts
     Reconnect(str)
     Rescan
@@ -340,7 +342,7 @@ fn Ui.leave_add(mut u: Ui) {
 }
 
 /// Closes what is open, but not Settings under it.
-fn Ui.step_back(mut u: Ui) { if u.overlay is .Ask { u.answer("{\"cancelled\":true}") } else if u.overlay is .Login { u.cancel_login() } else if u.on_settings { u.open(.Settings) } else { u.close_overlay() } }
+fn Ui.step_back(mut u: Ui) { if u.overlay is .Ask { u.answer("{\"cancelled\":true}") } else if u.overlay is .Login { u.cancel_login() } else if u.overlay is .Clip { u.decide_clip(false) } else if u.on_settings { u.open(.Settings) } else { u.close_overlay() } }
 
 pub fn Ui.close_overlay(mut u: Ui) {
     u.leave_add()
@@ -428,7 +430,7 @@ fn Ui.accept(mut u: Ui) {
         .AddHost { url, .. } => if !url.trim().is_empty() { u.connect(url.trim(), "") }
         .Rename { .. } | .EditHost { .. } | .Confirm { .. } | .Paste { .. } => u.confirm()
         // This question comes up by itself, maybe while the person types. Enter must not answer it.
-        .TrustKey { .. } => {}
+        .TrustKey { .. } | .Clip => {}
         .Login => if u.types_login() { u.answer_login() }
         // The same goes for a device that asks.
         .Notes => u.step_back()
@@ -445,6 +447,7 @@ fn Ui.confirm(mut u: Ui) {
     if o is .EditHost { host, to, .. } { u.out.push(.SaveHost { host: host.clone(), to: hosts.Details { label: model.clean_line(to.label), ..to.clone() } }); return }
     if o is .Ask { u.finish_ask(); return }
     if o is .Login { u.answer_login(); return }
+    if o is .Clip { u.decide_clip(true); return }
     u.step_back()
     match o {
         .Rename { what, text } => u.rename(what, model.clean_line(text))

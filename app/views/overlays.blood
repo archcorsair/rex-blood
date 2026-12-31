@@ -32,6 +32,7 @@ priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
         .Paste { text, lines, odd, .. } => draw_paste(u, mut v, text, lines, odd)
         .Ask => draw_ask(u, mut v)
         .Login => draw_login(u, mut v)
+        .Clip => draw_clip(u, mut v)
     }
 }
 
@@ -241,6 +242,27 @@ fn draw_trust(u: Ui, mut v: ui.View<Msg>, name: str, key_type: str, print: str) 
             at(mut v, "f", 11.0, 23.0, w - 64.0, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "t", print, SMALL_PT, ui.FACE_REGULAR, p.text) }
         }
         dialog_buttons(u, mut v, w, h, "Trust and Connect", false)
+    }
+}
+
+/// Asks whether a program may read the clipboard. It shows what runs in the pane, not a title that the program gave itself.
+fn draw_clip(u: Ui, mut v: ui.View<Msg>) {
+    let .Some(a) = u.clip_ask.clone() else { return }
+    let p = on_sheet(u.pal)
+    let w = std.f32.min(DIALOG_W, u.w - 24.0)
+    let host: str = if u.m.host_ix(a.host) is .Some(h) { u.m.hosts[h].name.clone() } else { "" }
+    let who: str = if u.block(a.block) is .Some(b) && !b.process.is_empty() { model.program_name(b.process) } else { "a program" }
+    let gets: str = "gets the text you copied last, also from other apps."
+    let line: str = if u.is_here(a.host) { "It $gets" } else { "It runs on $host and $gets" }
+    let said = wrapped(mut v, line, TEXT_PT, w - 42.0, 3).len().to_f32() * 19.0
+    let h = 48.0 + said + 90.0
+    let (x, y) = dialog_place(u, w, h)
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
+        dialog_title(u, mut v, w, "Let $who read the clipboard?")
+        at(mut v, "line", 20.0, 48.0, w - 42.0, said, ui.StyleId.none()) { mut v => para(mut v, "t", line, TEXT_PT, p.text_2) }
+        at(mut v, "note", 20.0, 54.0 + said, w - 42.0, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "t", "Settings > Terminal can always allow or deny this.", SMALL_PT, ui.FACE_REGULAR, p.text_2) }
+        dialog_buttons(u, mut v, w, h, "Allow", false)
     }
 }
 

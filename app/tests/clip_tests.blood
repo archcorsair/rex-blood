@@ -1,0 +1,80 @@
+/// Programs that read the clipboard: never without a yes, and never because of a key that was meant for something else.
+namespace app
+
+fn Rig.prints(mut r: Rig, block: str, text: str) { let host = r.u.m.host.clone(); r.u.take_output(host, block, std.bytes.of_str(text).view_of(), r.t) }
+fn Rig.idle(mut r: Rig, ms: u64) { r.t += ms * 1_000_000; r.u.now_ns = r.t; r.u.tick_clip(r.t); r.settle() }
+fn Rig.reads(r: Rig) -> u64 { r.left.count({ o => o is .ReadClip(_) }) }
+
+priv const READ: str = "\x1b]52;c;?\x07"
+
+test "a program reads the clipboard only after the person's yes" {
+    let r = Rig.open(false)
+    defer r.close()
+    let front = r.u.m.focused_block()
+    r.char('p', 0)
+    r.prints(front, READ)
+    r.idle(100)
+    assert r.u.overlay is .None
+    r.idle(600)
+    assert r.u.overlay is .Clip
+    // It has only just come up.
+    r.u.apply(.Go)
+    assert r.u.overlay is .Clip
+    // Enter may still be meant for the program.
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.overlay is .Clip && r.reads() == 0 && r.d.replies.is_empty()
+    r.u.apply(.Go)
+    r.settle()
+    assert r.u.overlay is .None && r.reads() == 1
+    for o in r.left.clone() { if o is .ReadClip(a) { r.u.answer_clip(a, "hello") } }
+    r.settle()
+    assert r.d.replies.len() == 1 && r.d.replies[0].contains("]52;c;aGVsbG8=")
+}
+
+test "after a no the program gets nothing, and can't ask again by itself" {
+    let r = Rig.open(false)
+    defer r.close()
+    let front = r.u.m.focused_block()
+    r.prints(front, READ)
+    r.idle(700)
+    assert r.u.overlay is .Clip
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.overlay is .None && r.d.replies.len() == 1 && r.d.replies[0].contains("]52;c;\\u0007")
+    r.prints(front, READ)
+    r.idle(2000)
+    assert r.u.overlay is .None && r.d.replies.len() == 2
+    r.char('p', 0)
+    r.prints(front, READ)
+    r.idle(700)
+    assert r.u.overlay is .Clip && r.reads() == 0
+}
+
+test "only the pane in use can ask, and its question goes when the person leaves it" {
+    let r = Rig.open(false)
+    defer r.close()
+    let front = r.u.m.focused_block()
+    let back = ""
+    for x in r.u.placement().panes { if x.block != front { back = x.block.clone() } }
+    assert !back.is_empty()
+    r.u.cfg.clipboard_read = .Allow
+    r.prints(back, READ)
+    r.u.active = false
+    r.prints(front, READ)
+    r.settle()
+    assert r.reads() == 0 && r.d.replies.is_empty()
+    r.u.active = true
+    r.prints(front, READ)
+    r.settle()
+    assert r.reads() == 1
+    r.u.cfg.clipboard_read = .Ask
+    r.prints(front, READ)
+    r.idle(700)
+    assert r.u.overlay is .Clip
+    r.u.focus_pane(back)
+    r.idle(10)
+    assert r.u.overlay is .None && r.u.clip_ask is .None
+    r.u.cfg.clipboard_read = .Deny
+    r.prints(back, READ)
+    r.settle()
+    assert r.reads() == 1 && r.d.replies.len() == 1
+}

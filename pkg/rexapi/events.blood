@@ -61,7 +61,7 @@ pub enum TerminalEvent {
     UrlClicked(str)
     DesktopNotification(DesktopNotification)
     ProgressReport(ProgressReport)
-    ClipboardWritten(str)
+    ClipboardWritten(ClipboardWritten)
     ProgramStatusChanged(ProgramStatusChanged)
     ProgramStatusRemoved(ProgramStatusRemoved)
     ProgramResumeChanged(ProgramResumeChanged)
@@ -184,6 +184,14 @@ pub struct SelectionCopied {
 }
 
 @derive(std.Json)
+pub struct ClipboardWritten {
+    /// Left out when the text is too large. Then read it with `clipboard_read` and `id`.
+    pub text: Option<str>
+    pub id: Option<u64>
+    pub bytes: Option<u64>
+}
+
+@derive(std.Json)
 pub struct DesktopNotification {
     pub title: Option<str>
     pub body: Option<str>
@@ -278,9 +286,6 @@ priv struct RevisionPayload { revision: u64 }
 @derive(std.Json)
 priv struct UrlPayload { url: str }
 
-@derive(std.Json)
-priv struct TextPayload { text: str }
-
 /// Reads one event, `{"type":..,"payload":..}`. It fails only for text that isn't such an object:
 /// a type it doesn't know, or a payload it can't read, comes back as `Unknown`.
 pub fn Event.parse(text: str) -> Event fails { std.json.Bad } {
@@ -363,7 +368,7 @@ priv fn known_terminal_event(name: str, payload: str) -> TerminalEvent fails { s
         "url_clicked" => .UrlClicked(std.json.decode<UrlPayload>(payload)?.url),
         "desktop_notification" => .DesktopNotification(std.json.decode<DesktopNotification>(payload)?),
         "progress_report" => .ProgressReport(std.json.decode<ProgressReport>(payload)?),
-        "clipboard_written" => .ClipboardWritten(std.json.decode<TextPayload>(payload)?.text),
+        "clipboard_written" => .ClipboardWritten(std.json.decode<ClipboardWritten>(payload)?),
         "program_status_changed" => .ProgramStatusChanged(std.json.decode<ProgramStatusChanged>(payload)?),
         "program_status_removed" => .ProgramStatusRemoved(std.json.decode<ProgramStatusRemoved>(payload)?),
         "program_resume_changed" => .ProgramResumeChanged(std.json.decode<ProgramResumeChanged>(payload)?),

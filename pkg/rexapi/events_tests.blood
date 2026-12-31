@@ -43,6 +43,7 @@ test "terminal events" {
     assert terminal("selection_copied", r#"{"id":7,"bytes":9}"#) is .SelectionCopied(_)
     assert terminal("progress_report", r#"{"state":"set","progress":40}"#) is .ProgressReport(_)
     assert terminal("clipboard_written", r#"{"text":"hi"}"#) is .ClipboardWritten(_)
+    assert terminal("clipboard_written", r#"{"id":1,"bytes":60000}"#) is .ClipboardWritten(_)
     assert terminal("program_status_removed", r#"{"ids":["a"],"reason":"clear"}"#) is .ProgramStatusRemoved(_)
     assert terminal("program_resume_changed", r#"{"records":[{"owner":{"pid":1,"name":"vim"},"program":"vim"}],"reason":"report"}"#) is .ProgramResumeChanged(_)
 }

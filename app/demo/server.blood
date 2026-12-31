@@ -309,7 +309,7 @@ fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
             let before = text_field(payload, "before_session_id")
             let _ = u.m.apply_event(host, .SessionMoved(rexapi.SessionMoved { session_id: sid, before_session_id: some_id(before) }))
         }
-        "client.reply" => d.replies.push(payload.clone())
+        "client.reply" | "com.superlogical.terminal.write" => d.replies.push(payload.clone())
         "client.action" => demo_script(mut u, text_field(payload, "action"))
         "client.undo_close" => if std.mem.replace(mut d.closed, .None) is .Some(m) { u.m = m }
         _ => {}

@@ -354,6 +354,7 @@ quick_terminal_width = 100  # percent of the screen, from 20
 quick_terminal_height = 50
 focus_follows_mouse = false # true: the pane the pointer moves onto gets the keyboard, without a click
 programs_may_copy = true    # the program in the focused pane can set the clipboard
+clipboard_read = "ask"      # whether that program can read the clipboard; or "allow", "deny"
 connect_through_tailscale = false # true: the Rex server on this computer connects you to your tailnet
 notifications = true        # and one switch for each kind: notify_waiting, notify_failed, notify_finished,
                             # and notify_messages for those a program sends itself

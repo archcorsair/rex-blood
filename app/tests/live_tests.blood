@@ -120,6 +120,30 @@ test "only the program in front of the person changes the clipboard" {
     assert copies(mut u).is_empty()
 }
 
+fn copy_part(data: str, eof: bool) -> str { std.json.encode(rexapi.TerminalClipboardReadResponse { id: 1, data: data.clone(), total: 7, eof }) }
+
+test "a long copy comes in parts, and not over a newer one" {
+    provide { std.sys.Host } {
+        let u = Ui.new(1240.0, 780.0)
+        load_demo(mut u, 1_000_000_000)
+        let l = a_live("/none")
+        let (host, session, front) = (u.m.host.clone(), u.m.session.clone(), u.m.focused_block())
+        u.active = true
+        let _ = copies(mut u)
+        let long = rexapi.ClipboardWritten { text: .None, id: .Some(1), bytes: .Some(60_000) }
+        l.on_copied(mut u, host, session, front, long)
+        assert l.later.len() == 1 && l.later[0].payload.contains("\"id\":1")
+        l.took_copy(mut u, host, session, front, 1, 1, "", .Ok(copy_part("one ", false)))
+        assert l.later.len() == 2 && l.later[1].payload.contains("\"offset\":4") && copies(mut u).is_empty()
+        l.took_copy(mut u, host, session, front, 1, 1, "one ", .Ok(copy_part("two", true)))
+        assert copies(mut u) == ["one two"]
+        l.on_copied(mut u, host, session, front, long)
+        l.on_copied(mut u, host, session, front, rexapi.ClipboardWritten { text: .Some("new"), id: .Some(3), bytes: .Some(3) })
+        l.took_copy(mut u, host, session, front, 1, 2, "", .Ok(copy_part("old", true)))
+        assert copies(mut u).is_empty() && u.toast.is_empty()
+    }
+}
+
 test "two windows that each add a host keep both, and one's change does not undo the other's" {
     provide { std.sys.Host } {
         let name = std.enc.hex_str(std.sys.Random.bytes(8) ?? [])

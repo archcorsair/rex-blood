@@ -184,6 +184,11 @@ fn open_scene(mut u: Ui, name: str) {
         "rename" => u.apply(.Do(.RenameTab))
         "confirm" => u.apply(.Do(.CloseTab))
         "paste" => u.paste(FocusAt { host: "1", session: "harbor", block: "a3" }, "cd /srv/harbor\nsudo systemctl restart harbor\nrm -rf ./cache\n")
+        "clipboard" => {
+            u.show_session("2", "api")
+            u.take_output(u.m.host, u.m.focused_block(), std.bytes.of_str("\x1b]52;c;?\x07").view_of(), u.now_ns)
+            u.tick_clip(u.now_ns)
+        }
         "ask" => demo_script(mut u, "new_branch")
         "ask-pick" => demo_script(mut u, "deploy")
         "ask-other" => { demo_ask(mut u, "review", r#"{"kind":"pick","title":"Who reviews it?","placeholder":"Search people","allow_other":true,"items":[{"id":"m","title":"Mira","subtitle":"On call","icon":"person"},{"id":"t","title":"Tomas","subtitle":"Away until Monday","icon":"person"}]}"#); u.set_query("m") }

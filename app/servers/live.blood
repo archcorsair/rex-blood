@@ -24,6 +24,8 @@ enum Purpose {
     Emptied(str)
     /// A move of focus in this session.
     Steer(str)
+    /// More of the text that the program in this pane copied. `nth` counts the copies, and `got` is what is here.
+    Copied { session: str, block: str, id: u64, nth: u64, got: str }
     View(str)
     Title(str)
     Folder(str)
@@ -116,6 +118,8 @@ struct Live {
     /// The SSH agent of the config that the host worker knows.
     agent_path: str = ""
     keys: Vec<KeyJob> = []
+    /// How often a program in use has copied, so a long text that comes late replaces no newer one.
+    copies_seen: u64 = 0
     /// Host and session of every terminal opened here. Only these close when their last program ends.
     opened: Vec<(str, str)> = []
 }
@@ -236,6 +240,7 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
             if event is .KeymapChanged(c) && !u.keymaps.any({ k => k.host == id && c.hash == .Some(k.hash.clone()) }) { l.ask_keymap(id) }
             if event is .Session { event: .BlockOwnerChanged(c), .. } && u.pane_ix(id, c.block_id) is .Some(k) { u.set_owner(k, c.owner.clone() ?? "") }
             if ended_in(event) is .Some(e) { l.startup_ended(mut u, id, e.0, e.1, now) }
+            if event is .Session { session_id, event: .Terminal { block_id, event: .ClipboardWritten(c) } } { l.on_copied(mut u, id, session_id, block_id, c) }
             let fx = u.m.apply_event(id, event)
             l.on_effects(mut u, mut w, move fx)
             l.close_unplaced(mut u, mut w)
@@ -289,13 +294,41 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
     }
 }
 
-/// Shows what a program wrote. Only the one in front of the person gets to change the clipboard.
+/// Shows what a program wrote.
 fn Ui.take_output(mut u: Ui, host: str, block: str, bytes: [u8], now: u64) {
     let .Some(k) = u.pane_ix(host, block) else { return }
     let acts: Vec<ui.terminal.PaneAction> = []
     u.panes[k].term.feed_deferred(bytes, now, mut acts)
-    let front = u.active && u.cfg.programs_may_copy && host == u.m.host && block == u.m.focused_block()
-    if front { for a in move acts { if move a is .CopyText(s) { u.out.push(.Copy(s)) } } }
+    u.take_clips(host, block, move acts)
+}
+
+/// A program copied text. What it wrote says so too, but the terminal takes no text that is longer than `vt.MAX_OSC_BYTES`.
+fn Live.on_copied(mut l: Live, mut u: Ui, host: str, session: str, block: str, c: rexapi.ClipboardWritten) {
+    if !u.in_use(host, block) || !u.cfg.programs_may_copy { return }
+    l.copies_seen += 1
+    let size = c.bytes ?? (if c.text is .Some(s) { s.len() } else { 0u64 })
+    if size > COPY_MAX { u.toast = "Not copied: the program's text is over 4 MB."; u.dirty = true; return }
+    // In base64, with the start of the sequence.
+    if size * 4 / 3 + 32 < vt.MAX_OSC_BYTES { return }
+    if c.text is .Some(s) { u.out.push(.Copy(s.clone())) } else if c.id is .Some(id) { l.ask_copy(host, session, block, id, l.copies_seen, "") }
+}
+
+fn Live.ask_copy(mut l: Live, host: str, session: str, block: str, id: u64, nth: u64, move got: str) {
+    let args = rexapi.TerminalClipboardReadRequest { id: .Some(id), offset: .Some(got.len().to_i64()), max_bytes: .Some(983_040) }
+    let ask = std.json.encode(rexapi.BlockCall { session_id: session.clone(), block_id: block.clone(), args })
+    l.ask(host, rexapi.TerminalClipboardReadRequest.METHOD, ask, .Copied { session: session.clone(), block: block.clone(), id, nth, got })
+}
+
+/// Takes a part of a long copy. It ends for nothing once the program copied again, or its pane is not in use any more.
+fn Live.took_copy(mut l: Live, mut u: Ui, host: str, session: str, block: str, id: u64, nth: u64, move got: str, result: Result<str, link.CallError>) {
+    if nth != l.copies_seen || !u.in_use(host, block) { return }
+    if result is .Ok(text) && (try std.json.decode<rexapi.TerminalClipboardReadResponse>(text)) is .Ok(r) && r.id == id && got.len() + r.data.len() <= COPY_MAX {
+        got.push(r.data)
+        if r.eof { u.out.push(.Copy(got)); return }
+        if !r.data.is_empty() { l.ask_copy(host, session, block, id, nth, move got); return }
+    }
+    u.toast = "Not copied: the server didn't give the program's text."
+    u.dirty = true
 }
 
 fn restore(mut u: Ui, k: u64, move t: vt.Terminal, password: bool) {
@@ -501,6 +534,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     let why = l.waiting[i].why.clone()
     drop_at(mut l.waiting, i)
     if why is .Steer(ses) { for f in u.m.steered(host, ses) { if f is .FetchView { session, .. } { l.ask_view(host, session) } } }
+    if why is .Copied { session, block, id, nth, got } { l.took_copy(mut u, host, session, block, id, nth, got.clone(), result); return }
     if why is .Upload { u.upload_over(call, result); return }
     if why is .Dropped(first) { l.took_drop(mut u, first, result); return }
     if why is .Placed { from, to, cell, items } { l.placed(mut u, from, to, cell, items, result); return }
@@ -557,7 +591,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     }
     u.dirty = true
     match why {
-        .Asked | .Own | .Upload | .Dropped(_) | .Placed { .. } | .Dragging { .. } | .Download | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        .Asked | .Own | .Upload | .Dropped(_) | .Placed { .. } | .Dragging { .. } | .Download | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Copied { .. } | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
         // A new tab and a new split both name their panes.
         .Made => if (try std.json.decode<rexapi.SessionNewSplitResponse>(text)) is .Ok(r) && r.block_ids is .Some(all) && !all.is_empty() && all[0] is .Some(b) { u.m.turn_to(model.clean_line(b)) }
         .Show(since) => {
@@ -696,7 +730,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         }
         .Win(.Close) => u.closing = true
         // Done by the time it gets here. A new `Out` is an error until it is in one of the four.
-        .Copy(_) | .Select(_) | .AskPaste { .. } | .AskSecret | .FocusField | .FullScreen | .Raise(_) | .Win(_) => {}
+        .Copy(_) | .Select(_) | .AskPaste { .. } | .AskSecret | .ReadClip(_) | .FocusField | .FullScreen | .Raise(_) | .Win(_) => {}
         .GiveFiles { .. } | .TakeDrop { .. } | .AskImage { .. } => {}
         .AskDrag { at, cell } => { let (method, payload) = drag_call(at, cell); l.call(mut w, at.host, method, payload, .Dragging { block: at.block.clone(), cell }) }
         .HandFiles { from, to, cell, items } => l.hand_files(mut u, mut w, from, to, cell, items)

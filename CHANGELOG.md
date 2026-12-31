@@ -28,6 +28,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Font picker, font styles and ligatures:** Pick from the fixed-width fonts on your computer in `Settings > Terminal`, with a style like Light. Ligatures can be turned off
 - **Tabs in their own window:** Drag a tab or a pane out of the window, or pick `Move Tab to New Window` in the tab's menu. Close that window and the tab is still in its session
 - **Notification sounds:** Hear when a program needs you, fails or finishes while you look elsewhere. Turn them off in `Settings > Notifications`
+- **Clipboard access for programs:** Programs can read your clipboard with OSC 52 once you allow it, and long copies from programs work now too. Pick ask, allow or deny in `Settings > Terminal`
 - **Zoom the whole app:** Make everything bigger or smaller, from 80% to 200%, in `Settings > Appearance` or with `Zoom In` and `Zoom Out`. Give them a shortcut in `Settings > Shortcuts`
 - **Startup command:** Pick another shell or type a command of your own for new tabs, splits and sessions on this computer, in `Settings > Terminal`. If it can't start, you get your default shell instead
 - **Font size for each pane:** `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+wheel` only change the pane you're in or point at, and `Ctrl+0` puts it back. For every pane at once there's `Increase Font Size in All Panes`

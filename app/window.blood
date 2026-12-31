@@ -228,6 +228,7 @@ fn Win.local(mut w: Win, mut u: Ui, move o: Out) -> Option<Out> needs { ui.Windo
             if w.sh.clipboard_read() is .Some(s) { u.paste(FocusAt { host, session, block }, s) } else { return .Some(.AskImage { host, session, block }) }
         }
         .AskSecret => if w.sh.clipboard_read() is .Some(s) { u.add_secret(s) }
+        .ReadClip(a) => u.answer_clip(a, w.sh.clipboard_read() ?? "")
         .FocusField => { w.focus_field = true; u.dirty = true }
         .FullScreen => { ui.engine.Backend.fullscreen(mut w.sh); u.dirty = true }
         .Raise(token) => { let _ = w.sh.activate(token) }
@@ -294,6 +295,7 @@ fn Win.tick(mut w: Win, mut u: Ui, now: u64) {
     u.tick_numbers(now)
     u.tick_logins(now)
     u.tick_keys(now)
+    u.tick_clip(now)
     guide_tick(mut u, w.scene, now)
     way_back_tick(mut u, mut w.scene, now)
     // The list has its new rows once they were drawn.
@@ -410,6 +412,7 @@ fn Win.rest(w: Win, u: Ui, now: u64) -> u64 {
     if u.numbers_ns is .Some(at) { until = std.num.min(until, at) }
     if u.login_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.keys_wake() is .Some(at) { until = std.num.min(until, at) }
+    if u.clip_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.pair_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.way_back is .Some(_) { until = std.num.min(until, now + FRAME_NS) }
     if u.reveal { until = std.num.min(until, now + FRAME_NS) }

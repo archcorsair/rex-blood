@@ -97,6 +97,8 @@ pub enum Overlay {
     Ask
     /// What the login to a host waits for: the first of `Ui.logins`.
     Login
+    /// Whether a program may read the clipboard, the one in `Ui.clip_ask`.
+    Clip
 }
 
 /// How sure discovery is that a machine runs Rex.
@@ -257,6 +259,9 @@ pub struct Ui {
     /// What scripts ask, the first one first, and the row at the top of its list.
     pub asks: Vec<Question> = []
     pub ask_top: u64 = 0
+    /// The program that asks to read the clipboard. After a no: its host and pane, and what `touches` was.
+    pub clip_ask: Option<ClipAsk> = .None
+    pub clip_no: Option<(str, str, u64)> = .None
     /// The modifiers that are held, when the keys of the tabs show for them, and whether they do.
     pub held: settings.Chord = settings.Chord {}
     pub numbers_ns: Option<u64> = .None
