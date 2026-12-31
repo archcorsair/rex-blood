@@ -526,6 +526,29 @@ test "moving the pointer takes the size back once another client took it" {
     assert !r.claims(380, 300)
 }
 
+test "a size that another client left behind is asked for again" {
+    // A phone took the size, then its connection dropped. Nobody owned the pane, and it stayed as narrow as the phone.
+    let r = Rig.open(false)
+    defer r.close()
+    let .Some(i) = r.u.pane_ix("1", "a1") else { assert false; return }
+    let (cols, rows) = (r.u.panes[i].term.term.cols(), r.u.panes[i].term.term.rows())
+    let fits = vt.GridSize { cols: cols + 52, rows }
+    r.u.panes[i].live = true
+    r.u.claim = false
+    r.u.active = false
+    r.u.set_owner(i, "c2")
+    assert !r.u.left_sized(i, fits)
+    // Even in a window that isn't in use, and only while the size differs.
+    r.u.set_owner(i, "")
+    assert r.u.left_sized(i, fits) && !r.u.left_sized(i, vt.GridSize { cols, rows })
+    // Once asked, another client without a claim may size it, until the person does something here.
+    r.u.panes[i].left = false
+    assert !r.u.left_sized(i, fits)
+    r.u.active = true
+    r.u.claim = true
+    assert r.u.left_sized(i, fits)
+}
+
 test "a path is a link once its file is found, and text like any other when it isn't" {
     for there in [true, false] {
         let r = Rig.open(false)

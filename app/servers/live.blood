@@ -695,7 +695,8 @@ fn Live.sync_panes(mut l: Live, mut u: Ui, mut w: Wires, now: u64) {
                 if !l.opened.contains((host.clone(), session.clone())) { l.opened.push((host.clone(), session.clone())) }
                 u.panes[k].sent = .Some(grid)
             }
-            .Some(was) => if was != grid && u.drag.is_empty() {
+            .Some(was) => if (was != grid || u.left_sized(k, grid)) && u.drag.is_empty() {
+                u.panes[k].left = false
                 let _ = w.client.send(.Resize { host: num, block: pr.block.clone(), size })
                 u.panes[k].sent = .Some(grid)
             }

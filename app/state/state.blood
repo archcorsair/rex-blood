@@ -19,6 +19,8 @@ pub struct Pane {
     pub shape: str = ""
     /// Which client the server sizes it for, or empty.
     pub owner: str = ""
+    /// The client that sized it left, and it keeps that size until somebody asks for another one.
+    pub left: bool = false
     /// When it was last on screen, to know which to drop first.
     pub used_ns: u64 = 0
     pub copying: Option<CopyMode> = .None
@@ -482,7 +484,7 @@ pub fn Ui.repaint(mut u: Ui) {
 }
 
 /// Lets the next look at the screen open its stream afresh. The last picture stays until then.
-pub fn Pane.forget(mut p: Pane) { p.sent = .None; p.ended = .No; p.live = false; p.owner = ""; p.told = "" }
+pub fn Pane.forget(mut p: Pane) { p.sent = .None; p.ended = .No; p.live = false; p.owner = ""; p.left = false; p.told = "" }
 
 /// A theme as `terminal.set_theme` takes it.
 fn colors_text(t: ui.terminal.Theme, dark: bool) -> str {
@@ -498,7 +500,9 @@ priv fn hex(c: ui.terminal.Srgb) -> str { std.enc.hex_str([c.r, c.g, c.b]) }
 /// Notes whose size is in force in a pane.
 pub fn Ui.set_owner(mut u: Ui, i: u64, owner: str) {
     let me = if u.m.host_ix(u.panes[i].host) is .Some(h) { u.m.hosts[h].client_id.clone() } else { "" }
-    if !owner.is_empty() && owner != me && owner != u.panes[i].owner { u.lost_at = .Some((u.px, u.py)) }
+    let was = u.panes[i].owner.clone()
+    if !owner.is_empty() && owner != me && owner != was { u.lost_at = .Some((u.px, u.py)) }
+    if owner.is_empty() { if !was.is_empty() && was != me { u.panes[i].left = true } } else { u.panes[i].left = false }
     u.panes[i].owner = owner.clone()
 }
 
@@ -511,6 +515,13 @@ pub fn Ui.other_size(u: Ui, i: u64) -> Option<str> {
     let (cols, rows) = (u.panes[i].term.term.cols(), u.panes[i].term.term.rows())
     if cols == fits.cols && rows == fits.rows { return .None }
     .Some("${cols}×$rows")
+}
+
+/// A client that sized pane `i` left it at that size, so ours, `fits`, has to be asked for again. With no owner the
+/// server takes any size at once. The client may have left unseen, so what the person does here asks too.
+pub fn Ui.left_sized(u: Ui, i: u64, fits: vt.GridSize) -> bool {
+    let p = u.panes[i]
+    p.owner.is_empty() && p.live && (p.left || (u.claim && (u.active || u.by_pointer))) && (p.term.term.cols() != fits.cols || p.term.term.rows() != fits.rows)
 }
 
 /// Applies the look to one terminal.

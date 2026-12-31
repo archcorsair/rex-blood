@@ -24,7 +24,8 @@ pub enum Command {
     OpenTerminal { host: u32, session: str, block: str, size: Option<wire.Size> = .None }
     CloseTerminal { host: u32, block: str }
     /// The size this client wants. The server uses it while we own the block or nobody does. It is
-    /// sent again after a reconnect. Only the newest of several waiting sizes is sent.
+    /// sent again after a reconnect. Only the newest of several waiting sizes is sent. The same size
+    /// again asks the server again, for when another client left the terminal at its own.
     Resize { host: u32, block: str, size: wire.Size }
     /// Send a file to a terminal's machine. Once it is there, the terminal types its path as if it was
     /// pasted. `.Uploading` says how far it is, and a `.Reply` with the same `call` follows as for

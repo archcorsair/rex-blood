@@ -16,6 +16,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### Fixed
 
+- **Panes go back to the size of your window:** After you looked at them on your phone, they no longer stay as narrow as it was
 - **Pictures keep their shape:** The file viewer no longer stretches them
 
 ## 0.0.2 - 2026-12-31

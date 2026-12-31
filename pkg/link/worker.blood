@@ -216,7 +216,7 @@ priv fn host_obey(mut h: Host, mut hub: Hub, move command: Command) needs { std.
                 return
             }
         }
-        .Resize { block, size, .. } => for p in mut h.panes { if p.block == block { p.size = .Some(size) } },
+        .Resize { block, size, .. } => for p in mut h.panes { if p.block == block { p.size = .Some(size); p.sent = .None } },
     }
 }
 
