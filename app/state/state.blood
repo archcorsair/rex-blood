@@ -141,7 +141,7 @@ pub struct Fonts {
 }
 
 /// The pane that has the keyboard.
-@derive(Eq)
+@derive(Eq, Show)
 pub struct FocusAt { pub host: str = "", pub session: str = "", pub block: str = "" }
 
 /// A divider being dragged.

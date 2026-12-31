@@ -84,6 +84,12 @@ priv fn note_block(mut h: Host, v: rexapi.ViewBlock) {
     b.creator = line(v.creator_name)
     b.flavor = line(v.flavor)
     b.terminal = like_terminal(v.ui, b.creator)
+    b.drags = v.drag ?? false
+    let kinds = v.drop ?? []
+    b.takes_files = kinds.contains("file")
+    b.takes_folders = kinds.contains("directory")
+    b.machine = line(v.host_id)
+    b.elsewhere = v.host is .Some(_)
     b.unavailable = ""
     if v.availability is .Some(a) && a.state != "starting" {
         let why = clean_line(a.message ?? a.reason)

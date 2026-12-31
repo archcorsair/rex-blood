@@ -9,7 +9,7 @@ pub const DEMO_NOW: u64 = 1_790_000_000
 priv fn put(mut h: model.Host, move d: DemoBlock) {
     let b = model.Block {
         id: d.id.clone(), creator: model.TERMINAL.clone(), flavor: model.SHELL_FLAVOR.clone(), terminal: true, title: d.title, cwd: d.cwd, process: d.program.clone(), user: "mira"
-        seen: false
+        seen: false, takes_files: true, takes_folders: true, machine: "machine-${h.id}"
     }
     if !(d.act is .Idle) { b.records.push(model.StatusRecord { state: d.act, app: d.program.clone(), msg: d.msg, since: DEMO_NOW - d.mins * 60 }) }
     h.blocks.insert(d.id, move b)

@@ -154,14 +154,15 @@ fn Win.handle(mut w: Win, mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool 
 
 /// Another program drags something over the window, or drops it.
 fn Win.on_drag(w: Win, mut u: Ui, d: ui.DragOver) needs { ui.LinuxHost } {
-    let to: str = if d.step is .Left { "" } else { u.taker_at(d.x, d.y) }
+    let to: str = if d.step is .Left { "" } else { u.taker_at(d.x, d.y, d.files) }
     if d.step is .Over { w.sh.take_drag(!to.is_empty()) }
     let mark: str = if d.step is .Over { to.clone() } else { "" }
     if mark != u.drop_on { u.drop_on = mark; u.dirty = true }
     if !(d.step is .Dropped) { return }
     if to.is_empty() { w.sh.drag_done(); return }
     u.focus_pane(to)
-    u.out.push(.TakeDrop { host: u.m.host.clone(), session: u.m.session.clone(), block: to })
+    let cell: (u64, u64) = if u.pane_at(d.x, d.y) is .Some(p) { u.cell_at(p, d.x, d.y) } else { (0, 0) }
+    u.out.push(.TakeDrop { host: u.m.host.clone(), session: u.m.session.clone(), block: to, cell })
 }
 
 /// Something in the sidebar or the tab bar that a press can be about.

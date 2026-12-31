@@ -55,11 +55,13 @@ fn Files.take_picture(mut f: Files, move p: Incoming) needs { ui.WindowHost, std
 fn Files.local(mut f: Files, mut l: Live, mut u: Ui, mut win: Win, move o: Out) -> Option<Out> needs { ui.WindowHost, ui.LinuxHost, std.sys.Fs, std.sys.Net, std.sys.Random } {
     match move o {
         .GiveFiles { host, session, block, list } => l.give_files(mut u, FocusAt { host, session, block }, list)
-        .TakeDrop { host, session, block } => {
+        .TakeDrop { host, session, block, cell } => {
             let at = FocusAt { host, session, block }
             let list = win.sh.offered_files(.Drop) ?? ""
             if !file_urls(list).is_empty() {
-                l.give_files(mut u, at, list)
+                l.give_files(mut u, at, list, .Some(cell))
+                win.sh.drag_done()
+            } else if !u.takes_files(at.block) {
                 win.sh.drag_done()
             } else if win.sh.offered_image(.Drop) is .Some((ending, fd)) {
                 f.take_picture(Incoming.picture(at, ending, move fd, win.sh))
@@ -169,22 +171,24 @@ fn file_urls(list: str) -> Vec<str> {
 
 /// Files from another program for a pane: a terminal on this computer gets their paths, and one elsewhere
 /// the files, whose paths its server types once all of them are there. Older servers take them only into their
-/// folder for uploads, and no folders.
-fn Live.give_files(mut l: Live, mut u: Ui, at: FocusAt, list: str) needs { std.sys.Fs, std.sys.Random } {
+/// folder for uploads, and no folders. A file browser takes a copy. `cell` is where they were dropped.
+fn Live.give_files(mut l: Live, mut u: Ui, at: FocusAt, list: str, cell: Option<(u64, u64)> = .None) needs { std.sys.Fs, std.sys.Random } {
     u.dirty = true
     let me = read_file("/proc/sys/kernel/hostname").trim().clone()
     let paths: Vec<str> = []
     for url in file_urls(list) { let path = path_in_url(url, me); if !path.is_empty() { paths.push(path) } }
     if paths.is_empty() { u.toast = "Those files are on another computer."; return }
     let .Some(h) = u.m.host_ix(at.host) else { return }
-    if u.m.hosts[h].kind is .Local {
+    let (terminal, elsewhere) = if u.m.hosts[h].blocks.get_view(at.block) is .Some(b) { (b.creator == model.TERMINAL, b.elsewhere) } else { return }
+    if u.m.hosts[h].kind is .Local && !elsewhere && !terminal { l.place_files(u, at, cell, paths); return }
+    if u.m.hosts[h].kind is .Local && !elsewhere {
         let words: Vec<str> = []
         for x in paths { words.push(shell_word(x, l.ctx.home)) }
         // With a space after them, as a server types those of uploaded files.
         u.paste(at, "${std.text.join(words, " ")} ")
         return
     }
-    if u.m.hosts[h].api_revision >= wire.Feature.TerminalDrop.since().to_u64() { l.drop_files(mut u, at, paths); return }
+    if !terminal || u.m.hosts[h].api_revision >= wire.Feature.TerminalDrop.since().to_u64() { l.drop_files(mut u, at, paths, cell); return }
     let files: Vec<(str, u64)> = []
     for x in paths {
         let name = model.base_name(x)
@@ -211,14 +215,14 @@ fn can_read(path: str) -> bool needs { std.sys.Fs } {
     match try std.sys.Fs.open(path, .Read) { .Ok(fd) => (try std.sys.Fs.close(move fd)) is .Ok(_), .Err(_) => false }
 }
 
-/// The terminal at a point, which takes what is dropped there.
-fn Ui.taker_at(u: Ui, x: f32, y: f32) -> str {
+/// The pane at a point, if it takes what is dropped there. Only terminals take more than `files`.
+fn Ui.taker_at(u: Ui, x: f32, y: f32, files: bool) -> str {
     if !(u.overlay is .None) { return "" }
     let .Some(p) = u.pane_at(x, y) else { return "" }
-    if u.takes_files(p.block) { p.block.clone() } else { "" }
+    if u.takes_files(p.block) || (files && u.block(p.block) is .Some(b) && b.takes_files) { p.block.clone() } else { "" }
 }
 
-/// Only terminals take files. A file browser is drawn as one, but isn't one.
+/// Whether files pasted into a pane go there, or their paths. A file browser is drawn as a terminal, but isn't one.
 fn Ui.takes_files(u: Ui, block: str) -> bool {
     if u.block(block) is .Some(b) { b.creator == model.TERMINAL } else { false }
 }
@@ -280,6 +284,8 @@ fn Ui.has_uploads(u: Ui, block: str) -> bool { u.uploads.any({ x => x.host == u.
 
 fn upload_line(x: Upload) -> str {
     match x.state {
+        // Nobody knows how much is in a folder of another machine.
+        .Going if x.size == 0 && x.done > 0 => "Uploading, ${size_text(x.done)}"
         .Going => "Uploading, ${if x.size == 0 { 0u64 } else { std.num.min(x.done, x.size) * 100 / x.size }}%"
         .Done => "Uploaded"
         .Failed(why) => why.clone()

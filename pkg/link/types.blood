@@ -40,6 +40,11 @@ pub enum Command {
     /// Fetch a file from a terminal's machine. Its bytes come as `.Downloading`, and a `.Reply` with the same
     /// `call` ends it, unless it is canceled. A relative path starts where the terminal's program is.
     Download { host: u32, session: str, block: str, call: u64, path: str }
+    /// Fetch what a pane gives to be dragged, as its answer names it: a tar, also of a single file. The rest is as for
+    /// `.Download`.
+    FetchDragged { host: u32, session: str, block: str, call: u64, ref: str }
+    /// Read no more of a `.Download` or `.FetchDragged` for now, or go on.
+    HoldDownload { host: u32, call: u64, on: bool }
     CancelDownload { host: u32, call: u64 }
     /// Lead a port of this computer to `port` of `to`, as the host's machine sees it, until
     /// `CloseForward` or a `.ForwardEnded`. The UI picks the number. It listens on 127.0.0.1 only, on

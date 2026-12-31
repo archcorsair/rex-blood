@@ -144,7 +144,7 @@ priv fn obey(mut w: Worker, serial: u64, move command: Command) needs { std.sys.
         return
     }
     let .Some(i) = at else {
-        if command is .Call { call, .. } | .Upload { call, .. } | .SendDrop { call, .. } | .Download { call, .. } {
+        if command is .Call { call, .. } | .Upload { call, .. } | .SendDrop { call, .. } | .Download { call, .. } | .FetchDragged { call, .. } {
             hub_emit(mut w.hub, serial, 64, .Reply { host: id, call, seq: 0, result: .Err(.Offline) })
         }
         if command is .Forward { forward, .. } {
@@ -177,6 +177,8 @@ priv fn command_host(c: Command) -> u32 {
         .SendDrop { host, .. } => host,
         .Feed { host, .. } => host,
         .Download { host, .. } => host,
+        .FetchDragged { host, .. } => host,
+        .HoldDownload { host, .. } => host,
         .CancelDownload { host, .. } => host,
         .Forward { host, .. } => host,
         .CloseForward { host, .. } => host,
@@ -213,7 +215,16 @@ priv fn host_obey(mut h: Host, mut hub: Hub, move command: Command) needs { std.
         .CancelUpload { call, .. } => upload_cancel(mut h, mut hub, call),
         .SendDrop { session, block, call, ref, size, .. } => host_send_drop(mut h, mut hub, call, session, block, ref, size)?,
         .Feed { call, data, last, .. } => upload_more(mut h, call, move data, last),
-        .Download { session, block, call, path, .. } => host_download(mut h, mut hub, call, session, block, path)?,
+        .Download { session, block, call, path, .. } => {
+            let id = std.Uuid.v4() ?? { fail .Protocol { why: "no random numbers" } }
+            let args = rexapi.TerminalDownloadBeginRequest { ref: "download:$id", path }
+            host_download(mut h, mut hub, call, rexapi.TerminalDownloadBeginRequest.method(), std.json.encode(rexapi.BlockCall { session_id: session, block_id: block, args }))?
+        }
+        .FetchDragged { session, block, call, ref, .. } => {
+            let args = rexapi.DataConnectRequest { session_id: session, block_id: block, data_ref_id: ref, subprotocol: .Some(wire.BYTES_SUBPROTOCOL) }
+            host_download(mut h, mut hub, call, rexapi.DataConnectRequest.method(), std.json.encode(args))?
+        }
+        .HoldDownload { call, on, .. } => for d in mut h.downloads { if d.call == call { d.held = on } },
         .CancelDownload { call, .. } => download_cancel(mut h, mut hub, call),
         .Forward { forward, session, to, port, local, block, .. } => host_forward(mut h, mut hub, forward, session, to, port, local, block),
         .CloseForward { forward, .. } => host_unforward(mut h, mut hub, forward)?,

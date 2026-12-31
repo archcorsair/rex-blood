@@ -220,7 +220,7 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Ctrl+1, Ctrl+2, Ctrl+3 | In the open list: sessions, panes, activity |
 | Ctrl+J, Ctrl+K | Move down and up in any list, like the arrow keys |
 | Ctrl+Alt+U | Mark the tab as unread, to come back to it later. The next visit clears the mark |
-| Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste. A pasted image is uploaded and its path typed. Copied files and folders are uploaded too, or just their paths typed when the terminal is on this computer. At a shell's prompt they go into the folder it is in, and one whose name is taken gets a number. Folders, and the shell's own folder, need Rex 1.1.0 or newer. Dropping files, images or text on a terminal does the same |
+| Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste. A pasted image is uploaded and its path typed. Copied files and folders are uploaded too, or just their paths typed when the terminal is on this computer. At a shell's prompt they go into the folder it is in, and one whose name is taken gets a number. Folders, and the shell's own folder, need Rex 1.1.0 or newer. Dropping files, images or text on a terminal does the same, and files dropped on a file browser are copied into the folder it shows |
 | Ctrl+Shift+M | Copy mode, see below |
 | Ctrl+Shift+I | Insert a path: a list of the files and folders there. Tab completes |
 | Ctrl+Shift+E | Open Rex's file browser beside the pane, in the pane's folder. Enter opens a file in a viewer. It needs Rex 1.1.0 or newer |
@@ -245,6 +245,11 @@ drag resizes in both directions. With the sidebar hidden, the empty part of the 
 
 Drop a tab or a pane outside the window and it opens in a window of its own. `Move Tab to New Window` in the tab's menu does the
 same. The tab stays in its session, so closing that window closes nothing in it
+
+Files and folders move between panes too: drag one out of a file browser onto a terminal to type its path, or onto another file
+browser to copy it there. Hold it over a tab to open that tab first, also one of another host. Between hosts the files go through
+this computer, and a terminal there gets the path of the copy. The original always stays, and a copy whose name is taken gets a
+number. It needs Rex 1.1.0 or newer on both hosts
 
 Minimized floating panes wait in the lower right corner of their tab, also those you minimized in another client. Click one to
 bring it back
@@ -378,6 +383,7 @@ Changes to the file apply when you save
 - A change to Plasma's title bar buttons shows after you restart the app
 - Notifications make no sound on Plasma before 6.4
 - A port is forwarded only by a click on a link, and links to names such as `app.localhost` open without a forward
+- Files can't be dragged out of the window to other apps
 - Output can be missing or repeated right after a busy pane opens or reconnects. Open the pane again when it is quiet
 
 ## Contribute

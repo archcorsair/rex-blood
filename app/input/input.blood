@@ -737,7 +737,7 @@ fn Ui.tell_focus(mut u: Ui, at: FocusAt, on: bool) {
 
 /// The pointer shape for where it is.
 pub fn Ui.cursor(u: Ui) -> ui.PointerCursor {
-    if u.carry is .Some(c) && c.on { return if c.load is .Pane(_) { .Grabbing } else { .Default } }
+    if u.carry is .Some(c) && c.on { return if c.load is .Pane(_) | .Files(_) { .Grabbing } else { .Default } }
     if !u.drag.is_empty() { return resize_cursor(u.drag.map({ d => d.axis })) }
     if !(u.overlay is .None) { return .Default }
     if u.grab is .SideEdge || (u.grab is .None && u.on_side_edge(u.px, u.py)) { return .ResizeEW }

@@ -7,7 +7,7 @@ priv const DOWNLOAD_PATIENCE: u64 = 60 * SECOND
 
 priv struct Download {
     call: u64
-    /// The server's name for the stream, which is also what the UI's reading is counted under.
+    /// What the UI's reading is counted under.
     source: str
     size: u64 = 0
     /// The first message for its connection, once the server gave a ticket.
@@ -18,27 +18,27 @@ priv struct Download {
     open: bool = false
     unread: u64 = 0
     paused: bool = false
+    /// The UI wants no more for now.
+    held: bool = false
     /// When to give up.
     due: u64 = NEVER
     over: Option<Result<str, CallError>> = .None
 }
 
-priv fn host_download(mut h: Host, mut hub: Hub, call: u64, session: str, block: str, path: str) needs { std.sys.Random } fails { Fault } {
+/// Asks for the ticket of a file's stream.
+priv fn host_download(mut h: Host, mut hub: Hub, call: u64, method: str, payload: str) fails { Fault } {
     let refused: Option<CallError> = .None
     if !(h.step is .Ready) {
         refused = .Some(.Offline)
     } else if h.pending.len() >= MAX_CALLS || h.downloads.len() >= MAX_DOWNLOADS {
         refused = .Some(.Busy)
     } else {
-        let id = std.Uuid.v4() ?? { fail .Protocol { why: "no random numbers" } }
-        let args = rexapi.TerminalDownloadBeginRequest { ref: "download:$id", path: path.clone() }
-        let payload = std.json.encode(rexapi.BlockCall { session_id: session.clone(), block_id: block.clone(), args })
         let due = hub.now + ANSWER_LIMIT
-        if host_send(mut h, mut hub, rexapi.TerminalDownloadBeginRequest.method(), payload, due, .Download { call })? is .Some(e) {
+        if host_send(mut h, mut hub, method, payload, due, .Download { call })? is .Some(e) {
             if !(e is .TooLarge { .. }) { fail wire_fault(e) }
             refused = .Some(.TooLarge)
         } else {
-            h.downloads.push(Download { call, source: "download:$id" })
+            h.downloads.push(Download { call, source: "download:$call" })
         }
     }
     if move refused is .Some(why) {
@@ -96,12 +96,14 @@ priv fn download_tick(mut h: Host, i: u64, mut hub: Hub) needs { std.sys.Net, st
             h.downloads[i].conn = hub_open(mut hub, h.target, h.addrs, wire.DATA_PATH, wire.BYTES_SUBPROTOCOL, wire.DATA_MESSAGE_LIMIT, h.id, true)?
             return
         }
-        let full = h.downloads[i].unread > PANE_UNREAD
+        let full = h.downloads[i].unread > PANE_UNREAD || h.downloads[i].held
         if full != h.downloads[i].paused {
             h.downloads[i].paused = full
             h.downloads[i].due = hub.now + DOWNLOAD_PATIENCE
             hub_pause(mut hub, h.downloads[i].conn, full)
         }
+        // Whoever holds it may take as long as it takes.
+        if h.downloads[i].held { h.downloads[i].due = NEVER } else if h.downloads[i].due == NEVER { h.downloads[i].due = hub.now + DOWNLOAD_PATIENCE }
         if hub.now >= h.downloads[i].due { fail Fault.Timeout }
         Option<Fault>.None
     } catch { f => Option<Fault>.Some(f) }

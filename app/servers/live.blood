@@ -45,6 +45,11 @@ enum Purpose {
     Upload
     /// Where the server takes what was dropped. The number is that of the first upload.
     Dropped(u64)
+    /// Telling a server the paths of files for one of its panes.
+    Placed { from: FocusAt, to: FocusAt, cell: (u64, u64), items: Vec<DragItem> }
+    /// What can be dragged from a cell of this pane.
+    Dragging { block: str, cell: (u64, u64) }
+    /// A file on its way here, to stay or to go on to another machine.
     Download
     /// Whether a file behind a link in this pane is there.
     Find { block: str, link: ui.terminal.HoverLink }
@@ -237,7 +242,7 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
             u.dirty = true
         }
         .Uploading { call, done, .. } => u.upload_moved(call, done)
-        .Downloading { call, size, bytes, .. } => l.landed.push(.Bytes { call, size, bytes })
+        .Downloading { call, size, bytes, .. } => if l.parcel_of(call) is .Some((i, k)) { l.drops[i].parcels[k].from.got.push(move bytes) } else { l.landed.push(.Bytes { call, size, bytes }) }
         .Forwarded { forward, port, block, .. } => u.forward_ready(id, forward, port, block)
         .ForwardEnded { forward, fault, .. } => u.forward_over(id, forward, fault)
         .Reply { call, result, .. } => {
@@ -498,6 +503,9 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     if why is .Steer(ses) { for f in u.m.steered(host, ses) { if f is .FetchView { session, .. } { l.ask_view(host, session) } } }
     if why is .Upload { u.upload_over(call, result); return }
     if why is .Dropped(first) { l.took_drop(mut u, first, result); return }
+    if why is .Placed { from, to, cell, items } { l.placed(mut u, from, to, cell, items, result); return }
+    if why is .Dragging { block, cell } { u.took_drag(host, block, cell, dragged_items(result)); return }
+    if why is .Download && l.parcel_of(call) is .Some((i, k)) { l.fetched(mut u, i, k, result); return }
     if why is .Download { l.landed.push(.End { call, result }); return }
     if why is .Find { block, link } {
         let name = split_path(path_there(link.target)).1
@@ -549,7 +557,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     }
     u.dirty = true
     match why {
-        .Asked | .Own | .Upload | .Dropped(_) | .Download | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        .Asked | .Own | .Upload | .Dropped(_) | .Placed { .. } | .Dragging { .. } | .Download | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
         // A new tab and a new split both name their panes.
         .Made => if (try std.json.decode<rexapi.SessionNewSplitResponse>(text)) is .Ok(r) && r.block_ids is .Some(all) && !all.is_empty() && all[0] is .Some(b) { u.m.turn_to(model.clean_line(b)) }
         .Show(since) => {
@@ -690,6 +698,8 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         // Done by the time it gets here. A new `Out` is an error until it is in one of the four.
         .Copy(_) | .Select(_) | .AskPaste { .. } | .AskSecret | .FocusField | .FullScreen | .Raise(_) | .Win(_) => {}
         .GiveFiles { .. } | .TakeDrop { .. } | .AskImage { .. } => {}
+        .AskDrag { at, cell } => { let (method, payload) = drag_call(at, cell); l.call(mut w, at.host, method, payload, .Dragging { block: at.block.clone(), cell }) }
+        .HandFiles { from, to, cell, items } => l.hand_files(mut u, mut w, from, to, cell, items)
         .FindThere { host, session, block, link } => {
             let (dir, name) = split_path(path_there(link.target))
             if name.is_empty() { return }

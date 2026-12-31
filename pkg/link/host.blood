@@ -482,9 +482,12 @@ priv fn host_answer(mut h: Host, mut hub: Hub, move what: Purpose, seq: u64, mov
             upload_ticket(mut h, call, move ticket)
         }
         .Download { call } => {
-            let r = std.json.decode<rexapi.TerminalDownloadBeginResponse>(payload) ?? { fail .Protocol { why: "a malformed download_begin result" } }
-            let ticket = try { wire.Ticket.parse(r.ticket ?? "")? } catch { e => fail wire_fault(e) }
-            download_ticket(mut h, call, move ticket, std.num.max(r.size, 0).to_u64())
+            // Only a file's answer has its size.
+            let (text, size) = try { let c = std.json.Cursor.new(std.bytes.of_str(payload)); (c.field("ticket")?.as_str()?, c.i64_or("size", 0)?) } catch {
+                std.json.Bad { .. } => fail .Protocol { why: "a download without a ticket" },
+            }
+            let ticket = try { wire.Ticket.parse(text)? } catch { e => fail wire_fault(e) }
+            download_ticket(mut h, call, move ticket, std.num.max(size, 0).to_u64())
         }
         .Dial { forward, session } => {
             let block = try { std.json.Cursor.new(std.bytes.of_str(payload)).field("block_id")?.as_str()? } catch {

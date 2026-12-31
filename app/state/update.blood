@@ -64,8 +64,12 @@ pub enum Out {
     AskImage { pub host: str, pub session: str, pub block: str }
     /// Files another program copied, as a list of addresses.
     GiveFiles { pub host: str, pub session: str, pub block: str, pub list: str }
-    /// Another program dropped something on this pane.
-    TakeDrop { pub host: str, pub session: str, pub block: str }
+    /// Another program dropped something on this cell of a pane.
+    TakeDrop { pub host: str, pub session: str, pub block: str, pub cell: (u64, u64) }
+    /// Ask a pane what can be dragged from this cell.
+    AskDrag { pub at: FocusAt, pub cell: (u64, u64) }
+    /// Give what was dragged out of one pane to a cell of another.
+    HandFiles { pub from: FocusAt, pub to: FocusAt, pub cell: (u64, u64), pub items: Vec<DragItem> }
     CancelUpload { pub host: str, pub call: u64 }
     /// What is in a folder of a pane's machine, for the path lists, or to `open` it in a tab.
     ListDir { pub host: str, pub session: str, pub block: str, pub dir: str, pub prefix: str, pub open: bool }

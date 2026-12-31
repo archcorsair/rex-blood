@@ -1,5 +1,6 @@
-/// Files and folders dropped on a terminal of a server that decides itself where they go: the folder of the shell
-/// at its prompt, or that of its uploads while a program runs. Each one goes there as a tar, read a bit at a time.
+/// Files and folders dropped on a pane whose server decides itself where they go: the folder of the shell at its prompt,
+/// that of its uploads while a program runs, or the one a file browser shows. Each one goes there as a tar, read a bit at
+/// a time from this computer, or passed on as it comes from another machine.
 namespace app
 
 /// The most that is sent of what came together, and how deep its folders go.
@@ -12,7 +13,7 @@ const LOOK_STEP: u64 = 500
 const READ_AHEAD: u64 = 8_388_608
 
 /// What came together. The server keeps all of it or nothing, and takes one after the other.
-struct Delivery { at: FocusAt, parcels: Vec<Parcel>, files: u64 = 0, bytes: u64 = 0, asked: bool = false }
+struct Delivery { at: FocusAt, cell: Option<(u64, u64)> = .None, parcels: Vec<Parcel>, files: u64 = 0, bytes: u64 = 0, asked: bool = false }
 
 struct Parcel {
     call: u64, name: str, folder: bool
@@ -20,11 +21,23 @@ struct Parcel {
     root: str
     /// Itself, and what is in it, each folder before what it holds. The first `looked` of them were looked at.
     entries: Vec<ParcelEntry>, looked: u64 = 0, size: u64 = 0
-    /// Where the server takes it, once it said so.
-    ref: str = ""
+    /// Where the server takes it, once it said so, and whether it is on its way there.
+    ref: str = "", begun: bool = false
     /// What is read next: an entry, and where in its file.
     next: u64 = 0, byte: u64 = 0
     tar: Option<tar.Writer> = .None, read: u64 = 0, whole: bool = false
+    from: Origin = Origin {}
+}
+
+/// Where a parcel comes from that is not on this computer. It has no `entries`: its server packs it.
+struct Origin {
+    at: FocusAt = FocusAt {}
+    /// Its server's name for the content. Nothing for a parcel of this computer.
+    ref: str = "", mime: str = "", size: Option<i64> = .None
+    /// The call that fetches it, what came of it and wasn't passed on yet, and whether that is the end.
+    call: u64 = 0, got: Vec<Vec<u8>> = [], over: bool = false
+    /// More came than the other machine takes at once.
+    held: bool = false
 }
 
 /// `path` goes on from the parcel's, for which it is empty. One without `info` is left out.
@@ -34,7 +47,7 @@ struct ParcelEntry { path: str, depth: u64, info: Option<std.sys.Stat> = .None }
 struct Unsent { call: u64, why: str }
 
 /// Takes what was dropped or pasted. Later turns of the loop do the rest.
-fn Live.drop_files(mut l: Live, mut u: Ui, at: FocusAt, paths: Vec<str>) needs { std.sys.Fs, std.sys.Random } {
+fn Live.drop_files(mut l: Live, mut u: Ui, at: FocusAt, paths: Vec<str>, cell: Option<(u64, u64)>) needs { std.sys.Fs, std.sys.Random } {
     let good: Vec<(str, str, bool)> = []
     for x in paths {
         let path = std.path.normalize(x)
@@ -58,7 +71,7 @@ fn Live.drop_files(mut l: Live, mut u: Ui, at: FocusAt, paths: Vec<str>) needs {
         let call = l.list_upload(mut u, at, model.clean_line(x.0), 0, if good.len() == 1 { "" } else { "$id" }, x.2)
         parcels.push(Parcel { call, name: x.0.clone(), folder: x.2, root: x.1.clone(), entries: [ParcelEntry { path: "", depth: 0 }] })
     }
-    l.drops.push(Delivery { at: at.clone(), parcels })
+    l.drops.push(Delivery { at: at.clone(), cell, parcels })
 }
 
 /// Moves every drop on by a step. Says whether there is more to do at once.
@@ -68,6 +81,7 @@ fn Live.send_drops(mut l: Live, mut u: Ui, mut w: Wires) -> bool needs { std.sys
     while i < l.drops.len() {
         // One that is off the list was canceled, or failed along with another.
         let over = l.drops[i].parcels.any({ x => !x.whole && !u.uploads.any({ y => y.call == x.call && y.state is .Going }) })
+        if over { l.stop_fetches(mut w, i) }
         if over || l.drops[i].parcels.all({ x => x.whole }) { drop_at(mut l.drops, i); continue }
         busy = try { l.send_drop(mut u, mut w, i)? } catch {
             Unsent { call, why } => {
@@ -93,24 +107,27 @@ fn Live.send_drop(mut l: Live, mut u: Ui, mut w: Wires, i: u64) -> bool needs { 
         l.drops[i].asked = true
         let items: Vec<rexapi.DropItem> = []
         for x in l.drops[i].parcels {
-            let size: Option<i64> = if x.folder { .None } else if x.entries[0].info is .Some(st) { .Some(st.len.to_i64()) } else { .None }
-            items.push(rexapi.DropItem { kind: if x.folder { "directory" } else { "file" }, name: .Some(x.name.clone()), size })
+            let size: Option<i64> = if x.folder { .None } else if x.entries.is_empty() { x.from.size } else if x.entries[0].info is .Some(st) { .Some(st.len.to_i64()) } else { .None }
+            items.push(rexapi.DropItem { kind: if x.folder { "directory" } else { "file" }, name: .Some(x.name.clone()), mime: some_id(x.from.mime), size })
         }
-        let ask = rexapi.BlockCall { session_id: at.session.clone(), block_id: at.block.clone(), args: rexapi.TerminalDropRequest { items: .Some(items) } }
-        l.call(mut w, at.host, rexapi.TerminalDropRequest.METHOD, std.json.encode(ask), .Dropped(l.drops[i].parcels[0].call))
+        let (method, payload) = drop_call(u, at, l.drops[i].cell, items)
+        l.call(mut w, at.host, method, payload, .Dropped(l.drops[i].parcels[0].call))
         return false
     }
     // The server reads them in this order, so one starts when all of the one before it is on its way.
     let k = l.drops[i].parcels.find_index({ x => !x.whole }) ?? return false
     let call = l.drops[i].parcels[k].call
     if l.drops[i].parcels[k].ref.is_empty() { return false }
-    if l.drops[i].parcels[k].tar is .None {
+    let ours = l.drops[i].parcels[k].from.ref.is_empty()
+    if !l.drops[i].parcels[k].begun {
         if l.waiting.count({ x => x.why is .Upload }) >= SENT_AT_ONCE { return false }
-        l.drops[i].parcels[k].tar = .Some(tar.Writer.with_options(tar.Options.raw()))
+        l.drops[i].parcels[k].begun = true
+        if ours { l.drops[i].parcels[k].tar = .Some(tar.Writer.with_options(tar.Options.raw())) } else { l.fetch(mut w, i, k)? }
         l.waiting.push(Waiting { call, host: at.host.clone(), why: .Upload })
         let _ = w.client.send(.SendDrop { host: l.wires[wire].num, session: at.session.clone(), block: at.block.clone(), call, ref: l.drops[i].parcels[k].ref.clone(), size: l.drops[i].parcels[k].size })
     }
     let gone: u64 = if u.uploads.find_index({ x => x.call == call }) is .Some(n) { u.uploads[n].done } else { 0 }
+    if !ours { return l.pass_on(mut w, wire, i, k, gone)? }
     if l.drops[i].parcels[k].read >= gone + READ_AHEAD { return false }
     let data = l.drops[i].parcels[k].read_on()?
     l.drops[i].parcels[k].read += data.len()

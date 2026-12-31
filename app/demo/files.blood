@@ -2,8 +2,6 @@
 /// font that has them.
 namespace app
 
-priv const VIEWER: str = "com.superlogical.viewer"
-
 /// What is in a folder: name, size and date. A name that ends in / is a folder.
 priv const IN_HARBOR: [(str, str, str); 5] = [
     ("docs/", "-", "Sep 14 09:12"), ("migrations/", "-", "Sep 21 13:58"), ("src/", "-", "Sep 21 13:51")
@@ -14,8 +12,28 @@ priv const IN_DOCS: [(str, str, str); 3] = [("berths.png", "148k", "Sep 14 09:10
 /// What the file browser or the viewer shows in a pane of this size, or nothing for other blocks.
 fn files_page(b: model.Block, size: vt.GridSize, shape: f32) -> Option<str> {
     if b.flavor == model.BROWSER_FLAVOR { .Some(browser_page(b.cwd, size.cols, size.rows)) }
-    else if b.creator == VIEWER { .Some(viewer_page(size.cols, size.rows, shape)) }
+    else if b.creator == model.VIEWER { .Some(viewer_page(size.cols, size.rows, shape)) }
     else { .None }
+}
+
+/// What can be dragged from a row of the file browser.
+fn row_files(cwd: str, row: u64) -> Vec<DragItem> {
+    let list: Vec<(str, str, str)> = if cwd.ends_with("/docs") { IN_DOCS[..].to_vec() } else { IN_HARBOR[..].to_vec() }
+    if row == 0 || row > list.len() { return [] }
+    let name = list[row - 1].0.replace("/", "")
+    [DragItem { folder: list[row - 1].0.ends_with("/"), name, path: "$cwd/$name", ref: "drag:$name" }]
+}
+
+/// Takes files as a server does: a shell gets their paths typed, and the file browser says that it has a copy.
+fn Demo.take_files(mut d: Demo, mut u: Ui, from: FocusAt, to: FocusAt, items: Vec<DragItem>) {
+    let near = u.on_one_machine(from, to)
+    if !near { for x in items { d.made += 1; u.uploads.insert(0, Upload { host: to.host.clone(), block: to.block.clone(), call: 1000 + d.made, name: x.name.clone(), size: 1, done: 1, state: .Done, folder: x.folder }) ?? () } }
+    let .Some(i) = u.pane_ix(to.host, to.block) else { return }
+    let .Some(b) = u.block_of(to) else { return }
+    let rows = u.panes[i].term.term.size().rows
+    let text: str = if b.creator == model.TERMINAL { "${std.text.join(items.map({ x => if near { x.path.clone() } else { "${b.cwd}/${x.name}" } }), " ")} " } else if b.flavor == model.BROWSER_FLAVOR { "\x1b[$rows;1H\x1b[KCopied ${items[0].name}." } else { "" }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    u.panes[i].term.feed_deferred(std.bytes.of_str(text).view_of(), u.now_ns, mut acts)
 }
 
 /// Text at the left and at the right of a line, and how many cells each takes.
@@ -89,8 +107,8 @@ fn Demo.view_file(mut d: Demo, mut u: Ui, browser: str) -> str {
     let .Some((h, s, t)) = u.m.current_tab() else { return "" }
     let id = d.new_block(mut u, h, "")
     if u.m.hosts[h].blocks.get_cloned(id) is .Some(b) {
-        b.creator = VIEWER.clone()
-        b.flavor = "$VIEWER.file"
+        b.creator = model.VIEWER.clone()
+        b.flavor = "${model.VIEWER}.file"
         b.process = ""
         u.m.hosts[h].blocks.insert(id.clone(), move b)
     }

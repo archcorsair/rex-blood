@@ -1,4 +1,5 @@
-/// Dragging a pane, a tab or a session to another place on its host, or a host to another place in Settings.
+/// Dragging a pane, a tab or a session to another place on its host, a host to another place in Settings, or files out of
+/// a file browser.
 namespace app
 
 /// How far the pointer goes before a press is a drag.
@@ -15,7 +16,7 @@ const SCROLL_NS: u64 = 16_000_000
 const OUTSIDE: f32 = 24.0
 
 @derive(Eq)
-pub enum Load { Pane(str), Tab, Session, Host }
+pub enum Load { Pane(str), Tab, Session, Host, Files(Dragged) }
 
 /// Where the load goes if the button is let go now.
 @derive(Eq)
@@ -35,6 +36,10 @@ pub enum Drop {
     Float(model.Rect)
     /// To a window of its own.
     Window
+    /// Files, to this pane.
+    Give(str)
+    /// Files, still on their way: this tab shows when they rest on it.
+    Look { pub host: str, pub session: str, pub tab: str }
 }
 
 /// A press on something that can be dragged. It is a drag once `on`.
@@ -73,7 +78,12 @@ fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
     let left = ui.engine.button_from_mods(ev.mods) is .Left
     if k == ui.engine.EV_DOWN {
         if left && !u.picks.is_empty() && u.overlay is .None && spot_under(scene, u, x, y) is .Some((.Empty, _)) { u.clear_picks() }
-        if left && u.carry is .None && u.grab is .None && (u.overlay is .None || u.lists_hosts()) { u.carry = load_under(scene, u, x, y) }
+        if left && u.carry is .None && u.grab is .None && (u.overlay is .None || u.lists_hosts()) {
+            u.carry = load_under(scene, u, x, y)
+            // With a key held, a press in a pane selects text or opens a link.
+            let held = ui.terminal.mods_from_host_for(ev.mods, .Other)
+            if u.carry is .Some(c) && c.load is .Files(_) && (held.shift || held.ctrl || held.alt || held.super_key) { u.carry = .None }
+        }
         return true
     }
     let .Some(c) = u.carry.clone() else { return true }
@@ -88,6 +98,7 @@ fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
         if !c.on {
             if std.f32.abs(x - c.x) + std.f32.abs(y - c.y) < DRAG_START { return true }
             if !(if c.load is .Host { u.lists_hosts() } else { u.overlay is .None }) { u.carry = .None; return true }
+            if c.load is .Files(d) { u.px = x; u.py = y; u.ask_drag(c, d); return false }
             // What was pressed gets no click any more, and nothing under the drag lights up.
             scene.input_with(mut u, .Cancel, draw, on_msg)
             scene.input_with(mut u, .Move { x: -100.0, y: -100.0 }, draw, on_msg)
@@ -129,7 +140,7 @@ fn load_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<Carry> {
     if scene.unseen_button(scene.hovered()) is .Some(_) || u.divider_at(x, y) is .Some(_) || u.on_side_edge(x, y) || u.float_edge(x, y) is .Some(_) { return .None }
     if u.pane_at(x, y) is .Some(p) {
         let .Some((host, session, tab)) = u.here() else { return .None }
-        if y >= p.rect.y + u.head_h() { return .None }
+        if y >= p.rect.y + u.head_h() { return u.files_under(p, x, y) }
         let floats = u.floats()
         let float: Option<(str, model.Rect)> = if floats.find_index({ l => l.blocks().contains(p.block) }) is .Some(i) { .Some((floats[i].id.clone(), floats[i].bounds)) } else { .None }
         return .Some(Carry { load: .Pane(p.block), host, session, tab, x, y, float })
@@ -152,7 +163,7 @@ fn Ui.aim(mut u: Ui, scene: ui.Scene<Msg>, x: f32, y: f32) {
     let out = (c.float is .None || c.dock) && u.quick is .None && u.leaves(c, x, y)
     let row: Option<RowSpot> = if u.lift is .Some(l) && l.land is .None { .Some(if out { l.from.clone() } else { aim_row(scene, u, l, x, y) }) } else { .None }
     if row is .Some(to) { let drop = u.make_room(to); u.carry = .Some(Carry { drop: if out { .Window } else { drop }, ..c }); return }
-    let (drop, mark) = if float is .Some(to) { (Drop.Float(to), model.Rect {}) } else if out { (Drop.Window, model.Rect {}) } else if c.load is .Session | .Host { NO_DROP } else { aim_tab(scene, u, c, x, y) }
+    let (drop, mark) = if float is .Some(to) { (Drop.Float(to), model.Rect {}) } else if out { (Drop.Window, model.Rect {}) } else if c.load is .Session | .Host { NO_DROP } else if c.load is .Files(d) { aim_files(scene, u, c, d, x, y) } else { aim_tab(scene, u, c, x, y) }
     if c.float is .Some((layer, from)) { u.m.set_bounds(layer, float ?? from) }
     if drop == c.drop && mark == c.mark { return }
     u.carry = .Some(Carry { since_ns: if drop == c.drop { c.since_ns } else { u.now_ns }, drop, mark, ..c })
@@ -252,6 +263,7 @@ fn step<T: rexapi.Method + std.Json>(req: T) -> (str, str) { (rexapi.Method.meth
 
 /// Moves the load to where it was let go.
 fn Ui.let_go(mut u: Ui, c: Carry) {
+    if c.load is .Files(d) { u.let_files_go(c, d); return }
     let (host, from) = (c.host.clone(), c.session.clone())
     u.land_row(c.drop is .Slot { .. } | .Order(_))
     if c.drop is .Float(to) { if c.float is .Some((layer, _)) { u.place_layer(layer, to) }; return }
@@ -377,17 +389,20 @@ fn Ui.drag_scroll(u: Ui) -> f32 {
     if u.py < BAR_H + SCROLL_EDGE { -SCROLL_STEP } else if u.py > u.h - 44.0 - SCROLL_EDGE { SCROLL_STEP } else { 0.0 }
 }
 
-/// The tab a pane rests on, if it isn't on screen.
+/// The tab a pane or files rest on, if it isn't on screen.
 fn Ui.rests_on(u: Ui) -> Option<(str, str, str)> {
     let c = u.carry.clone()?
+    if c.on && c.drop is .Look { host, session, tab } { return .Some((host.clone(), session.clone(), tab.clone())) }
     if !c.on || !(c.load is .Pane(_)) { return .None }
     let .Into { session, tab } = c.drop else { return .None }
     let at = (c.host.clone(), session.clone(), tab.clone())
     if u.here() == .Some(at.clone()) { .None } else { .Some(at) }
 }
 
-/// Moves a drag that rests: it scrolls the sidebar at its ends, and shows the tab a pane is held over.
+/// Moves a drag that rests: it scrolls the sidebar at its ends, and shows the tab a pane or files are held over.
 fn carry_tick(mut u: Ui, mut scene: ui.Scene<Msg>, now: u64) {
+    // Files start to move without the pointer, and what is under it may be new.
+    if u.carry is .Some(c) && c.on && c.load is .Files(_) { let (x, y) = (u.px, u.py); u.aim(scene, x, y) }
     let .Some(c) = u.carry.clone() else { return }
     let dy = u.drag_scroll()
     if dy != 0.0 && now >= c.scroll_ns {
@@ -408,6 +423,7 @@ fn Ui.carry_wake(u: Ui) -> Option<u64> {
 
 /// The dragged thing's name at the pointer.
 fn draw_carry(u: Ui, mut v: ui.View<Msg>, c: Carry) {
+    if c.load is .Files(d) { draw_files(u, mut v, c, d); return }
     let p = u.pal
     let .Some(h) = u.m.host_ix(c.host) else { return }
     let host = u.m.hosts.get_view(h)
@@ -418,6 +434,7 @@ fn draw_carry(u: Ui, mut v: ui.View<Msg>, c: Carry) {
         .Tab => if u.tab_of(c.host, c.session, c.tab) is .Some(t) { programs = tab_programs(host, t); host.tab_title(t).main } else { "" }
         .Session => if host.session_ix(c.session) is .Some(s) { session_name(host.sessions[s]) } else { "" }
         .Host => host.name.clone()
+        .Files(_) => ""
     }
     let sub: str = if c.drop is .Window { "in a new window" } else { "" }
     let from: f32 = if programs.is_empty() { 14.0 } else { 9.0 + tiles_width(programs.len() - 1) + 8.0 }

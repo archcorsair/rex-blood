@@ -1,0 +1,117 @@
+/// Dragging files out of a file browser: its server says what is under the pointer, and other panes take it.
+namespace app
+
+/// What a press in a pane drags, once its server said what there is.
+@derive(Eq)
+pub struct Dragged { pub block: str, pub cell: (u64, u64), pub asked: bool = false, pub items: Vec<DragItem> = [] }
+
+/// The cell of a pane at a point, or the one nearest to it.
+fn Ui.cell_at(u: Ui, p: model.PaneRect, x: f32, y: f32) -> (u64, u64) {
+    let .Some(i) = u.pane_ix(u.m.host, p.block) else { return (0, 0) }
+    let b = u.body_of(p.rect)
+    u.panes[i].term.metrics.hit_cell(x - b.x, y - b.y, u.panes[i].term.term.size())
+}
+
+/// What a press inside a pane may drag.
+fn Ui.files_under(u: Ui, p: model.PaneRect, x: f32, y: f32) -> Option<Carry> {
+    let (host, session, tab) = u.here()?
+    if !u.in_body(p, x, y) || !(u.block(p.block) is .Some(b) && b.drags) { return .None }
+    .Some(Carry { load: .Files(Dragged { block: p.block.clone(), cell: u.cell_at(p, x, y) }), host, session, tab, x, y })
+}
+
+/// The pointer left the place of a press in a file browser: asks what is there. Until the answer, the pane sees no more of it.
+fn Ui.ask_drag(mut u: Ui, c: Carry, d: Dragged) {
+    if d.asked { return }
+    u.carry = .Some(Carry { load: .Files(Dragged { asked: true, ..d.clone() }), ..c.clone() })
+    u.out.push(.AskDrag { at: FocusAt { host: c.host.clone(), session: c.session.clone(), block: d.block.clone() }, cell: d.cell })
+}
+
+/// The server said what can be dragged from a cell. The person may have let go meanwhile.
+fn Ui.took_drag(mut u: Ui, host: str, block: str, cell: (u64, u64), items: Vec<DragItem>) {
+    let .Some(c) = u.carry.clone() else { return }
+    let .Files(d) = c.load else { return }
+    if c.on || !d.asked || c.host != host || d.block != block || d.cell != cell { return }
+    // Then it is a press like any other.
+    if items.is_empty() || !(u.overlay is .None) { u.carry = .None; return }
+    if u.grab is .Pane(_) {
+        // For the program the press ends where it began.
+        let (x, y) = (u.px, u.py)
+        u.px = c.x
+        u.py = c.y
+        u.to_pane(block, ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0, a: (c.x * 16.0).to_i32(), b: (c.y * 16.0).to_i32(), t_ns: u.now_ns })
+        u.px = x
+        u.py = y
+        if u.pane_ix(host, block) is .Some(i) { u.panes[i].term.select(.None, false) }
+    }
+    u.grab = .Elsewhere
+    u.carry = .Some(Carry { load: .Files(Dragged { items: items.clone(), ..d.clone() }), on: true, back: u.here(), ..c.clone() })
+    u.dirty = true
+}
+
+/// Where dragged files would go from this point: to a pane, or on to a tab that shows once they are held over it.
+fn aim_files(scene: ui.Scene<Msg>, u: Ui, c: Carry, d: Dragged, x: f32, y: f32) -> (Drop, model.Rect) {
+    if spot_under(scene, u, x, y) is .Some((spot, r)) {
+        let to: Drop = match spot {
+            .Tab { host, session, id } => .Look { host: host.clone(), session: session.clone(), tab: id.clone() }
+            .Session { host, id } => if u.m.host_ix(host) is .Some(h) && u.m.hosts[h].session_ix(id) is .Some(s) { .Look { host: host.clone(), session: id.clone(), tab: u.m.hosts[h].sessions[s].active_tab.clone() } } else { .Nowhere }
+            _ => .Nowhere
+        }
+        return if to is .Look { host, session, tab } && u.here() != .Some((host.clone(), session.clone(), tab.clone())) { (to, r) } else { NO_DROP }
+    }
+    let .Some(p) = u.pane_at(x, y) else { return NO_DROP }
+    let .Some(b) = u.block(p.block) else { return NO_DROP }
+    if !(u.overlay is .None) || (p.block == d.block && c.host == u.m.host) || !b.takes_files || (!b.takes_folders && d.items.any({ i => i.folder })) { return NO_DROP }
+    (.Give(p.block.clone()), p.rect)
+}
+
+/// Gives the files to the pane they were dropped on. What was on screen when the drag began comes back if they went nowhere.
+fn Ui.let_files_go(mut u: Ui, c: Carry, d: Dragged) {
+    let .Some(p) = u.pane_at(u.px, u.py) else { u.go_back(c); return }
+    if !(c.drop == .Give(p.block.clone())) {
+        if u.takes_files(p.block) && u.block(p.block) is .Some(b) && !b.takes_files { u.toast = "Files need Rex 1.1.0 or newer there." }
+        u.go_back(c)
+        return
+    }
+    let cell = u.cell_at(p, u.px, u.py)
+    u.focus_pane(p.block)
+    u.out.push(.HandFiles {
+        from: FocusAt { host: c.host.clone(), session: c.session.clone(), block: d.block.clone() }
+        to: FocusAt { host: u.m.host.clone(), session: u.m.session.clone(), block: p.block.clone() }, cell, items: d.items.clone()
+    })
+}
+
+/// What letting go would do, in words: every case, and which one it is now.
+fn Ui.files_hints(u: Ui, c: Carry, d: Dragged) -> (Vec<str>, u64) {
+    let all: Vec<str> = if d.items.len() == 1 {
+        ["Drop on a terminal or file browser", "Hold to open this tab", "Types its path", "Copies it there and types its path", "Copies it there", "Opens it there", "Drops it there"]
+    } else {
+        ["Drop on a terminal or file browser", "Hold to open this tab", "Types their paths", "Copies them there and types their paths", "Copies them there", "Opens them there", "Drops them there"]
+    }
+    if c.drop is .Look { .. } { return (all, 1) }
+    let .Give(to) = c.drop else { return (all, 0) }
+    let .Some(b) = u.block(to) else { return (all, 0) }
+    let near = u.on_one_machine(FocusAt { host: c.host.clone(), session: c.session.clone(), block: d.block.clone() }, FocusAt { host: u.m.host.clone(), session: "", block: to.clone() })
+    (all, if b.creator == model.TERMINAL { if near { 2u64 } else { 3u64 } } else if b.flavor == model.BROWSER_FLAVOR { 4u64 } else if b.creator == model.VIEWER { 5u64 } else { 6u64 })
+}
+
+/// The dragged files beside the pointer, and what letting go would do. It is as wide as the longest of those lines, so
+/// that it keeps its size.
+fn draw_files(u: Ui, mut v: ui.View<Msg>, c: Carry, d: Dragged) {
+    let p = u.pal
+    let one = d.items.len() == 1
+    let name: str = if one { model.clean_line(d.items[0].name) } else { "${d.items.len()} items" }
+    let (hints, now) = u.files_hints(c, d)
+    let room: f32 = 0.0
+    for x in hints { room = std.f32.max(room, line_width(mut v, x, SMALL_PT, ui.FACE_REGULAR)) }
+    let (w, h): (f32, f32) = (44.0 + room + 14.0, 48.0)
+    let at_x = u.motion.chip ?? (u.px, u.py)
+    let x = std.f32.max(4.0, std.f32.min(u.w - w - 4.0, at_x.0 + 12.0))
+    let y = std.f32.max(4.0, std.f32.min(u.h - h - 4.0, at_x.1 + 14.0))
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.raised), radius: 12.0, border: .Some(p.raised_edge), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.45 } else { 0.2 } })
+    at(mut v, "files", x, y, w, h, st) { mut v =>
+        v.decorative()
+        at(mut v, "ic", 11.0, 12.0, 24.0, 24.0, ui.StyleId.none()) { mut v => icon(mut v, "g", if !one || d.items[0].folder { .Folder } else if is_picture(name) { .Picture } else { .Page }, 24.0, p.text_2, 0.9) }
+        at(mut v, "n", 44.0, 6.0, room, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "l", cut_middle(mut v, name, room, TEXT_PT, ui.FACE_MEDIUM), TEXT_PT, ui.FACE_MEDIUM, p.text) }
+        at(mut v, "s", 44.0, 25.0, room, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "l", hints[now], SMALL_PT, ui.FACE_REGULAR, p.text_2) }
+    }
+}

@@ -1,0 +1,78 @@
+/// Dragging files out of the file browser, against the demo server.
+namespace app
+
+/// Opens the file browser beside a pane, and gives its block.
+fn Rig.browser(mut r: Rig) -> str {
+    r.u.apply(.Do(.OpenFileBrowser))
+    r.settle()
+    r.d.calls = []
+    r.u.m.focused_block()
+}
+
+/// A point in a row of the file browser. The first one is its header.
+fn Rig.file_row(r: Rig, block: str, row: u64) -> (f32, f32) {
+    let b = r.u.body_of(r.rect(block))
+    let .Some(i) = r.u.pane_ix("1", block) else { return (0.0, 0.0) }
+    let m = r.u.panes[i].term.metrics
+    (b.x + m.pad_x + m.cell_w * 5.5, b.y + m.pad_y + m.cell_h * (row.to_f32() + 0.5))
+}
+
+fn Rig.shows(r: Rig, host: str, block: str, text: str) -> bool {
+    let .Some(i) = r.u.pane_ix(host, block) else { return false }
+    let all: str = ""
+    for row in 0..r.u.panes[i].term.term.rows() { all.push(r.u.panes[i].term.term.row_text(row)) }
+    all.contains(text)
+}
+
+fn heart(b: model.Rect) -> (f32, f32) { (b.x + b.w * 0.5, b.y + b.h * 0.5) }
+
+test "a file dragged onto a terminal of its machine types the path, and moves nothing" {
+    let r = Rig.open(true)
+    defer r.close()
+    let files = r.browser()
+    let to = heart(r.rect("a2"))
+    r.pull(r.file_row(files, 4), to)
+    assert r.u.dragging()
+    r.release(to.0, to.1)
+    assert !r.u.dragging() && r.u.grab is .None && r.u.uploads.is_empty()
+    assert r.shows("1", "a2", "/home/mira/code/harbor/package.json")
+    assert r.u.m.focused_block() == "a2"
+}
+
+test "a press where the file browser has no file drags nothing" {
+    let r = Rig.open(true)
+    defer r.close()
+    let files = r.browser()
+    let to = heart(r.rect("a2"))
+    for row in [0u64, 6] {
+        r.pull(r.file_row(files, row), to)
+        assert !r.u.dragging() && r.u.carry is .None
+        r.release(to.0, to.1)
+        assert !r.shows("1", "a2", "package.json")
+    }
+}
+
+test "files held over a tab of another host show it, and a drop there copies them" {
+    let r = Rig.open(true)
+    defer r.close()
+    let files = r.browser()
+    let tab = r.row("t:2:t7", 0.5)
+    r.pull(r.file_row(files, 1), tab)
+    carry_tick(mut r.u, mut r.scene, r.t + HOLD_NS + 1)
+    r.settle()
+    assert r.u.m.host == "2"
+    let block = r.u.m.focused_block()
+    let to = heart(r.rect(block))
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: (to.0 * 16.0).to_i32(), b: (to.1 * 16.0).to_i32(), t_ns: 0 }, .Some(.Move { x: to.0, y: to.1 }))
+    r.release(to.0, to.1)
+    assert r.u.uploads.len() == 1 && r.u.uploads[0].host == "2" && r.u.uploads[0].name == "docs" && r.u.uploads[0].folder
+    // Escape goes back to where it began.
+    r.u.apply(.ShowTab { host: "1", session: "harbor", tab: "t1" })
+    r.settle()
+    r.pull(r.file_row(files, 1), tab)
+    carry_tick(mut r.u, mut r.scene, r.t + HOLD_NS + 1)
+    r.settle()
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert !r.u.dragging() && r.u.m.host == "1" && r.u.uploads.len() == 1
+    r.release(tab.0, tab.1)
+}

@@ -1,0 +1,165 @@
+/// Files dragged out of a file browser: what its server gives for the place under the pointer, and how that gets to the
+/// pane it is dropped on. The files stay where they are. On one machine its server is told their paths, and between two
+/// their content goes through this computer.
+namespace app
+
+/// The most that one drag takes along.
+const DRAG_ITEMS_MAX: u64 = 1000
+
+/// A file or folder that a pane gives, as its server describes it. `ref` is that server's name for the content.
+@derive(Eq, Show)
+pub struct DragItem { pub folder: bool, pub name: str, pub mime: str = "", pub size: Option<i64> = .None, pub path: str = "", pub ref: str = "" }
+
+priv fn point_at(cell: (u64, u64)) -> rexapi.DropPoint { rexapi.DropPoint { x: cell.0.to_i64(), y: cell.1.to_i64() } }
+
+/// The call that asks a pane what can be dragged from a cell. The short name works for every block that says it can.
+fn drag_call(at: FocusAt, cell: (u64, u64)) -> (str, str) {
+    step(rexapi.BlockMethodRequest { session_id: at.session.clone(), block_id: at.block.clone(), method: "drag", args: std.json.encode(rexapi.FsDragRequest { at: .Some(point_at(cell)) }) })
+}
+
+/// The call that tells a pane what was dropped on it.
+fn drop_call(u: Ui, at: FocusAt, cell: Option<(u64, u64)>, items: Vec<rexapi.DropItem>) -> (str, str) {
+    let args = rexapi.TerminalDropRequest { at: if cell is .Some(c) { .Some(point_at(c)) } else { .None }, items: .Some(items.clone()) }
+    if u.block_of(at) is .Some(b) && b.creator != model.TERMINAL {
+        return step(rexapi.BlockMethodRequest { session_id: at.session.clone(), block_id: at.block.clone(), method: "drop", args: std.json.encode(args) })
+    }
+    (rexapi.TerminalDropRequest.METHOD.clone(), std.json.encode(rexapi.BlockCall { session_id: at.session.clone(), block_id: at.block.clone(), args }))
+}
+
+fn Ui.block_of(u: Ui, at: FocusAt) -> Option<view model.Block> {
+    let .Some(h) = u.m.host_ix(at.host) else { return .None }
+    u.m.hosts[h].blocks.get_view(at.block)
+}
+
+/// Whether two panes of one server run on the same machine. What another server calls its machine is only its word, and a
+/// path is worth nothing there.
+fn Ui.on_one_machine(u: Ui, a: FocusAt, b: FocusAt) -> bool {
+    a.host == b.host && u.block_of(a) is .Some(x) && u.block_of(b) is .Some(y) && !x.machine.is_empty() && x.machine == y.machine
+}
+
+/// The files and folders in the answer to `drag_call`.
+fn dragged_items(result: Result<str, link.CallError>) -> Vec<DragItem> {
+    let out: Vec<DragItem> = []
+    let .Ok(text) = result else { return out }
+    let answer = std.json.decode<rexapi.FsDragResponse>(text) ?? return out
+    for i in answer.items ?? [] {
+        let x = i.clone()
+        let name = x.name ?? ""
+        if out.len() >= DRAG_ITEMS_MAX || name.is_empty() || !(x.kind == "file" || x.kind == "directory") { continue }
+        out.push(DragItem { folder: x.kind == "directory", name, mime: x.mime ?? "", size: x.size, path: x.path ?? "", ref: x.ref ?? "" })
+    }
+    out
+}
+
+/// Gives what was dragged out of one pane to another.
+fn Live.hand_files(mut l: Live, mut u: Ui, mut w: Wires, from: FocusAt, to: FocusAt, cell: (u64, u64), items: Vec<DragItem>) {
+    if !u.on_one_machine(from, to) || items.any({ x => x.path.is_empty() }) { l.relay(mut u, from, to, cell, items); return }
+    let (method, payload) = drop_call(u, to, .Some(cell), items.map({ x => x.with_path() }))
+    l.call(mut w, to.host, method, payload, .Placed { from: from.clone(), to: to.clone(), cell, items: items.clone() })
+}
+
+priv fn DragItem.with_path(x: DragItem) -> rexapi.DropItem {
+    rexapi.DropItem { kind: if x.folder { "directory" } else { "file" }, name: .Some(x.name.clone()), mime: some_id(x.mime), size: x.size, path: some_id(x.path) }
+}
+
+/// Files of this computer for a pane of its own server that is no terminal.
+fn Live.place_files(mut l: Live, u: Ui, at: FocusAt, cell: Option<(u64, u64)>, paths: Vec<str>) needs { std.sys.Fs } {
+    let items: Vec<DragItem> = []
+    for x in paths {
+        let path = std.path.normalize(x)
+        let st: Option<std.sys.Stat> = match try std.sys.Fs.stat(path) { .Ok(st) => .Some(st), .Err(_) => .None }
+        let folder = st is .Some(s) && s.kind is .Dir
+        // One that is gone is for the server to refuse, which says why.
+        items.push(DragItem { folder, name: std.path.file_name(path) ?? "", size: if st is .Some(s) && !folder { .Some(s.len.to_i64()) } else { .None }, path })
+    }
+    let (method, payload) = drop_call(u, at, cell, items.map({ x => x.with_path() }))
+    l.ask(at.host, method, payload, .Placed { from: FocusAt {}, to: at.clone(), cell: cell ?? (0, 0), items })
+}
+
+/// A server was told the paths of files. What it can't reach by them it wants sent.
+fn Live.placed(mut l: Live, mut u: Ui, from: FocusAt, to: FocusAt, cell: (u64, u64), items: Vec<DragItem>, result: Result<str, link.CallError>) {
+    let text = match result { .Ok(t) => t.clone(), .Err(e) => { u.toast = call_error(e); u.dirty = true; return } }
+    let answer = std.json.decode<rexapi.TerminalDropResponse>(text) ?? return
+    let rest: Vec<DragItem> = []
+    for x in answer.send ?? [] { if x.item >= 0 && items.get_cloned(x.item.to_u64()) is .Some(i) { rest.push(i) } }
+    if rest.is_empty() { return }
+    if from.host.is_empty() { u.toast = "${model.clean_line(rest[0].name)} was not copied. The server can't read it."; u.dirty = true; return }
+    l.relay(mut u, from, to, cell, rest)
+}
+
+/// Lists what goes from one machine to another through this one. Later turns of the loop do the rest.
+fn Live.relay(mut l: Live, mut u: Ui, from: FocusAt, to: FocusAt, cell: (u64, u64), items: Vec<DragItem>) {
+    let batch: str = if items.len() == 1 { "" } else { "drag:${l.next_call}" }
+    let parcels: Vec<Parcel> = []
+    for x in items {
+        // Its tar has a header.
+        let size: u64 = if x.size is .Some(n) && n >= 0 && !x.folder { n.to_u64() + 512 } else { 0 }
+        let call = l.list_upload(mut u, to, model.clean_line(x.name), size, batch, x.folder)
+        if x.ref.is_empty() { u.upload_failed(call, "Its server does not hand it over."); return }
+        parcels.push(Parcel { call, name: x.name.clone(), folder: x.folder, root: "", entries: [], size, from: Origin { at: from.clone(), ref: x.ref.clone(), mime: x.mime.clone(), size: x.size } })
+    }
+    if !parcels.is_empty() { l.drops.push(Delivery { at: to.clone(), cell: .Some(cell), parcels }) }
+}
+
+/// Starts to fetch a parcel from its machine.
+fn Live.fetch(mut l: Live, mut w: Wires, i: u64, k: u64) fails { Unsent } {
+    let from = l.drops[i].parcels[k].from.at.clone()
+    let .Some(wire) = l.wire(from.host) else { fail Unsent { call: l.drops[i].parcels[k].call, why: "Its host is not connected." } }
+    let call = l.next_call
+    l.next_call += 1
+    l.drops[i].parcels[k].from.call = call
+    l.waiting.push(Waiting { call, host: from.host.clone(), why: .Download })
+    let _ = w.client.send(.FetchDragged { host: l.wires[wire].num, session: from.session, block: from.block, call, ref: l.drops[i].parcels[k].from.ref.clone() })
+}
+
+/// Sends on what came of a parcel, and holds its machine back while the other one, that has `gone` bytes, is slower.
+fn Live.pass_on(mut l: Live, mut w: Wires, wire: u64, i: u64, k: u64, gone: u64) -> bool fails { Unsent } {
+    let (call, fetch, host) = (l.drops[i].parcels[k].call, l.drops[i].parcels[k].from.call, l.wires[wire].num)
+    for data in move std.mem.replace(mut l.drops[i].parcels[k].from.got, []) {
+        if data.is_empty() { continue }
+        l.drops[i].parcels[k].read += data.len()
+        let _ = w.client.send(.Feed { host, call, data: data.clone(), last: false })
+    }
+    if l.drops[i].parcels[k].read > DROP_BYTES_MAX { fail Unsent { call, why: "That is over 10 GB, the most that is sent at once." } }
+    if l.drops[i].parcels[k].from.over {
+        l.drops[i].parcels[k].whole = true
+        let _ = w.client.send(.Feed { host, call, data: [], last: true })
+        return true
+    }
+    // Nobody answers a call over a connection that is gone.
+    if !l.waiting.any({ x => x.call == fetch }) { fail Unsent { call, why: "The connection to its host dropped." } }
+    let held = l.drops[i].parcels[k].from.held
+    let hold = l.drops[i].parcels[k].read >= gone + (if held { READ_AHEAD / 2 } else { READ_AHEAD })
+    if hold != held && l.wire(l.drops[i].parcels[k].from.at.host) is .Some(x) {
+        l.drops[i].parcels[k].from.held = hold
+        let _ = w.client.send(.HoldDownload { host: l.wires[x].num, call: fetch, on: hold })
+    }
+    false
+}
+
+/// The parcel that a call fetches.
+fn Live.parcel_of(l: Live, call: u64) -> Option<(u64, u64)> {
+    for i in 0..l.drops.len() { if l.drops[i].parcels.find_index({ x => x.from.call == call }) is .Some(k) { return .Some((i, k)) } }
+    .None
+}
+
+/// All of a parcel is here, or no more of it comes.
+fn Live.fetched(mut l: Live, mut u: Ui, i: u64, k: u64, result: Result<str, link.CallError>) {
+    let call = l.drops[i].parcels[k].call
+    match result {
+        .Ok(_) => { l.drops[i].parcels[k].from.over = true }
+        .Err(e) => {
+            u.out.push(.CancelUpload { host: l.drops[i].at.host.clone(), call })
+            u.upload_failed(call, if e is .Lost { "The connection to its host dropped." } else { call_error(e) })
+        }
+    }
+}
+
+/// Fetches no more of what will not be sent.
+fn Live.stop_fetches(mut l: Live, mut w: Wires, i: u64) {
+    for x in l.drops[i].parcels {
+        if x.from.call == 0 || x.from.over { continue }
+        l.waiting.retain({ y => y.call != x.from.call })
+        if l.wire(x.from.at.host) is .Some(k) { let _ = w.client.send(.CancelDownload { host: l.wires[k].num, call: x.from.call }) }
+    }
+}

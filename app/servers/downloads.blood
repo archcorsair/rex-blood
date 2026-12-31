@@ -205,4 +205,4 @@ fn Ui.download_face(u: Ui, d: Download) -> ToastFace {
     ToastFace { busy: true, text: "Downloading ${d.name} from ${u.host_label(d.host)}", note, button: "Cancel" }
 }
 
-priv fn size_text(n: u64) -> str { if n < 1_048_576 { "${(n + 1023) / 1024} KB" } else { "${n / 1_048_576} MB" } }
+fn size_text(n: u64) -> str { if n < 1_048_576 { "${(n + 1023) / 1024} KB" } else { "${n / 1_048_576} MB" } }

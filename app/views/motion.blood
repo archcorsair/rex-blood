@@ -169,7 +169,7 @@ fn draw_mark(u: Ui, mut v: ui.View<Msg>) {
     let p = u.pal
     let to = u.mark_place()
     if to.w <= 0.0 { return }
-    if !u.drop_on.is_empty() || (u.carry is .Some(c) && c.drop is .Beside { .. } | .Swap(_)) {
+    if !u.drop_on.is_empty() || (u.carry is .Some(c) && c.drop is .Beside { .. } | .Swap(_) | .Give(_)) {
         let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.accent.with_alpha(if p.dark { 0.09 } else { 0.28 })), radius: PANE_R - 3.0, border: .Some(p.accent), border_w: 2.0 })
         at(mut v, "mark", to.x + 4.0, to.y + 4.0, std.f32.max(0.0, to.w - 8.0), std.f32.max(0.0, to.h - 8.0), st) { mut v => v.decorative() }
         return

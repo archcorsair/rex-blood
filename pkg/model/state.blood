@@ -6,6 +6,8 @@ pub const TERMINAL: str = "com.superlogical.terminal"
 pub const SHELL_FLAVOR: str = "com.superlogical.terminal.shell"
 /// Rex's file browser, which draws itself as a terminal.
 pub const BROWSER_FLAVOR: str = "com.superlogical.fs.browser"
+/// What shows a single file.
+pub const VIEWER: str = "com.superlogical.viewer"
 
 @derive(Copy, Eq, Show)
 pub enum HostKind { Local, Ssh, Tailscale, Web }
@@ -59,6 +61,13 @@ pub struct Block {
     pub flavor: str = ""
     /// Drawn as a terminal. Besides terminals, that is the file browser, the viewer and most plugins.
     pub terminal: bool = false
+    /// Files can be dragged out of it, and files and folders dropped on it. Older servers don't say.
+    pub drags: bool = false
+    pub takes_files: bool = false
+    pub takes_folders: bool = false
+    /// The machine it runs on, by an ID of its own, and whether that is another one than its server's.
+    pub machine: str = ""
+    pub elsewhere: bool = false
     pub title: str = ""
     /// The name of the process that set the title. Nothing if the server couldn't tell.
     pub title_by: str = ""
