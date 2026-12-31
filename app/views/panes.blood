@@ -367,7 +367,7 @@ fn draw_empty(u: Ui, mut v: ui.View<Msg>) {
     } else if host is .Some(h) && u.m.hosts[h].conn is .Off {
         (conn_line(u.m.hosts[h], u.now_ns), "", .Reconnect, connect_word(u.m.hosts[h]))
     } else if host is .Some(h) && !(u.m.hosts[h].conn is .Online) {
-        (conn_line(u.m.hosts[h], u.now_ns), "Its sessions appear here once it answers.", .Reconnect, "Try Now")
+        (conn_line(u.m.hosts[h], u.now_ns), if u.m.hosts[h].conn is .Locked { "Its sessions appear here after that." } else { "Its sessions appear here once it answers." }, .Reconnect, retry_word(u.m.hosts[h]))
     } else { ("No tabs open.", "", .NewTab, "New Tab") }
     at(mut v, "empty", g.x, g.y, g.w, g.h, v.style(ui.Style { bg: .Some(p.pane_idle), radius: PANE_R, border: .Some(p.pane_edge_idle), border_w: 1.0 })) { mut v =>
         center(mut v, "c") { mut v =>
@@ -386,6 +386,7 @@ fn conn_line(h: model.Host, now_ns: u64) -> str {
     match h.conn {
         .Off => if h.stopped { "The Rex server is stopped." } else { "${h.name} is not connected." }
         .Connecting => "Connecting to ${h.name}."
+        .Locked => "${h.name} needs you to log in."
         .Online => "${h.name} is connected."
         .Waiting { retry_at_ns, why } => {
             let left = if retry_at_ns > now_ns { (retry_at_ns - now_ns + 999_999_999) / 1_000_000_000 } else { 0u64 }

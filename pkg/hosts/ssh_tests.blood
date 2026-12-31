@@ -46,6 +46,7 @@ test "only ssh's own words about keys count, and a change wins" {
     assert key_problem("$unknown\nWARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!") == .Some(.ChangedHostKey)
     assert key_problem("Certificate invalid: expired\n$unknown") == .None
     assert key_problem("Host key verification failed.\n") == .None
+    assert key_problem("Host key verification failed.\r\nConnection closed by UNKNOWN port 65535\r\n") == .Some(.UnknownHostKey)
     assert key_problem("me@box: Permission denied (publickey).") == .None
 }
 

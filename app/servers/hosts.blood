@@ -28,7 +28,7 @@ fn Live.change(mut l: Live, mut u: Ui, edit: |mut hosts.HostList| -> bool) -> bo
     }
 }
 
-fn Live.reconnect(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.reconnect(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let .Some(i) = l.wire(id) else { return }
     let .Some(h) = u.m.host_ix(id) else { return }
     if u.m.hosts[h].conn is .Online { return }
@@ -36,14 +36,15 @@ fn Live.reconnect(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { hosts.T
     if off { let _ = l.change(mut u, { mut s => s.set_off(id, false) }) }
     l.wires[i].tries = 0
     let ssh = l.wires[i].endpoint.starts_with("ssh://")
-    if ssh && l.wires[i].tunnel is .None { l.connect(mut u, mut w, id); return }
+    // One that waits for a login has been tried without asking already.
+    if ssh && l.wires[i].tunnel is .None { l.connect(mut u, mut w, id, if u.m.hosts[h].conn is .Locked { .Asking } else { .Person }); return }
     // The connection worker waits between tries, and can be told to try now. A host it gave up on
     // has to be added again.
     let through = l.routes is .Some(_) && on_tailnet(l.wires[i].endpoint)
     if off || through || u.m.hosts[h].conn is .Failed { .. } {
         if l.wires[i].tunnel is .Some(job) { w.worker.cancel(job); l.wires[i].tunnel = .None }
         l.renumber(mut u, mut w, i)
-        l.connect(mut u, mut w, id)
+        l.connect(mut u, mut w, id, .Person)
         return
     }
     let _ = w.client.send(.Reconnect { host: l.wires[i].num })
@@ -84,6 +85,7 @@ fn Live.renumber(mut l: Live, mut u: Ui, mut w: Wires, i: u64) {
     l.next_num += 1
     l.forget_calls(id)
     u.drop_asks(id, "")
+    u.drop_login(id)
     let cut: Vec<u64> = []
     for x in u.uploads { if x.host == id && x.state is .Going { cut.push(x.call) } }
     for call in cut { u.upload_over(call, .Err(.Lost)) }
@@ -109,7 +111,7 @@ fn refuse(mut u: Ui, url: str, why: str) {
 
 /// Adds what the person typed. An address with a scheme or a user name says how to reach it; a bare
 /// name is asked for Rex on its web ports first and reached over SSH otherwise.
-fn Live.add_typed(mut l: Live, mut u: Ui, mut w: Wires, name: str, url: str) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.add_typed(mut l: Live, mut u: Ui, mut w: Wires, name: str, url: str) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let typed: str = url.trim()
     if l.saved.read_only { refuse(mut u, url, l.saved.note); return }
     let direct = typed.contains("://") || typed.starts_with("/")
@@ -129,7 +131,7 @@ fn Live.add_typed(mut l: Live, mut u: Ui, mut w: Wires, name: str, url: str) nee
 /// Messages from below start in lower case or end without a stop.
 fn sentence(s: str) -> str { if s.is_empty() || s.ends_with(".") { s.clone() } else { "$s." } }
 
-fn Live.add_endpoint(mut l: Live, mut u: Ui, mut w: Wires, name: str, endpoint: str, typed: str) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.add_endpoint(mut l: Live, mut u: Ui, mut w: Wires, name: str, endpoint: str, typed: str) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let e: Result<hosts.Endpoint, hosts.BadEndpoint> = try hosts.Endpoint.parse(endpoint)
     match e {
         .Err(why) => { refuse(mut u, typed, sentence(why.message)); return }
@@ -177,7 +179,7 @@ fn bad_address(url: str) -> str {
 }
 
 /// Keeps what the person made of a host in its form. With another address it connects again.
-fn Live.save_host(mut l: Live, mut u: Ui, mut w: Wires, id: str, to: hosts.Details) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.save_host(mut l: Live, mut u: Ui, mut w: Wires, id: str, to: hosts.Details) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let bad = bad_address(to.endpoint)
     if !bad.is_empty() { u.refuse_host(bad); return }
     let edited: Result<(), hosts.Refused> = .Ok(())
@@ -196,7 +198,7 @@ fn Live.save_host(mut l: Live, mut u: Ui, mut w: Wires, id: str, to: hosts.Detai
     u.step_back()
     if !moved || (u.m.host_ix(id) is .Some(x) && u.m.hosts[x].conn is .Off) { return }
     l.unplug(mut u, mut w, i)
-    l.connect(mut u, mut w, id)
+    l.connect(mut u, mut w, id, .Person)
 }
 
 fn Ui.set_host(mut u: Ui, id: str, to: hosts.Details) {
@@ -253,6 +255,7 @@ fn Live.drop_host(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { std.sys
     }
     l.forget_calls(id)
     u.drop_asks(id, "")
+    u.drop_login(id)
     u.panes.retain({ p => p.host != id })
     u.uploads.retain({ x => x.host != id })
     u.drop_downloads(id)
@@ -263,7 +266,7 @@ fn Live.drop_host(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { std.sys
 }
 
 /// What the host worker found out.
-fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event, now: u64) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event, now: u64) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let hosts.Event { job, what } = move e
     match move what {
         .Discovery(d) => if l.scan == .Some(job) { l.on_discovery(mut u, d) }
@@ -283,9 +286,14 @@ fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event,
         }
         .TunnelReady { path, .. } => {
             let .Some(i) = l.wires.find_index({ x => x.tunnel == .Some(job) }) else { return }
+            l.wires[i].by = .Itself
+            u.drop_login(l.wires[i].id)
             let _ = w.client.send(.AddHost { host: l.wires[i].num, url: "unix://$path" })
         }
         .TunnelRefused(_) => {}
+        .Asked(q) => if l.wires.find_index({ x => x.tunnel == .Some(job) }) is .Some(i) { u.take_login(l.wires[i].id, q) }
+        .AskOver => if l.wires.find_index({ x => x.tunnel == .Some(job) }) is .Some(i) { u.drop_login(l.wires[i].id) }
+        .LoginSays(text) => if l.wires.find_index({ x => x.tunnel == .Some(job) }) is .Some(i) { u.login_says(l.wires[i].id, text) }
         .TunnelEnded(f) => l.on_tunnel_end(mut u, mut w, job, f, now)
         .KeyOffered(offer) => {
             let .Some(i) = l.keys.find_index({ k => k.job == job }) else { return }
@@ -302,8 +310,11 @@ fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event,
         }
         .KeyFailed(f) => {
             let .Some(i) = l.keys.find_index({ k => k.job == job }) else { return }
-            set_conn(mut u, l.keys[i].host, .Failed { why: sentence(f.message) })
+            let k = l.keys[i].clone()
             drop_at(mut l.keys, i)
+            // The key can only be seen on the way that `ssh` takes, so it asks about it.
+            if f.problem is .UnknownHostKey && (k.mine || u.watches(k.host)) { l.connect(mut u, mut w, k.host, .Asking); return }
+            set_conn(mut u, k.host, .Failed { why: sentence(f.message) })
         }
         .RexHosts(list) => {
             l.import = .None
@@ -322,21 +333,28 @@ fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event,
     }
 }
 
-fn Live.on_tunnel_end(mut l: Live, mut u: Ui, mut w: Wires, job: u64, f: hosts.Failure, now: u64) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.on_tunnel_end(mut l: Live, mut u: Ui, mut w: Wires, job: u64, f: hosts.Failure, now: u64) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let .Some(i) = l.wires.find_index({ x => x.tunnel == .Some(job) }) else { return }
     let id = l.wires[i].id.clone()
+    let (mine, asked) = (!(l.wires[i].by is .Itself), l.wires[i].by is .Asking)
     l.renumber(mut u, mut w, i)
     l.wires[i].tunnel = .None
-    if f.problem is .UnknownHostKey {
+    // In the background nothing is asked. The host waits for the person instead.
+    if f.problem is .AuthRefused && !asked {
+        if mine || u.watches(id) { l.connect(mut u, mut w, id, .Asking) } else { set_conn(mut u, id, .Locked) }
+        return
+    }
+    if f.problem is .UnknownHostKey && !asked {
         set_conn(mut u, id, .Failed { why: "Its SSH key has not been accepted yet." })
         if (try hosts.Endpoint.parse(l.wires[i].endpoint)) is .Ok(.Ssh(t)) {
             l.keys.retain({ k => k.host != id })
-            l.keys.push(KeyJob { job: w.worker.check_key(t), host: id })
+            l.keys.push(KeyJob { job: w.worker.check_key(t), host: id, mine })
         }
         return
     }
     let paused = if l.saved.index_of(id) is .Some(k) { l.saved.hosts[k].retries_paused() } else { false }
-    let again = !paused && f.problem is .Unreachable | .TimedOut | .NoServer(_) | .MissingSocket(_) | .ForwardRefused
+    // Trying again would ask for the password again.
+    let again = !paused && !asked && f.problem is .Unreachable | .TimedOut | .NoServer(_) | .MissingSocket(_) | .ForwardRefused
     if !again { set_conn(mut u, id, .Failed { why: sentence(f.message) }); return }
     let wait = RETRY_FIRST_NS << std.num.min<u64>(l.wires[i].tries, 5).to_u32()
     l.wires[i].tries += 1

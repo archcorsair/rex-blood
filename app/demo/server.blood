@@ -65,7 +65,13 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                         _ => { if d.stopped is .Some(was) { u.m.hosts[h] = was.clone(); d.stopped = .None; u.m.settle_session() }; u.server.since = u.wall; new_shells(mut u) }
                     }
                 }
-                .Reconnect(id) => { let _ = u.m.set_conn(id, .Online) }
+                .AnswerLogin(id) => { hosts.wipe(mut u.secret); u.drop_login(id); let _ = u.m.set_conn(id, .Online) }
+                .CancelLogin(id) => { let _ = u.m.set_conn(id, .Locked) }
+                .Reconnect(id) => {
+                    let locked = u.m.hosts.any({ h => h.id == id && h.conn is .Locked })
+                    let _ = u.m.set_conn(id, if locked { .Connecting } else { .Online })
+                    if locked { u.take_login(id, hosts.SshQuestion { kind: .Password, text: "mira@build-1's password: " }) }
+                }
                 o => left.push(move o)
             }
             u.dirty = true

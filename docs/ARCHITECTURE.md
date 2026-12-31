@@ -88,8 +88,10 @@ The demo has a small loop of its own, `run_demo`, in which `app/demo/server.bloo
   are new ones. It connects again by itself.
 - **`rexapi`** has one type for each request and each answer. Reading one ignores fields it doesn't know and keeps enum values it
   doesn't know, so a newer server doesn't break an older app.
-- **`hosts`** runs the system's `ssh` and never asks for a password. It finds Tailscale machines with `tailscale status --json` and
-  only reads from them.
+- **`hosts`** runs the system's `ssh`. It finds Tailscale machines with `tailscale status --json` and only reads from them.
+- A first login never asks anything. If the machine wants an answer, and the person started the connection or looks at that host,
+  `hosts` logs in once more with this program as `SSH_ASKPASS`. That second process gives the question to the app over a private
+  socket and prints the answer for `ssh`. The other runs of `ssh` share this login, so it asks only once.
 - With `connect_through_tailscale`, a tailnet host is reached through the Rex server on this computer: `link` asks its socket for
   `/api/tailnet/dial` and then speaks TLS with the host over that connection. The server only does it for hosts in its own list, so
   `app/servers/tailnet.blood` adds them. If it can't, `link` takes the usual way.

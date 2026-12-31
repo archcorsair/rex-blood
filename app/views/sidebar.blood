@@ -87,11 +87,14 @@ fn host_mark(mut v: ui.View<Msg>, h: model.Host, p: Palette) {
     if is_lost(h) { icon(mut v, "g", .Warning, 17.0, p.warn, 1.4) } else { icon(mut v, "g", host_icon(h), 17.0, p.text_2, 1.15) }
 }
 
-fn is_lost(h: model.Host) -> bool { h.conn is .Waiting { .. } | .Failed { .. } }
+fn is_lost(h: model.Host) -> bool { h.conn is .Waiting { .. } | .Locked | .Failed { .. } }
+
+/// What tries a host again that can't be reached.
+fn retry_word(h: model.Host) -> str { if h.conn is .Locked { "Log In" } else { "Try Now" } }
 
 /// What to say beside the name of a host that isn't connected.
 fn conn_note(h: model.Host) -> str {
-    match h.conn { .Online => "", .Connecting => "Connecting", .Off => if h.stopped { "Stopped" } else { "Not connected" }, .Waiting { .. } => "Reconnecting", .Failed { .. } => "Can't connect" }
+    match h.conn { .Online => "", .Connecting => "Connecting", .Off => if h.stopped { "Stopped" } else { "Not connected" }, .Waiting { .. } => "Reconnecting", .Locked => "Login needed", .Failed { .. } => "Can't connect" }
 }
 
 /// The buttons of a host's or a session's row: one to add to it and one to fold it. The second stays on a folded row.
@@ -116,10 +119,12 @@ fn side_host(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32) {
     v.stack(key, ui.Box.fixed(w, 30.0)) { mut v =>
         let fold = Msg.Fold { host: h.id.clone(), session: "" }
         v.on_click(fold.clone())
-        row_tools(mut v, p, w, 4.0, hot, if ok { .Some((.AddSession, "New Session", .NewSessionOn(h.id.clone()))) } else { .None }, folded, u.fold_turn(h.id, ""), "Host", fold)
+        let bw = if h.conn is .Locked { side_button_w(mut v, retry_word(h)) } else { 0.0 }
+        if bw > 0.0 { side_button(mut v, p, retry_word(h), w - bw - 8.0, bw, .Retry(h.id.clone())) } else { row_tools(mut v, p, w, 4.0, hot, if ok { .Some((.AddSession, "New Session", .NewSessionOn(h.id.clone()))) } else { .None }, folded, u.fold_turn(h.id, ""), "Host", fold) }
         at(mut v, "ic", 10.0, 6.5, 17.0, 17.0, ui.StyleId.none()) { mut v => host_mark(mut v, h, p) }
-        let room = w - 48.0 - tools_room(hot, folded)
-        let note = conn_note(h)
+        let room = w - 48.0 - (if bw > 0.0 { bw + 6.0 } else { tools_room(hot, folded) })
+        // The button says it.
+        let note: str = if h.conn is .Locked { "" } else { conn_note(h) }
         at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, note, room, TEXT_PT, ui.FACE_MEDIUM, if ok { p.soft() } else { p.text_2 }, p.text_3, p.ground) }
     }
     let tall: f32 = 0.0
@@ -149,20 +154,27 @@ fn side_off(u: Ui, mut v: ui.View<Msg>, n: u64, w: f32) {
     rows_under(u, mut v, "", OFF_OPEN, w, n.to_f32() * 30.0) { mut v => for h in u.m.hosts { if h.conn is .Off { off_row(u, mut v, h, w) } } }
 }
 
+priv fn side_button_w(mut v: ui.View<Msg>, label: str) -> f32 { line_width(mut v, label, SMALL_PT, ui.FACE_MEDIUM) + 18.0 }
+
+/// The button at the end of a host's row.
+priv fn side_button(mut v: ui.View<Msg>, p: Palette, label: str, x: f32, w: f32, move msg: Msg) {
+    at(mut v, "go", x, 4.0, w, 22.0, ui.StyleId.none()) { mut v =>
+        v.button_box("b", label, .Fixed { pt: w }, .Fixed { pt: 22.0 }, v.style(ui.Style {
+            font: ui.Font.aligned(SMALL_PT, ui.FACE_MEDIUM, .Center), color: .Some(p.text), text_trim: .Cap, bg: .Some(p.hover), hover_bg: .Some(p.press), pressed_bg: .Some(p.press), corners: .Capsule
+        }), msg.clone())
+    }
+}
+
 priv fn off_row(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32) {
     let p = u.pal
     let go = connect_word(h)
-    let bw = line_width(mut v, go, SMALL_PT, ui.FACE_MEDIUM) + 18.0
+    let bw = side_button_w(mut v, go)
     v.stack("h:${h.id}", ui.Box.fixed(w, 30.0)) { mut v =>
         v.on_click(.Nothing)
         at(mut v, "ic", 10.0, 6.5, 17.0, 17.0, ui.StyleId.none()) { mut v => icon(mut v, "g", host_icon(h), 17.0, p.text_3, 1.15) }
         let room = w - 48.0 - bw - 6.0
         at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, "", room, TEXT_PT, ui.FACE_MEDIUM, p.text_2, p.text_3, p.ground) }
-        at(mut v, "go", w - bw - 8.0, 4.0, bw, 22.0, ui.StyleId.none()) { mut v =>
-            v.button_box("b", go, .Fixed { pt: bw }, .Fixed { pt: 22.0 }, v.style(ui.Style {
-                font: ui.Font.aligned(SMALL_PT, ui.FACE_MEDIUM, .Center), color: .Some(p.text), text_trim: .Cap, bg: .Some(p.hover), hover_bg: .Some(p.press), pressed_bg: .Some(p.press), corners: .Capsule
-            }), .Retry(h.id.clone()))
-        }
+        side_button(mut v, p, go, w - bw - 8.0, bw, .Retry(h.id.clone()))
     }
 }
 

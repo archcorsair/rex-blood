@@ -46,6 +46,11 @@ pub enum Out {
     StepServer(hosts.ServerStep)
     /// Accept the key shown for this host.
     TrustKey(str)
+    /// Give `ssh` what is in `Ui.secret`, for the login to this host, or end that login.
+    AnswerLogin(str)
+    CancelLogin(str)
+    /// Read the clipboard into the open question of a login.
+    AskSecret
     ImportHosts
     Reconnect(str)
     Rescan
@@ -283,7 +288,7 @@ pub fn Ui.open(mut u: Ui, move o: Overlay) {
         u.out.push(.CheckServer)
     }
     let back = o is .Settings && was_there
-    u.on_settings = o is .EditHost { .. } || (was_there && o is .Confirm { .. } | .Rename { .. } | .TrustKey { .. } | .Pair | .Notes | .Menu { of: .Choice(_), .. })
+    u.on_settings = o is .EditHost { .. } || (was_there && o is .Confirm { .. } | .Rename { .. } | .TrustKey { .. } | .Login | .Pair | .Notes | .Menu { of: .Choice(_), .. })
     if o is .AddHost { .. } { u.out.push(.Rescan) } else { u.leave_add() }
     if u.overlay is .Pair { u.drop_link() }
     u.overlay = match move o {
@@ -310,7 +315,7 @@ fn Ui.leave_add(mut u: Ui) {
 }
 
 /// Closes what is open, but not Settings under it.
-fn Ui.step_back(mut u: Ui) { if u.overlay is .Ask { u.answer("{\"cancelled\":true}") } else if u.on_settings { u.open(.Settings) } else { u.close_overlay() } }
+fn Ui.step_back(mut u: Ui) { if u.overlay is .Ask { u.answer("{\"cancelled\":true}") } else if u.overlay is .Login { u.cancel_login() } else if u.on_settings { u.open(.Settings) } else { u.close_overlay() } }
 
 pub fn Ui.close_overlay(mut u: Ui) {
     u.leave_add()
@@ -399,6 +404,7 @@ fn Ui.accept(mut u: Ui) {
         .Rename { .. } | .EditHost { .. } | .Confirm { .. } | .Paste { .. } => u.confirm()
         // This question comes up by itself, maybe while the person types. Enter must not answer it.
         .TrustKey { .. } => {}
+        .Login => if u.types_login() { u.answer_login() }
         // The same goes for a device that asks.
         .Notes => u.step_back()
         .Welcome => { let all = u.welcome_buttons(); if !all.is_empty() { u.apply(all[0].1.clone()) } }
@@ -413,6 +419,7 @@ fn Ui.confirm(mut u: Ui) {
     // The form stays until the host is saved, since its address may be refused.
     if o is .EditHost { host, to, .. } { u.out.push(.SaveHost { host: host.clone(), to: hosts.Details { label: model.clean_line(to.label), ..to.clone() } }); return }
     if o is .Ask { u.finish_ask(); return }
+    if o is .Login { u.answer_login(); return }
     u.step_back()
     match o {
         .Rename { what, text } => u.rename(what, model.clean_line(text))

@@ -54,7 +54,8 @@ priv fn parse_key_config(ctx: Context, text: str) -> KeyConfig fails { Failure }
             "hostkeyalias" => alias = value,
             "userknownhostsfile" => files = value,
             "hashknownhosts" => hash = value == "yes" || value == "true",
-            "proxyjump" | "proxycommand" => other<()>(BY_HAND)?,
+            // Only `ssh` itself gets there, so it has to ask.
+            "proxyjump" | "proxycommand" => fail failure(.UnknownHostKey, BY_HAND),
             "stricthostkeychecking" => if value == "no" || value == "off" || value == "false" {
                 other<()>("The SSH configuration turns host key checking off for this host. Turn it on before connecting from here.")?
             },

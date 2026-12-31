@@ -29,6 +29,8 @@ pub struct Context {
     pub tunnel_dir: str = "",
     /// The SSH agent to use instead of the inherited `SSH_AUTH_SOCK`.
     pub ssh_agent: Option<str> = .None,
+    /// The socket of a login that stands already, which `ssh` goes through instead of logging in again, or `""`.
+    pub control: str = "",
     /// The inherited environment, for a child that gets one entry changed.
     pub env: Vec<(str, str)> = [],
     pub ssh: str = "ssh",

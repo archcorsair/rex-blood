@@ -13,7 +13,7 @@ fn Live.find_server(l: Live, mut u: Ui) {
 }
 
 /// Asks the server and the program on the disk about themselves.
-fn Live.check_server(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.check_server(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     // Rex may have been set up since the first page came.
     if u.guide.welcome && u.server.host.is_empty() {
         l.add_local(mut u, mut w)
@@ -44,7 +44,7 @@ fn Live.step_server(mut l: Live, mut u: Ui, mut w: Wires, step: hosts.ServerStep
 /// Ends a start or restart once the connection to the server is there, or can't be made.
 fn Live.end_step(l: Live, mut u: Ui, host: str) { if host == u.server.host && l.server_job is .None { u.server.step = .None } }
 
-fn Live.on_server_news(mut l: Live, mut u: Ui, mut w: Wires, job: u64, news: hosts.ServerNews) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.on_server_news(mut l: Live, mut u: Ui, mut w: Wires, job: u64, news: hosts.ServerNews) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     if !l.took_step(mut u, job, news) { return }
     let id = u.server.host.clone()
     if u.m.host_ix(id) is .Some(_) { l.reconnect(mut u, mut w, id) } else {

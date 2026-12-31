@@ -25,8 +25,9 @@ allow() { install -m 600 -o "$1" -g "$1" /home/me/.ssh/id_ed25519.pub "/home/$1/
 start_sshd() { # PORT NAME [EXTRA LINE...]
   port=$1 name=$2; shift 2; mkdir -p /run/sshd "/etc/e2e/$name"
   ssh-keygen -q -t ed25519 -N "" -f "/etc/e2e/$name/key"
-  { echo "Port $port"; echo "HostKey /etc/e2e/$name/key"; echo "PidFile /etc/e2e/$name/pid"; echo "PasswordAuthentication no"; echo "UsePAM no"
-    echo "KbdInteractiveAuthentication no"; for l in "$@"; do echo "$l"; done; } > "/etc/e2e/$name/config"
+  # The first of two lines for one thing counts.
+  { for l in "$@"; do echo "$l"; done; echo "Port $port"; echo "HostKey /etc/e2e/$name/key"; echo "PidFile /etc/e2e/$name/pid"; echo "PasswordAuthentication no"; echo "UsePAM no"
+    echo "KbdInteractiveAuthentication no"; } > "/etc/e2e/$name/config"
   /usr/sbin/sshd -f "/etc/e2e/$name/config" -E "/etc/e2e/$name/log"
 }
 host() { echo "$1 $2" >> /etc/hosts; }

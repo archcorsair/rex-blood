@@ -167,6 +167,10 @@ press Connect. Edit Host in the same menu changes its address, name and icon
 `Settings > Hosts` lists every host. Drag one by the dots at its left to change the order. For hosts over SSH, choose there which
 agent has your keys: the desktop's own, 1Password, Bitwarden, GNOME Keyring or GnuPG
 
+If a machine wants a password, the passphrase of your key, the PIN or a touch of your security key, or a code, the app asks you.
+It shows a login message too, with a button for its link. Answers are never saved, so a lost connection asks again: at once for
+the host you are looking at, while others show `Log In` in the sidebar. This needs OpenSSH 8.4 or newer on your computer
+
 `Settings > Server` starts, stops and restarts the Rex server on your computer, and signs it in to Tailscale so that your other
 devices reach it. A server that was stopped starts without Tailscale, also after a reboot. To always have it on, start the
 server with the option `--tailscale`

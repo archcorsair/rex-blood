@@ -66,6 +66,7 @@ struct Wire {
     tunnel: Option<u64> = .None
     tries: u64 = 0
     retry_at_ns: Option<u64> = .None
+    by: Start = .Itself
     /// Whether the connection worker was told to go through the server on this computer.
     through: bool = false
 }
@@ -116,7 +117,11 @@ struct Want {
 }
 
 /// A key being fetched, shown or accepted for one host.
-struct KeyJob { job: u64, host: str, offer: Option<hosts.KeyOffer> = .None }
+struct KeyJob { job: u64, host: str, offer: Option<hosts.KeyOffer> = .None, mine: bool = false }
+
+/// Who wants a connection: the app itself, or the person, who then may be asked something. `Asking` puts the login's questions to them.
+@derive(Copy, Eq)
+enum Start { Itself, Person, Asking }
 
 /// How many questions about panes are open at once for one host, so a slow one holds up only itself.
 const ASK_MAX: u64 = 24
@@ -136,7 +141,7 @@ fn host_kind(e: hosts.Endpoint) -> model.HostKind {
 fn kind_at(endpoint: str) -> model.HostKind { if (try hosts.Endpoint.parse(endpoint)) is .Ok(e) { host_kind(e) } else { .Web } }
 
 /// Puts a host in the list, and connects to it unless the person had it `off`.
-fn Live.add(mut l: Live, mut u: Ui, mut w: Wires, id: str, name: str, endpoint: str, off: bool = false, icon: str = "") needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.add(mut l: Live, mut u: Ui, mut w: Wires, id: str, name: str, endpoint: str, off: bool = false, icon: str = "") needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let h = model.Host.new(id, name, kind_at(endpoint), endpoint)
     h.icon = icon.clone()
     u.m.add_host(move h)
@@ -146,8 +151,9 @@ fn Live.add(mut l: Live, mut u: Ui, mut w: Wires, id: str, name: str, endpoint: 
     u.dirty = true
 }
 
-fn Live.connect(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.connect(mut l: Live, mut u: Ui, mut w: Wires, id: str, by: Start = .Itself) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let .Some(i) = l.wire(id) else { return }
+    l.wires[i].by = by
     l.wires[i].retry_at_ns = .None
     set_conn(mut u, id, .Connecting)
     let e = hosts.Endpoint.parse(l.wires[i].endpoint) ?? {
@@ -161,7 +167,7 @@ fn Live.connect(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { hosts.Too
             l.wires[i].through = !via.is_empty()
             let _ = w.client.send(.AddHost { host: l.wires[i].num, url: t.text(), via })
         }
-        .Ssh(t) => l.wires[i].tunnel = .Some(w.worker.connect(t))
+        .Ssh(t) => l.wires[i].tunnel = .Some(w.worker.connect(t, by is .Asking))
     }
 }
 
@@ -170,7 +176,7 @@ fn set_conn(mut u: Ui, id: str, move c: model.Conn) {
 }
 
 /// Takes everything the servers sent since the last look. Returns true when there may be more.
-fn Live.drain(mut l: Live, mut u: Ui, mut w: Wires, now: u64) -> bool needs { std.sys.Net, hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.drain(mut l: Live, mut u: Ui, mut w: Wires, now: u64) -> bool needs { std.sys.Net, hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     // A flood of output must not keep the window from drawing.
     for _ in 0..256 {
         let .Some(ev) = w.client.next() else { return false }
@@ -570,7 +576,7 @@ fn made_by(text: str, rest: Vec<(str, str)>) -> Vec<(str, str)> {
 }
 
 /// Work for the servers and the list of hosts: all that `Win.local`, `Files.local` and `Desktop.local` gave back.
-fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     match move o {
         .Call { host, method, payload } => l.call(mut w, host, method, payload, match method {
             "session.create" | "client.undo_close" => .Show(u.moves)
@@ -627,9 +633,18 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             if l.keys[i].offer is .Some(offer) { l.keys[i].job = w.worker.trust_key(offer) }
         }
         .ImportHosts => if l.import is .None { l.import = .Some(w.worker.find_rex_hosts()) }
+        .AnswerLogin(id) => {
+            if l.wire(id) is .Some(i) && l.wires[i].tunnel is .Some(job) { w.worker.answer(job, mut u.secret) }
+            hosts.wipe(mut u.secret)
+        }
+        .CancelLogin(id) => if l.wire(id) is .Some(i) && l.wires[i].tunnel is .Some(job) {
+            w.worker.cancel(job)
+            l.wires[i].tunnel = .None
+            set_conn(mut u, id, .Locked)
+        }
         .Win(.Close) => u.closing = true
         // Done by the time it gets here. A new `Out` is an error until it is in one of the four.
-        .Copy(_) | .Select(_) | .AskPaste { .. } | .FocusField | .FullScreen | .Raise(_) | .Win(_) => {}
+        .Copy(_) | .Select(_) | .AskPaste { .. } | .AskSecret | .FocusField | .FullScreen | .Raise(_) | .Win(_) => {}
         .GiveFiles { .. } | .TakeDrop { .. } | .AskImage { .. } => {}
         .FindThere { host, session, block, link } => {
             let (dir, name) = split_path(path_there(link.target))

@@ -19,6 +19,8 @@ pub enum Conn {
     Online
     /// Dropped; trying again at `retry_at_ns` on the monotonic clock.
     Waiting { pub retry_at_ns: u64, pub why: str }
+    /// Its login asks something, and nobody was there to answer. It waits until the person wants to log in.
+    Locked
     /// Needs the person: wrong address, no permission, or a server this client can't talk to.
     Failed { pub why: str }
 }

@@ -143,6 +143,7 @@ fn list_step(ev: ui.engine.HostEvent) -> Option<i64> {
 /// Keys while a menu, palette or dialog is open.
 fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     if u.recording is .Some(r) { u.record_key(r.act, ev); return false }
+    if u.overlay is .Login { return u.login_key(ev) }
     if ev.kind == ui.engine.EV_KEY {
         let list = u.overlay is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Menu { .. } | .Ask
         if u.overlay is .Welcome && ev.a == ui.engine.HOST_KEY_ESCAPE { u.leave_welcome(false); return false }
@@ -269,6 +270,7 @@ fn typed_key(ev: ui.engine.HostEvent, ke: vt.KeyEvent) -> Typed {
 
 fn Ui.on_ime(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
     u.key_ns = u.now_ns
+    if u.overlay is .Login { if ev.kind == ui.engine.EV_COMMIT { u.add_secret(ime) }; return false }
     if !(u.overlay is .None) { return u.recording is .None }
     if u.hushed() { return false }
     let block = u.m.focused_block()

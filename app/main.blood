@@ -17,7 +17,12 @@ A FOLDER opens in a new tab, in the window that is already there if there is one
 "
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.LinuxHost, std.sys.Host, std.sys.Threads.Live, std.os.Libc, hosts.Tools.Live, hosts.Prober.Live } { start(std.os.args()) }
+    provide { ui.WindowHost, ui.LinuxHost, std.sys.Host, std.sys.Threads.Live, std.os.Libc, hosts.Tools.Live, hosts.Prober.Live } {
+        let args = std.os.args()
+        // `ssh` runs this program too, to ask for a password.
+        if hosts.ask_for_ssh(args) is .Some(code) { return code }
+        start(args)
+    }
 }
 
 fn start(args: Vec<str>) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix, std.os.Libc } {

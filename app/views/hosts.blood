@@ -34,7 +34,7 @@ fn short_address(endpoint: str) -> str {
 /// How a host's connection is, after its address.
 fn conn_word(h: model.Host, now_ns: u64) -> str {
     match h.conn {
-        .Off => if h.stopped { "Stopped" } else { "Disconnected" }, .Connecting => "Connecting", .Online => "Connected", .Failed { .. } => "Couldn't connect"
+        .Off => if h.stopped { "Stopped" } else { "Disconnected" }, .Connecting => "Connecting", .Online => "Connected", .Locked => "Login needed", .Failed { .. } => "Couldn't connect"
         .Waiting { retry_at_ns, .. } => if retry_at_ns > now_ns { "Trying again in ${(retry_at_ns - now_ns + 999_999_999) / 1_000_000_000} s" } else { "Trying again now" }
     }
 }
@@ -72,7 +72,7 @@ fn host_row_body(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32, p: Palette) 
     let link: str = if h.conn is .Off { connect_word(h) } else if can_leave(h.id) { "Disconnect" } else { "" }
     let acts: Vec<(str, Msg)> = []
     if !link.is_empty() { acts.push((link, if h.conn is .Off { .Retry(h.id.clone()) } else { .Disconnect(h.id.clone()) })) }
-    if lost { acts.push(("Retry", .Retry(h.id.clone()))) }
+    if lost { acts.push((if h.conn is .Locked { retry_word(h) } else { "Retry" }, .Retry(h.id.clone()))) }
     let (address, word) = (short_address(h.endpoint), conn_word(h, u.now_ns))
     let (dot, aw) = (12.0f32, line_width(mut v, address, SMALL_PT, ui.FACE_REGULAR))
     let ww = line_width(mut v, word, SMALL_PT, ui.FACE_REGULAR)
@@ -80,7 +80,7 @@ fn host_row_body(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32, p: Palette) 
         // In a small window Retry is worth more, and the host's menu has Disconnect too.
         let taken: f32 = text_x + 8.0 + dot + ww
         for a in acts { taken += row_button_w(mut v, a.0) + 8.0 }
-        if right - taken < std.f32.min(aw, 90.0) { acts.retain({ a => a.0 == "Retry" }) }
+        if right - taken < std.f32.min(aw, 90.0) { acts.retain({ a => a.1 is .Retry(_) }) }
     }
     // In the smallest one the name is worth more than any button.
     if acts.len() == 1 && right - text_x - row_button_w(mut v, acts[0].0) < 70.0 { acts = [] }

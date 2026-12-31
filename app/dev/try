@@ -19,7 +19,7 @@ usage() { sed -n '2,/^set/{/^set/d;s/^# \{0,1\}//;p;}' "$0"; exit 2; }
 cd "$(dirname "$0")/../.."
 if [ -z "${APP:-}" ]; then blood build app -o /tmp/app; export APP=/tmp/app; fi
 SCENES="tabs sidebar buttons-left desktop-title-bar commands commands-search switcher switcher-blocks switcher-search activity activity-sidebar go-to-tab card tab-numbers
-  main-menu pane-menu tab-menu host-menu marks disconnected rename confirm paste ask ask-pick ask-other ask-many add-host edit-host offline sized uploads download zoom minimized minimized-side find no-hosts codex nvim
+  main-menu pane-menu tab-menu host-menu marks disconnected rename confirm paste ask ask-pick ask-other ask-many login login-again login-key login-trust login-touch login-message login-needed add-host edit-host offline sized uploads download zoom minimized minimized-side find no-hosts codex nvim
   welcome welcome-side welcome-stopped welcome-starting welcome-other welcome-none welcome-leaving guide guide-gap guide-commands guide-tabs guide-activity guide-files
   settings settings-themes settings-terminal settings-fonts settings-behavior settings-notifications settings-shortcuts settings-record settings-server settings-server-stopped settings-hosts settings-about settings-search melt whats-new whats-new-before whats-new-update"
 

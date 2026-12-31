@@ -1,0 +1,63 @@
+/// The dialog for what the login to a host waits for.
+namespace app
+
+/// The dialog's title, what its main button says, and the line under it all.
+priv fn login_words(l: Login, name: str) -> (str, str, str) {
+    let own: str = "Rex Blood gives it to ssh and doesn't keep it."
+    match l.ask {
+        .None => ("$name is waiting for you", if l.link.is_empty() { "" } else { "Open Link" }, "This closes once $name lets you in.")
+        .Some(.Password) => ("Log in to $name", "Log In", own)
+        .Some(.Passphrase) => ("Unlock your SSH key for $name", "Unlock", own)
+        .Some(.Pin) => ("Unlock your security key for $name", "Unlock", own)
+        .Some(.Code) => ("Log in to $name", "Continue", own)
+        .Some(.Trust) => ("Trust this computer?", "Trust and Connect", "Check that the key is the one the machine reports.")
+        .Some(.Allow) => ("Allow this for $name?", "Allow", "")
+        .Some(.Touch) => ("Touch your security key for $name", "", "This closes once you have touched it.")
+    }
+}
+
+fn draw_login(u: Ui, mut v: ui.View<Msg>) {
+    let .Some(l) = u.logins.get_view(0) else { return }
+    let p = on_sheet(u.pal)
+    let w = std.f32.min(460.0, u.w - 24.0)
+    let name: str = if u.m.host_ix(l.host) is .Some(h) { u.m.hosts[h].name.clone() } else { "" }
+    let (title, yes, note) = login_words(l, name)
+    let typed = u.types_login()
+    let under: f32 = if typed { 44.0 } else { 0.0 }
+    let rest: f32 = 48.0 + 16.0 + under + 30.0 + 62.0
+    let lines: Vec<str> = []
+    for i in 0..l.lines.len() { lines.append_move(wrapped(mut v, l.lines[i], SMALL_PT, w - 66.0, 6)) }
+    // The end of a long text is what asks.
+    let most = std.num.max<u64>(1, std.num.min<u64>(14, (std.f32.max(0.0, u.h - 24.0 - rest) / 18.0).to_u64()))
+    let from = if lines.len() > most { lines.len() - most } else { 0 }
+    let said = (lines.len() - from).to_f32() * 18.0 + 16.0
+    let h = rest - 16.0 + said
+    let (x, y) = dialog_place(u, w, h)
+    let bg = if p.dark { ui.Color.over_srgb(p.sheet, p.ground, 0.55) } else { p.ground }
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
+        dialog_title(u, mut v, w, title)
+        at(mut v, "said", 20.0, 48.0, w - 42.0, said, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.06)), radius: 7.0, clip_children: true })) { mut v =>
+            for i in from..lines.len() { at(mut v, "l$i", 12.0, 8.0 + (i - from).to_f32() * 18.0, w - 66.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", lines[i], "", w - 66.0, SMALL_PT, ui.FACE_REGULAR, p.text, p.text_2, p.sheet) } }
+        }
+        let under_said = 48.0 + said + 10.0
+        if typed { at(mut v, "secret", 20.0, under_said, w - 42.0, 34.0, v.style(ui.Style { bg: .Some(bg), radius: 7.0, border: .Some(if u.on_button { p.sheet_edge } else { p.accent }), border_w: 1.0, clip_children: true })) { mut v => secret_dots(u, mut v, l, w - 62.0, p) } }
+        let (line, ink) = if l.again { ("That didn't work. Try again.", p.danger) } else { (note.clone(), p.text_2) }
+        at(mut v, "note", 20.0, under_said + under, w - 42.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", line, "", w - 42.0, SMALL_PT, ui.FACE_REGULAR, ink, ink, p.sheet) }
+        if l.ask is .None { at(mut v, "copy", 20.0, h - 50.0, button_width(mut v, "Copy Message"), 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", "Copy Message", p, false, .CopyText(std.text.join(l.lines, "\n"))) } }
+        if !yes.is_empty() { dialog_buttons(u, mut v, w, h, yes, false) } else {
+            at(mut v, "btns", 20.0, h - 50.0, w - 42.0, 32.0, ui.StyleId.none()) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => push_button(mut v, "no", "Cancel", p, false, .Dismiss) } }
+        }
+    }
+}
+
+/// The field for a secret: a dot for each character, for screen readers only its name.
+priv fn secret_dots(u: Ui, mut v: ui.View<Msg>, l: Login, w: f32, p: Palette) {
+    let label: str = match l.ask { .Some(.Passphrase) => "Passphrase", .Some(.Pin) => "PIN", .Some(.Code) => "Answer", _ => "Password" }
+    v.describe(0, label)
+    let step: f32 = 9.0
+    let n = std.num.min(u.secret_len(), (std.f32.max(0.0, w - 4.0) / step).to_u64())
+    if n == 0 { at(mut v, "hint", 12.0, 7.0, w, 20.0, ui.StyleId.none()) { mut v => v.decorative(); txt(mut v, "t", label, TEXT_PT, ui.FACE_REGULAR, p.text_3) } }
+    for i in 0..n { at(mut v, "d$i", 11.0 + i.to_f32() * step, 14.0, 6.0, 6.0, v.style(ui.Style { bg: .Some(p.text), corners: .Circle })) { mut v => v.decorative() } }
+    if u.active && !u.on_button { at(mut v, "caret", 10.0 + n.to_f32() * step, 8.0, 1.5, 18.0, v.style(ui.Style { bg: .Some(p.accent) })) { mut v => v.decorative() } }
+}

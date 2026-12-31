@@ -17,7 +17,7 @@ fn on_tailnet(address: str) -> bool {
 }
 
 /// Asks for the list as soon as the server connects us, and forgets it when it stops doing so.
-fn Live.follow_tailnet(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.follow_tailnet(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let on = u.goes_out()
     if on == l.outward { return }
     l.outward = on

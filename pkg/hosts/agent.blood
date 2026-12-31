@@ -59,10 +59,14 @@ priv fn agents_here(ctx: Context) -> Vec<Agent> needs { std.sys.Fs } {
 
 /// Gives a program the chosen agent instead of the inherited one.
 fn use_agent(ctx: Context, mut cmd: std.sys.Command) {
-    let .Some(agent) = ctx.ssh_agent else { return }
+    if ctx.ssh_agent is .Some(agent) { set_env(ctx, mut cmd, [("SSH_AUTH_SOCK", agent.clone())]) }
+}
+
+/// Sets variables for a program, on top of the inherited ones and what it was given before.
+priv fn set_env(ctx: Context, mut cmd: std.sys.Command, vars: Vec<(str, str)>) {
     let env: Vec<str> = []
-    for pair in ctx.env { if pair.0 != "SSH_AUTH_SOCK" { env.push("${pair.0}=${pair.1}") } }
-    env.push("SSH_AUTH_SOCK=$agent")
+    for old in cmd.env ?? ctx.env.map({ p => "${p.0}=${p.1}" }) { if !vars.any({ v => old.starts_with("${v.0}=") }) { env.push(old.clone()) } }
+    for v in vars { env.push("${v.0}=${v.1}") }
     cmd.env = .Some(env)
 }
 

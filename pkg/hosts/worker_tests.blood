@@ -1,7 +1,7 @@
 namespace hosts
 
 /// The next event of any job, waiting for it. Gives up after ten seconds.
-priv fn await_event(mut w: Worker) -> Option<Event> needs { std.sys.Clock, std.sys.Net } {
+priv fn await_event(mut w: Worker) -> Option<Event> needs { std.sys.Clock, std.sys.Net, std.sys.Unix } {
     let until = std.sys.Clock.now() + 10 * SECOND_NS
     while std.sys.Clock.now() < until {
         if w.next() is .Some(e) { return .Some(e) }

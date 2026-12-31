@@ -1,0 +1,162 @@
+/// The questions of `ssh`: a password, a passphrase, a PIN, a new host key. For each one `ssh` runs the program that SSH_ASKPASS
+/// names and reads the answer from it. Here that is this program once more, see `ask_for_ssh`: it gives the question to the
+/// running app over a socket that only this person can open, and prints what comes back. An answer is never logged or saved, and
+/// never on a command line or in a file.
+namespace hosts
+
+/// What a question wants. `Trust` and `Allow` take a yes, and `Touch` goes away by itself once the security key was touched.
+@derive(Copy, Eq, Show)
+pub enum AskKind { Password, Passphrase, Pin, Code, Trust, Allow, Touch }
+
+/// `text` is `ssh`'s own, and part of it can come from the other machine: clean it before showing it.
+@derive(Eq, Show)
+pub struct SshQuestion { pub kind: AskKind, pub text: str }
+
+/// Where a login's questions go, and what proves that one belongs to it.
+@derive(Eq)
+struct AskWay { door: str, token: str }
+
+priv const ASK_DOOR: str = "REX_BLOOD_ASK_SOCKET"
+priv const ASK_TOKEN: str = "REX_BLOOD_ASK_TOKEN"
+/// How long a question can be. `ssh` takes answers of up to 1023 bytes.
+priv const QUESTION_MAX: u64 = 8192
+pub const ANSWER_MAX: u64 = 1000
+
+/// `SSH_ASKPASS_REQUIRE`, without which `ssh` asks in the terminal the app was started from.
+priv const ASKS_SINCE: (u64, u64) = (8, 4)
+
+/// `hint` is what `ssh` says about a question that takes no text.
+fn kind_of(text: str, hint: str) -> AskKind {
+    if hint == "none" { return .Touch }
+    if hint == "confirm" { return .Allow }
+    // Only what `ssh` itself says counts here. A machine can ask for anything, and must not get to ask for the key's passphrase.
+    if text.starts_with("The authenticity of host ") || text.starts_with("Please type 'yes'") { return .Trust }
+    if text.starts_with("Enter passphrase for ") { return .Passphrase }
+    if text.starts_with("Enter PIN for ") { return .Pin }
+    if lower(text).contains("password") { .Password } else { .Code }
+}
+
+/// Overwrites a secret before letting go of it.
+pub fn wipe(mut secret: Vec<u8>) {
+    let all: [u8] = std.buf.slice_mut<u8>(mut secret.items, 0, secret.len())
+    std.mem.volatile_zero(mut all)
+    secret.clear()
+}
+
+/// When `ssh` runs this program to ask something: asks the app, prints the answer and gives the exit status. Else nothing.
+pub fn ask_for_ssh(args: Vec<str>) -> Option<u8> needs { std.sys.Env, std.sys.Unix, std.sys.Net, std.sys.Stdio } {
+    let (door, token) = (std.sys.Env.var(ASK_DOOR) ?? "", std.sys.Env.var(ASK_TOKEN) ?? "")
+    if door.is_empty() || token.is_empty() { return .None }
+    let text: str = if args.is_empty() { "" } else { args[0].clone() }
+    let hint = std.sys.Env.var("SSH_ASKPASS_PROMPT") ?? ""
+    let asked: Result<bool, std.sys.IoError> = try ask_app(door, "$token\n$hint\n${text.len()}\n$text")
+    .Some(if asked is .Ok(true) { 0 } else { 1 })
+}
+
+/// Sends a question and prints the answer. False when the person gave none.
+priv fn ask_app(door: str, question: str) -> bool needs { std.sys.Unix, std.sys.Net, std.sys.Stdio } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(door)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str(question))?
+    // Room for all of it, so that it never moves and leaves a copy.
+    let got = std.bytes.Bytes.with_capacity(ANSWER_MAX * 2)
+    while got.len() < ANSWER_MAX * 2 && std.sys.Net.recv_upto(fd, mut got, ANSWER_MAX * 2 - got.len())? > 0 {}
+    // The first byte only says that there is an answer, which can be empty.
+    if got.is_empty() { return false }
+    got.push_byte(10)
+    let n = got.len()
+    let printed: Result<(), std.sys.IoError> = try std.sys.Stdio.write_out(got.view_of()[1..n])
+    let all: [u8] = got.slice_mut(0, n)
+    std.mem.volatile_zero(mut all)
+    printed?
+    true
+}
+
+/// The app's end of the socket.
+linear struct Door { folder: Folder, path: str, listener: std.os.Fd }
+
+/// A question that waits for its answer.
+linear struct Asking { job: u64, fd: std.os.Fd }
+
+priv fn open_door(ctx: Context) -> Door needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let folder = make_folder(ctx)?
+    let path = "${folder.path}/a"
+    let got: Result<std.os.Fd, std.sys.IoError> = try std.sys.Unix.listen_with_mode(path, 16, 384)
+    match move got {
+        .Ok(listener) => {
+            std.sys.Net.set_nonblocking(listener, true) ?? ()
+            Door { folder: move folder, path, listener: move listener }
+        },
+        .Err(e) => {
+            folder.remove()
+            fail e
+        },
+    }
+}
+
+fn Door.close(move d: Door) needs { std.sys.Fs, std.sys.Net } {
+    let Door { folder, path: _, listener } = move d
+    std.sys.Net.close_quiet(move listener)
+    folder.remove()
+}
+
+/// Reads a whole question: whose it is, `ssh`'s hint and the text. It was sent in one go before anybody waited for more.
+priv fn read_question(fd: std.os.Fd) -> Option<(str, str, str)> needs { std.sys.Net, std.sys.Clock } {
+    let got = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + LOOK_NS
+    while std.sys.Clock.now() < until && got.len() < QUESTION_MAX {
+        match try std.sys.Net.recv_upto(fd, mut got, QUESTION_MAX - got.len()) {
+            .Ok(0) => return .None,
+            .Ok(_) => {},
+            .Err(_) => std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }),
+        }
+        let parts = std.text.from_utf8_lossy(got.view_of()).split("\n")
+        if parts.len() < 4 { continue }
+        let size = std.num.parse_u64(parts[2]) ?? return .None
+        let head = parts[0].len() + parts[1].len() + parts[2].len() + 3
+        if got.len() < head + size && got.len() < QUESTION_MAX { continue }
+        let text = std.text.join(parts.slice(3, parts.len()), "\n")
+        return .Some((parts[0].clone(), parts[1].clone(), text))
+    }
+    .None
+}
+
+/// Whether the program that asked is gone, as it is once a security key was touched.
+priv fn hung_up(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let scratch = std.bytes.Bytes.new()
+    match try std.sys.Net.recv_upto(fd, mut scratch, 64) {
+        .Ok(n) => n == 0,
+        .Err(e) => !(e.kind is .WouldBlock),
+    }
+}
+
+/// The version in what `ssh -V` prints, such as `OpenSSH_9.6p1 Ubuntu-3`.
+fn ssh_version(said: str) -> Option<(u64, u64)> {
+    let from = said.find("OpenSSH_") ?? return .None
+    let parts: Vec<u64> = [0]
+    for i in from + 8..said.len() {
+        let c = said.byte(i)
+        if c == '.' && parts.len() == 1 { parts.push(0) } else if c >= '0' && c <= '9' && parts[parts.len() - 1] < 1000 {
+            let last = parts.len() - 1
+            parts[last] = parts[last] * 10 + (c - 48).to_u64()
+        } else { break }
+    }
+    if parts.len() == 2 { .Some((parts[0], parts[1])) } else { .None }
+}
+
+/// Fails if the `ssh` here is too old to ask in a window. One that doesn't say is taken as new.
+priv fn check_version(ctx: Context, t: SshTarget, stop: std.tasks.CancelSource) needs { Tools } fails { Failure } {
+    let cmd = std.sys.command(ctx.ssh)
+    cmd.args = ["-V"]
+    cmd.timeout_ns = 10 * SECOND_NS
+    let out = try { Tools.run(cmd, stop)? } catch { e => fail run_failure(t, e) }
+    let .Some((major, minor)) = ssh_version("${out.stderr}${out.stdout}") else { return }
+    if major > ASKS_SINCE.0 || (major == ASKS_SINCE.0 && minor >= ASKS_SINCE.1) { return }
+    fail failure(.AuthRefused, "${t.host} needs you to log in. For that this computer needs OpenSSH ${ASKS_SINCE.0}.${ASKS_SINCE.1} or newer, and it has $major.$minor.")
+}
+
+/// Has `ssh` ask through this program. The one that runs may have been replaced by an update, and the new one asks just as well.
+priv fn ask_through(ctx: Context, mut cmd: std.sys.Command, way: AskWay) needs { std.sys.Fs } {
+    let program = std.text.replace(std.sys.Fs.resolve("/proc/self/exe") ?? "", " (deleted)", "")
+    set_env(ctx, mut cmd, [("SSH_ASKPASS", program), ("SSH_ASKPASS_REQUIRE", "force"), (ASK_DOOR, way.door.clone()), (ASK_TOKEN, way.token.clone())])
+}

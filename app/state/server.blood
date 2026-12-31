@@ -94,7 +94,7 @@ fn Ui.server_row(u: Ui) -> ToastFace {
         .Connecting => "Connecting"
         .Failed { why } => if why.is_empty() { "Can't connect" } else { why.clone() }
         .Off if !host.stopped => "Not connected"
-        .Off | .Waiting { .. } => "Not running"
+        .Off | .Waiting { .. } | .Locked => "Not running"
     }
     f
 }

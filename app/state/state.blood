@@ -95,6 +95,8 @@ pub enum Overlay {
     Paste { pub host: str, pub session: str, pub block: str, pub text: str, pub lines: u64, pub odd: bool }
     /// The first question in `Ui.asks`.
     Ask
+    /// What the login to a host waits for: the first of `Ui.logins`.
+    Login
 }
 
 /// How sure discovery is that a machine runs Rex.
@@ -256,6 +258,11 @@ pub struct Ui {
     pub held: settings.Chord = settings.Chord {}
     pub numbers_ns: Option<u64> = .None
     pub numbers: bool = false
+    /// What logins to hosts wait for, and the question answered last with its host, to know when it comes again.
+    pub logins: Vec<Login> = []
+    pub answered: Option<(str, Vec<str>)> = .None
+    /// The password or code being typed. It leaves here only for `ssh`, and is overwritten then.
+    pub secret: Vec<u8> = []
     /// The window should close.
     pub closing: bool = false
     /// The last pointer move went to the drawn controls.

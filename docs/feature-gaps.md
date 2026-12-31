@@ -16,7 +16,6 @@ Something looks as if it should work, or another client did something this app c
 | Drag files out of a file browser, into one, and between machines | mac/1.0.2 | L | Drag and drop, then `fs.drag`, `fs.drop` and `fs.download_begin`. The file browser itself works |
 | Open a `localhost` link of a remote host through a forwarded port | mac/0.1.0-preview.31 | L | Local listeners and `com.superlogical.tunnel`. The link opens on this computer today, where nothing listens |
 | Open an `ssh://` host, or list the machines of your tailnet, without Tailscale on this computer | iPhone and iPad | L | The server's `/api/tailnet/dial` refuses port 22 and has no list of machines. `https://` hosts work, by their full address |
-| Answer SSH password, passphrase and PIN questions, and show a login message with its link | mac/1.0.2 | L | An askpass helper and a dialog. `BatchMode=yes` in `pkg/hosts/ssh.blood` refuses every question |
 
 ## Small additions
 

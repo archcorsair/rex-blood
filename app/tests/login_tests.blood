@@ -1,0 +1,58 @@
+/// Questions of `ssh`: what is typed for one must not get anywhere else.
+namespace app
+
+fn Rig.asked(mut r: Rig, kind: hosts.AskKind, text: str) { r.u.take_login("2", hosts.SshQuestion { kind, text: text.clone() }) }
+
+/// Lets time pass with nothing pressed.
+fn Rig.rest(mut r: Rig, ms: u64) { r.t += ms * 1_000_000; r.u.now_ns = r.t; r.u.tick_logins(r.t); r.settle() }
+
+test "a password waits for its dialog, shows only its length and is gone once it was sent" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.char('l', 0)
+    r.asked(.Password, "mira@build-1's password: ")
+    r.rest(100)
+    assert r.u.overlay is .None
+    r.rest(600)
+    assert r.u.overlay is .Login && r.u.logins[0].lines == ["mira@build-1's password:"]
+    r.rest(700)
+    // An empty password is a slip.
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.overlay is .Login
+    r.char('a', 0)
+    r.char('b', 0)
+    r.key(ui.engine.HOST_KEY_BACKSPACE, 0)
+    r.u.add_secret("é\nmore")
+    assert r.u.secret_len() == 2 && r.u.secret.len() == 3
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.overlay is .None && r.u.logins.is_empty() && r.u.secret.is_empty()
+    assert r.u.m.hosts[1].conn is .Online
+}
+
+test "a wrong password is told, and cancelling leaves the host waiting" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.answered = .Some(("2", ["mira@build-1's password:"]))
+    r.asked(.Password, "mira@build-1's password: ")
+    r.rest(700)
+    assert r.u.overlay is .Login && r.u.logins[0].again
+    r.char('a', 0)
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.overlay is .None && r.u.logins.is_empty() && r.u.secret.is_empty()
+    assert r.u.m.hosts[1].conn is .Locked
+}
+
+test "a machine's message shows only when it holds the login, and offers only a safe link" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.rest(700)
+    r.u.login_says("2", "Welcome\nVisit: https://login.example.com/a/1\n")
+    r.rest(700)
+    assert r.u.overlay is .None
+    r.rest(1500)
+    assert r.u.overlay is .Login && r.u.logins[0].link == "https://login.example.com/a/1"
+    r.u.login_says("2", "or https://other.example.com/\n")
+    assert r.u.logins[0].link.is_empty()
+    r.u.drop_login("2")
+    assert r.u.overlay is .None && r.u.logins.is_empty()
+}

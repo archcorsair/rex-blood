@@ -12,6 +12,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Drop folders and files into your shell on another computer:** They're copied into the folder you're in and their paths are typed for you, without replacing anything that's already there. Rex 1.1.0 or higher required
 - **Minimize floating panes:** Click the minus in the header or press `Ctrl+Alt+M`, and the pane waits in the lower right corner until you click it. The ones you minimized in Rex on another device show up there too
 - **Answer questions from scripts:** When a Rex script asks for text or a choice with `rex.ui.input` or `rex.ui.pick`, you can answer it right in the app
+- **SSH passwords and passphrases:** Open hosts that ask for a password, your key's passphrase, a security key's PIN or a code. If a machine wants you to approve the login on a website, you get a button for the link
 - **Go back and forward between panes:** `Navigate Back` returns to the pane you were in before, in any tab, session or host. Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or the side buttons of your mouse
 - **More settings:** Sidebar text size, cursor thickness, bright colors for bold text, and opening Rex Blood at login
 - **Open files from other hosts:** `Ctrl+click` a file path or `file://` link in a pane on another computer. You get a copy in `Downloads/Rex`, and it opens right away

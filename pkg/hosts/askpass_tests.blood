@@ -1,0 +1,20 @@
+namespace hosts
+
+test "only ssh itself can ask for what is not the machine's to know" {
+    assert kind_of("Enter passphrase for key '/h/.ssh/id_ed25519': ", "") == .Passphrase
+    assert kind_of("Enter PIN for ED25519-SK key /h/.ssh/id_sk: ", "") == .Pin
+    assert kind_of("The authenticity of host 'box (127.0.0.1)' can't be established.\nAre you sure (yes/no/[fingerprint])? ", "") == .Trust
+    assert kind_of("me@box's password: ", "") == .Password
+    assert kind_of("Confirm user presence for key", "none") == .Touch
+    assert kind_of("Allow use of key?", "confirm") == .Allow
+    // A machine's own words come after its name.
+    assert kind_of("(me@box) Enter passphrase for key '/h/.ssh/id_ed25519': ", "") == .Code
+    assert kind_of("(me@box) The authenticity of host 'other' (yes/no)? ", "") == .Code
+    assert kind_of("(me@box) Password: ", "") == .Password
+}
+
+test "the version of ssh is read from what it prints" {
+    assert ssh_version("OpenSSH_9.6p1 Ubuntu-3ubuntu13, OpenSSL 3.0.13") == .Some((9, 6))
+    assert ssh_version("OpenSSH_10.0p2, OpenSSL 3.5") == .Some((10, 0))
+    assert ssh_version("something else") is .None
+}

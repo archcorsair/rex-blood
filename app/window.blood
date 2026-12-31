@@ -101,7 +101,7 @@ fn Win.turn(mut w: Win, mut u: Ui, wait_ms: u64) -> bool needs { ui.WindowHost, 
         let ev = w.events.get(i)
         if ev.kind == ui.engine.EV_QUIT { return false }
         // Reading committed text takes it, so only the one who uses it may ask. A field reads its own.
-        let ime: str = if !(u.overlay is .None) { "" } else if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT { ui.field_ime_text(w.sh.core.host_handle(), ev) } else { "" }
+        let ime: str = if !(u.overlay is .None | .Login) { "" } else if ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT { ui.field_ime_text(w.sh.core.host_handle(), ev) } else { "" }
         if !w.handle(mut u, ev, ime) { return false }
         if ev.kind == ui.engine.EV_RESIZE {
             w.read_state(mut u)
@@ -218,6 +218,7 @@ fn Win.local(mut w: Win, mut u: Ui, move o: Out) -> Option<Out> needs { ui.Windo
             if !finding && u.takes_files(block) && w.sh.offered_files(.Clipboard) is .Some(list) && !file_urls(list).is_empty() { return .Some(.GiveFiles { host, session, block, list }) }
             if w.sh.clipboard_read() is .Some(s) { u.paste(FocusAt { host, session, block }, s) } else { return .Some(.AskImage { host, session, block }) }
         }
+        .AskSecret => if w.sh.clipboard_read() is .Some(s) { u.add_secret(s) }
         .FocusField => { w.focus_field = true; u.dirty = true }
         .FullScreen => { ui.engine.Backend.fullscreen(mut w.sh); u.dirty = true }
         .Raise(token) => { let _ = w.sh.activate(token) }
@@ -281,6 +282,7 @@ fn Win.tick(mut w: Win, mut u: Ui, now: u64) {
     u.tick_welcome(now)
     u.tick_asks(now)
     u.tick_numbers(now)
+    u.tick_logins(now)
     guide_tick(mut u, w.scene, now)
     way_back_tick(mut u, mut w.scene, now)
     // The list has its new rows once they were drawn.
@@ -395,6 +397,7 @@ fn Win.rest(w: Win, u: Ui, now: u64) -> u64 {
     if u.update_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.ask_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.numbers_ns is .Some(at) { until = std.num.min(until, at) }
+    if u.login_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.pair_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.way_back is .Some(_) { until = std.num.min(until, now + FRAME_NS) }
     if u.reveal { until = std.num.min(until, now + FRAME_NS) }

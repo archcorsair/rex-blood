@@ -146,6 +146,8 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
     let wake_hosts = win.sh.watch_fd(w.worker.fd())
     let wake_desk = win.sh.watch_fd(desk.raw_fd())
     let wake_updates = win.sh.watch_fd(up.worker.fd())
+    // There once a login may ask something.
+    let wake_door: Option<ui.FdWake> = .None
     let desk_again = 0u64
     let files = Files {}
     let guided = (u.guide.welcome, u.guide.list, u.guide.learned.len())
@@ -154,6 +156,8 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         if wake_link is .Some(f) { let _ = f.rearm() }
         if wake_hosts is .Some(f) { let _ = f.rearm() }
         if wake_updates is .Some(f) { let _ = f.rearm() }
+        if wake_door is .None && w.worker.door_fd() is .Some(fd) { wake_door = win.sh.watch_fd(fd) }
+        if wake_door is .Some(f) { let _ = f.rearm() }
         // The watch holds its own copy of the bus's socket. Once the bus is gone it would fire without end.
         if desk.fd is .None {
             if move std.mem.replace(mut wake_desk, .None) is .Some(f) { f.close(); desk_again = now + BUS_RETRY_NS }
@@ -215,7 +219,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         l.ask_more(mut w)
         win.paint(mut u, now)
         let done = std.sys.Clock.now()
-        let rest = if more || sending || files.reading is .Some(_) { 0u64 } else { std.num.min(std.num.min(std.num.min(win.rest(u, done), l.rest(done)), desk.rest(done)), (cfg.looked_ns + CONFIG_LOOK_NS - std.num.min(done, cfg.looked_ns + CONFIG_LOOK_NS)) / 1_000_000 + 1) }
+        let rest = if more || sending || files.reading is .Some(_) { 0u64 } else { std.num.min(std.num.min(std.num.min(win.rest(u, done), if w.worker.is_asked() { std.num.min(l.rest(done), ASKED_MS) } else { l.rest(done) }), desk.rest(done)), (cfg.looked_ns + CONFIG_LOOK_NS - std.num.min(done, cfg.looked_ns + CONFIG_LOOK_NS)) / 1_000_000 + 1) }
         // An errand that waits for its host is looked at again until its time is over.
         if !win.turn(mut u, if u.errands.is_empty() { rest } else { std.num.min(rest, 1000) }) { break }
     }
@@ -225,6 +229,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
     if move wake_hosts is .Some(f) { f.close() }
     if move wake_desk is .Some(f) { f.close() }
     if move wake_updates is .Some(f) { f.close() }
+    if move wake_door is .Some(f) { f.close() }
     // Gone from the screen before the workers wind down.
     win.sh.set_visible(false)
     let Wires { client, worker } = move w
@@ -276,17 +281,20 @@ fn Ui.take_config(mut u: Ui, text: str) {
 }
 
 /// Shows the Rex server on this computer when one runs and the list does not have it already.
-fn Live.add_local(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.add_local(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let here = l.ctx.local_endpoint()
     let text = here.text()
     if l.saved.with_endpoint(text) is .Some(_) { return }
     if here is .Unix(path) && hosts.is_socket(path) { l.add(mut u, mut w, LOCAL_HOST, "This computer", text) }
 }
 
+/// How often to look whether an open question of `ssh` went away by itself.
+const ASKED_MS: u64 = 250
+
 /// How long to leave a session bus that went away.
 const BUS_RETRY_NS: u64 = 10_000_000_000
 
-fn Live.retry(mut l: Live, mut u: Ui, mut w: Wires, now: u64) needs { hosts.Tools, hosts.Prober, hosts.Io } {
+fn Live.retry(mut l: Live, mut u: Ui, mut w: Wires, now: u64) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     let due: Vec<str> = []
     for x in l.wires { if x.retry_at_ns is .Some(at) && at <= now { due.push(x.id.clone()) } }
     for id in due { l.connect(mut u, mut w, id) }

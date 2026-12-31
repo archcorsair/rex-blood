@@ -59,7 +59,8 @@ priv fn check_script(path: str) -> str {
     "if [ -S \"$path\" ]; then printf \"sock %s\\n\" \"$path\"; else printf \"missing %s\\n\" \"$path\"; fi"
 }
 
-/// Options for every run, whatever the person's own configuration says. `BatchMode` never prompts;
+/// Options for every run, whatever the person's own configuration says. `BatchMode` never prompts, and only `login_command` has
+/// it off;
 /// a shared connection is not joined, since it would keep the forward after this client lets go;
 /// and a link that has died is noticed within a minute.
 priv fn config_options(t: SshTarget) -> Vec<str> {
@@ -93,6 +94,9 @@ priv fn connect_options(t: SshTarget) -> Vec<str> {
     out
 }
 
+/// Goes through the login that stands, if there is one. Of an option given twice `ssh` takes the first.
+priv fn share_options(ctx: Context) -> Vec<str> { if ctx.control.is_empty() { [] } else { ["-o", "ControlPath=${forward_path(ctx.control)}"] } }
+
 priv fn ssh_command(ctx: Context, move args: Vec<str>, seconds: u64) -> std.sys.Command {
     let cmd = std.sys.command(ctx.ssh)
     cmd.args = args
@@ -103,7 +107,8 @@ priv fn ssh_command(ctx: Context, move args: Vec<str>, seconds: u64) -> std.sys.
 
 /// The whole command line that runs `remote` on the machine.
 priv fn remote_command(ctx: Context, t: SshTarget, remote: str) -> std.sys.Command {
-    let args = connect_options(t)
+    let args = share_options(ctx)
+    args.append_move(connect_options(t))
     // Forwards the person set up for their own logins have no place in a lookup.
     args.push("-o")
     args.push("ClearAllForwardings=yes")
@@ -130,7 +135,10 @@ priv fn key_problem(stderr: str) -> Option<Problem> {
             unknown = true
         }
     }
-    if unknown && !certificate { .Some(.UnknownHostKey) } else { .None }
+    if unknown && !certificate { return .Some(.UnknownHostKey) }
+    // A machine on the way there, whose key another `ssh` could ask nobody about.
+    let between = stderr.contains(" UNKNOWN port ") && stderr.lines().any({ l => l.trim() == "Host key verification failed." })
+    if between && !certificate { .Some(.UnknownHostKey) } else { .None }
 }
 
 priv fn is_auth_problem(stderr: str) -> bool {
@@ -207,6 +215,7 @@ priv fn ssh_failure(t: SshTarget, stderr: str, ended: str) -> Failure {
 /// Why a local program could not be run at all.
 priv fn run_failure(t: SshTarget, e: std.sys.IoError) -> Failure {
     if is_cancel(e) { return failure(.Cancelled, "Stopped.") }
+    if is_held(e) { return failure(.AuthRefused, "${t.host} waits for you before it lets you in.") }
     match e.kind {
         .NotFound => failure(.SshMissing, "ssh isn't installed on this computer. Install OpenSSH to reach this host."),
         .TimedOut => failure(.TimedOut, "ssh ${t.destination()} did not answer in time."),

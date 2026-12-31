@@ -120,7 +120,7 @@ fn set_scene(mut u: Ui, name: str) {
     // `theme:Nord`, for the website.
     if name.starts_with("theme:") { u.cfg.dark_theme = name.replace("theme:", ""); u.cfg.light_theme = u.cfg.dark_theme.clone() }
     match name {
-        "sidebar" | "card" | "marks" | "disconnected" | "host-menu" | "minimized-side" => u.cfg.tabs = .Side
+        "sidebar" | "card" | "marks" | "disconnected" | "host-menu" | "minimized-side" | "login-needed" => u.cfg.tabs = .Side
         "buttons-left" => { u.chrome.left = [.Close, .Minimize, .Maximize]; u.chrome.right = [] }
         "desktop-title-bar" => u.chrome.client = false
         _ => {}
@@ -165,6 +165,20 @@ fn open_scene(mut u: Ui, name: str) {
         "ask-pick" => demo_ask(mut u, "deploy", r#"{"kind":"pick","title":"Deploy which service?","placeholder":"Search services","items":[{"id":"a","title":"api","subtitle":"Handles sign in and orders","icon":"server","detail":"3 hours ago"},{"id":"w","title":"web","subtitle":"The shop","icon":"globe","detail":"Yesterday"},{"id":"d","title":"migrations","icon":"database","detail":"Last week"},{"id":"k","title":"worker","subtitle":"Sends mail","icon":"gear"},{"id":"t","title":"v2.4.0","subtitle":"The last release","icon":"tag"},{"id":"n","title":"nightly","icon":"clock"},{"id":"m","title":"Mira","subtitle":"On call","icon":"person"},{"id":"c","title":"scripts/deploy.lua","icon":"code"}]}"#)
         "ask-other" => { demo_ask(mut u, "review", r#"{"kind":"pick","title":"Who reviews it?","placeholder":"Search people","allow_other":true,"items":[{"id":"m","title":"Mira","subtitle":"On call","icon":"person"},{"id":"t","title":"Tomas","subtitle":"Away until Monday","icon":"person"}]}"#); u.set_query("m") }
         "ask-many" => demo_ask(mut u, "check", r#"{"kind":"pick","title":"Run which checks?","placeholder":"Search checks","multiple":true,"confirm":"Run checks","items":[{"id":"l","title":"Lint","detail":"4 s","selected":true},{"id":"u","title":"Unit tests","subtitle":"The whole workspace","detail":"50 s","selected":true},{"id":"e","title":"Browser tests","detail":"6 min"},{"id":"d","title":"Links in the docs","detail":"20 s"}]}"#)
+        "login" => demo_login(mut u, .Password, "mira@build-1's password: ")
+        "login-again" => {
+            u.answered = .Some(("2", ["mira@build-1's password:"]))
+            demo_login(mut u, .Password, "mira@build-1's password: ")
+            u.add_secret("not this one")
+        }
+        "login-key" => demo_login(mut u, .Passphrase, "Enter passphrase for key '/home/mira/.ssh/id_ed25519': ")
+        "login-trust" => demo_login(mut u, .Trust, "The authenticity of host 'build-1 (<no hostip for proxy command>)' can't be established.\nED25519 key fingerprint is SHA256:Q3l0ZWFyIGRlbW8ga2V5IGZvciB0aGUgYXBwcyBvd24.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ")
+        "login-touch" => demo_login(mut u, .Touch, "Confirm user presence for key ED25519-SK SHA256:Q3l0ZWFyIGRlbW8ga2V5IGZvciB0aGUgYXBwcyBvd24")
+        "login-message" => {
+            u.login_says("2", "# Tailscale SSH requires an additional check.\n# To authenticate, visit: https://login.example.com/a/1b2c3d4e5f\n")
+            u.open(.Login)
+        }
+        "login-needed" => u.m.hosts[1].conn = .Locked
         "add-host" => { u.machines = demo_machines(); u.apply(.Do(.AddHost)) }
         "offline" => u.m.hosts[0].conn = .Waiting { retry_at_ns: 9_000_000_000, why: "" }
         "sized" => {
@@ -273,4 +287,10 @@ fn open_scene(mut u: Ui, name: str) {
         "nvim" => u.apply(.ShowTab { host: "1", session: "harbor", tab: "t4" })
         _ => {}
     }
+}
+
+priv fn demo_login(mut u: Ui, kind: hosts.AskKind, text: str) {
+    u.m.hosts[1].conn = .Connecting
+    u.take_login("2", hosts.SshQuestion { kind, text: text.clone() })
+    u.open(.Login)
 }

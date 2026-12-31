@@ -1,0 +1,164 @@
+/// What the login to a host waits for: a question of `ssh`, or a message from the machine that the person has to act on elsewhere.
+/// The text comes from `ssh` and partly from the machine, so it is cleaned here. What is typed is only in `Ui.secret`.
+namespace app
+
+/// `ask` is none for a message. `again` is a question that comes once more after an answer, and `link` the only one in a message.
+pub struct Login { host: str, ask: Option<hosts.AskKind>, lines: Vec<str>, again: bool = false, link: str = "", since_ns: u64 = 0 }
+
+/// How long a machine holds a login before its message shows. Many greet everybody and let them in right after it.
+const GREETING_NS: u64 = 2_000_000_000
+/// Lines of a message that are kept, the last ones.
+const LOGIN_LINES: u64 = 24
+
+/// Whether the person is looking at this host, so a question about it is no surprise.
+fn Ui.watches(u: Ui, host: str) -> bool { u.active && u.m.host == host }
+
+priv fn clean_lines(text: str) -> Vec<str> {
+    let out = text.lines().map({ l => model.clean_line(l) })
+    out.retain({ l => !l.is_empty() })
+    while out.len() > LOGIN_LINES { drop_at(mut out, 0) }
+    out
+}
+
+/// Takes a question of `ssh`. It opens when nothing is in its way, see `tick_logins`.
+pub fn Ui.take_login(mut u: Ui, host: str, q: hosts.SshQuestion) {
+    let lines = clean_lines(q.text)
+    // The buttons ask that.
+    if q.kind is .Trust { lines.retain({ l => !l.starts_with("Are you sure you want to continue connecting") }) }
+    let again = u.answered is .Some(a) && a.0 == host && a.1 == lines
+    u.put_login(Login { host: host.clone(), ask: .Some(q.kind), lines, again })
+}
+
+/// Takes what the machine printed before it let the person in.
+pub fn Ui.login_says(mut u: Ui, host: str, text: str) {
+    let (lines, since): (Vec<str>, u64) = ([], u.now_ns)
+    if u.logins.find_index({ l => l.host == host }) is .Some(i) {
+        // The question says what is wanted.
+        if u.logins[i].ask is .Some(_) { return }
+        lines = u.logins[i].lines.clone()
+        since = u.logins[i].since_ns
+    }
+    lines.append_move(clean_lines(text))
+    while lines.len() > LOGIN_LINES { drop_at(mut lines, 0) }
+    if lines.is_empty() { return }
+    let links: Vec<str> = []
+    for l in lines { for word in l.split(" ") { if word.starts_with("https://") && safe_url(word) && !links.contains(word) { links.push(word.clone()) } } }
+    u.put_login(Login { host: host.clone(), ask: .None, lines, link: if links.len() == 1 { links[0].clone() } else { "" }, since_ns: since })
+}
+
+/// There is one for each host.
+priv fn Ui.put_login(mut u: Ui, move l: Login) {
+    u.dirty = true
+    let .Some(i) = u.logins.find_index({ x => x.host == l.host }) else { u.logins.push(move l); return }
+    // A question that takes the place of an open message starts afresh.
+    if i == 0 && u.overlay is .Login && l.ask != u.logins[0].ask { u.opened_ns = u.now_ns; hosts.wipe(mut u.secret) }
+    u.logins[i] = move l
+}
+
+/// Opens the first that is due once nothing else but Settings is open and the person has stopped typing.
+fn Ui.tick_logins(mut u: Ui, now: u64) {
+    let .Some((i, at)) = u.next_login() else { return }
+    if now < at { return }
+    if i > 0 { let l = u.logins[i].clone(); drop_at(mut u.logins, i); u.logins.insert(0, l) ?? () }
+    hosts.wipe(mut u.secret)
+    u.open(.Login)
+}
+
+priv fn Ui.next_login(u: Ui) -> Option<(u64, u64)> {
+    if !(u.overlay is .None | .Settings) || u.recording is .Some(_) || !(u.grab is .None) || u.dragging() { return .None }
+    let best: Option<(u64, u64)> = .None
+    for i in 0..u.logins.len() {
+        let at = std.num.max(u.key_ns + ANSWER_NS, if u.logins[i].ask is .None { u.logins[i].since_ns + GREETING_NS } else { 0 })
+        if best is .Some(b) && b.1 <= at { continue }
+        best = .Some((i, at))
+    }
+    best
+}
+
+fn Ui.login_wake(u: Ui) -> Option<u64> { if u.next_login() is .Some(x) { .Some(x.1) } else { .None } }
+
+/// Whether the open question takes text.
+fn Ui.types_login(u: Ui) -> bool { !u.logins.is_empty() && u.logins[0].ask is .Some(.Password | .Passphrase | .Pin | .Code) }
+
+/// Adds typed or pasted text to the answer. Only the first line counts, as `ssh` reads no further.
+fn Ui.add_secret(mut u: Ui, text: str) {
+    if !(u.overlay is .Login) || !u.types_login() { return }
+    // All the room at once: growing would leave a copy behind.
+    if u.secret.is_empty() { u.secret = Vec.with_capacity<u8>(hosts.ANSWER_MAX) }
+    let end = 0u64
+    while end < text.len() && text.byte(end) >= 32 && text.byte(end) != 127 { end += 1 }
+    if u.secret.len() + end > hosts.ANSWER_MAX { return }
+    for i in 0..end { u.secret.push(text.byte(i)) }
+    u.dirty = true
+}
+
+/// How many characters are typed.
+fn Ui.secret_len(u: Ui) -> u64 { u.secret.count({ b => b & 0xC0 != 0x80 }) }
+
+/// Keys while a login asks. True when the drawn buttons should get one too.
+fn Ui.login_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
+    if ev.kind == ui.engine.EV_KEY {
+        if ev.a == ui.engine.HOST_KEY_ESCAPE { u.step_back(); return false }
+        if ev.a == ui.engine.HOST_KEY_TAB { return true }
+        if u.on_button && (ev.a == ui.engine.HOST_KEY_ENTER || ev.a == ui.engine.HOST_KEY_SPACE) { return true }
+        if ev.a == ui.engine.HOST_KEY_ENTER { if !is_repeat(ev) { u.accept() }; return false }
+    }
+    let .Some(c) = chord_of(ev) else { return false }
+    let paste = (c.ctrl && !c.alt && c.key == 'v') || (c.shift && ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_INSERT) || u.shortcut(ev) is .Some(.Paste)
+    if paste { if !is_repeat(ev) { u.out.push(.AskSecret) }; return false }
+    let back = ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_BACKSPACE
+    if (back && c.ctrl) || (c.ctrl && c.key == 'u') { hosts.wipe(mut u.secret) } else if back {
+        while u.secret.len() > 0 {
+            let last = u.secret.len() - 1
+            let b = u.secret[last]
+            u.secret[last] = 0
+            u.secret.truncate(last)
+            if b & 0xC0 != 0x80 { break }
+        }
+    } else if !c.ctrl && !c.alt && !c.super_key && key_event(ev) is .Some(k) { u.add_secret(k.text) }
+    u.dirty = true
+    false
+}
+
+/// The main button, or Enter where there is a field.
+fn Ui.answer_login(mut u: Ui) {
+    // It has only just come up, so what the person does was meant for something else.
+    if u.logins.is_empty() || u.now_ns < u.opened_ns + ANSWER_NS { return }
+    let l = u.logins[0].clone()
+    match l.ask {
+        // Its dialog stays until the machine lets the person in.
+        .None => { if !l.link.is_empty() { u.out.push(.OpenUrl(l.link)) }; return }
+        .Some(.Touch) => return
+        .Some(.Trust | .Allow) => { hosts.wipe(mut u.secret); u.secret = std.bytes.of_str("yes") }
+        // Some machines only want Enter.
+        .Some(.Code) => {}
+        .Some(_) => if u.secret.is_empty() { return }
+    }
+    u.answered = .Some((l.host.clone(), l.lines.clone()))
+    u.leave_login()
+    u.out.push(.AnswerLogin(l.host))
+}
+
+/// Ends the login that asks.
+fn Ui.cancel_login(mut u: Ui) {
+    let host: str = if u.logins.is_empty() { "" } else { u.logins[0].host.clone() }
+    hosts.wipe(mut u.secret)
+    u.leave_login()
+    u.out.push(.CancelLogin(host))
+}
+
+priv fn Ui.leave_login(mut u: Ui) {
+    if !u.logins.is_empty() { drop_at(mut u.logins, 0) }
+    if u.on_settings { u.open(.Settings) } else { u.close_overlay() }
+}
+
+/// Forgets what a login wanted: the person is in, it failed, or the question went away.
+pub fn Ui.drop_login(mut u: Ui, host: str) {
+    if u.answered is .Some(a) && a.0 == host { u.answered = .None }
+    let .Some(i) = u.logins.find_index({ l => l.host == host }) else { return }
+    if i > 0 || !(u.overlay is .Login) { drop_at(mut u.logins, i); return }
+    hosts.wipe(mut u.secret)
+    u.leave_login()
+    // The rest of an answer must not go to the terminal behind it.
+    u.hush_ns = u.key_ns + ANSWER_NS
+}

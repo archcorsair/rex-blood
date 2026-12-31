@@ -6,20 +6,34 @@ namespace hosts
 pub shareable service Tools {
     /// Runs `cmd` with no input and collects what it printed. A run past `cmd.timeout_ns` is killed
     /// and fails `TimedOut`; one still going when `stop` is cancelled is killed and fails
-    /// `Other { ECANCELED }`; a missing program fails `NotFound`.
+    /// `Other { ECANCELED }`; a missing program fails `NotFound`. A login of `ssh` that the machine holds until the person did
+    /// something elsewhere is killed and fails `Other { EINPROGRESS }`.
     fn run(cmd: std.sys.Command, stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError };
 }
 
 /// How often a wait looks at its stop flag.
 priv const LOOK_NS: u64 = 100_000_000
 priv const SECOND_NS: u64 = 1_000_000_000
+/// How long after a machine sent a link its login counts as held. Most send none, or let one in right after it.
+priv const HELD_NS: u64 = 8 * SECOND_NS
 
 pub layer Tools.Live: Tools needs { std.sys.Process, std.sys.Clock } {
     fn run(cmd: std.sys.Command, stop: std.tasks.CancelSource) -> std.sys.Output fails { std.sys.IoError } {
         let options = std.sys.SpawnOptions.piped()
         options.stdin = std.sys.StdinMode.Null
         let child = std.sys.spawn_io(cmd, options)?
+        let stderr = std.bytes.Bytes.new()
+        let login = cmd.args.contains("BatchMode=yes")
+        let held_at: Option<u64> = .None
         let exit: std.sys.Exit = loop {
+            if login && held_at is .None {
+                for _ in 0..16 { if (child.read_stderr_within(mut stderr, 0) ?? 0) == 0 { break } }
+                if std.text.from_utf8_lossy(stderr.view_of()).contains("https://") { held_at = .Some(std.sys.Clock.now() + HELD_NS) }
+            }
+            if held_at is .Some(at) && std.sys.Clock.now() >= at {
+                child.abort()
+                fail std.sys.io_of(std.os.EINPROGRESS, cmd.program)
+            }
             if stop.is_cancelled() {
                 child.abort()
                 fail std.sys.io_of(std.os.ECANCELED, cmd.program)
@@ -41,7 +55,6 @@ pub layer Tools.Live: Tools needs { std.sys.Process, std.sys.Clock } {
         while std.sys.Clock.now() < until {
             if (child.read_stdout_within(mut stdout, LOOK_NS) ?? 0) == 0 { break }
         }
-        let stderr = std.bytes.Bytes.new()
         while std.sys.Clock.now() < until {
             if (child.read_stderr_within(mut stderr, LOOK_NS) ?? 0) == 0 { break }
         }
@@ -55,6 +68,7 @@ pub layer Tools.Live: Tools needs { std.sys.Process, std.sys.Clock } {
 }
 
 priv fn is_cancel(e: std.sys.IoError) -> bool { e.kind is .Other { code } && code == std.os.ECANCELED }
+priv fn is_held(e: std.sys.IoError) -> bool { e.kind is .Other { code } && code == std.os.EINPROGRESS }
 
 /// Runs `program` from `PATH`, else from the person's own `bin` folder.
 priv fn run_own(ctx: Context, program: str, args: Vec<str>, seconds: u64, stop: std.tasks.CancelSource) -> std.sys.Output

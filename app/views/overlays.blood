@@ -31,6 +31,7 @@ priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
         .AddHost { url, problem } => draw_add_host(u, mut v, url, problem)
         .Paste { text, lines, odd, .. } => draw_paste(u, mut v, text, lines, odd)
         .Ask => draw_ask(u, mut v)
+        .Login => draw_login(u, mut v)
     }
 }
 
@@ -350,14 +351,14 @@ fn draw_offline(u: Ui, mut v: ui.View<Msg>) -> f32 {
     let line = conn_line(u.m.hosts[h], u.now_ns)
     let g = u.geo().panes
     let busy = u.m.hosts[h].conn is .Connecting
-    let bw = if busy { 0.0 } else { line_width(mut v, "Try Now", TEXT_PT, ui.FACE_MEDIUM) + 28.0 }
+    let bw = if busy { 0.0 } else { line_width(mut v, retry_word(u.m.hosts[h]), TEXT_PT, ui.FACE_MEDIUM) + 28.0 }
     let w = std.f32.min(g.w - 24.0, line_width(mut v, line, TEXT_PT, ui.FACE_REGULAR) + bw + (if busy { 34.0 } else { 40.0 }))
     if w < 40.0 { return 0.0 }
     let st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(p.sheet), radius: 11.0, border: .Some(p.sheet_edge), border_w: 1.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if p.dark { 0.4 } else { 0.14 } })
     at(mut v, "offline", std.f32.round(g.x + (g.w - w) / 2.0), g.y + g.h - u.tray_up() - 62.0, w, 46.0, st) { mut v =>
         v.on_click(.Nothing)
         at(mut v, "t", 16.0, 12.0, w - bw - (if busy { 32.0 } else { 40.0 }) + 8.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", line, "", w - bw - 32.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.sheet) }
-        if !busy { at(mut v, "b", w - bw - 9.0, 6.0, bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "go", "Try Now", p, false, .Do(.Reconnect)) } }
+        if !busy { at(mut v, "b", w - bw - 9.0, 6.0, bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "go", retry_word(u.m.hosts[h]), p, false, .Do(.Reconnect)) } }
     }
     std.f32.round(g.x + (g.w + w) / 2.0)
 }

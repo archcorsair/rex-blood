@@ -1,6 +1,7 @@
 /// One request per run, and a line on stdout for everything that comes back:
-///   driver discover | check ADDRESS | connect ENDPOINT | key ENDPOINT | trust ENDPOINT | rexhosts
-/// `connect` holds the tunnel until a file named by `STOP` appears.
+///   driver discover | check ADDRESS | connect ENDPOINT | login ENDPOINT | key ENDPOINT | trust ENDPOINT | rexhosts
+/// `connect` holds the tunnel until a file named by `STOP` appears. `login` does too, and answers what `ssh` asks with
+/// the next line of the file named by `ANSWERS`; without one more it cancels.
 namespace driver
 
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
@@ -57,6 +58,10 @@ priv fn show(what: hosts.What) -> (str, bool) {
         },
         .NoRexHosts(why) => ("no rex hosts: $why", true),
         .Agent(look) => ("agent ${look.says}", true),
+        .Asked(q) => ("asked ${q.kind} ${std.text.join(q.text.trim().lines(), " / ")}", false),
+        .AskOver => ("ask over", false),
+        .LoginSays(text) => ("says ${std.text.join(text.trim().lines(), " / ")}", false),
+        .Server(_) => ("server", true),
     }
 }
 
@@ -66,10 +71,12 @@ priv fn run(ctx: hosts.Context, args: Vec<str>) -> u8
     let target = if args.len() > 1 { args[1].clone() } else { "" }
     let verb: str = args[0].clone()
     let trusting = verb == "trust"
-    let _ = match verb {
+    let answers = (std.sys.Fs.read_text(std.sys.Env.var("ANSWERS") ?? "") ?? "").lines().map({ l => l.clone() })
+    let job = match verb {
         "discover" => w.discover(),
         "check" => w.check(hosts.expand_address(target) ?? []),
         "connect" => w.connect(ssh_target(target)),
+        "login" => w.connect(ssh_target(target), true),
         "key" | "trust" => w.check_key(ssh_target(target)),
         _ => w.find_rex_hosts(),
     }
@@ -82,6 +89,11 @@ priv fn run(ctx: hosts.Context, args: Vec<str>) -> u8
             if trusting && e.what is .KeyOffered(offer) {
                 trusting = false
                 let _ = w.trust_key(offer)
+            } else if e.what is .Asked(_) {
+                if answers.is_empty() { w.cancel(job); break }
+                let secret = std.bytes.of_str(answers[0])
+                w.answer(job, mut secret)
+                let _ = try answers.remove(0)
             } else if last { break }
             continue
         }
@@ -96,6 +108,7 @@ priv fn run(ctx: hosts.Context, args: Vec<str>) -> u8
 pub fn main() -> u8 needs { std.sys.Threads } {
     provide { std.sys.Host, hosts.Tools.Live, hosts.Prober.Live } {
         let args = std.os.args()
+        if hosts.ask_for_ssh(args) is .Some(code) { return code }
         if args.is_empty() { return 2 }
         run(hosts.Context.from_env(), args) ?? 1
     }
