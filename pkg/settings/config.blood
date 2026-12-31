@@ -21,6 +21,13 @@ pub enum AppIcon { Sunset, Crimson }
 @derive(Copy, Eq, Show)
 pub enum Checks { Hourly, Daily, Weekly, Never }
 
+/// What notifications sound like: the desktop's own sounds, a set of ours, or nothing.
+@derive(Copy, Eq, Show)
+pub enum Sound { Desktop, Wood, Chime, Glass, Arcade, None }
+
+/// Its name in the config file, with which the files of our sets start too.
+pub fn Sound.word(s: Sound) -> str { match s { .Desktop => "desktop", .Wood => "wood", .Chime => "chime", .Glass => "glass", .Arcade => "arcade", .None => "none" } }
+
 /// The edge of the screen that the quick terminal comes from.
 @derive(Copy, Eq, Show)
 pub enum Edge { Top, Bottom, Left, Right }
@@ -49,7 +56,7 @@ pub struct Config {
     /// Buttons for Navigate Back and Forward.
     pub back_buttons: bool = false
     pub notifications: bool = true
-    pub play_sounds: bool = true
+    pub notification_sound: Sound = .Desktop
     pub confirm_close: Confirm = .Auto
     /// What becomes of a session when its last tab closes, or the program in it ends.
     pub closing_last_tab: LastTab = .CloseSession
@@ -278,7 +285,11 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "desktop_title_bar" => set_bool(mut c.desktop_title_bar, val)
         "back_buttons" => set_bool(mut c.back_buttons, val)
         "notifications" => set_bool(mut c.notifications, val)
-        "play_sounds" => set_bool(mut c.play_sounds, val)
+        "notification_sound" => {
+            let all: [Sound; 6] = [.Desktop, .Wood, .Chime, .Glass, .Arcade, .None]
+            for s in all { if s.word() == val { c.notification_sound = s; return true } }
+            false
+        }
         "programs_may_copy" => set_bool(mut c.programs_may_copy, val)
         "clipboard_read" => { if val == "ask" { c.clipboard_read = .Ask } else if val == "allow" { c.clipboard_read = .Allow } else if val == "deny" { c.clipboard_read = .Deny } else { return false }; true }
         "connect_through_tailscale" => set_bool(mut c.connect_through_tailscale, val)

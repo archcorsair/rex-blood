@@ -1,0 +1,119 @@
+#!/usr/bin/env -S uv run -q --script
+# /// script
+# dependencies = ["numpy"]
+# ///
+"""Makes the app's notification sounds from sums of sines and writes them to FOLDER, by default packaging/sounds.
+
+  tools/sound/make [FOLDER]
+
+Needs uv and ffmpeg. The names are SET-KIND.ogg, as app/desktop/desk.blood asks for them. ffmpeg gives each file a random
+number, so a new run changes a few bytes in every file but not how it sounds."""
+import pathlib, re, subprocess, sys, tempfile, wave
+import numpy as np
+
+RATE = 48000
+OUT = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parents[2] / "packaging/sounds"
+LOUD, PEAK = -17.0, 10 ** (-3 / 20)
+
+
+def hz(note): return 440.0 * 2 ** ((note - 69) / 12)
+
+
+def ring(f, partials, length, attack=0.002):
+    """A struck thing: each partial is (times the pitch, how loud, how long it rings)."""
+    t = np.arange(int(length * RATE)) / RATE
+    out = np.zeros_like(t)
+    for ratio, amp, decay in partials:
+        if f * ratio < 16000: out += amp * np.sin(2 * np.pi * f * ratio * t) * np.exp(-t / decay)
+    return out * (1 - np.exp(-t / attack))
+
+
+def knock(length=0.03, seed=1):
+    n = np.random.default_rng(seed).standard_normal(int(length * RATE))
+    n = np.convolve(n, np.hanning(24) / 12, "same")
+    return n * np.exp(-np.arange(n.size) / RATE / 0.004)
+
+
+def chime(f): return ring(f, [(1, 1, .42), (2, .32, .26), (3.01, .14, .15), (4.17, .06, .08)], 1.6, .003)
+
+
+def wood(f):
+    out = ring(f, [(1, 1, .16), (3.93, .22, .045), (9.5, .05, .02)], .9, .001)
+    k = knock(); out[:k.size] += .25 * k
+    return out
+
+
+def glass(f): return ring(f, [(1, 1, .5), (2.76, .3, .24), (5.4, .13, .1), (8.93, .04, .05)], 1.8, .004)
+
+
+def arcade(f):
+    t = np.arange(int(.5 * RATE)) / RATE
+    out = sum(np.sin(2 * np.pi * f * n * t) / n ** 1.5 for n in (1, 3, 5, 7) if f * n < 14000)
+    return out * np.exp(-t / .11) * (1 - np.exp(-t / .0015))
+
+
+# For each kind, its notes: when, which one, how loud.
+SETS = {
+    "wood": (wood, .12, {
+        "needs": [(0, 72, .9), (.12, 79, 1), (.36, 79, .8)], "failed": [(0, 64, 1), (.16, 58, 1)],
+        "finished": [(0, 67, .8), (.09, 72, .9), (.18, 76, 1)], "message": [(0, 72, .8), (.08, 72, 1)]}),
+    "chime": (chime, .2, {
+        "needs": [(0, 74, .9), (.16, 79, 1)], "failed": [(0, 65, 1), (.2, 62, 1)],
+        "finished": [(0, 67, .8), (.11, 71, .8), (.22, 74, 1)], "message": [(0, 79, 1)]}),
+    "glass": (glass, .28, {
+        "needs": [(0, 81, .8), (.14, 88, 1)], "failed": [(0, 76, 1), (.18, 69, 1)],
+        "finished": [(0, 76, .7), (.08, 81, .8), (.16, 85, 1)], "message": [(0, 85, 1)]}),
+    "arcade": (arcade, .06, {
+        "needs": [(0, 76, 1), (.09, 81, 1), (.27, 76, .9), (.36, 81, .9)], "failed": [(0, 62, 1), (.12, 58, 1), (.24, 53, 1)],
+        "finished": [(0, 72, .9), (.075, 76, .9), (.15, 79, .9), (.225, 84, 1)], "message": [(0, 81, 1), (.07, 86, .8)]}),
+}
+
+
+def room(x, wet):
+    """A small room, a little different at each ear."""
+    n = int(.35 * RATE)
+    t = np.arange(n) / RATE
+    size = 2 ** int(np.ceil(np.log2(x.size + n)))
+    ears = []
+    for ear in (0, 1):
+        ir = np.random.default_rng(7 + ear).standard_normal(n) * np.exp(-t / .07)
+        ir = np.convolve(ir, np.hanning(14) / 7, "same")
+        ir[: int(.006 * RATE)] = 0
+        ir /= np.sqrt(np.sum(ir ** 2))
+        ears.append(x + wet * np.fft.irfft(np.fft.rfft(x, size) * np.fft.rfft(ir, size), size)[: x.size])
+    return np.stack(ears, 1)
+
+
+def save(path, x):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(RATE)
+        w.writeframes((np.clip(x, -1, 1) * 32767).round().astype("<i2").tobytes())
+
+
+def loudest(path):
+    """The loudest 0.4 seconds, in LUFS."""
+    said = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-af", "apad=pad_dur=0.6,ebur128", "-f", "null", "-"], capture_output=True, text=True).stderr
+    return max(float(m) for m in re.findall(r"M:\s*(-?[\d.]+)", said))
+
+
+def main(wav):
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name, (voice, wet, kinds) in SETS.items():
+        for kind, notes in kinds.items():
+            x = np.zeros(int(2.4 * RATE))
+            for at, note, amp in notes:
+                s = voice(hz(note)); i = int((at + .005) * RATE); s = s[: x.size - i]; x[i:i + s.size] += amp * s
+            y = room(x, wet)
+            y *= .5 / np.abs(y).max()
+            save(wav, y)
+            y *= min(10 ** ((LOUD - loudest(wav)) / 20), PEAK / np.abs(y).max())
+            heard = np.nonzero(np.abs(y).max(1) > np.abs(y).max() * 10 ** (-55 / 20))[0][-1]
+            y = y[: heard + 1]
+            fade = min(int(.06 * RATE), y.shape[0]); y[-fade:] *= np.linspace(1, 0, fade)[:, None] ** 2
+            save(wav, y)
+            ogg = OUT / f"{name}-{kind}.ogg"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", wav, "-c:a", "libvorbis", "-q:a", "5", "-map_metadata", "-1", ogg], check=True)
+            print(f"{name:7} {kind:9} {y.shape[0] / RATE:.2f} s  loud {loudest(wav):6.1f}  peak {20 * np.log10(np.abs(y).max()):5.1f} dB  start {np.abs(y[:40]).max():.4f}  {ogg.stat().st_size} bytes")
+
+
+with tempfile.TemporaryDirectory() as work: main(pathlib.Path(work) / "sound.wav")

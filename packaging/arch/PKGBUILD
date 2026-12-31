@@ -24,6 +24,7 @@ package() {
     # The app updates itself through pacman when it finds this. Leave it out of a package that isn't in Rex Blood's releases.
     echo pacman | install -Dm644 /dev/stdin "$pkgdir/usr/lib/rex-blood/package"
     (cd share && find icons -type f -exec install -Dm644 {} "$pkgdir/usr/share/{}" \;)
+    install -Dm644 share/rex-blood/sounds/* -t "$pkgdir/usr/share/rex-blood/sounds"
     install -Dm644 share/licenses/* -t "$pkgdir/usr/share/licenses/rex-blood"
     install -Dm644 share/BUILD-INFO -t "$pkgdir/usr/share/doc/rex-blood"
 }

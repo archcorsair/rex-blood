@@ -64,6 +64,7 @@ stdenv.mkDerivation {
     echo nix | install -Dm644 /dev/stdin $out/lib/rex-blood/package
     install -Dm644 share/io.github.archcorsair.RexBlood.desktop -t $out/share/applications
     cp -r --no-preserve=mode share/icons $out/share/
+    install -Dm644 share/rex-blood/sounds/* -t $out/share/rex-blood/sounds
     install -Dm644 share/licenses/* -t $out/share/licenses/rex-blood
     install -Dm644 share/BUILD-INFO -t $out/share/doc/rex-blood
     # Last on the PATH, so the system's own xdg-open goes first. ssh, tailscale and rex are the user's.

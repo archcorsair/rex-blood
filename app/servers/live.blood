@@ -487,20 +487,19 @@ fn Live.on_effects(mut l: Live, mut u: Ui, mut w: Wires, move fx: Vec<model.Effe
                 if !u.cfg.notify_messages { continue }
                 let (name, session, pane) = u.place_of(host, block)
                 let from = if session.is_empty() { name } else { "$name in $session" }
-                if title.is_empty() { u.notes.push(Note { host, block, title: from, body: two_lines(pane, body), sound: "message-new-instant" }) } else {
+                if title.is_empty() { u.notes.push(Note { host, block, title: from, body: two_lines(pane, body), sound: .Some(.Message) }) } else {
                     let place = if session.is_empty() { "" } else if pane.is_empty() { from } else { "$pane in $session" }
-                    u.notes.push(Note { host, block, title, body: two_lines(place, body), sound: "message-new-instant" })
+                    u.notes.push(Note { host, block, title, body: two_lines(place, body), sound: .Some(.Message) })
                 }
             }
         }
     }
 }
 
-/// Its sounds are names that the themes of Plasma and GNOME both have.
 fn Note.attention(u: Ui, host: str, block: str, act: model.Activity, msg: str, told: bool) -> Note {
     let (name, session, pane) = u.place_of(host, block)
     let what: str = match act { .Blocked => "$name needs you", .Error => "$name failed", .Idle | .Working => name, .Done => "$name finished" }
-    let sound: str = if told { "" } else { match act { .Blocked => "dialog-information", .Error => "dialog-error", .Idle | .Working => "", .Done => "complete-media-burn" } }
+    let sound: Option<NoteSound> = if told { .None } else { match act { .Blocked => .Some(.Needs), .Error => .Some(.Failed), .Idle | .Working => .None, .Done => .Some(.Finished) } }
     Note { host: host.clone(), block: block.clone(), title: if session.is_empty() { what } else { "$what in $session" }, body: two_lines(pane, msg), sound }
 }
 

@@ -29,6 +29,9 @@ pub linear struct Desktop {
     /// GNOME's own settings count. Elsewhere the portal can give them too, but only their defaults.
     gnome: bool
     notes: NoteQueue = NoteQueue {}
+    /// What notifications sound like, and the folder with our own sounds.
+    sound: settings.Sound = .Desktop
+    sounds: str
     /// The app's icon, for notifications.
     icon: str = APP_ID
     /// The number on the app's icon.
@@ -58,8 +61,8 @@ const OUTBOX_MAX: u64 = 256 * 1024
 
 fn NoteQueue.add(mut q: NoteQueue, n: Note) {
     // One that takes the place of another still makes its sound.
-    let sound = n.sound.clone()
-    for x in q.list { if sound.is_empty() && x.host == n.host && x.block == n.block { sound = x.sound.clone() } }
+    let sound = n.sound
+    for x in q.list { if sound is .None && x.host == n.host && x.block == n.block { sound = x.sound } }
     q.list.retain({ x => x.host != n.host || x.block != n.block })
     if q.list.len() >= NOTES_MAX { drop_at(mut q.list, 0) }
     q.list.push(Note { title: cut(n.title, 200), body: cut(n.body, 600), sound, ..n.clone() })
@@ -72,8 +75,34 @@ fn NoteQueue.take(mut q: NoteQueue, now: u64, busy: Vec<(str, str)>) -> Option<N
     let n = q.list[i].clone()
     drop_at(mut q.list, i)
     q.next_ns = now + NOTE_GAP_NS
-    if now < q.sound_ns { n.sound = "" } else if !n.sound.is_empty() { q.sound_ns = now + SOUND_GAP_NS }
+    // A sample is there to be heard.
+    if n.block == SAMPLE_NOTE { return .Some(n) }
+    if now < q.sound_ns { n.sound = .None } else if n.sound is .Some(_) { q.sound_ns = now + SOUND_GAP_NS }
     .Some(n)
+}
+
+/// What a sample of the sound chosen in Settings has in place of a pane.
+const SAMPLE_NOTE: str = "sample"
+
+/// Lets the person hear the sound they chose, the way the real ones come.
+fn Ui.play_sample(mut u: Ui) {
+    if u.cfg.notification_sound is .None { return }
+    u.notes.push(Note { host: "", block: SAMPLE_NOTE, title: "Notification sound: ${u.choice_word("notification_sound")}", body: "If you hear nothing, your desktop mutes notification sounds", sound: .Some(.Needs) })
+}
+
+/// The hint that asks for a sound: our file, or a name that the sound themes of Plasma and GNOME both have, also when the
+/// file isn't there.
+fn Desktop.sound_hint(d: Desktop, s: NoteSound) -> (str, str) needs { std.sys.Fs } {
+    let (kind, name): (str, str) = match s { .Needs => ("needs", "dialog-information"), .Failed => ("failed", "dialog-error"), .Finished => ("finished", "complete-media-burn"), .Message => ("message", "message-new-instant") }
+    let path = std.path.join(d.sounds, "${d.sound.word()}-$kind.ogg")
+    if !(d.sound is .Desktop) && (std.sys.Fs.exists(path) ?? false) { ("sound-file", path) } else { ("sound-name", name) }
+}
+
+/// Our sounds are in `share` beside the program in an unpacked tarball, and beside the program's folder in a package.
+fn sounds_dir() -> str needs { std.sys.Fs } {
+    let here = std.path.parent(std.sys.Fs.resolve("/proc/self/exe") ?? "/usr/bin/rex-blood") ?? "/"
+    let near = std.path.join(here, "share/rex-blood/sounds")
+    if std.sys.Fs.exists(near) ?? false { near } else { std.path.join(std.path.parent(here) ?? "/", "share/rex-blood/sounds") }
 }
 
 const NOTES: str = "org.freedesktop.Notifications"
@@ -89,11 +118,11 @@ const APP_PATH: str = "/io/github/archcorsair/RexBlood"
 /// How long a window that already runs has to answer before we open one of our own.
 const HAND_OVER_NS: u64 = 3_000_000_000
 
-pub fn Desktop.open(uid: u32, quick: bool = false, given: str = "") -> Desktop needs { std.sys.Env, std.sys.Net, std.os.Libc } {
+pub fn Desktop.open(uid: u32, quick: bool = false, given: str = "") -> Desktop needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.os.Libc } {
     let path = dbus.socket_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
     let fd: Option<std.os.Fd> = if path.is_empty() { .None } else { try std.os.unix_connect_nonblocking(path) }
     let gnome = (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").split(":").contains("GNOME")
-    let d = Desktop { fd, has_bus: !path.is_empty(), gnome, given: given.clone(), inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new() }
+    let d = Desktop { fd, has_bus: !path.is_empty(), gnome, given: given.clone(), sounds: sounds_dir(), inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new() }
     if d.fd is .None { return d }
     d.outbox.push_byte(0)
     d.outbox.push_str("AUTH EXTERNAL ")
@@ -307,7 +336,7 @@ fn Desktop.show_look(d: Desktop, mut u: Ui) {
 }
 
 /// Sends the notification whose turn it is.
-fn Desktop.send_notes(mut d: Desktop, now: u64) needs { std.sys.Net } {
+fn Desktop.send_notes(mut d: Desktop, now: u64) needs { std.sys.Fs, std.sys.Net } {
     if d.fd is .None { d.notes.list = []; return }
     if d.notes.list.is_empty() || d.outbox.len() > OUTBOX_MAX { return }
     let busy: Vec<(str, str)> = []
@@ -324,7 +353,9 @@ fn Desktop.rest(d: Desktop, now: u64) -> u64 {
 }
 
 /// Shows a notification. A newer one about the same pane takes the older one's place.
-pub fn Desktop.notify(mut d: Desktop, n: Note) needs { std.sys.Net } {
+pub fn Desktop.notify(mut d: Desktop, n: Note) needs { std.sys.Fs, std.sys.Net } {
+    // Plasma plays nothing with one that only replaces another.
+    if n.sound is .Some(_) { d.dismiss(n.host, n.block) }
     let old: i64 = 0
     for s in d.shown { if s.host == n.host && s.block == n.block { old = s.id } }
     let w = dbus.Writer.new()
@@ -339,7 +370,9 @@ pub fn Desktop.notify(mut d: Desktop, n: Note) needs { std.sys.Net } {
     w.shut(acts)
     let hints = w.open(8)
     w.entry_text("desktop-entry", APP_ID)
-    if n.sound.is_empty() { w.entry_bool("suppress-sound", true) } else { w.entry_text("sound-name", n.sound) }
+    if n.sound is .Some(s) { let (key, val) = d.sound_hint(s); w.entry_text(key, val) } else { w.entry_bool("suppress-sound", true) }
+    // Not kept in the desktop's history.
+    if n.block == SAMPLE_NOTE { w.entry_bool("transient", true) }
     w.shut(hints)
     w.u32(0xffff_ffff)
     d.call(.Note { host: n.host.clone(), block: n.block.clone() }, dbus.Target { dest: NOTES, path: "/org/freedesktop/Notifications", iface: NOTES, member: "Notify", sig: "susssasa{sv}i" }, w)
@@ -438,7 +471,7 @@ fn chosen_file(body: Vec<dbus.Value>) -> Option<str> {
 }
 
 pub fn Desktop.close(move d: Desktop) needs { std.sys.Net } {
-    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, icon: _, named: _, given: _, windows: _, own: _, handed: _, keys: _ } = move d
+    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, sound: _, sounds: _, icon: _, named: _, given: _, windows: _, own: _, handed: _, keys: _ } = move d
     if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
 }
 

@@ -32,7 +32,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Font picker, font styles and ligatures:** Pick from the fixed-width fonts on your computer in `Settings > Terminal`, with a style like Light. Ligatures can be turned off
 - **Tabs in their own window:** Drag a tab or a pane out of the window and drop it anywhere, or pick `Move Tab to New Window` in the tab's menu. Close that window and the tab is still in its session
 - **Go to a tab's own window, or bring it back:** Drag it back onto the main window's tab bar, or click `Restore to Main Window` at the top of its own window. In the main window, the tab's menu has `Go to Window` and `Restore to This Window`
-- **Notification sounds:** Hear when a program needs you, fails or finishes while you look elsewhere. Turn them off in `Settings > Notifications`
+- **Notification sounds:** Hear when a program needs you, fails or finishes while you look elsewhere. Keep your desktop's sound or pick Wood, Chime, Glass or Arcade in `Settings > Notifications`, or None if you like it quiet
 - **Clipboard access for programs:** Programs can read your clipboard with OSC 52 once you allow it, and long copies from programs work now too. Pick ask, allow or deny in `Settings > Terminal`
 - **Zoom the whole app:** Make everything bigger or smaller, from 80% to 200%, in `Settings > Appearance` or with `Zoom In` and `Zoom Out`. Give them a shortcut in `Settings > Shortcuts`
 - **Startup command:** Pick another shell or type a command of your own for new tabs, splits and sessions on this computer, in `Settings > Terminal`. If it can't start, you get your default shell instead

@@ -284,7 +284,12 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .Seek(q) => u.seek(q)
         .PickLine { level, row } => u.pick_line(level, row)
         .Set { key, val, text } => {
-            if settings.set_key(mut u.cfg, key, val) { u.out.push(.SaveKey { key: key.clone(), val, text }); u.repaint(); if key == "update_channel" { u.change_channel() } } else {
+            if settings.set_key(mut u.cfg, key, val) {
+                u.out.push(.SaveKey { key: key.clone(), val, text })
+                u.repaint()
+                if key == "update_channel" { u.change_channel() }
+                if key == "notification_sound" { u.play_sample() }
+            } else {
                 // A control offers something `set_key` does not take.
                 u.toast = "Can't set $key to \"$val\"."
                 u.dirty = true

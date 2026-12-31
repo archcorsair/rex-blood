@@ -41,6 +41,7 @@ install -Dm644 share/io.github.archcorsair.RexBlood.policy -t %{buildroot}/usr/s
 # Tells the app that it can update itself with dnf or zypper.
 echo rpm | install -Dm644 /dev/stdin %{buildroot}/usr/lib/rex-blood/package
 (cd share && find icons -type f -exec install -Dm644 {} %{buildroot}/usr/share/{} \;)
+install -Dm644 share/rex-blood/sounds/* -t %{buildroot}/usr/share/rex-blood/sounds
 install -Dm644 share/licenses/* -t %{buildroot}/usr/share/licenses/rex-blood
 install -Dm644 share/BUILD-INFO -t %{buildroot}/usr/share/doc/rex-blood
 
@@ -50,5 +51,6 @@ install -Dm644 share/BUILD-INFO -t %{buildroot}/usr/share/doc/rex-blood
 /usr/share/applications/io.github.archcorsair.RexBlood.desktop
 /usr/share/polkit-1/actions/io.github.archcorsair.RexBlood.policy
 /usr/share/icons/hicolor/*/apps/io.github.archcorsair.RexBlood*.png
+/usr/share/rex-blood
 /usr/share/licenses/rex-blood
 /usr/share/doc/rex-blood

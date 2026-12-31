@@ -297,6 +297,7 @@ fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
             (if all.any({ a => a.1 == u.cfg.quick_terminal_host }) { u.cfg.quick_terminal_host.clone() } else { "" }, all)
         }
         "bold_bright" => (match u.cfg.bold_bright { .Off => "off", .Always => "always", .LightThemes => "light_themes", .DarkThemes => "dark_themes" }, [("Off", "off"), ("Always", "always"), ("Light themes", "light_themes"), ("Dark themes", "dark_themes")])
+        "notification_sound" => (u.cfg.notification_sound.word(), [("Desktop", "desktop"), ("Wood", "wood"), ("Chime", "chime"), ("Glass", "glass"), ("Arcade", "arcade"), ("None", "none")])
         "undo_close" => (settings.secs_text(u.cfg.undo_close), [("Off", "off"), ("30 s", "30s"), ("1 min", "1m"), ("5 min", "5m")])
         "update_channel" => (match u.cfg.update_channel { .Release => "release", .Tip => "tip" }, [("Releases only", "release"), ("Tip", "tip")])
         "check_updates" => (match u.cfg.check_updates { .Hourly => "hourly", .Daily => "daily", .Weekly => "weekly", .Never => "never" }, [("Hourly", "hourly"), ("Daily", "daily"), ("Weekly", "weekly"), ("Never", "never")])
@@ -694,7 +695,7 @@ priv fn quick_keys(q: QuickKeys, mut v: ui.View<Msg>, p: Palette) {
 fn page_notifications(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     let c = u.cfg.clone()
     on_off(u, mut v, "notifications", c.notifications, w, p)
-    on_off(u, mut v, "play_sounds", c.play_sounds, w, p)
+    choice(u, mut v, "notification_sound", w, p)
     on_off(u, mut v, "notify_waiting", c.notify_waiting, w, p)
     on_off(u, mut v, "notify_failed", c.notify_failed, w, p)
     on_off(u, mut v, "notify_finished", c.notify_finished, w, p)

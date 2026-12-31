@@ -60,7 +60,7 @@ pub fn Ui.take_ask(mut u: Ui, host: str, r: rexapi.PromptRequested) {
     // Nothing shows it to somebody who is in another app.
     let tells = !u.active && u.cfg.notify_waiting
     let who: str = if !block.is_empty() { u.pane_name(host, block) } else if act.is_empty() { "a script" } else { "the script $act" }
-    if tells { u.notes.push(Note { host: host.clone(), block: if block.is_empty() { "$ASK_NOTE${r.call_id}" } else { block.clone() }, title: model.clean_line(q.title), body: "Asked by $who", sound: "dialog-information" }) }
+    if tells { u.notes.push(Note { host: host.clone(), block: if block.is_empty() { "$ASK_NOTE${r.call_id}" } else { block.clone() }, title: model.clean_line(q.title), body: "Asked by $who", sound: .Some(.Needs) }) }
     u.asks.push(Question {
         host: host.clone(), call: r.call_id.clone(), block, who
         title: model.clean_line(q.title), hint: model.clean_line(q.placeholder ?? ""), confirm: cut(model.clean_line(q.confirm ?? ""), 60)

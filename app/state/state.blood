@@ -420,9 +420,13 @@ pub fn Ui.is_folded(u: Ui, host: str, session: str) -> bool { u.folded.any({ x =
 @derive(Eq, Show)
 pub struct Note {
     pub host: str, pub block: str, pub title: str, pub body: str
-    /// What the desktop plays with it, by its name in the sound themes. Empty for nothing.
-    pub sound: str = ""
+    /// Which sound comes with it, unless they want none.
+    pub sound: Option<NoteSound> = .None
 }
+
+/// A program or a script needs an answer, a program failed or finished, or it says something of its own.
+@derive(Copy, Eq, Show)
+pub enum NoteSound { Needs, Failed, Finished, Message }
 
 /// The SSH agents for a choice in Settings, each with its name and socket, and what the one in use said.
 @derive(Eq)

@@ -31,7 +31,7 @@ runs the shells. The app connects to it, draws what is in them and sends back wh
 | `tools/dev` | The build container, private test servers and a desktop without a screen | |
 | `tools/apigen` | Writes `pkg/rexapi` from `fixtures/rex/*/help.json` | |
 | `tools/update` | Follows new Rex versions. A workflow runs it | |
-| `tools/icon`, `tools/film` | Draw the app icon and the README's video | |
+| `tools/icon`, `tools/sound`, `tools/film` | Make the app icon, the notification sounds and the README's video | |
 | `packaging` | The packages for each distribution | |
 
 A package without I/O has `caps: []` in its `package.blood`, and the compiler refuses code in it that opens a file or a socket.

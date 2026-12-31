@@ -263,11 +263,12 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
 }
 
 /// Shows notifications about panes the person is not looking at, and takes down seen ones. A tab's own window tells of its panes.
-fn Ui.tell(mut u: Ui, mut desk: Desktop, now: u64) needs { std.sys.Net } {
+fn Ui.tell(mut u: Ui, mut desk: Desktop, now: u64) needs { std.sys.Fs, std.sys.Net } {
     let (host, block) = (u.m.host.clone(), u.m.focused_block())
+    desk.sound = u.cfg.notification_sound
     for n in std.mem.replace(mut u.notes, []) {
-        if !u.cfg.notifications || u.is_mute(n.host, n.block) || u.m.has_elsewhere(n.host, n.block) || (u.active && n.host == host && n.block == block) { continue }
-        desk.notes.add(Note { sound: if u.cfg.play_sounds { n.sound.clone() } else { "" }, ..n.clone() })
+        if (!u.cfg.notifications && n.block != SAMPLE_NOTE) || u.is_mute(n.host, n.block) || u.m.has_elsewhere(n.host, n.block) || (u.active && n.host == host && n.block == block) { continue }
+        desk.notes.add(Note { sound: if desk.sound is .None { .None } else { n.sound }, ..n.clone() })
     }
     desk.send_notes(now)
     if u.active { desk.dismiss(host, block) }

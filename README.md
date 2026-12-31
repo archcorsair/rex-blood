@@ -400,7 +400,7 @@ clipboard_read = "ask"      # whether that program can read the clipboard; or "a
 connect_through_tailscale = false # true: the Rex server on this computer connects you to your tailnet
 notifications = true        # and one switch for each kind: notify_waiting, notify_failed, notify_finished,
                             # and notify_messages for those a program sends itself
-play_sounds = true          # with notifications, from the desktop's sound theme
+notification_sound = "desktop"  # the desktop's own; or "wood", "chime", "glass", "arcade", "none"
 idle_in_activity = true     # programs that say they are idle stay in Activity
 count_on_icon = true        # how many tabs wait, failed or have something new, on the app's icon
 ssh_agent = ""              # the socket of the agent with your SSH keys, such as "~/.1password/agent.sock".
@@ -428,7 +428,7 @@ copy is yours to edit. Saving in the editor changes nothing in the file but the 
 - Compose Input takes text only. Files you drop still go to the terminal below it
 - When the Rex server restarts, terminals with a startup command that has arguments come back with your default shell
 - A change to Plasma's title bar buttons shows after you restart the app
-- Notifications make no sound on Plasma before 6.4
+- Notifications make no sound on Plasma before 6.4, or when your desktop mutes notification sounds
 - Only ports of the host itself can be forwarded, not those of other machines it reaches, and links to names such as
   `app.localhost` open without a forward
 - Apps in a sandbox, such as Flatpaks, may not be able to read a file you drag to them

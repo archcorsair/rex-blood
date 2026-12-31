@@ -61,7 +61,7 @@ const SETTING_ROWS: [SettingRow; 77] = [
     SettingRow { page: .Behavior, group: "Quick Terminal", key: "quick_terminal_height", name: "Height", note: "Of the screen", more: "quick terminal size" }
     SettingRow { page: .Behavior, key: "config_file", name: "Config file", more: "config.toml" }
     SettingRow { page: .Notifications, key: "notifications", name: "Desktop notifications", note: "About panes you aren't looking at" }
-    SettingRow { page: .Notifications, key: "play_sounds", name: "Play sounds", note: "With notifications, from your desktop's sound theme", more: "audio chime beep bell alert mute silence volume" }
+    SettingRow { page: .Notifications, key: "notification_sound", name: "Sound", note: "Plays with notifications", more: "tone audio desktop wood chime glass arcade none beep bell alert mute silence volume" }
     SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_waiting", name: "A program needs you", more: "blocked" }
     SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_failed", name: "A program failed", more: "error" }
     SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_finished", name: "A program finished", more: "done" }
