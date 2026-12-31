@@ -7,17 +7,16 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### New
 
-- **Get shown around:** `Getting Started` in the main menu points out what's worth knowing first. A new install opens with a page that finds your Rex server
+- **Onboarding experience:** `Getting Started` in the main menu points out what's worth knowing first. A new install opens with a page that finds your Rex server
 - **Resize panes in both directions at once:** Drag the point where the gaps between panes meet
-- **Read what's new in the app:** `What's New` shows what changed in each version. You can read it before you install an update, and click the settings and actions it names
-- **Browse files next to your terminal:** `Open File Browser` starts in the folder of your pane, and opens files in a viewer. It needs Rex 1.1.0 or newer
-- **Get every change before its release:** Choose Tip in `Settings > About > Update channel`
-- **Check for updates every hour:** Choose Hourly in `Settings > About`
+- **Changelog viewer:** `What's New` shows what changed in each version. Check out what's new before you install an update
+- **Browse files next to your terminal:** `Open File Browser` starts in the folder of your pane, and opens files in a viewer. Rex 1.1.0 or higher required
+- **Faster updates with Tip update channel:** Choose Tip in `Settings > About > Update channel`
 
 ### Fixed
 
-- **Panes go back to the size of your window:** After you looked at them on your phone, they no longer stay as narrow as it was
-- **Pictures keep their shape:** The file viewer no longer stretches them
+- **Panes go back to the size of your window:** When opening your session from Rex on mobile your desktop session wouldn't size back to normal, fixed now
+- **Pictures keep their shape:** The file viewer no longer stretches them out
 
 ## 0.0.2 - 2026-12-31
 
