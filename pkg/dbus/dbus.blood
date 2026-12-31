@@ -47,6 +47,22 @@ fn Writer.sig(mut w: Writer, s: str) {
     w.out.push_byte(0)
 }
 
+/// One entry of a dictionary of variants: a number, or yes or no.
+pub fn Writer.entry_num(mut w: Writer, key: str, v: u32) {
+    w.align(8)
+    w.text(key)
+    w.sig("x")
+    w.align(8)
+    w.u32(v)
+    w.u32(0)
+}
+pub fn Writer.entry_bool(mut w: Writer, key: str, v: bool) {
+    w.align(8)
+    w.text(key)
+    w.sig("b")
+    w.u32(if v { 1 } else { 0 })
+}
+
 /// Starts an array: gives where its length goes. The items follow at `n`.
 pub fn Writer.open(mut w: Writer, n: u64) -> (u64, u64) {
     w.u32(0)
@@ -70,9 +86,14 @@ fn Writer.field(mut w: Writer, code: u8, sig: str, val: str) {
 pub struct Target { pub dest: str, pub path: str, pub iface: str, pub member: str, pub sig: str = "" }
 
 /// A method call, ready to send.
-pub fn call(serial: u32, to: Target, body: Writer) -> std.bytes.Bytes {
+pub fn call(serial: u32, to: Target, body: Writer) -> std.bytes.Bytes { message(1, serial, to, body) }
+
+/// A signal for everyone on the bus. `to` has no `dest`.
+pub fn signal(serial: u32, to: Target, body: Writer) -> std.bytes.Bytes { message(4, serial, to, body) }
+
+fn message(kind: u8, serial: u32, to: Target, body: Writer) -> std.bytes.Bytes {
     let w = Writer.new()
-    for b in [108u8, 1, 0, 1] { w.out.push_byte(b) }
+    for b in [108u8, kind, 0, 1] { w.out.push_byte(b) }
     w.u32(body.out.len().to_u32())
     w.u32(serial)
     let f = w.open(8)

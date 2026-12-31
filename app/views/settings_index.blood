@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 57] = [
+const SETTING_ROWS: [SettingRow; 58] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -48,6 +48,7 @@ const SETTING_ROWS: [SettingRow; 57] = [
     SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_finished", name: "A program finished", more: "done" }
     SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_messages", name: "Messages from programs", note: "Notifications a program sends itself" }
     SettingRow { page: .Notifications, group: "Activity", key: "idle_in_activity", name: "Idle programs in Activity", note: "Keep programs there that say they are idle" }
+    SettingRow { page: .Notifications, group: "Activity", key: "count_on_icon", name: "Count on the app icon", note: "How many tabs wait for you, failed or have something new", more: "badge taskbar dock number" }
     SettingRow { page: .Server, key: "server", name: "Rex server", more: "start stop restart running sessions" }
     SettingRow { page: .Server, key: "server_version", name: "Rex version", more: "installed update" }
     SettingRow { page: .Server, group: "Other Devices", key: "server_address", name: "Remote address", more: "url copy tailscale" }

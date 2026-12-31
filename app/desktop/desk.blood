@@ -28,6 +28,8 @@ pub linear struct Desktop {
     notes: NoteQueue = NoteQueue {}
     /// The app's icon, for notifications.
     icon: str = APP_ID
+    /// The number on the app's icon.
+    count: u32 = 0
 }
 
 /// Notifications waiting to go out: the newest of each pane, and few a second, since a program can
@@ -240,6 +242,21 @@ pub fn Desktop.notify(mut d: Desktop, n: Note) needs { std.sys.Net } {
     w.shut(hints)
     w.u32(0xffff_ffff)
     d.call(.Note { host: n.host.clone(), block: n.block.clone() }, dbus.Target { dest: NOTES, path: "/org/freedesktop/Notifications", iface: NOTES, member: "Notify", sig: "susssasa{sv}i" }, w)
+    d.send()
+}
+
+/// Puts a number on the app's icon in the taskbar or dock, or takes it off with 0. Plasma, Ubuntu's dock and Dash to Dock read this.
+fn Desktop.show_count(mut d: Desktop, n: u32) needs { std.sys.Net } {
+    if n == d.count || !d.ready { return }
+    d.count = n
+    let w = dbus.Writer.new()
+    w.text("application://${APP_ID}.desktop")
+    let props = w.open(8)
+    w.entry_num("count", n)
+    w.entry_bool("count-visible", n > 0)
+    w.shut(props)
+    d.serial += 1
+    d.outbox.push_bytes(dbus.signal(d.serial, dbus.Target { dest: "", path: "/io/github/archcorsair/RexBlood", iface: "com.canonical.Unity.LauncherEntry", member: "Update", sig: "sa{sv}" }, w).view_of())
     d.send()
 }
 

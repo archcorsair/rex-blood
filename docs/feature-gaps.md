@@ -36,7 +36,7 @@ Something looks as if it should work, or another client did something this app c
 | List a host's port forwards and close them | mac/1.0.1 | M | The app forwards no ports, see the `localhost` links above |
 | Font list with styles and ligatures | mac/0.1.0-preview.25 | M | The font is a typed name |
 | Answer questions a script asks (`rex.ui.input`, `rex.ui.pick`) | ios/0.1.0-preview.2127 | M | `client.reply` and a dialog. The script gets no answer from this app |
-| Sounds, and a count on the app icon | mac/0.1.0-preview.13 | M | No audio code. The count is a D-Bus signal |
+| Sounds when a program waits, fails or finishes | mac/0.1.0-preview.13 | M | No audio code |
 | Open a folder in the running window, also through `rex app FOLDER` with `REX_APP` | server/1.1.0-preview.1 | M | The app has no single-instance handoff |
 
 ## Large

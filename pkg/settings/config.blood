@@ -44,6 +44,7 @@ pub struct Config {
     /// Moving the pointer onto a pane gives it the keyboard, without a click.
     pub focus_follows_mouse: bool = false
     pub open_at_login: bool = false
+    pub count_on_icon: bool = true
     pub programs_may_copy: bool = true
     pub connect_through_tailscale: bool = false
     pub cursor_blink: bool = true
@@ -223,6 +224,7 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "connect_through_tailscale" => set_bool(mut c.connect_through_tailscale, val)
         "copy_on_select" => set_bool(mut c.copy_on_select, val)
         "focus_follows_mouse" => set_bool(mut c.focus_follows_mouse, val)
+        "count_on_icon" => set_bool(mut c.count_on_icon, val)
         "open_at_login" => set_bool(mut c.open_at_login, val)
         "cursor_blink" => set_bool(mut c.cursor_blink, val)
         "cursor_shape" => { if val == "block" { c.cursor_shape = .Block } else if val == "bar" { c.cursor_shape = .Bar } else if val == "underline" { c.cursor_shape = .Underline } else { return false }; true }

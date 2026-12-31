@@ -226,6 +226,18 @@ fn Ui.tell(mut u: Ui, mut desk: Desktop, now: u64) needs { std.sys.Net } {
     }
     desk.send_notes(now)
     if u.active { desk.dismiss(host, block) }
+    desk.show_count(if u.cfg.count_on_icon { u.tabs_with_news() } else { 0 })
+}
+
+/// How many tabs wait, failed or have something unread. A muted one doesn't count.
+fn Ui.tabs_with_news(u: Ui) -> u32 {
+    let n = 0u32
+    for h in u.m.hosts {
+        for s in h.sessions {
+            for t in s.tabs { if !(h.tab_activity(t) is .Idle | .Working) && !u.muted.contains((h.id.clone(), t.id.clone())) { n += 1 } }
+        }
+    }
+    n
 }
 
 fn host_name(endpoint: str) -> str {
