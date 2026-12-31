@@ -52,16 +52,15 @@ Something looks as if it should work, or another client did something this app c
 
 ## Smaller or rarer
 
-- Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, text size of the sidebar, a filter by host, preview pictures of tabs, tab
-  numbers and shortcut hints while a modifier is held, several tabs selected at once, the waiting tab first when switching
+- Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, a filter by host, preview pictures of tabs, tab
+  numbers and shortcut hints while a modifier is held, the waiting tab first when switching
   sessions
-- Terminal: bold text in bright colors, selection colors, cursor thickness and effects, a font size per pane, scroll by
-  half pages, copies that a program sends through the server, programs that read the clipboard, touch screens, pinch and
+- Terminal: selection colors, cursor effects, a font size per pane, copies that a program sends through the server, programs that read the clipboard, touch screens, pinch and
   swipe
-- Windows and desktop: whole interface zoom, transparent background, full screen remembered, open at login, tray icon
+- Windows and desktop: whole interface zoom, transparent background, full screen remembered, tray icon
 - Hosts: proxies, web hosts that need a login, hosts shared with the `rex` command
 - Other: a box to write long messages in, another shell or a startup command for a tab, links for other apps
-  after a question, Ctrl+J and Ctrl+K in lists, network and graphics diagnostics, setup of agents and a first-run tour,
+  after a question, Ctrl+J and Ctrl+K in lists, network and graphics diagnostics, setup of agents,
   microphone and speaker for another device
 
 ## Left out

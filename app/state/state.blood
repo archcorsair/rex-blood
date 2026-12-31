@@ -535,6 +535,8 @@ pub fn style_pane(mut t: ui.terminal.PaneState, theme: ui.terminal.Theme, dark: 
     t.cursor_blink_enabled = cfg.cursor_blink
     t.cursor_shape = cfg.cursor_shape
     t.force_cursor_shape = cfg.force_cursor_shape
+    t.cursor_thickness = cfg.cursor_thickness
+    t.bold_bright = cfg.bright_now(dark)
     t.plain_paths = true
     t.copy_on_select = cfg.copy_on_select
     // Colors a program picks for the other appearance stay readable.

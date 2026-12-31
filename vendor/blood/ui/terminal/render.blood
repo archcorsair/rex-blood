@@ -10,8 +10,6 @@ priv const rn_CURSOR_KEY_BASE: u64 = 200_000u64
 priv const rn_IME_KEY_BASE: u64 = 300_000u64
 priv const rn_MIN_THUMB_H: f32 = 24.0
 priv const rn_BAR_WIDTH: f32 = 2.0
-priv const rn_UNDERLINE_THICKNESS: f32 = 2.0
-priv const rn_HOLLOW_BORDER_W: f32 = 1.5
 priv const rn_SAFE_CELL_W: f32 = 8.4
 priv const rn_SAFE_CELL_H: f32 = 18.0
 priv const rn_SAFE_FONT_PT: f32 = 13.0
@@ -126,14 +124,21 @@ priv fn rn_resolve_color(palette: vt.Palette, color: vt.Color, fallback: Srgb) -
     }
 }
 
+/// The color a style asks for its text, where bold can mean bright.
+pub fn text_color(style: vt.Style, bold_bright: bool) -> vt.Color {
+    let color: vt.Color = style.fg()
+    if bold_bright && style.has_attr(vt.ATTR_BOLD) && (color is .Indexed(idx)) && idx < 8u8 { .Indexed(idx + 8u8) } else { color }
+}
+
 priv fn rn_resolve_run_colors(
     palette: vt.Palette,
     min_contrast: f32,
+    bold_bright: bool,
     style: vt.Style,
     base_fg: Srgb,
     base_bg: Srgb,
 ) -> (Srgb, Srgb) {
-    let fg0: Srgb = rn_resolve_color(palette, style.fg(), base_fg)
+    let fg0: Srgb = rn_resolve_color(palette, text_color(style, bold_bright), base_fg)
     let bg0: Srgb = rn_resolve_color(palette, style.bg(), base_bg)
     let is_rev: bool = style.has_attr(vt.ATTR_REVERSE)
     let fg1: Srgb = if is_rev { bg0 } else { fg0 }
@@ -1729,7 +1734,7 @@ priv fn rn_emit_row<Msg>(
                     continue
                 }
                 let r_end: u64 = if run.end_col > vis_cols { vis_cols } else { run.end_col }
-                let (fg, _) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, run.style, base_fg, base_bg)
+                let (fg, _) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, state.bold_bright, run.style, base_fg, base_bg)
                 if run.pinned {
                     rn_collect_pinned_cell_art(mut v, run, row_idx, vis_cols, step_cw, ch, scale_factor, fg, method, unmerged_ri, wide_pua, state.media, bidi, mut vec_prims)
                 }
@@ -1762,7 +1767,7 @@ priv fn rn_emit_row<Msg>(
                 if run.end_col <= run.start_col || run.start_col >= vis_cols || run.style.has_attr(vt.ATTR_HIDDEN) {
                     continue
                 }
-                let (fg, _) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, run.style, base_fg, base_bg)
+                let (fg, _) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, state.bold_bright, run.style, base_fg, base_bg)
                 let font: ui.Font = rn_font_for_style(state, run.style, row_font_pt)
                 if run.pinned {
                     rn_emit_pinned_run(
@@ -1826,21 +1831,21 @@ priv fn rn_emit_row<Msg>(
                             let _ = v.paint_rect(ui.PaintRect {
                                 at: ui.Rect.new(cx, 0.0, step_cw, ch),
                                 fill: ui.Color.clear(),
-                                border_w: rn_HOLLOW_BORDER_W,
+                                border_w: state.cursor_thickness * 0.75,
                                 border_color: srgb_to_ui(eff_cursor, 0.85),
                             })
                         }
                     } else if rn_cursor_shape(state, shape) is vt.CursorShape.Underline {
                         v.col_ix(rn_CURSOR_KEY_BASE, ui.Box { w: .Fill, h: .Fixed { pt: ch } }) { mut v =>
                             let _ = v.paint_rect(ui.PaintRect {
-                                at: ui.Rect.new(cx, if ch > rn_UNDERLINE_THICKNESS { ch - rn_UNDERLINE_THICKNESS } else { 0.0 }, step_cw, rn_UNDERLINE_THICKNESS),
+                                at: ui.Rect.new(cx, if ch > state.cursor_thickness { ch - state.cursor_thickness } else { 0.0 }, step_cw, state.cursor_thickness),
                                 fill: srgb_to_ui(eff_cursor, 1.0),
                             })
                         }
                     } else if rn_cursor_shape(state, shape) is vt.CursorShape.Bar {
                         v.col_ix(rn_CURSOR_KEY_BASE, ui.Box { w: .Fill, h: .Fixed { pt: ch } }) { mut v =>
                             let _ = v.paint_rect(ui.PaintRect {
-                                at: ui.Rect.new(cx, 0.0, rn_BAR_WIDTH, ch),
+                                at: ui.Rect.new(cx, 0.0, state.cursor_thickness, ch),
                                 fill: srgb_to_ui(eff_cursor, 1.0),
                             })
                         }
@@ -1989,7 +1994,7 @@ fn rn_collect_want_glyphs(state: PaneState, mut out: Vec<WantGlyphTex>) {
                 continue
             }
             let r_end: u64 = if run.end_col > vis_cols { vis_cols } else { run.end_col }
-            let (fg, _) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, run.style, base_fg, base_bg)
+            let (fg, _) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, state.bold_bright, run.style, base_fg, base_bg)
             let n: u64 = run.text.len()
             let at: u64 = 0u64
             let cur_col: u64 = run.start_col

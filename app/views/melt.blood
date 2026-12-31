@@ -143,7 +143,7 @@ priv fn cell_rgb(t: ui.terminal.PaneState, c: vt.Color, none: ui.terminal.Srgb) 
 
 /// The color of a run's text, as the terminal draws it.
 priv fn run_ink(t: ui.terminal.PaneState, s: vt.Style, fg: ui.terminal.Srgb, bg: ui.terminal.Srgb) -> ui.terminal.Srgb {
-    let (ink, under) = (cell_rgb(t, s.fg(), fg), cell_rgb(t, s.bg(), bg))
+    let (ink, under) = (cell_rgb(t, ui.terminal.text_color(s, t.bold_bright), fg), cell_rgb(t, s.bg(), bg))
     if s.has_attr(vt.ATTR_REVERSE) { std.mem.swap(mut ink, mut under) }
     if s.has_attr(vt.ATTR_DIM) { ink = ui.terminal.srgb_dim_toward(ink, under) }
     if t.min_contrast > 1.0 { ui.terminal.ensure_min_contrast(ink, under, t.min_contrast) } else { ink }

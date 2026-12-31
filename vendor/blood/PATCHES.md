@@ -125,6 +125,8 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   `ui.draws_in_software` (`ui/window/linux.blood`, `wgpu_linux.c`) says that there is no GPU.
 - **The terminal's own cursor shape.** `PaneState.cursor_shape` shows where no program asked for a shape, and with `force_cursor_shape`
   everywhere (`ui/terminal/render.blood`). `vt.Cursor.chosen` (`vt/screen.blood`, `vt/ops.blood`) says that a program asked.
+- **Cursor thickness and bright bold.** `PaneState.cursor_thickness` replaces the fixed widths of a bar, an underline and a hollow cursor,
+  and `PaneState.bold_bright` with `text_color` draws bold text in colors 0 to 7 with 8 to 15 (`ui/terminal/render.blood`).
 - **Pictures at any scale.** `UI_HEADLESS_SCALE`, 1 to 8, sets the scale of a window without a desktop (`shell_linux.c`). `tools/film` draws
   the app at 6.
 - **Pictures in placeholder cells keep their proportions.** `km_emit_virtual_run` (`ui/terminal/kitty_media.blood`) fits the image into the

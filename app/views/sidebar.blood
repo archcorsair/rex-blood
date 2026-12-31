@@ -179,7 +179,7 @@ fn side_session(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, w: 
         let room = w - 20.0 - tools_room(hot, folded)
         // With its tabs hidden, the name is all that shows which session is on screen.
         let ink = if folded && h.id == u.m.host && s.id == u.m.session { p.text } else { p.text_2 }
-        at(mut v, "n", 10.0, 5.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", session_name(s), "", room, SMALL_PT, ui.FACE_MEDIUM, ink, ink, p.ground) }
+        at(mut v, "n", 10.0, 5.0 - (u.cfg.sidebar_font_size - TEXT_PT) * 0.6, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", session_name(s), "", room, u.cfg.sidebar_font_size - 1.5, ui.FACE_MEDIUM, ink, ink, p.ground) }
         row_tools(mut v, p, w, 2.0, hot, if h.conn is .Online { .Some((.PlusRing, "New Tab", .NewTabIn { host: h.id.clone(), session: s.id.clone() })) } else { .None }, folded, u.fold_turn(h.id, s.id), "Session", fold)
     }
     rows_under(u, mut v, h.id, s.id, w, s.tabs.len().to_f32() * SIDE_STEP) { mut v =>
@@ -304,8 +304,8 @@ fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: mode
         let from: f32 = 9.0 + tiles_width(0) + 10.0
         let ty: f32 = if programs.len() > 1 { 8.0 } else { 7.0 }
         let room = std.f32.max(8.0, w - from - (if hot || working { 36.0 } else { 14.0 }) - u.mute_w(h.id, t.id))
-        at(mut v, "title", from, ty, room, 20.0, ui.StyleId.none()) { mut v =>
-            title_line(mut v, "l", title.main, title.sub, room, TEXT_PT, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on || hot || picked is .Some(_) { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, if on { p.text_2 } else { p.text_3 }, ground)
+        at(mut v, "title", from, ty - (u.cfg.sidebar_font_size - TEXT_PT) * 0.6, room, 20.0, ui.StyleId.none()) { mut v =>
+            title_line(mut v, "l", title.main, title.sub, room, u.cfg.sidebar_font_size, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on || hot || picked is .Some(_) { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, if on { p.text_2 } else { p.text_3 }, ground)
         }
         tab_end(u, mut v, w, SIDE_ROW, hot, act, done, .Tab { host: h.id.clone(), session: s.id.clone(), id: t.id.clone() })
     }

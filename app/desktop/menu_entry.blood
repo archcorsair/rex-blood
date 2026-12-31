@@ -30,6 +30,21 @@ fn installed_entry() -> str needs { std.sys.Env, std.sys.Fs } {
     ""
 }
 
+/// The first line of the entry that opens the app at login.
+const LOGIN_NOTE: str = "# Made by Rex Blood for its open_at_login setting."
+
+/// Makes the desktop open the app at login, or stops it. `config` is the person's config folder. An entry the person
+/// made stays as it is. False when it can't.
+fn use_login(on: bool, config: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = std.path.join(config, "autostart/${APP_ID}.desktop")
+    let now = read_file(path)
+    let made = now.starts_with(LOGIN_NOTE)
+    if !on { return !made || (try std.sys.Fs.remove(path)) is .Ok(_) }
+    if !now.is_empty() { return true }
+    let from = installed_entry()
+    !from.is_empty() && write_file(path, "$LOGIN_NOTE\n$from")
+}
+
 /// Makes the desktop show the icon `i`. False when it can't.
 fn use_app_icon(i: settings.AppIcon, home: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""

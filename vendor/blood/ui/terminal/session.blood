@@ -230,6 +230,10 @@ pub struct PaneState {
     /// The cursor's shape where no program asked for one, or everywhere with `force_cursor_shape`.
     pub cursor_shape: vt.CursorShape = .Block,
     pub force_cursor_shape: bool = false,
+    /// How thick a bar, an underline and the edge of an unfocused cursor are.
+    pub cursor_thickness: f32 = 2.0,
+    /// Bold text in one of the first eight colors takes the bright one.
+    pub bold_bright: bool = false,
     pub copy_on_select: bool = false,
     /// When `true`, rows with RTL or Arabic-Indic scalars reorder visually via `vt.bidi_reorder_line`
     /// with `L4` bracket mirroring during rendering and pointer-column mapping (disabled by default

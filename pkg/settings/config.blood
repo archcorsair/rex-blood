@@ -10,6 +10,9 @@ pub enum Scheme { Auto, Light, Dark }
 pub enum Confirm { Auto, Always, Never }
 @derive(Copy, Eq, Show)
 pub enum LastTab { CloseSession, KeepSession }
+/// With which themes bold text takes the bright colors.
+@derive(Copy, Eq, Show)
+pub enum BoldBright { Off, Always, LightThemes, DarkThemes }
 @derive(Copy, Eq, Show)
 pub enum AppIcon { Sunset, Crimson }
 @derive(Copy, Eq, Show)
@@ -40,13 +43,16 @@ pub struct Config {
     pub copy_on_select: bool = false
     /// Moving the pointer onto a pane gives it the keyboard, without a click.
     pub focus_follows_mouse: bool = false
+    pub open_at_login: bool = false
     pub programs_may_copy: bool = true
     pub connect_through_tailscale: bool = false
     pub cursor_blink: bool = true
     /// The cursor's shape, unless a program asks for one of its own and `force_cursor_shape` is off.
     pub cursor_shape: vt.CursorShape = .Block
     pub force_cursor_shape: bool = false
+    pub cursor_thickness: f32 = 2.0
     pub improve_contrast: bool = false
+    pub bold_bright: BoldBright = .Off
     /// Where new sessions start. Empty is the home folder.
     pub session_folder: str = ""
     /// The socket of the SSH agent that has the keys, or empty for the one the desktop started.
@@ -64,6 +70,7 @@ pub struct Config {
     /// Programs that say they are idle stay in Activity.
     pub idle_in_activity: bool = true
     pub sidebar_width: f32 = SIDE_W
+    pub sidebar_font_size: f32 = 13.0
     /// Panes move to their place, and pop in and out.
     pub animation: bool = true
     /// Folders that Go to Favorite lists.
@@ -76,12 +83,21 @@ pub struct Config {
 pub const SIDE_W: f32 = 250.0
 pub const SIDE_MIN: f32 = 180.0
 pub const SIDE_MAX: f32 = 420.0
+pub const SIDE_FONT_MIN: f32 = 11.0
+pub const SIDE_FONT_MAX: f32 = 16.0
 pub const FONT_MIN: f32 = 6.0
 pub const FONT_MAX: f32 = 48.0
+pub const CURSOR_MIN: f32 = 0.5
+pub const CURSOR_MAX: f32 = 3.0
 
 pub struct Parsed { pub config: Config, pub problems: Vec<str> = [] }
 
 /// Reads a config. Bad lines are reported and skipped, so one typo never loses the rest.
+/// Whether bold text takes the bright colors, with a dark theme or a light one.
+pub fn Config.bright_now(c: Config, dark: bool) -> bool {
+    match c.bold_bright { .Off => false, .Always => true, .LightThemes => !dark, .DarkThemes => dark }
+}
+
 pub fn Config.parse(src: str) -> Parsed {
     let out = Parsed { config: Config {} }
     let table: str = ""
@@ -199,6 +215,7 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "line_height" => set_num(mut c.line_height, val, 0.8, 2.0)
         "padding" => set_num(mut c.padding, val, 0.0, 64.0)
         "sidebar_width" => set_num(mut c.sidebar_width, val, SIDE_MIN, SIDE_MAX)
+        "sidebar_font_size" => set_num(mut c.sidebar_font_size, val, SIDE_FONT_MIN, SIDE_FONT_MAX)
         "pane_headers" => set_bool(mut c.pane_headers, val)
         "desktop_title_bar" => set_bool(mut c.desktop_title_bar, val)
         "notifications" => set_bool(mut c.notifications, val)
@@ -206,10 +223,13 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "connect_through_tailscale" => set_bool(mut c.connect_through_tailscale, val)
         "copy_on_select" => set_bool(mut c.copy_on_select, val)
         "focus_follows_mouse" => set_bool(mut c.focus_follows_mouse, val)
+        "open_at_login" => set_bool(mut c.open_at_login, val)
         "cursor_blink" => set_bool(mut c.cursor_blink, val)
         "cursor_shape" => { if val == "block" { c.cursor_shape = .Block } else if val == "bar" { c.cursor_shape = .Bar } else if val == "underline" { c.cursor_shape = .Underline } else { return false }; true }
         "force_cursor_shape" => set_bool(mut c.force_cursor_shape, val)
+        "cursor_thickness" => set_num(mut c.cursor_thickness, val, CURSOR_MIN, CURSOR_MAX)
         "improve_contrast" => set_bool(mut c.improve_contrast, val)
+        "bold_bright" => { if val == "off" { c.bold_bright = .Off } else if val == "always" { c.bold_bright = .Always } else if val == "light_themes" { c.bold_bright = .LightThemes } else if val == "dark_themes" { c.bold_bright = .DarkThemes } else { return false }; true }
         "session_folder" => { c.session_folder = typed_line(val); true }
         "ssh_agent" => { let path: str = typed_line(val).trim(); if !path.is_empty() && !path.starts_with("/") && !path.starts_with("~/") { return false }; c.ssh_agent = path; true }
         "undo_close" => { let .Some(s) = read_secs(val) else { return false }; c.undo_close = s; true }

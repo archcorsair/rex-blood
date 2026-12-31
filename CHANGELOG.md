@@ -3,6 +3,12 @@
 What people who use the app notice. Each section becomes the text of its release, so
 [docs/RELEASING.md](docs/RELEASING.md#write-what-changed) says how to write one.
 
+## Unreleased
+
+### New
+
+- **More settings:** Sidebar text size, cursor thickness, bright colors for bold text, and opening Rex Blood at login
+
 ## 0.0.3 - 2026-12-31
 
 ### New

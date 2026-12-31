@@ -130,6 +130,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         if u.m.host_ix(u.m.host) is .Some(k) && u.m.hosts[k].conn is .Off && u.m.hosts.find_index({ h => !(h.conn is .Off) }) is .Some(n) { let other = u.m.hosts[n].id.clone(); u.m.show(other, "") }
     }
     let app_icon: Option<settings.AppIcon> = .None
+    let at_login: Option<bool> = .None
     let wake_link = win.sh.watch_fd(w.client.fd())
     let wake_hosts = win.sh.watch_fd(w.worker.fd())
     let wake_desk = win.sh.watch_fd(desk.raw_fd())
@@ -186,6 +187,11 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
             if !fine && app_icon is .Some(_) { u.toast = "Can't change the icon: Rex Blood has no entry in the desktop's menu."; u.dirty = true }
             app_icon = .Some(u.cfg.app_icon)
             desk.icon = icon_name(u.cfg.app_icon)
+        }
+        if at_login != .Some(u.cfg.open_at_login) {
+            let fine = use_login(u.cfg.open_at_login, std.path.parent(ctx.config_dir) ?? "")
+            if !fine && at_login is .Some(_) { u.toast = "Can't open at login: Rex Blood has no entry in the desktop's menu."; u.dirty = true }
+            at_login = .Some(u.cfg.open_at_login)
         }
         win.follow(mut u)
         u.tell(mut desk, now)
