@@ -529,6 +529,8 @@ pub enum Msg {
     Set { key: str, val: str, text: bool }
     /// The same from a control with a knob, which was at position `from`.
     Turn { key: str, val: str, text: bool, from: f32 }
+    /// Let the person hear how this kind of notification sounds, which Settings call `name`.
+    PlaySound { kind: NoteSound, name: str }
     /// Take the next keys as the shortcut of this action, or give it its usual ones back.
     Record(settings.Action)
     ResetKeys(settings.Action)

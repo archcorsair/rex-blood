@@ -692,14 +692,31 @@ priv fn quick_keys(q: QuickKeys, mut v: ui.View<Msg>, p: Palette) {
     }
 }
 
+/// How wide the button that plays a sound is, with the gap to the switch after it.
+const PLAY_W: f32 = CONTROL_H + 8.0
+
+/// A switch for one kind of notification, and a button to hear how it sounds.
+priv fn note_row(u: Ui, mut v: ui.View<Msg>, key: str, on: bool, kind: NoteSound, w: f32, p: Palette) {
+    let name = setting_row(key).name
+    setting(u, mut v, key, w, p, PLAY_W + SWITCH_W) { mut v =>
+        at(mut v, "play", 0.0, 0.0, CONTROL_H, CONTROL_H, ui.StyleId.none()) { mut v =>
+            // Without a sound there is nothing to press.
+            if u.cfg.notification_sound is .None { center(mut v, "off") { mut v => icon(mut v, "g", .Play, 14.0, ui.Color.over_srgb(p.pane, p.text, 0.2)) } } else {
+                icon_button(mut v, "b", .Play, "Play Sound: $name", IconLook { size: 14.0, box: CONTROL_H, ..quiet(p) }, .PlaySound { kind, name: name.clone() })
+            }
+        }
+        at(mut v, "on", PLAY_W, 0.0, SWITCH_W, CONTROL_H, ui.StyleId.none()) { mut v => switch(u, mut v, key, name, on, p) }
+    }
+}
+
 fn page_notifications(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     let c = u.cfg.clone()
     on_off(u, mut v, "notifications", c.notifications, w, p)
     choice(u, mut v, "notification_sound", w, p)
-    on_off(u, mut v, "notify_waiting", c.notify_waiting, w, p)
-    on_off(u, mut v, "notify_failed", c.notify_failed, w, p)
-    on_off(u, mut v, "notify_finished", c.notify_finished, w, p)
-    on_off(u, mut v, "notify_messages", c.notify_messages, w, p)
+    note_row(u, mut v, "notify_waiting", c.notify_waiting, .Needs, w, p)
+    note_row(u, mut v, "notify_failed", c.notify_failed, .Failed, w, p)
+    note_row(u, mut v, "notify_finished", c.notify_finished, .Finished, w, p)
+    note_row(u, mut v, "notify_messages", c.notify_messages, .Message, w, p)
     on_off(u, mut v, "idle_in_activity", c.idle_in_activity, w, p)
     on_off(u, mut v, "count_on_icon", c.count_on_icon, w, p)
 }

@@ -229,6 +229,8 @@ fn side_group(u: Ui, mut v: ui.View<Msg>, name: str, w: f32) {
 
 /// What to say about the button with this id, and where it is.
 fn tip_for(scene: ui.Scene<Msg>, u: Ui, id: ui.Id) -> Option<Tip> {
+    // In Settings only what plays a sound needs words.
+    if u.overlay is .Settings && scene.unseen_button(id) is .Some((_, msg)) && msg is .PlaySound { .. } { return .Some(Tip { text: "Play Sound", at: scene.rect_of(id)?, above: true }) }
     if !(u.overlay is .None) { return .None }
     for i in u.shown() {
         if u.other_size(i) is .Some(size) && id == sized_btn(u.panes[i].block) && scene.rect_of(id) is .Some(r) {

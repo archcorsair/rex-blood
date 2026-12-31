@@ -50,7 +50,7 @@ pub linear struct Desktop {
 
 /// Notifications waiting to go out: the newest of each pane, and few a second, since a program can
 /// ask for as many as it likes.
-struct NoteQueue { list: Vec<Note> = [], next_ns: u64 = 0, sound_ns: u64 = 0 }
+struct NoteQueue { list: Vec<Note> = [], next_ns: u64 = 0, sound_ns: u64 = 0, odd: bool = false }
 
 const NOTES_MAX: u64 = 32
 const NOTE_GAP_NS: u64 = 400_000_000
@@ -62,21 +62,28 @@ const OUTBOX_MAX: u64 = 256 * 1024
 fn NoteQueue.add(mut q: NoteQueue, n: Note) {
     // One that takes the place of another still makes its sound.
     let sound = n.sound
-    for x in q.list { if sound is .None && x.host == n.host && x.block == n.block { sound = x.sound } }
-    q.list.retain({ x => x.host != n.host || x.block != n.block })
+    // Each sample is one that the person asked to hear.
+    if n.block != SAMPLE_NOTE {
+        for x in q.list { if sound is .None && x.host == n.host && x.block == n.block { sound = x.sound } }
+        q.list.retain({ x => x.host != n.host || x.block != n.block })
+    }
     if q.list.len() >= NOTES_MAX { drop_at(mut q.list, 0) }
     q.list.push(Note { title: cut(n.title, 200), body: cut(n.body, 600), sound, ..n.clone() })
 }
 
-/// The next one to show, unless it is too soon. `busy` says which panes have one on its way.
+/// The next one to show, unless it is too soon. Samples don't wait. `busy` says which panes have one on its way.
 fn NoteQueue.take(mut q: NoteQueue, now: u64, busy: Vec<(str, str)>) -> Option<Note> {
-    if now < q.next_ns { return .None }
-    let .Some(i) = q.list.find_index({ n => !busy.any({ b => b.0 == n.host && b.1 == n.block }) }) else { return .None }
+    let early = now < q.next_ns
+    let .Some(i) = q.list.find_index({ n => (!early || n.block == SAMPLE_NOTE) && !busy.any({ b => b.0 == n.host && b.1 == n.block }) }) else { return .None }
     let n = q.list[i].clone()
     drop_at(mut q.list, i)
+    if n.block == SAMPLE_NOTE {
+        // Plasma refuses one that reads the same as another in the second before.
+        q.odd = !q.odd
+        if q.odd { n.title = "${n.title} " }
+        return .Some(n)
+    }
     q.next_ns = now + NOTE_GAP_NS
-    // A sample is there to be heard.
-    if n.block == SAMPLE_NOTE { return .Some(n) }
     if now < q.sound_ns { n.sound = .None } else if n.sound is .Some(_) { q.sound_ns = now + SOUND_GAP_NS }
     .Some(n)
 }
@@ -84,10 +91,10 @@ fn NoteQueue.take(mut q: NoteQueue, now: u64, busy: Vec<(str, str)>) -> Option<N
 /// What a sample of the sound chosen in Settings has in place of a pane.
 const SAMPLE_NOTE: str = "sample"
 
-/// Lets the person hear the sound they chose, the way the real ones come.
-fn Ui.play_sample(mut u: Ui) {
+/// Lets the person hear the sound they chose, the way the real ones come. `what` says which one it is.
+fn Ui.play_sample(mut u: Ui, kind: NoteSound, what: str) {
     if u.cfg.notification_sound is .None { return }
-    u.notes.push(Note { host: "", block: SAMPLE_NOTE, title: "Notification sound: ${u.choice_word("notification_sound")}", body: "If you hear nothing, your desktop mutes notification sounds", sound: .Some(.Needs) })
+    u.notes.push(Note { host: "", block: SAMPLE_NOTE, title: "Notification sound: $what", body: "If you hear nothing, your desktop mutes notification sounds", sound: .Some(kind) })
 }
 
 /// The hint that asks for a sound: our file, or a name that the sound themes of Plasma and GNOME both have, also when the

@@ -6,8 +6,8 @@ pub enum Icon {
     SplitRight, SplitDown, Float, Move, Zoom, Unzoom, Close, Plus, Search, Command, Activity, Server, Laptop, Globe, Lock,
     ChevronDown, ChevronUp, ChevronRight, Case, Minus, Drop, Keys, Lines, PlusRing, Sidebar, Check, Warning, Gear, Pencil, Retry, AddHost, AddSession, Sessions, Filter
     WinMin, WinMax, WinRestore, WinClose, Info
-    // Settings: a menu to choose from, themes, tabs across the top, and something that waits for the person.
-    UpDown, Colors, TopBar, Mark
+    // Settings: a menu to choose from, themes, tabs across the top, something that waits for the person, and a sound to hear.
+    UpDown, Colors, TopBar, Mark, Play
     // Program glyphs.
     Prompt, Spark, Star, Cloud, Block, Letter, Branch, Bolt, Peak, Boxes, Wheel, Bars, Cube, Key, Drum
     Page, Folder, Wave, Tunnel, Speed, Bun, Loop, Vee, En, Helix, Zed
@@ -195,6 +195,7 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f
             dot(mut c, 3.2 + (i % 3).to_f32() * 4.8, 3.2 + (i / 3).to_f32() * 4.8, 1.6, if bright { ink } else { ink.with_alpha(0.35) }, k)
         }
         .Mark => { seg(mut c, 8.0, 3.4, 8.0, 9.0, st, k); dot(mut c, 8.0, 12.2, 1.1, ink, k) }
+        .Play => filled(mut c, [[50, 32, 50, 128, 130, 80]], ink, k)
         .Info => {
             ring(mut c, 8.0, 8.0, 5.8, st, k)
             seg(mut c, 8.0, 7.6, 8.0, 10.8, st, k); dot(mut c, 8.0, 5.2, 0.9, ink, k)
