@@ -68,7 +68,7 @@ fn Win.on_empty_bar(w: Win, u: Ui, x: f32, y: f32) -> bool {
     if u.overlay is .Welcome { return y < BAR_H && !inside(w.scene, welcome_id().child("bar").child("wl").child("box"), x, y) && !inside(w.scene, welcome_id().child("bar").child("wr").child("box"), x, y) }
     let g = u.geo()
     let taken: Vec<ui.Id> = if u.cfg.tabs is .Side {
-        let buttons = [root_id().child("wl").child("box"), root_id().child("wr").child("box"), lead_btn("menu"), lead_btn("toggle")]
+        let buttons = [root_id().child("wl").child("box"), root_id().child("wr").child("box"), lead_btn("menu"), lead_btn("toggle"), lead_btn("home")]
         if u.side_hidden() {
             // The headers along the window's top are its title bar, but for what they hold.
             if y >= CORNER_H { return false }
