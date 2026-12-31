@@ -1,0 +1,147 @@
+/// Changes to the text of a theme's file. All that isn't the color to change stays as it is: comments, order, and lines the app
+/// doesn't know.
+namespace settings
+
+/// What the colors of a theme are called, in the order of `TermPalette.c`.
+pub const COLOR_NAMES: [str; 20] = [
+    "Background", "Text", "Cursor", "Selection", "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"
+    "Bright Black", "Bright Red", "Bright Green", "Bright Yellow", "Bright Blue", "Bright Magenta", "Bright Cyan", "Bright White"
+]
+
+pub fn color_text(c: u32) -> str { "#${std.enc.hex_str([((c >> 16) & 255).to_u8(), ((c >> 8) & 255).to_u8(), (c & 255).to_u8()])}" }
+
+/// The color that a theme's file sets at this place of the palette. `read_theme` may use another one.
+pub fn file_color(text: str, slot: u64) -> Option<u32> {
+    let out: Option<u32> = .None
+    if (if is_iterm(text) { iterm_colors(text) } else { ghostty_colors(text) }) is .Ok(all) { for c in all { if c.0 == slot { out = .Some(c.1) } } }
+    out
+}
+
+/// The text of a theme's file with another color at this place of the palette.
+pub fn set_color(text: str, slot: u64, c: u32) -> str { if is_iterm(text) { set_iterm(text, slot, c) } else { set_ghostty(text, slot, c) } }
+
+/// A theme as a file of Ghostty.
+pub fn theme_text(t: TermPalette) -> str {
+    let out = ""
+    for i in 0..t.c.len() { out = set_ghostty(out, i, t.c[i]) }
+    if t.cursor_text is .Some(c) { set_ghostty(out, CURSOR_TEXT, c) } else { out }
+}
+
+/// The file for a theme of this name, with the ending of the file `like`. A name can't lead to another folder, and one that is
+/// left out of the list, as that of a hidden file is, can't come of it either.
+pub fn theme_file(name: str, like: str) -> Option<str> {
+    let out: str = model.clean_line(name).replace("/", "-")
+    while out.starts_with(".") || out.starts_with(" ") { out = out[1..].clone() }
+    while out.ends_with("~") || out.ends_with(" ") { out = out[..out.len() - 1].clone() }
+    if out.is_empty() { return .None }
+    out = theme_name(out)
+    let end: str = if THEME_ENDINGS.find_index({ e => like.len() > e.len() && std.text.ascii_lower_str(like).ends_with(e) }) is .Some(i) { like[like.len() - THEME_ENDINGS[i].len()..].clone() } else { "" }
+    .Some("$out$end")
+}
+
+/// The place in the palette that a line of a Ghostty file sets.
+priv fn ghostty_slot(raw: str) -> Option<u64> {
+    let line = raw.replace("\"", "").trim()
+    let eq = line.find("=") ?? return .None
+    if line.starts_with("#") { return .None }
+    if line[..eq].trim() != "palette" { return ghostty_key(line[..eq].trim()) }
+    let i = std.num.parse_u64(line[eq + 1..line.find_from("=", eq + 1) ?? return .None].trim()) ?? return .None
+    if i < 16 { .Some(ANSI + i) } else { .None }
+}
+
+priv fn set_ghostty(text: str, slot: u64, c: u32) -> str {
+    let colored = slot >= ANSI && slot != CURSOR_TEXT
+    let hex = color_text(c)
+    // Of several lines for the same color, the last one counts.
+    let found: Option<(u64, u64)> = .None
+    let at = 0u64
+    for line in text.split("\n") {
+        if ghostty_slot(line) == .Some(slot) { found = .Some((at, at + line.len())) }
+        at += line.len() + 1
+    }
+    let .Some((start, stop)) = found else {
+        let key: str = if colored { "palette = ${slot - ANSI}=" } else { "${match slot { 0 => "background", 1 => "foreground", CURSOR => "cursor-color", SELECTION => "selection-background", _ => "cursor-text" }} = " }
+        let end: str = if text.contains("\r\n") { "\r\n" } else { "\n" }
+        return "$text${if text.is_empty() || text.ends_with("\n") { "" } else { end }}$key$hex$end"
+    }
+    let from = (text.find_from("=", start) ?? stop) + 1
+    if colored { from = (text.find_from("=", from) ?? stop) + 1 }
+    let (a, b) = (from, stop)
+    while b > a && is_around(text.byte(b - 1)) { b -= 1 }
+    while a < b && is_around(text.byte(a)) { a += 1 }
+    // Without a value there may still be quotes.
+    if a == b { return "${text[..from]} $hex${if text[start..stop].ends_with("\r") { "\r" } else { "" }}${text[stop..]}" }
+    let bare = !text[a..b].starts_with("#") && read_color(text[a..b].clone()) is .Some(_)
+    "${text[..a]}${if bare { hex[1..].clone() } else { hex }}${text[b..]}"
+}
+
+/// What can be around a value.
+priv fn is_around(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '"' }
+
+priv fn iterm_name(slot: u64) -> str {
+    match slot { 0 => "Background Color", 1 => "Foreground Color", CURSOR => "Cursor Color", SELECTION => "Selection Color", CURSOR_TEXT => "Cursor Text Color", _ => "Ansi ${slot - ANSI} Color" }
+}
+
+/// It goes through the file as `iterm_colors` does.
+priv fn set_iterm(text: str, slot: u64, c: u32) -> str {
+    let part: [str; 3] = ["", "", ""]
+    for i in 0..3 { part[i] = "<real>${((c >> (16 - 8 * i.to_u32())) & 255).to_f64() / 255.0}</real>" }
+    // The elements to replace in the dictionary at hand, and those in the one for this color: where each starts and ends, and the new one.
+    let (here, found): (Vec<(u64, u64, str)>, Vec<(u64, u64, str)>) = ([], [])
+    let (key, name): (str, str) = ("", "")
+    let (deep, last) = (0u64, 0u64)
+    let next = text.find("<") ?? text.len()
+    while next < text.len() {
+        let from = next
+        let end = text.find_from("<", from + 1) ?? text.len()
+        next = end
+        let close = text.find_from(">", from) ?? break
+        if close >= end { continue }
+        // Up to the end of the closing tag.
+        let over = (text.find_from(">", end) ?? text.len() - 1) + 1
+        match text[from + 1..close] {
+            "dict" => { deep += 1; if deep == 2 { name = key.clone(); here = [] } }
+            "/dict" => {
+                if deep == 2 && iterm_slot(name) == .Some(slot) { found = here.clone() }
+                if deep == 1 { last = from }
+                if deep > 0 { deep -= 1 }
+            }
+            "key" => key = text[close + 1..end].trim().clone()
+            "string" => if key == "Color Space" { here.push((from, over, "<string>sRGB</string>")) }
+            "real" | "integer" => match key { "Red Component" => here.push((from, over, part[0].clone())), "Green Component" => here.push((from, over, part[1].clone())), "Blue Component" => here.push((from, over, part[2].clone())), _ => {} }
+            _ => {}
+        }
+    }
+    if found.is_empty() {
+        let (a, b) = ("\t\t<key>", "</key>\n\t\t")
+        let all = "${a}Alpha Component${b}<real>1</real>\n${a}Blue Component${b}${part[2]}\n${a}Color Space${b}<string>sRGB</string>\n${a}Green Component${b}${part[1]}\n${a}Red Component${b}${part[0]}\n"
+        return "${text[..last]}\t<key>${iterm_name(slot)}</key>\n\t<dict>\n$all\t</dict>\n${text[last..]}"
+    }
+    let (out, at): (str, u64) = ("", 0)
+    for f in found { out = "$out${text[at..f.0]}${f.2}"; at = f.1 }
+    "$out${text[at..]}"
+}
+
+/// A color by its hue, its saturation and its brightness, each from 0 to 1.
+@derive(Copy, Eq, Show)
+pub struct Hsv { pub h: f32, pub s: f32, pub v: f32 }
+
+pub fn Hsv.of(c: u32) -> Hsv {
+    let (r, g, b) = (((c >> 16) & 255).to_f32() / 255.0, ((c >> 8) & 255).to_f32() / 255.0, (c & 255).to_f32() / 255.0)
+    let (top, low) = (std.f32.max(r, std.f32.max(g, b)), std.f32.min(r, std.f32.min(g, b)))
+    let d = top - low
+    if d <= 0.0 { return Hsv { h: 0.0, s: 0.0, v: top } }
+    let h = if top == r { (g - b) / d } else if top == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    Hsv { h: (if h < 0.0 { h + 6.0 } else { h }) / 6.0, s: d / top, v: top }
+}
+
+pub fn Hsv.color(x: Hsv) -> u32 {
+    let out = 0u32
+    // How far the hue is from red, green and blue on its circle of six.
+    for i in [(0.0f32, 16u32), (2.0, 8), (4.0, 0)] {
+        let far = std.f32.abs(x.h * 6.0 - i.0)
+        let near = std.num.clamp(2.0 - std.f32.min(far, 6.0 - far), 0.0, 1.0)
+        out |= (x.v * (1.0 - x.s * (1.0 - near)) * 255.0 + 0.5).to_u32() << i.1
+    }
+    out
+}

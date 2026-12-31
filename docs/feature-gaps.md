@@ -27,7 +27,6 @@ Something looks as if it should work, or another client did something this app c
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
 | Windows that know of each other: Go to Window and Restore to This Window for a tab that has its own, dragging it back | mac/0.1.0-preview.18 | L | One window per process. A tab's own window is in `app/state/apart.blood` |
-| Edit themes in the app | mac/0.1.0-preview.7 | L | Imported themes are files in `~/.config/rex-blood/themes`, and an editor changes them. Colors above the first 16 are the usual ones |
 | Copy Session Link, and pairing with a server by its `rex://pair` link | ios/1.0.3 | M | `rex://session` links open here. How Rex writes them is not documented, and a paired server is only reached over Superlogical Networking |
 
 ## Smaller or rarer

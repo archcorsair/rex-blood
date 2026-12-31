@@ -35,6 +35,21 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                 .AskDrag { at, cell } => u.took_drag(at.host, at.block, cell, if u.block_of(at) is .Some(b) { row_files(b.cwd, cell.1) } else { [] })
                 .HandFiles { from, to, items, .. } => d.take_files(mut u, from, to, items)
                 .Download { .. } => { u.toast = "The demo has no files to open."; u.dirty = true }
+                // Its themes are only in memory.
+                .CopyTheme { dark, name } => {
+                    let t = settings.terminal_theme(u.themes, dark, name)
+                    let next = settings.free_name(name) { n => settings.theme_names(u.themes, dark).contains(n) }
+                    let file: str = "$next $dark"
+                    u.themes.push(settings.TermPalette { name: next, file: file.clone(), ..t.clone() })
+                    u.edit_theme(file, settings.theme_text(t))
+                }
+                .ReadTheme(file) => if u.themes.find_index({ t => t.file == file }) is .Some(i) { let text = settings.theme_text(u.themes[i]); u.edit_theme(file, text) }
+                .SaveTheme => if u.theme_edit.clone() is .Some(e) {
+                    if u.themes.find_index({ t => t.file == e.file }) is .Some(i) { u.themes[i] = settings.TermPalette { name: e.name.clone(), file: e.file.clone(), ..e.now.clone() } }
+                    u.step_back()
+                }
+                .RenameTheme { file, name } => if u.themes.find_index({ t => t.file == file }) is .Some(i) { u.themes[i] = settings.TermPalette { name, ..u.themes[i].clone() } }
+                .DropTheme(file) => { u.themes.retain({ t => t.file != file }); u.repaint() }
                 .Rescan => u.machines = demo_machines()
                 .AddHost { name, url } => {
                     d.made += 1

@@ -511,6 +511,11 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
             let dir = cfg.themes_dir()
             if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) || !run_opener(dir) { u.toast = "Can't open $dir."; u.dirty = true }
         }
+        .CopyTheme { dark, name } => cfg.copy_theme(mut u, dark, name)
+        .ReadTheme(file) => cfg.open_theme(mut u, file)
+        .SaveTheme => cfg.save_theme(mut u)
+        .RenameTheme { file, name } => cfg.rename_theme(mut u, file, name)
+        .DropTheme(file) => cfg.drop_theme(mut u, file)
         .SaveKey { key, val, text } => cfg.save_key(mut u, key, val, text)
         .SaveKeys(all) => cfg.save_shortcuts(mut u, all)
         .Quick(_) => if !start_app(["--quick"]) { u.toast = "Can't start the quick terminal."; u.dirty = true }

@@ -1,0 +1,120 @@
+namespace app
+
+/// A folder for a config of its own, with a theme in it.
+priv fn themes_in(dir: str) -> (ConfigFile, Ui) needs { std.sys.Fs } {
+    let c = ConfigFile { path: std.path.join(dir, "config.toml") }
+    let _ = write_file(c.path, "dark_theme = \"Mine\"\n")
+    let _ = write_file(std.path.join(c.themes_dir(), "Mine"), MINE)
+    let u = Ui.new(800.0, 600.0)
+    let _ = c.look(mut u, 1)
+    u.apply(.SettingsAt(.Themes))
+    (c, move u)
+}
+
+const MINE: str = "# mine\nwindow-padding-x = 4\nbackground = #101010\nforeground = #eeeeee\n"
+
+priv fn paint_ground(mut u: Ui, c: u32) { u.apply(.ThemePart(.Slot(0))); u.apply(.ThemePart(.Typed(settings.color_text(c)))) }
+
+test "a theme's changes show at once, go with Cancel, and are in its file after Save" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/rexblood-test-${std.enc.hex_str(std.sys.Random.bytes(8) ?? [])}"
+        let (c, u) = themes_in(dir)
+        let file = std.path.join(c.themes_dir(), "Mine")
+        c.open_theme(mut u, "Mine")
+        paint_ground(mut u, 0x203040)
+        assert u.theme_for(true).c[0] == 0x203040 && read_file(file) == MINE
+        // The files are looked at every second, which must not take the changes away.
+        let _ = c.look(mut u, c.looked_ns + CONFIG_LOOK_NS)
+        assert u.theme_for(true).c[0] == 0x203040
+        u.apply(.Dismiss)
+        assert u.theme_for(true).c[0] == 0x101010 && u.overlay is .Settings && read_file(file) == MINE
+
+        c.open_theme(mut u, "Mine")
+        paint_ground(mut u, 0x203040)
+        assert write_file(file, "${MINE}cursor-color = #ff0000\n")
+        c.save_theme(mut u)
+        // Somebody else's change is not lost without a word.
+        assert u.overlay is .EditTheme && read_file(file).contains("#ff0000")
+        c.save_theme(mut u)
+        assert u.overlay is .Settings && read_file(file) == MINE.replace("#101010", "#203040") && u.theme_for(true).c[0] == 0x203040
+
+        // A light background moves it to the light themes, and the dark one is one that is there.
+        c.open_theme(mut u, "Mine")
+        paint_ground(mut u, 0xF0F0F0)
+        c.save_theme(mut u)
+        assert u.cfg.dark_theme == settings.DEFAULT_THEME && u.problems.is_empty() && u.themes.len() == 1 && !u.themes[0].dark
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "themes are copied, renamed and deleted in their folder and nowhere else" {
+    provide { std.sys.Host } {
+        let dir = "/tmp/rexblood-test-${std.enc.hex_str(std.sys.Random.bytes(8) ?? [])}"
+        let (c, u) = themes_in(dir)
+        let there = std.path.join(dir, "themes")
+        c.copy_theme(mut u, true, "Mine")
+        assert u.overlay is .EditTheme && read_file(std.path.join(there, "Mine 2")) == MINE
+        c.copy_theme(mut u, false, "Nord")
+        c.copy_theme(mut u, true, "Nord")
+        assert u.themes.map({ t => t.file.clone() }) == ["Mine", "Mine 2", "Nord 2"]
+        c.rename_theme(mut u, "Mine", "../config.toml")
+        assert u.cfg.dark_theme == "-config.toml" && read_file(std.path.join(there, "-config.toml")) == MINE && read_file(c.path).contains("-config.toml") && u.problems.is_empty()
+        for taken in ["Mine 2", "Nord", "Default"] {
+            u.toast = ""
+            c.rename_theme(mut u, "-config.toml", taken)
+            assert !u.toast.is_empty() && read_file(std.path.join(there, "-config.toml")) == MINE
+        }
+        // A link's file elsewhere stays as it is, also when the theme is deleted.
+        let far = std.path.join(dir, "far")
+        assert write_file(far, MINE)
+        std.sys.Fs.symlink(far, std.path.join(there, "Link"))?
+        let _ = c.look(mut u, c.looked_ns + CONFIG_LOOK_NS)
+        u.apply(.Dismiss)
+        c.open_theme(mut u, "Link")
+        assert !(u.overlay is .EditTheme)
+        c.drop_theme(mut u, "Link")
+        c.drop_theme(mut u, "-config.toml")
+        assert read_file(far) == MINE && u.cfg.dark_theme == settings.DEFAULT_THEME && u.themes.map({ t => t.file.clone() }) == ["Mine 2", "Nord 2"]
+        std.sys.Fs.remove_tree(dir)?
+    }
+}
+
+test "the app stays readable while a theme's text is not" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.SettingsAt(.Themes))
+    r.settle()
+    // Its card is a button of its own beside the menu's.
+    assert r.click_id(theme_menu(true, 2))
+    assert r.u.overlay is .Menu { of: .Theme { dark, name }, .. } && dark && name == "Catppuccin"
+    r.key(ui.engine.HOST_KEY_DOWN, 0)
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.overlay is .EditTheme && r.scene.rect_of(color_field()) is .Some(_)
+    r.u.apply(.ThemePart(.Slot(1)))
+    r.u.apply(.ThemePart(.Typed("#1E1E2E")))
+    let .Some(e) = r.u.theme_edit.clone() else { assert false; return }
+    assert e.now.c[1] == e.now.c[0] && !e.note(true).1 && !e.note(true).0.is_empty()
+    assert r.u.pal.text != r.u.pal.pane
+    // What is no color changes nothing and isn't saved.
+    r.u.apply(.ThemePart(.Typed("#12")))
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.u.overlay is .EditTheme
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.overlay is .Settings && r.u.theme_edit is .None
+}
+
+test "a color is dragged to in the editor" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.CopyTheme { dark: true, name: "Nord" })
+    r.settle()
+    r.u.apply(.ThemePart(.Slot(5)))
+    r.settle()
+    let .Some(b) = r.scene.rect_of(host_fields().child("square").child("box").child("hit")) else { assert false; return }
+    r.pull((b.x + 20.0, b.y + 20.0), (b.x + b.w * 0.5, b.y + b.h * 0.25))
+    let .Some(e) = r.u.theme_edit.clone() else { assert false; return }
+    assert std.f32.abs(e.hsv.s - 0.5) < 0.01 && std.f32.abs(e.hsv.v - 0.75) < 0.01 && settings.file_color(e.text, 5) == .Some(e.hsv.color())
+    r.release(b.x + b.w * 2.0, b.y)
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.u.overlay is .Settings
+}

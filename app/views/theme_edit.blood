@@ -1,0 +1,170 @@
+/// The editor for a theme: how terminals look with it, its colors, and a picker for the one at hand. Settings give way to it, so
+/// that the terminals can be seen.
+namespace app
+
+const THEME_W: f32 = 600.0
+const THEME_HEAD: f32 = 52.0
+const THEME_FOOT: f32 = 64.0
+/// How far the picker's square goes with an arrow key, and with Shift.
+const PICK_STEP: f32 = 0.01
+const PICK_FAR: f32 = 0.1
+
+fn draw_edit_theme(u: Ui, mut v: ui.View<Msg>) {
+    let .Some(e) = u.theme_edit.clone() else { return }
+    let p = on_sheet(u.pal)
+    let w = std.f32.min(THEME_W, u.w - 24.0)
+    let iw = w - 42.0
+    // Beside the colors the picker has room for itself, else it goes under them.
+    let two = w >= 400.0
+    let rw: f32 = if !two { iw } else if w < 480.0 { 170.0 } else if w < 580.0 { 200.0 } else { 220.0 }
+    let lw = if two { iw - rw - 18.0 } else { iw }
+    // The names of the first four need two lines in a narrow window.
+    let cols: u64 = if lw < 230.0 { 2 } else { 4 }
+    let named: f32 = if cols == 2 { 100.0 } else { 52.0 }
+    let full = if two { std.f32.max(246.0, 190.0 + named) } else { 476.0 }
+    // A low window has no room for the sample, and the terminals show the colors too.
+    let room = u.h - 24.0 - THEME_HEAD - THEME_FOOT
+    let low = two && room < full
+    let body = if low { std.f32.max(room, 92.0 + named) } else { full }
+    let top: f32 = if low { 14.0 } else { 112.0 }
+    let (px, py): (f32, f32) = if two { (20.0 + lw + 18.0, 14.0) } else { (20.0, 240.0) }
+    let h = std.f32.min(THEME_HEAD + body + THEME_FOOT, u.h - 24.0)
+    let (x, y) = dialog_place(u, w, h)
+    // A click on a terminal, to look at it, must not throw the changes away.
+    backdrop(u, mut v, false, if e.text == e.was { .Dismiss } else { .Nothing })
+    sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
+        at(mut v, "title", 20.0, 16.0, w - 40.0, 22.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Edit Theme", e.name, w - 40.0, 14.5, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
+        hline(mut v, "hl", 0.0, THEME_HEAD - 1.0, w - 2.0, p.line)
+        // In a low window this scrolls and the buttons stay.
+        at(mut v, "body", 0.0, THEME_HEAD, w - 2.0, h - THEME_HEAD - THEME_FOOT, ui.StyleId.none()) { mut v =>
+            v.scroll("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => v.stack("in", ui.Box.fixed(w - 2.0, body)) { mut v =>
+                if !low { at(mut v, "look", 20.0, 14.0, lw, 88.0, ui.StyleId.none()) { mut v => theme_sample(u, mut v, e, lw, p) } }
+                // The ring around the one at hand goes into the gaps.
+                for i in 0u64..4 {
+                    let step = (lw + 10.0) / cols.to_f32()
+                    let (sx, sy) = (17.0 + (i % cols).to_f32() * step, top + (i / cols).to_f32() * 48.0)
+                    swatch(mut v, e, i, sx, sy, step - 4.0, 28.0, p)
+                    at(mut v, "n$i", sx, sy + 29.0, step - 4.0, 16.0, ui.StyleId.none()) { mut v => v.text_box("t", settings.COLOR_NAMES[i], .Fill, .Hug, middle_ink(mut v, 10.5, ui.FACE_REGULAR, if e.slot == i { p.text } else { p.text_2 })) }
+                }
+                for i in 0u64..16 { swatch(mut v, e, i + 4, 17.0 + (i % 8).to_f32() * (lw + 10.0) / 8.0, top + named + (i / 8).to_f32() * 32.0, (lw + 10.0) / 8.0 - 4.0, 28.0, p) }
+                color_picker(u, mut v, e, px, py, rw, std.f32.min(118.0, body - py - 114.0), p)
+            } }
+        }
+        hline(mut v, "hl2", 0.0, h - THEME_FOOT, w - 2.0, p.line)
+        // Its room is always there.
+        let (note, bad) = e.note(e.dark == u.dark())
+        let buttons = button_width(mut v, "Cancel") + button_width(mut v, "Save") + 8.0
+        let nw = std.f32.max(0.0, iw - buttons - 14.0)
+        at(mut v, "note", 20.0, h - 52.0, nw, 36.0, v.style(ui.Style { clip_children: true })) { mut v => v.col("c", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { mut v => para(mut v, "t", note, SMALL_PT, if bad { p.text } else { p.text_2 }) } }
+        dialog_buttons(u, mut v, w, h, "Save", false)
+    }
+}
+
+/// Some lines of a terminal in the theme's colors.
+priv fn theme_sample(u: Ui, mut v: ui.View<Msg>, e: ThemeEdit, w: f32, p: Palette) {
+    let t = terminal_theme(e.now)
+    let bg = ink(t.bg)
+    at(mut v, "card", 0.0, 0.0, w, 88.0, v.style(ui.Style { bg: .Some(bg), radius: 8.0, border: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.16)), border_w: 1.0, clip_children: true })) { mut v =>
+        v.describe_image("How terminals look with this theme")
+        let names: [(str, u64); 6] = [("red", 1), ("green", 2), ("yellow", 3), ("blue", 4), ("magenta", 5), ("cyan", 6)]
+        let face = u.fonts.mono
+        sample_line(mut v, 0, [("~/code", ink(t.ansi[4])), ("$$", ink(t.fg)), ("git status", ink(t.fg))], w, face)
+        let cx = 11.0 + 18.0 + line_width(mut v, "~/code", 11.5, face) + line_width(mut v, "$$", 11.5, face) + line_width(mut v, "git status", 11.5, face)
+        at(mut v, "cursor", cx - 5.0, 9.0, 7.0, 16.0, v.style(ui.Style { bg: .Some(ink(t.cursor)) })) { mut v => v.decorative() }
+        for bright in 0u64..2 {
+            let parts: Vec<(str, ui.Color)> = []
+            for n in names { parts.push((n.0.clone(), ink(t.ansi[n.1 + bright * 8]))) }
+            sample_line(mut v, 1 + bright, parts.view_of(), w, face)
+        }
+        let picked = "selected text"
+        let pw = line_width(mut v, picked, 11.5, face)
+        at(mut v, "sel", 11.0, 63.0, pw, 16.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(bg, ink(t.selection_bg), t.selection_alpha)) })) { mut v => v.decorative() }
+        sample_line(mut v, 3, [(picked, ink(t.fg)), ("# comment", ink(t.ansi[8]))], w, face)
+    }
+}
+
+priv fn sample_line(mut v: ui.View<Msg>, i: u64, parts: [(str, ui.Color)], w: f32, face: u8) {
+    at(mut v, "l$i", 11.0, 8.0 + i.to_f32() * 18.0, w - 22.0, 18.0, ui.StyleId.none()) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0 }) { mut v => for k in 0..parts.len() { txt(mut v, "t$k", parts[k].0, 11.5, face, parts[k].1) } }
+    }
+}
+
+/// A color of the theme, which a click picks.
+priv fn swatch(mut v: ui.View<Msg>, e: ThemeEdit, slot: u64, x: f32, y: f32, w: f32, h: f32, p: Palette) {
+    let on = e.slot == slot
+    let c = solid(e.color(slot))
+    at(mut v, "s$slot", x, y, w, h, v.style(ui.Style { bg: .Some(p.sheet), radius: 8.0, border: .Some(if on { p.accent } else { p.sheet }), border_w: 2.0 })) { mut v =>
+        v.on_click(.ThemePart(.Slot(slot)))
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "${settings.COLOR_NAMES[slot]}, ${settings.color_text(e.color(slot))}")
+        at(mut v, "c", 3.0, 3.0, w - 6.0, h - 6.0, v.style(ui.Style { bg: .Some(c), radius: 5.0, border: .Some(ui.Color.over_srgb(c, p.text, 0.2)), border_w: 1.0 })) { mut v => v.decorative() }
+    }
+}
+
+/// A square with the saturation from left to right and the brightness from bottom to top, a line with the hue, and a field. The square is
+/// `sh` high.
+priv fn color_picker(u: Ui, mut v: ui.View<Msg>, e: ThemeEdit, x: f32, y: f32, w: f32, sh: f32, p: Palette) {
+    let c = e.hsv
+    let name = settings.COLOR_NAMES[e.slot]
+    at(mut v, "name", x, y, w, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", w, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.sheet) }
+    let clear = v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    at(mut v, "square", x, y + 26.0, w, sh, ui.StyleId.none()) { mut v =>
+        let id = v.scope_id().child("hit")
+        v.button_box("hit", "Saturation and brightness of ${name}: ${percent(c.s)}, ${percent(c.v)}", .Fill, .Fill, clear, .Nothing)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> { if ev.kind is .Cancel { .None } else { .Some(to_color(c.h, ev.ratio_x(), 1.0 - ev.ratio_y())) } })
+        for far in [false, true] {
+            let (by, mods) = (if far { PICK_FAR } else { PICK_STEP }, ui.Mods { shift: far })
+            v.on_key(.Left, mods, to_color(c.h, c.s - by, c.v))
+            v.on_key(.Right, mods, to_color(c.h, c.s + by, c.v))
+            v.on_key(.Down, mods, to_color(c.h, c.s, c.v - by))
+            v.on_key(.Up, mods, to_color(c.h, c.s, c.v + by))
+        }
+        v.canvas_static("colors", ui.Size { w, h: sh }) { cx =>
+            for i in 0u64..8 { for k in 0u64..8 {
+                let (q0, q1, q2, q3) = (square_corner(c.h, i, k, w, sh), square_corner(c.h, i + 1, k, w, sh), square_corner(c.h, i + 1, k + 1, w, sh), square_corner(c.h, i, k + 1, w, sh))
+                let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+                cx.tri(q0.0, q1.0, q2.0, q0.1, q1.1, q2.1, sharp)
+                cx.tri(q0.0, q2.0, q3.0, q0.1, q2.1, q3.1, sharp)
+            } }
+        }
+        v.decorative()
+        picker_knob(mut v, c.s * w, (1.0 - c.v) * sh, solid(c.color()), id)
+    }
+    let hy = y + 26.0 + sh + 12.0
+    at(mut v, "hue", x, hy, w, 14.0, ui.StyleId.none()) { mut v =>
+        let id = v.scope_id().child("hit")
+        v.button_box("hit", "Hue of $name", .Fill, .Fill, clear, .Nothing)
+        v.describe_range(c.h * 360.0, 0.0, 360.0, false, true)
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> { if ev.kind is .Cancel { .None } else { .Some(to_color(ev.ratio_x(), c.s, c.v)) } })
+        for far in [false, true] {
+            let (by, mods) = (if far { 1.0f32 / 12.0 } else { 1.0f32 / 360.0 }, ui.Mods { shift: far })
+            v.on_key(.Left, mods, to_color(c.h - by, c.s, c.v))
+            v.on_key(.Right, mods, to_color(c.h + by, c.s, c.v))
+        }
+        for i in 0u64..24 {
+            at(mut v, "p$i", i.to_f32() * w / 24.0, 2.0, w / 24.0, 10.0, v.style(ui.Style { gradient: .Some(ui.Gradient { from: hue_color(i.to_f32() / 24.0), to: hue_color((i + 1).to_f32() / 24.0) }) })) { mut v => v.decorative() }
+        }
+        picker_knob(mut v, c.h * w, 7.0, hue_color(c.h), id)
+    }
+    at(mut v, "now", x, hy + 26.0, 32.0, 32.0, v.style(ui.Style { bg: .Some(solid(e.color(e.slot))), radius: 7.0, border: .Some(p.sheet_edge), border_w: 1.0 })) { mut v => v.decorative() }
+    entry(u, mut v, "hex", x + 40.0, hy + 26.0, w - 40.0, 32.0, "Color, such as #1d1f21", e.typed, TEXT_PT, true) { move s => .ThemePart(.Typed(s)) }
+}
+
+priv fn to_color(h: f32, s: f32, b: f32) -> Msg { .ThemePart(.Color(settings.Hsv { h: std.num.clamp(h, 0.0, 1.0), s: std.num.clamp(s, 0.0, 1.0), v: std.num.clamp(b, 0.0, 1.0) })) }
+
+/// A corner of the cells in the picker's square, with its exact color.
+priv fn square_corner(h: f32, i: u64, k: u64, w: f32, sh: f32) -> (ui.canvas.Pt, ui.Color) {
+    let (a, b) = (i.to_f32() / 8.0, k.to_f32() / 8.0)
+    (ui.canvas.Pt { x: a * w, y: b * sh }, solid(settings.Hsv { h, s: a, v: 1.0 - b }.color()))
+}
+
+priv fn hue_color(h: f32) -> ui.Color { solid(settings.Hsv { h, s: 1.0, v: 1.0 }.color()) }
+
+priv fn percent(x: f32) -> str { "${std.f32.round(x * 100.0).to_u64()}%" }
+
+/// Where the picker is, around the color there. It shows the keyboard's place too.
+priv fn picker_knob(mut v: ui.View<Msg>, x: f32, y: f32, c: ui.Color, id: ui.Id) {
+    at(mut v, "knob", x - 8.0, y - 8.0, 16.0, 16.0, v.style(ui.Style { bg: .Some(solid(0xFFFFFF)), corners: .Circle, shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.5, focus_for: id })) { mut v =>
+        v.decorative()
+        at(mut v, "c", 2.5, 2.5, 11.0, 11.0, v.style(ui.Style { bg: .Some(c), corners: .Circle })) { mut v => v.decorative() }
+    }
+}

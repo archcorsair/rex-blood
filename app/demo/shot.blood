@@ -259,6 +259,11 @@ fn open_scene(mut u: Ui, name: str) {
         }
         "settings" => u.settings_page = .Look
         "settings-themes" => u.settings_page = .Themes
+        "settings-theme-menu" | "theme-edit" => {
+            u.themes = [settings.TermPalette { name: "Harbor", file: "Harbor", ..settings.terminal_theme([], u.dark(), "Tokyo Night") }]
+            u.settings_page = .Themes
+            if name == "theme-edit" { u.apply(.CopyTheme { dark: u.dark(), name: "Harbor" }); let d = Demo {}; let _ = d.answer(mut u); u.apply(.ThemePart(.Slot(8))) } else { u.apply(.Open(.Menu { of: .Theme { dark: u.dark(), name: "Harbor" }, x: 720.0, y: 420.0 })) }
+        }
         "settings-terminal" => u.settings_page = .Terminal
         "settings-fonts" => { u.settings_page = .Terminal; u.px = 700.0; u.py = 200.0; u.apply(.Open(.Menu { of: .Choice("font"), x: 0.0, y: 0.0 })) }
         "settings-behavior" => { u.settings_page = .Behavior; u.config_path = "~/.config/rex-blood/config.toml" }

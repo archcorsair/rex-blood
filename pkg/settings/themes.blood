@@ -9,6 +9,8 @@ pub struct TermPalette {
     pub c: [u32; 20]
     /// The text under a block cursor, if it isn't the background's color.
     pub cursor_text: Option<u32> = .None
+    /// The file it comes from, if it is one of the person's own.
+    pub file: str = ""
 }
 
 /// Names to offer for one appearance, in list order.
@@ -94,12 +96,16 @@ priv fn mix(a: u32, b: u32, part: u32) -> u32 {
 }
 
 /// `#rrggbb` or `#rgb`, with or without the #.
-priv fn read_color(s: str) -> Option<u32> {
+pub fn read_color(s: str) -> Option<u32> {
     let hex: str = if s.starts_with("#") { s[1..].clone() } else { s.clone() }
     if hex.len() != 6 && hex.len() != 3 { return .None }
     for i in 0..hex.len() { if !std.text.is_ascii_hexdigit(hex.byte(i)) { return .None } }
     let v = (std.num.parse_u64_radix(hex, 16) ?? 0).to_u32()
     .Some(if hex.len() == 6 { v } else { ((v >> 8) * 17) << 16 | (((v >> 4) & 15) * 17) << 8 | (v & 15) * 17 })
+}
+
+priv fn ghostty_key(key: str) -> Option<u64> {
+    match key { "background" => .Some(0), "foreground" => .Some(1), "cursor-color" => .Some(CURSOR), "selection-background" => .Some(SELECTION), "cursor-text" => .Some(CURSOR_TEXT), _ => .None }
 }
 
 /// The colors in lines like `palette = 1=#cc6666`. Lines about anything else are none of our business.
@@ -113,7 +119,6 @@ priv fn ghostty_colors(text: str) -> Result<Vec<(u64, u32)>, str> {
         if eq == 0 || line.starts_with("#") { continue }
         let val: str = line[eq + 1..].trim().clone()
         let slot: u64 = match line[..eq].trim() {
-            "background" => 0, "foreground" => 1, "cursor-color" => CURSOR, "selection-background" => SELECTION, "cursor-text" => CURSOR_TEXT
             "palette" => {
                 let at = val.find("=") ?? 0
                 let i = std.num.parse_u64(val[..at].trim()) ?? 256
@@ -123,7 +128,7 @@ priv fn ghostty_colors(text: str) -> Result<Vec<(u64, u32)>, str> {
                 val = val[at + 1..].trim().clone()
                 ANSI + i
             }
-            _ => continue
+            key => ghostty_key(key) ?? continue
         }
         // Empty is Ghostty's own color, and so are the colors of the cell under the cursor, as near as we get.
         if val.is_empty() || val.starts_with("cell-") { continue }

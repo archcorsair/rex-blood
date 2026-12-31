@@ -20,6 +20,8 @@ struct Win {
     tip_ns: Option<u64> = .None
     /// An overlay's text field gets the caret once it has been drawn.
     focus_field: bool = false
+    /// The theme whose menu the keyboard opened. Its button has the keyboard again when the person is back in Settings.
+    from_theme: Option<(bool, str)> = .None
     state: ui.WindowState = ui.WindowState {}
     bar_press_ns: u64 = 0
     edge: Option<ui.WindowEdge> = .None
@@ -143,11 +145,17 @@ fn Win.handle(mut w: Win, mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool 
     if down && w.press_chrome(mut u, ev) { return true }
     if ui.drag_of(ev) is .Some(d) { w.on_drag(mut u, d); return true }
     if !carry_event(mut u, mut w.scene, ev) || !u.on_event(ev, ime) { return true }
+    let key_on: Option<ui.Rect> = if ev.kind == ui.engine.EV_KEY && u.overlay is .Settings { w.scene.rect_of(w.scene.focused()) } else { .None }
     if !w.sh.route_event_with(ev, mut w.scene, mut u, draw, on_msg) { return false }
+    // A menu that the keyboard opens hangs from its button, not from the pointer.
+    if key_on is .Some(r) && u.overlay is .Menu { of: .Theme { dark, name }, .. } {
+        w.from_theme = .Some((dark, name.clone()))
+        u.overlay = .Menu { of: .Theme { dark, name: name.clone() }, x: r.x, y: r.y + r.h + 4.0, sel: 0 }
+    }
     // Only Tab moves the keyboard to a button. A clicked one behind the overlay may keep focus.
     if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_TAB {
         let at = w.scene.focused()
-        u.on_button = !(u.overlay is .None) && at != ui.Id.none() && at != field_id(u) && at != host_field("url") && at != host_field("name")
+        u.on_button = !(u.overlay is .None) && at != ui.Id.none() && at != field_id(u) && at != color_field() && at != host_field("url") && at != host_field("name")
     }
     true
 }
@@ -201,8 +209,19 @@ fn spot_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<(Spot, mode
 
 /// What a right press at a point opens a menu for.
 fn menu_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<MenuFor> {
+    if u.overlay is .Settings { return theme_under(scene, u, x, y) }
     let (spot, _) = spot_under(scene, u, x, y)?
     .Some(match spot { .Host(id) => .Host(id.clone()), .Session { host, id } => .Session { host: host.clone(), id: id.clone() }, .Tab { host, id, .. } => if u.picks.len() > 1 && u.is_picked(host, id) { .Tabs } else { .Tab(id.clone()) }, .Empty => .Sidebar })
+}
+
+/// The theme whose card in Settings is at a point.
+priv fn theme_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<MenuFor> {
+    if !inside(scene, settings_page(), x, y) { return .None }
+    for dark in [true, false] {
+        let names = u.themes_found(dark, u.sought())
+        for i in 0..names.len() { if inside(scene, theme_card(dark, i), x, y) { return .Some(.Theme { dark, name: names[i].clone() }) } }
+    }
+    .None
 }
 
 /// The place of a drawn thing, if the point is on it.
@@ -359,12 +378,23 @@ fn Win.compose(mut w: Win, mut u: Ui, all: bool) -> ui.engine.FrameKind needs { 
 
 /// Puts the caret in an overlay's text field that was just drawn for the first time.
 fn Win.give_caret(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
+    if u.overlay is .Settings && w.from_theme.clone() is .Some(t) {
+        w.from_theme = .None
+        // Another background can have moved it to the other group.
+        for dark in [t.0, !t.0] {
+            let .Some(i) = u.themes_found(dark, u.sought()).find_index({ n => n == t.1 }) else { continue }
+            w.scene.input_with(mut u, .Focus { id: theme_menu(dark, i) }, draw, on_msg)
+            u.on_button = true
+            u.dirty = true
+            break
+        }
+    }
     if !w.focus_field { return }
     w.focus_field = false
-    if u.overlay is .None { return }
-    w.scene.input_with(mut u, .Focus { id: match u.overlay { .EditHost { .. } => host_field("name"), .Settings => seek_field(), _ => field_id(u) } }, draw, on_msg)
+    if u.overlay is .None { w.from_theme = .None; return }
+    w.scene.input_with(mut u, .Focus { id: match u.overlay { .EditHost { .. } => host_field("name"), .EditTheme => color_field(), .Settings => seek_field(), _ => field_id(u) } }, draw, on_msg)
     // Typing replaces a name rather than adding to it.
-    if u.overlay is .Rename { .. } | .EditHost { .. } | .Settings { w.scene.input_with(mut u, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, draw, on_msg) }
+    if u.overlay is .Rename { .. } | .EditHost { .. } | .EditTheme | .Settings { w.scene.input_with(mut u, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, draw, on_msg) }
     u.dirty = true
 }
 

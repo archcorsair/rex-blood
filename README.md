@@ -389,7 +389,9 @@ new_tab = "ctrl+shift+t"
 
 Color themes of your own go in `~/.config/rex-blood/themes`: Ghostty theme files, or `.itermcolors` files from iTerm. `Import` in
 Settings > Themes puts them there. A theme is called like its file, and its background decides whether it is a dark or a light one.
-Changes to the file apply when you save
+Changes to the file apply when you save.
+The menu of a theme there edits, renames, duplicates or deletes it. The ones that come with the app can only be duplicated, and the
+copy is yours to edit. Saving in the editor changes nothing in the file but the colors you changed
 
 ## Known limits
 

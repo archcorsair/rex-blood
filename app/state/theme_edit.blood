@@ -1,0 +1,92 @@
+/// The editor for one of the person's own themes. The terminals show each change at once, and its file has them once they are saved.
+namespace app
+
+pub struct ThemeEdit {
+    pub file: str, pub name: str, pub dark: bool
+    /// The file as it was read, and with the changes.
+    pub was: str, pub text: str
+    /// The theme that `text` makes.
+    pub now: settings.TermPalette
+    /// The place of the color at hand in the palette, and what is typed for it. A gray keeps the hue that was there before it.
+    pub slot: u64 = 0, pub hsv: settings.Hsv, pub typed: str
+    /// Why it wasn't saved.
+    pub problem: str = ""
+}
+
+pub enum ThemePart { Slot(u64), Color(settings.Hsv), Typed(str) }
+
+/// Less contrast than this makes text hard to read, and a cursor hard to find.
+const TEXT_CONTRAST: f32 = 3.0
+const CURSOR_CONTRAST: f32 = 1.5
+
+/// Opens the editor for a theme, whose file says this.
+fn Ui.edit_theme(mut u: Ui, file: str, text: str) {
+    let .Some(i) = u.themes.find_index({ t => t.file == file }) else { return }
+    let .Ok(now) = settings.read_theme(text) else { return }
+    u.settings_page = .Themes
+    u.open(.EditTheme)
+    let e = ThemeEdit { file: file.clone(), name: u.themes[i].name.clone(), dark: u.themes[i].dark, was: text.clone(), text: text.clone(), now: now.clone(), hsv: settings.Hsv.of(now.c[0]), typed: "" }
+    e.pick(0)
+    u.theme_edit = .Some(e)
+    u.repaint()
+}
+
+/// Forgets what wasn't saved.
+fn Ui.leave_theme(mut u: Ui) { if u.theme_edit is .Some(_) { u.theme_edit = .None; u.repaint() } }
+
+/// The color at a place of the palette. A selection can have another one in the file than in terminals.
+fn ThemeEdit.color(e: ThemeEdit, slot: u64) -> u32 { settings.file_color(e.text, slot) ?? e.now.c[slot] }
+
+priv fn ThemeEdit.pick(mut e: ThemeEdit, slot: u64) {
+    e.slot = slot
+    e.typed = settings.color_text(e.color(slot))
+    e.hsv = settings.Hsv.of(e.color(slot))
+}
+
+priv fn ThemeEdit.set(mut e: ThemeEdit, c: u32) {
+    let text = settings.set_color(e.text, e.slot, c)
+    if settings.read_theme(text) is .Ok(now) { e.text = text; e.now = now.clone(); e.problem = "" }
+}
+
+fn Ui.change_theme(mut u: Ui, move part: ThemePart) {
+    let .Some(e) = u.theme_edit.clone() else { return }
+    match move part {
+        .Slot(i) => e.pick(i)
+        .Color(x) => { e.hsv = x; e.typed = settings.color_text(x.color()); if x.color() != e.color(e.slot) { e.set(x.color()) } }
+        .Typed(s) => {
+            if settings.read_color(s.trim()) is .Some(c) && c != e.color(e.slot) { e.hsv = settings.Hsv.of(c); e.set(c) }
+            e.typed = s
+        }
+    }
+    u.theme_edit = .Some(e)
+    u.repaint()
+}
+
+/// Whether the text of the color at hand is one.
+fn ThemeEdit.typed_well(e: ThemeEdit) -> bool { settings.read_color(e.typed.trim()) is .Some(_) }
+
+/// How well a color can be told from the theme's background.
+priv fn ThemeEdit.contrast(e: ThemeEdit, slot: u64) -> f32 { ui.tokens.contrast_ratio(e.now.c[slot], e.now.c[0]) }
+
+/// What the person should know about the theme as it is now, and whether that keeps it from being saved. `seen` if it is
+/// the one for the colors that the app has now.
+fn ThemeEdit.note(e: ThemeEdit, seen: bool) -> (str, bool) {
+    if !e.problem.is_empty() { return (e.problem.clone(), true) }
+    if !e.typed_well() { return ("Type a color such as #1d1f21", true) }
+
+    let kind: str = if e.now.dark { "dark" } else { "light" }
+    let faint = e.contrast(1) < TEXT_CONTRAST
+    let said: str = if e.now.dark != e.dark { "With this background it becomes a $kind theme${if faint { ", and its text is hard to read" } else { "" }}" } else if faint { "Text is hard to read on this background" }
+        else if e.slot == 2 && e.contrast(2) < CURSOR_CONTRAST { "The cursor is hard to see on this background" }
+        else if e.slot == 3 && e.color(3) != e.now.c[3] { "It would hide selected text, so a softer color is used" }
+        // Black on a dark ground and white on a light one are for backgrounds.
+        else if e.slot > 3 && !(if e.now.dark { e.slot == 4 } else { e.slot == 11 || e.slot == 19 }) && e.contrast(e.slot) < TEXT_CONTRAST { "${settings.COLOR_NAMES[e.slot]} text is hard to read on this background" }
+        else if !seen { "Open terminals don't show it, as the app is ${if e.dark { "light" } else { "dark" }} now" } else { "" }
+    (said, false)
+}
+
+/// Says in the editor why the theme isn't saved. `now` is what its file says, which saving once more replaces.
+fn Ui.refuse_theme(mut u: Ui, why: str, now: str) {
+    if u.theme_edit.clone() is .Some(e) { u.theme_edit = .Some(ThemeEdit { problem: why.clone(), was: now.clone(), ..e }) }
+    u.dirty = true
+}

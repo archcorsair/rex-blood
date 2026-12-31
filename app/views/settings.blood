@@ -578,7 +578,10 @@ fn theme_grid(u: Ui, mut v: ui.View<Msg>, key: str, dark: bool, w: f32, p: Palet
                 v.on_click(.Set { key: key.clone(), val: names[i].clone(), text: true })
                 v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, names[i])
                 ring_box(mut v, cw, card_h, 12.0, on, p) { mut v => theme_picture(mut v, terminal_theme(settings.terminal_theme(u.themes, dark, names[i])), cw - 8.0, card_h - 8.0, p) }
-                under_picture(mut v, names[i], card_h + 1.0, cw, on, p)
+                // A long name gives way to the button.
+                let room = if line_width(mut v, names[i], SMALL_PT, ui.FACE_MEDIUM) > cw - 44.0 { cw - 22.0 } else { cw }
+                under_picture(mut v, names[i], card_h + 1.0, room, on, p)
+                at(mut v, "more", cw - 20.0, card_h, 20.0, 20.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .More, "Menu of ${names[i]}", IconLook { size: 14.0, box: 20.0, ..quiet(p) }, .Open(.Menu { of: .Theme { dark, name: names[i].clone() }, x: 0.0, y: 0.0 })) }
             }
         }
     }

@@ -23,8 +23,8 @@ const SETTING_ROWS: [SettingRow; 74] = [
     SettingRow { page: .Look, group: "Panes", key: "pane_headers", name: "Pane headers", note: "Show each pane's program and folder" }
     SettingRow { page: .Look, group: "Panes", key: "animation", name: "Animations", note: "Panes move to their place, and pop in and out", more: "motion" }
     SettingRow { page: .Themes, key: "import_theme", name: "Import Theme", note: "From Ghostty or iTerm", more: "itermcolors file folder custom colors palette" }
-    SettingRow { page: .Themes, group: "Dark Mode", key: "dark_theme", name: "Dark theme", more: "colors" }
-    SettingRow { page: .Themes, group: "Light Mode", key: "light_theme", name: "Light theme", more: "colors" }
+    SettingRow { page: .Themes, group: "Dark Mode", key: "dark_theme", name: "Dark theme", more: "colors edit duplicate rename delete" }
+    SettingRow { page: .Themes, group: "Light Mode", key: "light_theme", name: "Light theme", more: "colors edit duplicate rename delete" }
     SettingRow { page: .Terminal, group: "Text", key: "font", name: "Font", note: "The fixed-width fonts on this computer", more: "typeface family monospace" }
     SettingRow { page: .Terminal, group: "Text", key: "font_style", name: "Font style", note: "Such as Light or Medium", more: "weight thin bold condensed" }
     SettingRow { page: .Terminal, group: "Text", key: "font_size", name: "Font size", note: "The size panes start at. Increase Font Size changes just one of them", more: "text" }

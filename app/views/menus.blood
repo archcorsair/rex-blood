@@ -42,6 +42,16 @@ fn gap() -> Item { Item { title: "", msg: .Nothing } }
 fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
     match of {
         .Main => main_menu(u)
+        .Theme { dark, name } => {
+            let copy = Item { title: "Duplicate", msg: .CopyTheme { dark, name: name.clone() } }
+            // The app's own can't change.
+            let file = settings.terminal_theme(u.themes, dark, name).file
+            if file.is_empty() { return [copy] }
+            [
+                Item { title: "Edit Theme", msg: .EditTheme(file.clone()) }, Item { title: "Rename Theme", msg: .Open(.Rename { what: .Theme(file.clone()), text: name.clone() }) }, copy, gap()
+                Item { title: "Delete Theme", danger: true, msg: .CloseAsk(.Theme(file.clone())) }
+            ]
+        }
         .Sidebar => {
             let out = [act_item(u, .NewTab, ""), gap()]
             if !u.m.session.is_empty() { out.push(act_item(u, .RenameSession, "")); out.push(act_item(u, .CloseSession, "")); out.push(gap()) }

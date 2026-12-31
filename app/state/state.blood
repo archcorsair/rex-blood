@@ -57,6 +57,8 @@ pub enum Target {
     Tailnet
     /// A device paired with that server.
     Device { pub id: str, pub name: str }
+    /// One of the person's own themes, by its file.
+    Theme(str)
 }
 
 @derive(Eq)
@@ -64,6 +66,7 @@ pub enum MenuFor {
     Main, Sidebar, Tab(str), Tabs, Session { pub host: str, pub id: str }, Pane(str), Host(str)
     /// The choices of a setting, by its name in the config file.
     Choice(str)
+    Theme { pub dark: bool, pub name: str }
 }
 
 @derive(Eq)
@@ -83,6 +86,8 @@ pub enum Overlay {
     /// What is in the form for a saved host. Its icon is a word of `HOST_ICONS`, or nothing for the usual one.
     EditHost { pub host: str, pub to: hosts.Details, pub problem: str = "" }
     Settings
+    /// The colors of a theme, which are in `Ui.theme_edit`.
+    EditTheme
     /// A machine's SSH key nobody accepted yet, for the person to compare.
     TrustKey { pub host: str, pub name: str, pub key_type: str, pub print: str }
     /// A QR code for another device. What it shows is in `Ui.pair`.
@@ -370,6 +375,7 @@ pub struct Ui {
     /// The person's own themes, and what is wrong with files in their folder.
     pub themes: Vec<settings.TermPalette> = []
     pub theme_problems: Vec<str> = []
+    pub theme_edit: Option<ThemeEdit> = .None
     pub font_missing: bool = false
     /// The fixed-width fonts on this computer, once Settings had to show them.
     pub font_list: Option<FontList> = .None
@@ -510,6 +516,10 @@ pub enum Msg {
     Win(WinButton)
     OpenConfig
     OpenThemes
+    /// Make a theme of the person's own that is like this one, edit one, and change something in its editor.
+    CopyTheme { dark: bool, name: str }
+    EditTheme(str)
+    ThemePart(ThemePart)
     FindCase(str)
     FindClose(str)
     /// Open a pane's stream again after it failed.
@@ -540,8 +550,13 @@ pub fn Ui.dark(u: Ui) -> bool {
     match u.cfg.scheme { .Auto => u.desk_dark, .Light => false, .Dark => true }
 }
 
-/// The theme chosen for dark or light, or the default one when it isn't there.
-pub fn Ui.theme_for(u: Ui, dark: bool) -> settings.TermPalette { settings.terminal_theme(u.themes, dark, if dark { u.cfg.dark_theme } else { u.cfg.light_theme }) }
+/// The theme chosen for dark or light, or the default one when it isn't there. The one in the editor goes before it.
+pub fn Ui.theme_for(u: Ui, dark: bool) -> settings.TermPalette {
+    if u.theme_edit is .Some(e) && e.dark == dark { return settings.TermPalette { name: e.name.clone(), dark, ..e.now.clone() } }
+    u.chosen_theme(dark)
+}
+
+fn Ui.chosen_theme(u: Ui, dark: bool) -> settings.TermPalette { settings.terminal_theme(u.themes, dark, if dark { u.cfg.dark_theme } else { u.cfg.light_theme }) }
 
 /// The terminal theme in force.
 pub fn Ui.term_theme(u: Ui) -> ui.terminal.Theme { terminal_theme(u.theme_for(u.dark())) }
@@ -552,8 +567,9 @@ fn Ui.pal_for(u: Ui, dark: bool) -> Palette {
     let base = if dark { Palette.dark(accent) } else { Palette.light(accent) }
     let chosen = u.theme_for(dark)
     if chosen.name == settings.DEFAULT_THEME { return base }
-    let t = terminal_theme(chosen)
-    Palette.tinted(base, ui.terminal.srgb_to_ui(t.bg, 1.0), ui.terminal.srgb_to_ui(t.fg, 1.0))
+    let (bg, fg) = (solid(chosen.c[0]), solid(chosen.c[1]))
+    // The app stays readable with a theme that isn't.
+    Palette.tinted(base, bg, if ui.tokens.contrast_ratio(chosen.c[1], chosen.c[0]) < TEXT_CONTRAST { ink_on(bg) } else { fg })
 }
 
 /// Recomputes colors after the config or the desktop's appearance changed.
@@ -562,7 +578,8 @@ pub fn Ui.repaint(mut u: Ui) {
     let t = u.term_theme()
     u.pal = u.pal_for(dark)
     for p in mut u.panes { style_pane(mut p.term, t, dark, u.cfg, u.fonts, text_pt(u.own_text, u.cfg, p.host, p.block)) }
-    u.colors = colors_text(t, dark)
+    // Programs hear of a theme's colors once those are saved.
+    if u.theme_edit is .None { u.colors = colors_text(t, dark) }
     u.dirty = true
 }
 

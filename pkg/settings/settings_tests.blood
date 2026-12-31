@@ -89,6 +89,43 @@ test "theme files of Ghostty and iTerm are read, and bad ones say why" {
     assert Config.parse("dark_theme = \"Gone\"").config.dark_theme == "Gone" && terminal_theme([t], false, "Gone").name == DEFAULT_THEME
 }
 
+test "a theme's file keeps all but the color that changes" {
+    let mine = "# mine\r\nfont-size = 13\nbackground = #fafafa\n\tpalette=\"1=cc6666\" \r\npalette = 200=#010203\nforeground = \"\"\nbackground =  \"#111\"\t\n# background = #222222"
+    assert set_color(mine, 0, 0xABCDEF) == mine.replace("#111", "#abcdef")
+    assert set_color(mine, 5, 0x102030) == mine.replace("cc6666", "102030")
+    assert set_color(mine, 1, 0x102030) == mine.replace("\"\"", "#102030")
+    assert set_color(mine, 3, 0x102030) == "$mine\r\nselection-background = #102030\r\n"
+    let one = "<dict><!-- mine --><key>Alpha Component</key><real>0.5</real><key>Color Space</key><string>P3</string><key>Red Component</key><integer>1</integer><key>Green Component</key><real>0</real><key>Blue Component</key><real>0.5</real></dict>"
+    let plist = "<?xml version=\"1.0\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>Ansi 9 Color</key>\n\t$one\n\t<key>Badge Color</key>$one<key>Background Color</key>$one\n</dict>\n</plist>\n"
+    let next = set_color(plist, 0, 0x336699)
+    assert next == plist.replace("<key>Background Color</key>$one", "<key>Background Color</key>${one.replace("P3", "sRGB").replace("<integer>1</integer>", "<real>0.2</real>").replace("<real>0</real>", "<real>0.4</real>").replace("Blue Component</key><real>0.5", "Blue Component</key><real>0.6")}")
+    // Every color can be set in both kinds of file, whether it was there before or not, and nothing else changes with it.
+    for text in [mine, plist, theme_text(TERMINAL_THEMES[2])] {
+        for i in 0u64..20 {
+            for c in [0x000000u32, 0xFFFFFF, 0x0A7FC3] {
+                let to = set_color(text, i, c)
+                assert file_color(to, i) == .Some(c) && read_theme(to) is .Ok(_)
+                for k in 0u64..20 { assert k == i || file_color(to, k) == file_color(text, k) }
+            }
+        }
+    }
+    // A copy of a built-in theme looks like it.
+    for t in TERMINAL_THEMES {
+        let .Ok(copy) = read_theme(theme_text(t)) else { assert false; return }
+        assert copy.c == t.c && copy.dark == t.dark
+    }
+}
+
+test "a theme's name leads to no other folder" {
+    for n in [("Nord", "a.conf", "Nord.conf"), ("../../.bashrc", "a", "-..-.bashrc"), ("/etc/passwd", "a.itermcolors", "-etc-passwd.itermcolors"), (" .. ~", "a", ""), ("..", "", ""), ("a\n/b\x00", ".conf", "a -b"), ("x.txt", "y.CONF", "x.CONF")] {
+        assert (theme_file(n.0, n.1) ?? "") == n.2
+    }
+}
+
+test "a color by its hue is the same color" {
+    for c in [0x000000u32, 0xFFFFFF, 0x808080, 0xFF0000, 0x00FF00, 0x0000FF, 0x123456, 0xFEDCBA, 0x010203, 0x7F00FF] { assert Hsv.of(c).color() == c }
+}
+
 test "a font name can be typed with its spaces" {
     let c = Config {}
     let typed: str = ""

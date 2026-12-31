@@ -57,6 +57,14 @@ fn host_grip(host: str) -> ui.Id { host_line(host).child("in").child("box").chil
 /// Where the rows of the hosts begin that can change places.
 fn hosts_top() -> ui.Id { settings_page().child("hosts") }
 
+/// A theme on its card there, by its place among those shown.
+fn theme_card(dark: bool, i: u64) -> ui.Id { settings_page().child(theme_key(dark)).child("t$i").child("box") }
+
+fn theme_menu(dark: bool, i: u64) -> ui.Id { theme_card(dark, i).child("more").child("box").child("b").child("hit") }
+
+/// What is typed for a color in the editor for themes.
+fn color_field() -> ui.Id { host_fields().child("hex").child("box").child("field") }
+
 /// The form for a host, which is over Settings.
 fn host_form() -> ui.Id { root_id().child("over").child("sheet").child("box") }
 fn host_fields() -> ui.Id { host_form().child("body").child("box").child("scroll").child("in") }

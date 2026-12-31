@@ -40,7 +40,7 @@ fn ConfigFile.read_themes(c: ConfigFile, mut u: Ui) needs { std.sys.Fs } {
         match read_theme_file(std.path.join(c.themes_dir(), file)) {
             .Ok(got) => {
                 let name = settings.free_name(settings.theme_name(file)) { n => settings.theme_names(u.themes, got.0.dark).contains(n) }
-                u.themes.push(settings.TermPalette { name, ..got.0.clone() })
+                u.themes.push(settings.TermPalette { name, file, ..got.0.clone() })
             }
             .Err(why) => u.theme_problems.push("Theme ${model.clean_line(file)}: $why")
         }
@@ -60,15 +60,108 @@ fn ConfigFile.add_theme(mut c: ConfigFile, mut u: Ui, path: str) needs { std.sys
     let name = settings.theme_name(cut(settings.theme_name(file), 40))
     // The same file once more is only chosen again.
     if u.themes.find_index({ x => x.c == t.c && x.dark == t.dark && x.name.starts_with(name) }) is .Some(i) { name = u.themes[i].name.clone() } else {
-        if c.themes.len() >= THEMES_MAX { u.toast = "There are already $THEMES_MAX themes in ${c.themes_dir()}."; return }
-        name = settings.free_name(name) { n => settings.theme_names(u.themes, t.dark).contains(n) || c.themes.any({ f => settings.theme_name(f.name) == n }) }
-        let to = std.path.join(c.themes_dir(), if settings.is_iterm(text) { "$name.itermcolors" } else { name.clone() })
-        if !write_file(to, text) { u.toast = "Can't write $to."; return }
-        let _ = c.look(mut u, c.looked_ns + CONFIG_LOOK_NS)
+        let .Some(i) = c.new_theme(mut u, name, if settings.is_iterm(text) { "theme.itermcolors" } else { "" }, t.dark, text) else { return }
+        name = u.themes[i].name.clone()
     }
     u.toast = "$name is your ${if t.dark { "dark" } else { "light" }} theme now."
     c.save_key(mut u, if t.dark { "dark_theme" } else { "light_theme" }, name, true)
 }
+
+/// Writes a new file into the folder, with a number after the name if that is taken and the ending of the file `like`. Gives
+/// the place of the theme in the list, or says why there is none.
+priv fn ConfigFile.new_theme(mut c: ConfigFile, mut u: Ui, name: str, like: str, dark: bool, text: str) -> Option<u64> needs { std.sys.Fs } {
+    u.dirty = true
+    if c.themes.len() >= THEMES_MAX { u.toast = "There are already $THEMES_MAX themes in ${c.themes_dir()}."; return .None }
+    let free = settings.free_name(name) { n => settings.theme_names(u.themes, dark).contains(n) || c.themes.any({ f => settings.theme_name(f.name) == n }) }
+    let file = settings.theme_file(free, like) ?? "Theme"
+    let to = std.path.join(c.themes_dir(), file)
+    // Something that isn't a theme can have the name too.
+    if (try std.sys.Fs.lstat(to)) is .Ok(_) || !write_file(to, text) { u.toast = "Can't write $to."; return .None }
+    let _ = c.look(mut u, c.looked_ns + CONFIG_LOOK_NS)
+    u.themes.find_index({ t => t.file == file })
+}
+
+/// Where a theme's file is really. Nothing if a link leads out of the folder, as the app only writes in there.
+priv fn ConfigFile.own_theme(c: ConfigFile, file: str) -> Option<str> needs { std.sys.Fs } {
+    let (dir, path) = (c.themes_dir(), std.path.join(c.themes_dir(), file))
+    let real = std.sys.Fs.resolve(path) ?? path
+    if (std.path.parent(real) ?? "") == (std.sys.Fs.resolve(dir) ?? dir) { .Some(real) } else { .None }
+}
+
+/// The text of a theme's file, to be written again. It has all that is in the file, or there is none.
+priv fn whole_theme(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let .Ok(b) = try std.sys.Fs.read_regular_bounded(path, THEME_MAX) else { return .Err("it can't be read.") }
+    let text = std.text.from_utf8_lossy(b.view_of())
+    if std.bytes.of_str(text).view_of() == b.view_of() { .Ok(text) } else { .Err("it isn't UTF-8 text.") }
+}
+
+/// Makes a theme of the person's own that is like this one, and opens it in the editor.
+fn ConfigFile.copy_theme(mut c: ConfigFile, mut u: Ui, dark: bool, name: str) needs { std.sys.Fs } {
+    let t = settings.terminal_theme(u.themes, dark, name)
+    if t.name != name { return }
+    let text = settings.theme_text(t)
+    if !t.file.is_empty() {
+        match whole_theme(std.path.join(c.themes_dir(), t.file)) { .Ok(own) => text = own, .Err(why) => { u.toast = "Can't duplicate $name: $why"; u.dirty = true; return } }
+    }
+    if c.new_theme(mut u, name, t.file, dark, text) is .Some(i) { u.edit_theme(u.themes[i].file.clone(), text) }
+}
+
+fn ConfigFile.open_theme(c: ConfigFile, mut u: Ui, file: str) needs { std.sys.Fs } {
+    u.dirty = true
+    let what: str = model.clean_line(file)
+    let .Some(path) = c.own_theme(file) else { u.toast = "$what is a link to a file somewhere else. Duplicate the theme to edit a copy."; return }
+    match whole_theme(path) {
+        .Ok(text) => if settings.read_theme(text) is .Err(why) { u.toast = "Can't edit $what: $why" } else { u.edit_theme(file, text) }
+        .Err(why) => u.toast = "Can't edit $what: $why"
+    }
+}
+
+/// Writes the theme in the editor. If its file isn't what it was when the editor opened, it says so first.
+fn ConfigFile.save_theme(mut c: ConfigFile, mut u: Ui) needs { std.sys.Fs } {
+    let .Some(e) = u.theme_edit.clone() else { return }
+    let .Some(path) = c.own_theme(e.file) else { u.refuse_theme("The file is a link to somewhere else now, so it can't be saved", e.was); return }
+    let there = std.sys.Fs.exists(path) ?? false
+    let now: str = ""
+    if there { match whole_theme(path) { .Ok(text) => now = text, .Err(_) => { u.refuse_theme("The file has changed and can't be read now", e.was); return } } }
+    if now != e.was { u.refuse_theme(if there { "The file has changed since you opened it. Save again to replace it" } else { "The file is gone. Save again to write it anew" }, now); return }
+    if !write_file(path, e.text) { u.refuse_theme("Can't write ${model.clean_line(e.file)}", e.was); return }
+    u.step_back()
+    let _ = c.look(mut u, c.looked_ns + CONFIG_LOOK_NS)
+    // One that turned from dark to light is no longer there to be the dark one.
+    if e.now.dark != e.dark && u.uses_theme(e.dark, e.name) {
+        c.save_key(mut u, theme_key(e.dark), settings.DEFAULT_THEME, true)
+        u.toast = if e.dark { "${e.name} is a light theme now, so your dark theme is Default." } else { "${e.name} is a dark theme now, so your light theme is Default." }
+    }
+}
+
+fn ConfigFile.rename_theme(mut c: ConfigFile, mut u: Ui, file: str, name: str) needs { std.sys.Fs } {
+    let .Some(i) = u.themes.find_index({ t => t.file == file }) else { return }
+    let t = u.themes[i].clone()
+    let to = settings.theme_file(cut(name, 40), file) ?? return
+    if to == file { return }
+    u.dirty = true
+    let next = settings.theme_name(to)
+    let path = std.path.join(c.themes_dir(), to)
+    if settings.theme_names(u.themes, t.dark).contains(next) && next != t.name || c.themes.any({ f => f.name != file && settings.theme_name(f.name) == next }) || (try std.sys.Fs.lstat(path)) is .Ok(_) { u.toast = "There is already a theme called $next."; return }
+    if (try std.sys.Fs.rename(std.path.join(c.themes_dir(), file), path)) is .Err(_) { u.toast = "Can't rename ${t.name}."; return }
+    let used = u.uses_theme(t.dark, t.name)
+    let _ = c.look(mut u, c.looked_ns + CONFIG_LOOK_NS)
+    if used && u.themes.find_index({ x => x.file == to }) is .Some(k) { c.save_key(mut u, theme_key(t.dark), u.themes[k].name.clone(), true) }
+}
+
+/// Deletes a theme's file, or the link in its place.
+fn ConfigFile.drop_theme(mut c: ConfigFile, mut u: Ui, file: str) needs { std.sys.Fs } {
+    let .Some(i) = u.themes.find_index({ t => t.file == file }) else { return }
+    let t = u.themes[i].clone()
+    u.dirty = true
+    if (try std.sys.Fs.remove(std.path.join(c.themes_dir(), file))) is .Err(_) { u.toast = "Can't delete ${t.name}."; return }
+    let used = u.uses_theme(t.dark, t.name)
+    let _ = c.look(mut u, c.looked_ns + CONFIG_LOOK_NS)
+    if used { c.save_key(mut u, theme_key(t.dark), settings.DEFAULT_THEME, true) }
+}
+
+fn theme_key(dark: bool) -> str { if dark { "dark_theme" } else { "light_theme" } }
+fn Ui.uses_theme(u: Ui, dark: bool, name: str) -> bool { (if dark { u.cfg.dark_theme } else { u.cfg.light_theme }) == name }
 
 /// Where the file chooser starts: with Ghostty's themes, if they are here.
 fn ConfigFile.themes_nearby(c: ConfigFile) -> str needs { std.sys.Fs } {

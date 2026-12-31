@@ -513,7 +513,11 @@ fn Ui.on_down(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     // A second button while one is held changes nothing.
     if !(u.grab is .None) { return u.grab is .Controls }
     let button = ui.engine.button_from_mods(ev.mods)
-    if !(u.overlay is .None) { u.grab = .Controls; return button is .Left }
+    if !(u.overlay is .None) {
+        u.grab = .Controls
+        if button is .Right && u.overlay is .Settings && u.right_on is .Some(of) { u.open(.Menu { of: of.clone(), x: u.px, y: u.py }) }
+        return button is .Left
+    }
     if button is .Left && u.float_edge(u.px, u.py) is .Some((l, edge)) {
         u.focus_pane(if l.blocks().contains(u.m.focused_block()) { u.m.focused_block() } else { l.blocks()[0].clone() })
         u.sizing = .Some(Sizing { layer: l.id.clone(), edge, from: l.bounds, x: u.px, y: u.py })

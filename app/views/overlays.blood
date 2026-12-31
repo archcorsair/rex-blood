@@ -6,7 +6,7 @@ const ROW_H: f32 = 34.0
 fn draw_overlay(u: Ui, mut v: ui.View<Msg>) {
     let strip = draw_offline(u, mut v)
     if !u.on_settings { draw_open(u, mut v) } else {
-        draw_settings(u, mut v)
+        if !(u.overlay is .EditTheme) { draw_settings(u, mut v) }
         v.stack("over", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_open(u, mut v) }
     }
     // Over everything, so that their buttons work in Settings too.
@@ -21,6 +21,7 @@ priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
         .Paths { what, query, sel } => draw_paths(u, mut v, what, query, sel)
         .Uploads(block) => draw_uploads(u, mut v, block)
         .Settings => draw_settings(u, mut v)
+        .EditTheme => draw_edit_theme(u, mut v)
         .Menu { of, x, y, sel, path, query } => draw_menu(u, mut v, of, x, y, sel, path, query)
         .Rename { what, text } => draw_rename(u, mut v, what, text)
         .TrustKey { name, key_type, print, .. } => draw_trust(u, mut v, name, key_type, print)
@@ -37,9 +38,9 @@ priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
 }
 
 /// Takes clicks outside the sheet, dimming what is behind a dialog.
-fn backdrop(u: Ui, mut v: ui.View<Msg>, dim: bool) {
+fn backdrop(u: Ui, mut v: ui.View<Msg>, dim: bool, move msg: Msg = .Dismiss) {
     v.stack("back", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(if dim { u.pal.scrim } else { u.pal.scrim.with_alpha(0.0) }) }) }) { mut v =>
-        v.on_click(.Dismiss)
+        v.on_click(msg)
         v.decorative()
     }
 }
@@ -195,12 +196,12 @@ fn draw_rename(u: Ui, mut v: ui.View<Msg>, what: Target, text: str) {
     let w = std.f32.min(DIALOG_W, u.w - 24.0)
     let h: f32 = 178.0
     let (x, y) = dialog_place(u, w, h)
-    let title: str = match what { .Session { .. } => "Rename Session", .Tab { .. } => "Rename Tab", .Pane { .. } => "Rename Pane", .Tailnet => "Rename Device", _ => "" }
+    let title: str = match what { .Session { .. } => "Rename Session", .Tab { .. } => "Rename Tab", .Pane { .. } => "Rename Pane", .Tailnet => "Rename Device", .Theme(_) => "Rename Theme", _ => "" }
     backdrop(u, mut v, true)
     sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
         dialog_title(u, mut v, w, title)
         field_box(u, mut v, 20.0, 52.0, w - 42.0, 34.0, "Name", text, TEXT_PT, true)
-        at(mut v, "note", 20.0, 94.0, w - 42.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "t", if what is .Tailnet { "Letters, digits and hyphens. The remote address changes with it." } else { "Leave it empty for the automatic name." }, SMALL_PT, ui.FACE_REGULAR, u.pal.text_2) }
+        at(mut v, "note", 20.0, 94.0, w - 42.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "t", if what is .Tailnet { "Letters, digits and hyphens. The remote address changes with it." } else if what is .Theme(_) { "Its file in the themes folder gets this name too." } else { "Leave it empty for the automatic name." }, SMALL_PT, ui.FACE_REGULAR, u.pal.text_2) }
         dialog_buttons(u, mut v, w, h, "Rename", false)
     }
 }
@@ -209,8 +210,8 @@ fn draw_confirm(u: Ui, mut v: ui.View<Msg>, what: Target, running: u64, name: st
     let w = std.f32.min(DIALOG_W, u.w - 24.0)
     let h: f32 = 152.0
     let (x, y) = dialog_place(u, w, h)
-    let (title, yes): (str, str) = match what { .Session { .. } => ("Close this session?", "Close Session"), .Tab { .. } => ("Close this tab?", "Close Tab"), .Pane { .. } => ("Close this pane?", "Close Pane"), .Tabs(all) => ("Close ${all.len()} tabs?", "Close Tabs"), .OtherTabs { .. } => ("Close the other tabs?", "Close Other Tabs"), .OtherPanes { .. } => ("Close the other panes?", "Close Other Panes"), .Host(_) => ("Remove this host?", "Remove"), .Window => ("Close the window?", "Close"), .Server(.Restart) => ("Restart the server?", "Restart"), .Server(_) => ("Stop the server?", "Stop"), .Tailnet => ("Sign out of Tailscale?", "Sign Out"), .Device { .. } => ("Remove this device?", "Remove") }
-    let line: str = if what is .Host(_) { "Its sessions keep running there. You can add it again." } else if what is .Tailnet { "Your other devices can't reach this server until you sign in again." } else if what is .Device { name: who, .. } { "$who can't reach this server until you pair it again." } else if what is .Window { "Your programs keep running on their servers." } else if what is .Server(step) { server_warning(step, running, name) } else if running == 0 { if what is .Tabs(_) | .OtherTabs { .. } | .OtherPanes { .. } { "Nothing is running in them." } else { "Nothing is running in it." } } else if running == 1 { "$name is still running. Closing stops it." } else { "$running programs are still running. Closing stops them." }
+    let (title, yes): (str, str) = match what { .Session { .. } => ("Close this session?", "Close Session"), .Tab { .. } => ("Close this tab?", "Close Tab"), .Pane { .. } => ("Close this pane?", "Close Pane"), .Tabs(all) => ("Close ${all.len()} tabs?", "Close Tabs"), .OtherTabs { .. } => ("Close the other tabs?", "Close Other Tabs"), .OtherPanes { .. } => ("Close the other panes?", "Close Other Panes"), .Host(_) => ("Remove this host?", "Remove"), .Window => ("Close the window?", "Close"), .Server(.Restart) => ("Restart the server?", "Restart"), .Server(_) => ("Stop the server?", "Stop"), .Tailnet => ("Sign out of Tailscale?", "Sign Out"), .Device { .. } => ("Remove this device?", "Remove"), .Theme(_) => ("Delete this theme?", "Delete") }
+    let line: str = if what is .Host(_) { "Its sessions keep running there. You can add it again." } else if what is .Tailnet { "Your other devices can't reach this server until you sign in again." } else if what is .Device { name: who, .. } { "$who can't reach this server until you pair it again." } else if what is .Theme(_) { "${u.label_of(what)} and its file in the themes folder will be deleted. You can't undo this." } else if what is .Window { "Your programs keep running on their servers." } else if what is .Server(step) { server_warning(step, running, name) } else if running == 0 { if what is .Tabs(_) | .OtherTabs { .. } | .OtherPanes { .. } { "Nothing is running in them." } else { "Nothing is running in it." } } else if running == 1 { "$name is still running. Closing stops it." } else { "$running programs are still running. Closing stops them." }
     backdrop(u, mut v, true)
     sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
         dialog_title(u, mut v, w, title)
