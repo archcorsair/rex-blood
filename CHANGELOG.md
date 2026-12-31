@@ -9,6 +9,11 @@ What people who use the app notice. Each section becomes the text of its release
 
 - **Resize panes in both directions at once:** Drag the point where the gaps between panes meet
 - **Read what's new in the app:** `What's New` shows what changed in each version. You can open it before you install an update
+- **Browse files next to your terminal:** `Open File Browser` starts in the folder of your pane, and opens files in a viewer. It needs Rex 1.1.0 or newer
+
+### Fixed
+
+- **Pictures keep their shape:** The file viewer no longer stretches them
 
 ## 0.0.2
 

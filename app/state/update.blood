@@ -658,10 +658,32 @@ fn Ui.step_session(mut u: Ui, d: i64) {
 
 /// Where a new pane of `size` splits: which pane, and which way.
 fn Ui.split(mut u: Ui, block: str, down: bool) {
-    let .Some((host, session, _)) = u.here() else { u.run(.NewTab, ""); return }
+    let .Some((host, _, _)) = u.here() else { u.run(.NewTab, ""); return }
     let cwd = if u.block(block) is .Some(b) { b.cwd.clone() } else { "" }
+    let layout = u.shell_layout(host, cwd)
+    u.put_beside(block, down, layout)
+}
+
+/// Whether a pane is higher than wide, so that a new one fits better below it.
+priv fn Ui.is_tall(u: Ui, block: str) -> bool {
+    for p in u.placement().panes { if p.block == block { return p.rect.h > p.rect.w } }
+    false
+}
+
+/// Opens Rex's file browser beside a pane, in the pane's folder.
+priv fn Ui.browse(mut u: Ui, block: str) {
+    let .Some((host, _, _)) = u.here() else { return }
+    let old = if u.m.host_ix(host) is .Some(h) { u.m.hosts[h].api_revision < wire.Feature.BlockAvailability.since().to_u64() } else { true }
+    if old { u.toast = "The file browser needs Rex 1.1.0 or newer."; u.dirty = true; return }
+    let cwd = if u.block(block) is .Some(b) { b.cwd.clone() } else { "" }
+    let rest: str = if cwd.is_empty() { "" } else { ",\"options\":{\"working_dir\":${std.json.encode(cwd)}}" }
+    u.put_beside(block, u.is_tall(block), "{\"block\":{\"flavor\":\"${model.BROWSER_FLAVOR}\"$rest}}")
+}
+
+priv fn Ui.put_beside(mut u: Ui, block: str, down: bool, layout: str) {
+    let .Some((host, session, _)) = u.here() else { return }
     call<rexapi.SessionNewSplitRequest>(mut u, host, rexapi.SessionNewSplitRequest {
-        session_id: session, anchor_id: .Some(block.clone()), direction: if down { .Vertical } else { .Horizontal }, side: .After, layout: u.shell_layout(host, cwd), focus: .Some(true)
+        session_id: session, anchor_id: .Some(block.clone()), direction: if down { .Vertical } else { .Horizontal }, side: .After, layout: layout.clone(), focus: .Some(true)
     })
 }
 
@@ -705,9 +727,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .SplitBest => {
             u.close_overlay()
             // Across the longer side.
-            let down = false
-            for p in u.placement().panes { if p.block == block { down = p.rect.h > p.rect.w } }
-            u.split(block, down)
+            u.split(block, u.is_tall(block))
         }
         .ClosePane => if !block.is_empty() { u.ask_close(.Pane { host, session, block }) }
         .CloseOtherPanes => if !block.is_empty() { u.ask_close(.OtherPanes { host, session, block }) }
@@ -742,6 +762,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .CopyVersionInfo => u.copy_info(u.version_info(), "Version info copied.")
         .CopyDebugInfo => u.copy_info(u.debug_info(), "Debug info copied.")
         .FullScreen => u.out.push(.FullScreen)
+        .OpenFileBrowser => { u.close_overlay(); u.browse(block) }
         .InsertPath => u.open_paths(.Insert), .GoToFolder => u.open_paths(.Go), .GoToFavorite => u.open_paths(.Favorite), .ToggleFavorite => u.toggle_favorite()
         .NewWindow => { u.close_overlay(); u.out.push(.NewWindow) }
         .CloseWindow => u.out.push(.Win(.Close))

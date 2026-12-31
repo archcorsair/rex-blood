@@ -4,6 +4,8 @@ namespace model
 
 pub const TERMINAL: str = "com.superlogical.terminal"
 pub const SHELL_FLAVOR: str = "com.superlogical.terminal.shell"
+/// Rex's file browser, which draws itself as a terminal.
+pub const BROWSER_FLAVOR: str = "com.superlogical.fs.browser"
 
 @derive(Copy, Eq, Show)
 pub enum HostKind { Local, Ssh, Tailscale, Web }

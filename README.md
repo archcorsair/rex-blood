@@ -197,6 +197,7 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste. A pasted image is uploaded and its path typed. Copied files are uploaded too, or just their paths typed when the terminal is on this computer. Dropping files, images or text on a terminal does the same |
 | Ctrl+Shift+M | Copy mode, see below |
 | Ctrl+Shift+I | Insert a path: a list of the files and folders there. Tab completes |
+| Ctrl+Shift+E | Open Rex's file browser beside the pane, in the pane's folder. Enter opens a file in a viewer. It needs Rex 1.1.0 or newer |
 | Ctrl+Shift+G, Alt+G | Open a tab in a folder, or in a favorite one. Toggle Favorite Folder in the Favorites menu adds the pane's folder |
 | Ctrl+Shift+Up, Ctrl+Shift+Down | Previous prompt, next prompt |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+wheel | Font size |

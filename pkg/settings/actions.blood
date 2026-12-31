@@ -11,7 +11,7 @@ pub enum Action {
     MovePaneLeft, MovePaneRight, MovePaneUp, MovePaneDown, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, BalanceSplits
     NewSession, RenameSession, CloseSession, NextSession, PreviousSession, SwitchSession
     AddHost, Reconnect, Disconnect, PairDevice
-    InsertPath, GoToFolder, GoToFavorite, ToggleFavorite
+    InsertPath, OpenFileBrowser, GoToFolder, GoToFavorite, ToggleFavorite
     Commands, Activity, ViewActivity, Find, FindNext, FindPrevious
     Copy, Paste, PastePrimary, SelectAll, CopyMode, ClearScrollback, ResetTerminal, SendNextKey, RawInput
     PageUp, PageDown, ScrollTop, ScrollBottom, PreviousPrompt, NextPrompt
@@ -38,7 +38,7 @@ pub struct ActionInfo { pub act: Action, pub key: str, pub title: str, pub chord
 
 // The shortcuts of the Windows app, except where Linux has another use for the keys: programs get plain Ctrl+C, Ctrl+V and
 // Alt+Enter, desktops open a terminal with Ctrl+Alt+T, Ctrl+PgUp and Ctrl+PgDn change tabs, and Shift+Ins pastes the selection.
-pub const ACTIONS: [ActionInfo; 98] = [
+pub const ACTIONS: [ActionInfo; 99] = [
     ActionInfo { act: .NewTab, key: "new_tab", title: "New Tab", chords: "ctrl+shift+t" }
     ActionInfo { act: .CloseTab, key: "close_tab", title: "Close Tab", chords: "ctrl+alt+w" }
     ActionInfo { act: .CloseOtherTabs, key: "close_other_tabs", title: "Close Other Tabs", chords: "" }
@@ -131,6 +131,7 @@ pub const ACTIONS: [ActionInfo; 98] = [
     ActionInfo { act: .CopyDebugInfo, key: "copy_debug_info", title: "Copy Debug Info", chords: "" }
     ActionInfo { act: .FullScreen, key: "full_screen", title: "Toggle Full Screen", chords: "f11" }
     ActionInfo { act: .InsertPath, key: "insert_path", title: "Insert Path", chords: "ctrl+shift+i" }
+    ActionInfo { act: .OpenFileBrowser, key: "open_file_browser", title: "Open File Browser", chords: "ctrl+shift+e" }
     ActionInfo { act: .GoToFolder, key: "go_to_folder", title: "Go to Folder", chords: "ctrl+shift+g" }
     ActionInfo { act: .GoToFavorite, key: "go_to_favorite", title: "Go to Favorite", chords: "alt+g" }
     ActionInfo { act: .ToggleFavorite, key: "toggle_favorite", title: "Toggle Favorite Folder", chords: "" }

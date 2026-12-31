@@ -118,7 +118,7 @@ fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
             }
             let rest = [
                 act_item(u, .Copy, b), act_item(u, .Paste, b), act_item(u, .SelectAll, b), act_item(u, .Find, b), act_item(u, .ClearScrollback, b), gap()
-                act_item(u, .SplitRight, b), act_item(u, .SplitDown, b), act_item(u, .ZoomPane, b), act_item(u, .FloatPane, b), gap()
+                act_item(u, .SplitRight, b), act_item(u, .SplitDown, b), act_item(u, .OpenFileBrowser, b), act_item(u, .ZoomPane, b), act_item(u, .FloatPane, b), gap()
                 act_item(u, .RenamePane, b), act_item(u, .ClosePane, b)
             ]
             for it in move rest { out.push(move it) }
@@ -134,7 +134,7 @@ fn action_icon(a: settings.Action) -> Option<Icon> {
     .Some(match a {
         .NewTab => .Plus, .NewSession => .AddSession, .SwitchSession => .Sessions, .GoToTab => .Filter, .AddHost => .AddHost, .Reconnect => .Retry
         .RenameTab | .RenamePane | .RenameSession => .Pencil, .CloseTab | .ClosePane | .CloseSession | .CloseWindow => .Close
-        .SplitRight => .SplitRight, .SplitDown => .SplitDown, .ZoomPane => .Zoom, .FloatPane => .Float, .Find => .Search
+        .SplitRight => .SplitRight, .SplitDown => .SplitDown, .ZoomPane => .Zoom, .FloatPane => .Float, .Find => .Search, .OpenFileBrowser => .Folder
         .Settings => .Gear, .Commands => .Command, .Activity => .Activity, .ToggleSidebar => .Sidebar, _ => return .None
     })
 }
@@ -150,7 +150,7 @@ fn main_menu(u: Ui) -> Vec<Item> {
     let out = act_lines(u, [.Some(.NewTab), .Some(.NewSession), .Some(.NewWindow), .None])
     out.push(sub("Tab", tab_lines(u)))
     let pane = act_lines(u, [
-        .Some(.SplitRight), .Some(.SplitDown), .Some(.SplitBest), .None, .Some(.ZoomPane), .Some(.FloatPane), .None
+        .Some(.SplitRight), .Some(.SplitDown), .Some(.SplitBest), .Some(.OpenFileBrowser), .None, .Some(.ZoomPane), .Some(.FloatPane), .None
         .Some(.NextPane), .Some(.PreviousPane)
     ])
     pane.push(sub("Focus Pane", act_lines(u, [.Some(.FocusLeft), .Some(.FocusRight), .Some(.FocusUp), .Some(.FocusDown)])))
