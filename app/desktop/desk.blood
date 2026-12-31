@@ -349,6 +349,12 @@ pub fn Desktop.dismiss(mut d: Desktop, host: str, block: str) needs { std.sys.Ne
     d.send()
 }
 
+/// Takes down those about questions of scripts that the person sees by now, or that are over.
+fn Desktop.dismiss_asks(mut d: Desktop, u: Ui) needs { std.sys.Net } {
+    d.notes.list.retain({ n => !u.is_old_ask(n.host, n.block) })
+    for s in d.shown.clone() { if u.is_old_ask(s.host, s.block) { d.dismiss(s.host, s.block) } }
+}
+
 /// Notification bodies are markup to Plasma. The text is a program's, so it shows as written.
 fn escape_markup(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
 

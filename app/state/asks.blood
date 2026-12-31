@@ -25,6 +25,9 @@ const ASKS_MAX: u64 = 16
 /// Servers allow this many too.
 const CHOICES_MAX: u64 = 2000
 
+/// In the place of a pane in a notification about a question that no pane asks, before what the server knows it by.
+const ASK_NOTE: str = "ask:"
+
 fn choice_icon(name: str) -> Icon {
     match name {
         "folder" => .Folder, "branch" => .Branch, "terminal" => .Prompt, "code" => .Code, "server" => .Server, "database" => .Drum, "package" => .Cube, "globe" => .Globe
@@ -54,12 +57,20 @@ pub fn Ui.take_ask(mut u: Ui, host: str, r: rexapi.PromptRequested) {
     }
     let block: str = if r.block_id is .Some(b) { b.clone() } else { "" }
     let act = model.clean_line(r.action ?? "")
+    // Nothing shows it to somebody who is in another app.
+    let tells = !u.active && u.cfg.notify_waiting
     let who: str = if !block.is_empty() { u.pane_name(host, block) } else if act.is_empty() { "a script" } else { "the script $act" }
+    if tells { u.notes.push(Note { host: host.clone(), block: if block.is_empty() { "$ASK_NOTE${r.call_id}" } else { block.clone() }, title: model.clean_line(q.title), body: "Asked by $who", sound: "dialog-information" }) }
     u.asks.push(Question {
         host: host.clone(), call: r.call_id.clone(), block, who
         title: model.clean_line(q.title), hint: model.clean_line(q.placeholder ?? ""), confirm: cut(model.clean_line(q.confirm ?? ""), 60)
         pick, many, other: pick && !many && (q.allow_other ?? false), items, text: model.clean_text(q.value ?? "")
     })
+}
+
+/// Whether a notification about a question has done its work. `block` is what stands in for its pane.
+fn Ui.is_old_ask(u: Ui, host: str, block: str) -> bool {
+    block.starts_with(ASK_NOTE) && (u.active || !u.asks.any({ q => q.host == host && block == "$ASK_NOTE${q.call}" }))
 }
 
 priv fn Ui.pane_name(u: Ui, host: str, block: str) -> str {

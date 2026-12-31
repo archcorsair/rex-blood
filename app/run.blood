@@ -261,6 +261,7 @@ fn Ui.tell(mut u: Ui, mut desk: Desktop, now: u64) needs { std.sys.Net } {
     }
     desk.send_notes(now)
     if u.active { desk.dismiss(host, block) }
+    desk.dismiss_asks(u)
     desk.show_count(if u.cfg.count_on_icon { u.tabs_with_news() } else { 0 })
 }
 
