@@ -652,26 +652,43 @@ fn page_behavior(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
 priv fn quick_rows(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
     let (c, q) = (u.cfg.clone(), u.quick_info.clone())
     setting_now(u, mut v, "quick_terminal", if q.plain && c.quick_terminal { "On this desktop it is a normal window that comes to the front" } else { setting_row("quick_terminal").note }, w, p, SWITCH_W) { mut v => switch(u, mut v, "quick_terminal", "Quick terminal", c.quick_terminal, p) }
-    // The keys, or a button that helps to get some.
-    let note: str = if !c.quick_terminal { "Turn on the quick terminal first" } else { match q.portal {
-        .Unknown => "Asking the desktop"
-        .Missing => "Give $QUICK_COMMAND a shortcut in the desktop's keyboard settings"
-        .Canceled => "Choose it, or give $QUICK_COMMAND one in the desktop's settings"
-        .Ready => if q.keys.is_empty() { "None yet. Choose it in the desktop's shortcut settings, under Rex Blood" } else { "Change it in the desktop's shortcut settings" }
-    } }
-    let label: str = if !c.quick_terminal { "" } else if q.portal is .Missing { "Copy Command" } else if q.portal is .Canceled { "Choose" } else { q.keys.clone() }
-    let button = c.quick_terminal && q.portal is .Missing | .Canceled
-    let kw = if label.is_empty() { 0.0 } else if button { row_button_w(mut v, label) } else { std.f32.min(line_width(mut v, label, TEXT_PT, ui.FACE_REGULAR) + 2.0, 200.0) }
-    setting_now(u, mut v, "quick_terminal_keys", note, w, p, kw) { mut v =>
-        if button { row_button(mut v, "b", label, p, false, if q.portal is .Missing { .CopyText(QUICK_COMMAND) } else { .QuickKeys }) } else if !label.is_empty() {
-            at(mut v, "k", 0.0, 3.0, kw, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", label, "", kw, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.pane) }
-        }
-    }
+    let keys = QuickKeys.of(u, mut v, w)
+    setting_now(u, mut v, "quick_terminal_keys", keys.note, w, p, if c.quick_terminal { keys.w } else { 0.0 }) { mut v => if c.quick_terminal { quick_keys(keys, mut v, p) } }
     choice(u, mut v, "quick_terminal_host", w, p)
     on_off(u, mut v, "quick_terminal_hides", c.quick_terminal_hides, w, p)
     choice(u, mut v, "quick_terminal_edge", w, p)
     setting(u, mut v, "quick_terminal_width", w, p, STEPPER_W) { mut v => stepper(mut v, "quick_terminal_width", "quick terminal width", c.quick_terminal_width, 5.0, settings.QUICK_MIN, 100.0, "%", p) }
     setting(u, mut v, "quick_terminal_height", w, p, STEPPER_W) { mut v => stepper(mut v, "quick_terminal_height", "quick terminal height", c.quick_terminal_height, 5.0, settings.QUICK_MIN, 100.0, "%", p) }
+}
+
+/// The quick terminal's shortcut as its rows on two pages show it: the desktop has the keys, and the button leads there.
+struct QuickKeys { note: str, keys: str = "", label: str = "", keys_w: f32 = 0.0, w: f32 = 0.0 }
+
+fn QuickKeys.of(u: Ui, mut v: ui.View<Msg>, w: f32) -> QuickKeys {
+    if !u.cfg.quick_terminal { return QuickKeys { note: "Turn on the quick terminal first", label: "Turn On", w: row_button_w(mut v, "Turn On") } }
+    let q = u.quick_info.clone()
+    let none = q.keys.is_empty()
+    // An older portal only asks while the desktop doesn't know the shortcut.
+    let asks = q.portal is .Canceled || (q.portal is .Ready && q.opens)
+    let note: str = match q.portal {
+        .Unknown => "Asking the desktop"
+        .Missing => "Give $QUICK_COMMAND a shortcut in the desktop's keyboard settings"
+        _ => if none && asks { "None yet. Your desktop opens a window to pick the keys" } else if none { "None yet. Set it in the desktop's settings, under Rex Blood" } else if asks { "Works in every app" } else { "Change it in the desktop's shortcut settings" }
+    }
+    let label: str = if q.portal is .Missing { "Copy Command" } else if !asks { "" } else if none { "Choose" } else { "Change" }
+    let bw = if label.is_empty() { 0.0 } else { row_button_w(mut v, label) }
+    // Never so wide that the row gets another line when the keys come.
+    let keys_w = if none { 0.0 } else { std.f32.min(line_width(mut v, q.keys, TEXT_PT, ui.FACE_REGULAR) + 2.0, std.f32.max(40.0, std.f32.min(200.0, w - bw - 170.0))) }
+    QuickKeys { note, keys: q.keys.clone(), label, keys_w, w: keys_w + bw + (if bw > 0.0 && !none { 12.0 } else { 0.0 }) }
+}
+
+priv fn quick_keys(q: QuickKeys, mut v: ui.View<Msg>, p: Palette) {
+    if !q.keys.is_empty() { at(mut v, "k", 0.0, 3.0, q.keys_w, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", q.keys, "", q.keys_w, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.pane) } }
+    if q.label.is_empty() { return }
+    let bw = row_button_w(mut v, q.label)
+    at(mut v, "act", q.w - bw, 0.0, bw, CONTROL_H, ui.StyleId.none()) { mut v =>
+        row_button(mut v, "b", q.label, p, false, match q.label { "Turn On" => .Set { key: "quick_terminal", val: "true", text: false }, "Copy Command" => .CopyText(QUICK_COMMAND), _ => .QuickKeys })
+    }
 }
 
 fn page_notifications(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
@@ -711,6 +728,7 @@ const KEYS_W: f32 = 160.0
 
 /// An action with its keys on a button that records others.
 priv fn shortcut_row(u: Ui, mut v: ui.View<Msg>, a: settings.ActionInfo, w: f32, p: Palette) {
+    if a.act is .QuickTerminal { quick_row(u, mut v, a.title, w, p); return }
     let keys = u.keys.hints(a.act)
     let rec: Option<Recording> = if u.recording is .Some(r) && r.act == a.act { u.recording } else { .None }
     let line: str = if rec is .Some(r) { if r.refused { "Add Ctrl, Alt or Meta" } else { "Press the keys" } } else if keys.is_empty() { "Record Shortcut" } else { keys.clone() }
@@ -735,4 +753,15 @@ priv fn shortcut_row(u: Ui, mut v: ui.View<Msg>, a: settings.ActionInfo, w: f32,
         if u.seeks() && rec is .None { mark_found(u, mut v, line, (bw - lw) / 2.0, 3.0, lw, font, false, p) }
         center(mut v, "c") { mut v => txt(mut v, "l", line, pt, ui.FACE_REGULAR, if rec is .Some(_) { p.text } else if none { p.text_3 } else { p.text }) }
     }
+}
+
+/// The one whose keys work in every app, so they aren't recorded here.
+priv fn quick_row(u: Ui, mut v: ui.View<Msg>, title: str, w: f32, p: Palette) {
+    let q = QuickKeys.of(u, mut v, w)
+    // Without keys and a button, there is room to say why.
+    let why: str = if q.w > 0.0 { "" } else { q.note.clone() }
+    let bx = w - q.w - CARD_PAD
+    if u.seeks() { mark_found(u, mut v, title, CARD_PAD, 9.0, bx - CARD_PAD, ui.Font.sized(TEXT_PT, ui.FACE_REGULAR), false, p) }
+    at(mut v, "t", CARD_PAD, 9.0, bx - CARD_PAD - 8.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", title, why, bx - CARD_PAD - 8.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.pane) }
+    at(mut v, "c", bx, (KEYS_H - CONTROL_H) / 2.0, q.w, CONTROL_H, ui.StyleId.none()) { mut v => quick_keys(q, mut v, p) }
 }

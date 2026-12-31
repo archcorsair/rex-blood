@@ -32,13 +32,20 @@ pub struct Quick {
 pub enum QuickPortal { Unknown, Missing, Canceled, Ready }
 
 @derive(Eq, Show)
-pub struct QuickInfo { keys: str = "", portal: QuickPortal = .Unknown, plain: bool = false }
+pub struct QuickInfo {
+    keys: str = ""
+    portal: QuickPortal = .Unknown
+    /// The desktop can open its settings at the shortcut.
+    opens: bool = false
+    plain: bool = false
+}
 
 fn QuickInfo.parse(text: str) -> QuickInfo {
     let q = QuickInfo {}
     for l in text.lines() {
         if l.starts_with("keys=") { q.keys = cut(model.clean_line(l[5..]), 60) }
         if l == "portal=missing" { q.portal = .Missing } else if l == "portal=canceled" { q.portal = .Canceled } else if l == "portal=ready" { q.portal = .Ready }
+        if l == "opens=true" { q.opens = true }
         if l == "plain=true" { q.plain = true }
     }
     q
@@ -46,7 +53,7 @@ fn QuickInfo.parse(text: str) -> QuickInfo {
 
 fn QuickInfo.text(q: QuickInfo) -> str {
     let portal: str = match q.portal { .Unknown => "unknown", .Missing => "missing", .Canceled => "canceled", .Ready => "ready" }
-    "keys=${model.clean_line(q.keys)}\nportal=$portal\nplain=${q.plain}\n"
+    "keys=${model.clean_line(q.keys)}\nportal=$portal\nopens=${q.opens}\nplain=${q.plain}\n"
 }
 
 /// What the quick terminal has no use for: other sessions and hosts, the window's layout, and what belongs to the whole app.

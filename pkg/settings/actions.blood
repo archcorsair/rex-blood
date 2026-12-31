@@ -225,6 +225,20 @@ pub fn Chord.spell(c: Chord) -> str {
     out
 }
 
+/// A chord as the desktop's portal takes it: `ALT+SHIFT+q`. Nothing for a character whose name we don't know.
+pub fn Chord.trigger(c: Chord) -> str {
+    let out: str = ""
+    for m in [(c.ctrl, "CTRL+"), (c.alt, "ALT+"), (c.shift, "SHIFT+"), (c.super_key, "LOGO+")] { if m.0 { out.push(m.1) } }
+    let name = (Chord { key: c.key }).spell()
+    let plain = name.len() == 1 && (name >= "a" && name <= "z" || name >= "0" && name <= "9")
+    if !plain && c.key < NAMED_BASE && !SPELLED.any({ n => n.1 == c.key }) { return "" }
+    out.push(match name { "enter" => "Return", "backspace" => "BackSpace", "pageup" => "Page_Up", "pagedown" => "Page_Down", _ => name })
+    // The others with a name of their own start with a capital.
+    if c.key < NAMED_BASE || name is "enter" | "backspace" | "pageup" | "pagedown" | "space" { return out }
+    let at = out.len() - name.len()
+    "${out[..at]}${std.text.ascii_upper_str(name[..1].clone())}${name[1..]}"
+}
+
 /// Whether a chord can be a shortcut. A key that types something, or that programs live by, needs others held with it.
 pub fn Chord.usable(c: Chord) -> bool {
     if Chord.parse(c.spell()) != .Some(c) { return false }
@@ -294,6 +308,8 @@ pub fn Keymap.build(overrides: Vec<(str, str)>) -> Keymap {
                 km.problems.push("Can't read the shortcut \"$part\" for ${a.key}.")
                 continue
             }
+            // Its keys belong to the desktop, which gets these as a proposal. See `app/desktop/quick.blood`.
+            if a.act is .QuickTerminal { continue }
             // The first action to claim a chord keeps it, except that overrides beat defaults.
             let mine = overrides.any({ o => o.0 == a.key })
             if km.binds.find_index({ b => b.chord == c }) is .Some(i) {

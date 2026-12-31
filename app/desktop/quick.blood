@@ -9,26 +9,54 @@ const SHORTCUTS: str = "org.freedesktop.portal.GlobalShortcuts"
 /// The shortcut's name for the portal.
 const QUICK_KEY: str = "quick-terminal"
 
+const PORTAL_SESSION: str = "org.freedesktop.portal.Session"
+/// The desktops' own halves of the portal have names that start with this.
+const PORTAL_HALF: str = "org.freedesktop.impl.portal.desktop"
+/// How long a portal that went away has to come back. Each time without a use of the shortcut doubles it.
+const PORTAL_BACK_NS: u64 = 1_000_000_000
+
 /// Where asking the portal for the shortcut stands.
 @derive(Copy, Eq)
-enum QuickStep { Off, Opening, Asking }
+enum QuickStep { Off, Opening, Listing, Asking }
 
 /// What the portal gave us: the session that the shortcut belongs to, and its keys as the desktop writes them.
-struct QuickHold { step: QuickStep = .Off, request: str = "", session: str = "", info: QuickInfo = QuickInfo {} }
+struct QuickHold {
+    step: QuickStep = .Off
+    request: str = ""
+    session: str = ""
+    info: QuickInfo = QuickInfo {}
+    /// Only asks for a shortcut that the desktop knows already, so that no dialog comes up by itself.
+    quiet: bool = false
+    /// The person wants to choose keys, with the token for the window where they do.
+    choosing: Option<str> = .None
+    /// When to ask again after the portal went away, and how often it did.
+    again_ns: u64 = 0
+    losses: u64 = 0
+}
 
 /// Says who we are, which the portal wants to hear before anything else, and listens for the shortcut.
 fn Desktop.start_quick(mut d: Desktop) {
     d.keys = .Some(QuickHold {})
-    let me = dbus.Writer.new()
-    me.text(APP_ID)
-    let none = me.open(8)
-    me.shut(none)
-    d.call(.Quiet, dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: "org.freedesktop.host.portal.Registry", member: "Register", sig: "sa{sv}" }, me)
-    for name in ["Activated", "ShortcutsChanged"] {
+    d.sign_in()
+    for rule in [
+        "interface='$SHORTCUTS',member='Activated'"
+        "interface='$SHORTCUTS',member='ShortcutsChanged'"
+        "interface='$PORTAL_SESSION',member='Closed'"
+        "sender='$DBUS',interface='$DBUS',member='NameOwnerChanged',arg0='$PORTAL'"
+        "sender='$DBUS',interface='$DBUS',member='NameOwnerChanged',arg0namespace='$PORTAL_HALF'"
+    ] {
         let w = dbus.Writer.new()
-        w.text("type='signal',interface='$SHORTCUTS',member='$name'")
+        w.text("type='signal',$rule")
         d.call(.Quiet, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "AddMatch", sig: "s" }, w)
     }
+}
+
+priv fn Desktop.sign_in(mut d: Desktop) {
+    let w = dbus.Writer.new()
+    w.text(APP_ID)
+    let none = w.open(8)
+    w.shut(none)
+    d.call(.Quiet, dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: "org.freedesktop.host.portal.Registry", member: "Register", sig: "sa{sv}" }, w)
 }
 
 /// Takes the name by which other starts find this one. False when another quick terminal has it, and nothing without a bus.
@@ -60,14 +88,15 @@ fn Desktop.toggle_quick(mut d: Desktop, mut u: Ui, token: str) -> bool needs { s
     d.handed == .Some(true)
 }
 
-/// Tells the quick terminal, if one runs, to look at the settings or to ask for its shortcut.
-fn Desktop.tell_quick(mut d: Desktop, what: str) needs { std.sys.Net } {
+/// Tells the quick terminal, if one runs, to look at the settings or to let the person choose its shortcut.
+fn Desktop.tell_quick(mut d: Desktop, what: str, token: str = "") needs { std.sys.Net } {
     let w = dbus.Writer.new()
     w.text(what)
-    // No arguments, and nothing about the desktop.
+    // No arguments.
     w.u32(0)
-    let none = w.open(8)
-    w.shut(none)
+    let more = w.open(8)
+    if !token.is_empty() { w.entry_text("activation-token", token) }
+    w.shut(more)
     d.call(.Quiet, dbus.Target { dest: QUICK_ID, path: APP_PATH, iface: APP_IFACE, member: "ActivateAction", sig: "sava{sv}" }, w)
     d.send()
 }
@@ -77,12 +106,45 @@ fn take_quick(mut u: Ui, m: dbus.Message) -> bool {
     if m.iface != APP_IFACE || m.body.is_empty() { return false }
     if m.member == "Activate" { u.out.push(.Quick(text_entry(m.body[0], "activation-token"))); return true }
     if m.member != "ActivateAction" { return false }
-    if m.body[0] == .Text("look") { u.out.push(.QuickLook) } else if m.body[0] == .Text("keys") { u.out.push(.QuickKeys) } else { return false }
+    if m.body[0] == .Text("look") { u.out.push(.QuickLook) } else if m.body[0] == .Text("keys") && m.body.len() == 3 { u.out.push(.QuickKeys(text_entry(m.body[2], "activation-token"))) } else { return false }
     true
 }
 
-/// Asks the portal for the shortcut. The desktop shows its own dialog when it doesn't know it yet.
-fn Desktop.ask_quick_keys(mut d: Desktop) needs { std.sys.Net } {
+/// Lets the person choose the keys. Once the desktop knows the shortcut, that is in its settings, and before in its dialog.
+fn Desktop.choose_quick_keys(mut d: Desktop, token: str) needs { std.sys.Net } {
+    let .Some(k) = d.keys else { return }
+    let (ready, idle) = (k.info.portal is .Ready && k.info.opens && !k.session.is_empty(), k.step is .Off)
+    if ready { d.open_quick_keys(token) } else if idle {
+        d.hold_with({ mut k => k.choosing = .Some(token.clone()); k.losses = 0 })
+        d.ask_quick_keys()
+    }
+    d.send()
+}
+
+/// Opens the desktop's settings at the shortcut.
+priv fn Desktop.open_quick_keys(mut d: Desktop, token: str) {
+    let .Some(k) = d.keys else { return }
+    let w = dbus.Writer.new()
+    w.text(k.session)
+    w.text("")
+    let options = w.open(8)
+    if !token.is_empty() { w.entry_text("activation_token", token) }
+    w.shut(options)
+    d.call(.Configure, dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: SHORTCUTS, member: "ConfigureShortcuts", sig: "osa{sv}" }, w)
+}
+
+/// Asks the portal for the shortcut, in a new session. The desktop shows its own dialog when it doesn't know it yet, unless
+/// this is `quiet`.
+fn Desktop.ask_quick_keys(mut d: Desktop, quiet: bool = false) needs { std.sys.Net } {
+    let old = if d.keys is .Some(k) { k.session.clone() } else { "" }
+    if !old.is_empty() { d.call(.Quiet, dbus.Target { dest: PORTAL, path: old, iface: PORTAL_SESSION, member: "Close" }, dbus.Writer.new()) }
+    d.hold_with({ mut k => k.session = ""; k.quiet = quiet; k.again_ns = 0 })
+    // One that started again doesn't know us.
+    d.sign_in()
+    let v = dbus.Writer.new()
+    v.text(SHORTCUTS)
+    v.text("version")
+    d.call(.KeysVersion, dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: "org.freedesktop.DBus.Properties", member: "Get", sig: "ss" }, v)
     let w = dbus.Writer.new()
     let options = w.open(8)
     w.entry_text("handle_token", "rexblood${d.serial}")
@@ -93,58 +155,92 @@ fn Desktop.ask_quick_keys(mut d: Desktop) needs { std.sys.Net } {
     d.send()
 }
 
-priv fn Desktop.hold(mut d: Desktop, step: QuickStep, request: str) {
-    if move std.mem.replace(mut d.keys, .None) is .Some(k) {
-        k.step = step
-        k.request = request.clone()
-        d.keys = .Some(move k)
-    }
+priv fn Desktop.hold_with(mut d: Desktop, change: |mut QuickHold| -> ()) {
+    if move std.mem.replace(mut d.keys, .None) is .Some(k) { change(mut k); d.keys = .Some(move k) }
 }
 
+priv fn Desktop.hold(mut d: Desktop, step: QuickStep, request: str) { d.hold_with({ mut k => k.step = step; k.request = request.clone() }) }
+
 /// What came of asking, for Settings.
-priv fn Desktop.know(mut d: Desktop, portal: QuickPortal, keys: str) {
-    if move std.mem.replace(mut d.keys, .None) is .Some(k) {
-        k.info.portal = portal
-        k.info.keys = cut(model.clean_line(keys), 60)
-        d.keys = .Some(move k)
-    }
-}
+priv fn Desktop.know(mut d: Desktop, portal: QuickPortal, keys: str) { d.hold_with({ mut k => k.info.portal = portal; k.info.keys = cut(model.clean_line(keys), 60) }) }
+
+fn Desktop.set_opens(mut d: Desktop, opens: bool) { d.hold_with({ mut k => k.info.opens = opens }) }
 
 /// The portal took a question, and answers at this path. Without one it doesn't know shortcuts.
 fn Desktop.take_keys(mut d: Desktop, request: str) {
     let .Some(k) = d.keys else { return }
     let step = k.step
-    if request.is_empty() { d.hold(.Off, ""); d.know(.Missing, "") } else { d.hold(step, request) }
+    if step is .Off { return }
+    if request.is_empty() { d.hold(.Off, ""); d.know(if step is .Listing { .Canceled } else { .Missing }, "") } else { d.hold(step, request) }
 }
+
+/// The portal went away, or closed our session. It gets a new one in a moment.
+fn Desktop.lose_quick(mut d: Desktop, now: u64) {
+    d.hold(.Off, "")
+    d.hold_with({ mut k => k.session = ""; k.again_ns = now + (PORTAL_BACK_NS << std.num.min(k.losses, 8)); k.losses += 1 })
+}
+
+fn Desktop.tick_quick_keys(mut d: Desktop, now: u64) needs { std.sys.Net } { if d.keys is .Some(k) && k.again_ns > 0 && now >= k.again_ns { d.ask_quick_keys(true) } }
 
 /// A signal about the shortcut. True when it was one.
 fn Desktop.quick_signal(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
     let .Some(k) = d.keys else { return false }
-    let (step, session) = (k.step, k.session.clone())
+    let (step, session, quiet, opens, choosing) = (k.step, k.session.clone(), k.quiet, k.info.opens, k.choosing.clone())
+    if m.member == "NameOwnerChanged" && m.sender == DBUS {
+        let gone = m.body.len() == 3 && m.body[2] == .Text("") && m.body[0] is .Text(name) && (name == PORTAL || name.starts_with(PORTAL_HALF))
+        if gone && u.cfg.quick_terminal { d.lose_quick(u.now_ns) }
+        return true
+    }
+    if m.iface == PORTAL_SESSION { if m.member == "Closed" && !session.is_empty() && m.path == session { d.lose_quick(u.now_ns) }; return true }
     if m.iface == REQUEST && m.member == "Response" && !k.request.is_empty() && m.path == k.request {
         d.hold(.Off, "")
         let fine = m.body.len() == 2 && m.body[0] == .Num(0)
-        if step is .Opening {
-            let path = if fine { text_entry(m.body[1], "session_handle") } else { "" }
-            if path.is_empty() { d.know(.Missing, "") } else { d.bind_quick(path) }
-        } else if fine { d.know(.Ready, keys_in(value_under(m.body[1], "shortcuts"))) } else { d.know(.Canceled, "") }
+        let all = if fine { value_under(m.body[1], "shortcuts") } else { dbus.Value.Nothing }
+        match step {
+            .Opening => {
+                let path = if fine { text_entry(m.body[1], "session_handle") } else { "" }
+                d.hold_with({ mut k => k.session = path.clone() })
+                if path.is_empty() { d.know(.Missing, "") } else if quiet { d.list_quick(path) } else { d.bind_quick(path, u) }
+            }
+            .Listing => if shortcut_in(all) is .Nothing { d.know(.Canceled, "") } else { d.bind_quick(session, u) }
+            _ => {
+                let keys = text_entry(shortcut_in(all), "trigger_description")
+                d.know(if fine { .Ready } else { .Canceled }, keys)
+                // A desktop that knew the shortcut has shown no dialog.
+                if fine && keys.is_empty() && opens && choosing is .Some(token) { d.open_quick_keys(token) }
+                d.hold_with({ mut k => k.choosing = .None })
+            }
+        }
         return true
     }
     if m.iface != SHORTCUTS { return false }
     if session.is_empty() || m.body.len() < 2 || m.body[0] != .Text(session) { return true }
-    if m.member == "Activated" && m.body[1] == .Text(QUICK_KEY) { u.out.push(.Quick(if m.body.len() > 3 { text_entry(m.body[3], "activation_token") } else { "" })) }
-    if m.member == "ShortcutsChanged" { d.know(.Ready, keys_in(m.body[1])) }
+    if m.member == "Activated" && m.body[1] == .Text(QUICK_KEY) { d.hold_with({ mut k => k.losses = 0 }); u.out.push(.Quick(if m.body.len() > 3 { text_entry(m.body[3], "activation_token") } else { "" })) }
+    if m.member == "ShortcutsChanged" { d.know(.Ready, text_entry(shortcut_in(m.body[1]), "trigger_description")) }
     true
 }
 
-priv fn Desktop.bind_quick(mut d: Desktop, session: str) {
-    if move std.mem.replace(mut d.keys, .None) is .Some(k) { k.session = session.clone(); d.keys = .Some(move k) }
+/// Asks which shortcuts the desktop knows from us.
+priv fn Desktop.list_quick(mut d: Desktop, session: str) {
+    let w = dbus.Writer.new()
+    w.text(session)
+    let options = w.open(8)
+    w.entry_text("handle_token", "rexblood${d.serial}")
+    w.shut(options)
+    d.hold(.Listing, "")
+    d.call(.Keys, dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: SHORTCUTS, member: "ListShortcuts", sig: "oa{sv}" }, w)
+}
+
+priv fn Desktop.bind_quick(mut d: Desktop, session: str, u: Ui) {
     let w = dbus.Writer.new()
     w.text(session)
     let all = w.open(8)
     w.text(QUICK_KEY)
     let about = w.open(8)
     w.entry_text("description", "Show or hide the quick terminal")
+    // Keys from the config file are proposed. The desktop has the last word, and keeps what was chosen there.
+    let first = (u.own_keys("quick_terminal") ?? "").trim().split(" ")[0].clone()
+    if settings.Chord.parse(first) is .Some(c) && !c.trigger().is_empty() { w.entry_text("preferred_trigger", c.trigger()) }
     w.shut(about)
     w.shut(all)
     w.text("")
@@ -160,10 +256,10 @@ priv fn value_under(v: dbus.Value, name: str) -> dbus.Value {
     .Nothing
 }
 
-/// The keys of our shortcut in the portal's list, as the desktop writes them.
-priv fn keys_in(v: dbus.Value) -> str {
-    if v is .List(all) { for x in all { if x is .Entry(kv) && kv.len() == 2 && kv[0] == .Text(QUICK_KEY) { return text_entry(kv[1], "trigger_description") } } }
-    ""
+/// What the portal's list says about our shortcut.
+priv fn shortcut_in(v: dbus.Value) -> dbus.Value {
+    if v is .List(all) { for x in all { if x is .Entry(kv) && kv.len() == 2 && kv[0] == .Text(QUICK_KEY) { return kv[1].clone() } } }
+    .Nothing
 }
 
 /// For a normal window: starts the quick terminal when it is turned on, tells it about its settings, and reads for Settings
@@ -311,7 +407,7 @@ priv fn quick_loop(ctx: hosts.Context, info_path: str, mut u: Ui, mut win: Win, 
     let host = u.cfg.quick_terminal_host.clone()
     let was = QuickInfo.parse(read_file(info_path))
     // Somebody who said no is asked again only when they want to.
-    if u.cfg.quick_terminal { if was.portal is .Canceled { desk.know(.Canceled, "") } else { desk.ask_quick_keys() } }
+    if u.cfg.quick_terminal { desk.ask_quick_keys(was.portal is .Canceled) }
     let wake_link = win.sh.watch_fd(w.client.fd())
     let wake_hosts = win.sh.watch_fd(w.worker.fd())
     let wake_desk = win.sh.watch_fd(desk.raw_fd())
@@ -353,7 +449,7 @@ priv fn quick_loop(ctx: hosts.Context, info_path: str, mut u: Ui, mut win: Win, 
                     if u.cfg.quick_terminal_host != host { next = .Shown } else { win.show_quick(mut u, token) }
                 }
                 .QuickLook => { cfg.looked_ns = 0; let _ = cfg.look(mut u, now) }
-                .QuickKeys => desk.ask_quick_keys()
+                .QuickKeys(token) => desk.choose_quick_keys(token)
                 .NewWindow => if !start_app([]) { u.toast = "Can't start another window."; u.dirty = true }
                 other => if move win.local(mut u, move other) is .Some(x) {
                     if move files.local(mut l, mut u, mut win, move x) is .Some(x) {
@@ -367,6 +463,7 @@ priv fn quick_loop(ctx: hosts.Context, info_path: str, mut u: Ui, mut win: Win, 
         // The normal windows tell what programs want.
         u.notes = []
         if u.closing { u.closing = false; u.slide_quick(false) }
+        desk.tick_quick_keys(now)
         if u.tick_quick(now) { win.hide_quick(mut l, mut u, mut w) }
         if desk.keys is .Some(k) {
             let info = k.info.clone()

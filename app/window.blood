@@ -276,6 +276,7 @@ fn Win.local(mut w: Win, mut u: Ui, move o: Out) -> Option<Out> needs { ui.Windo
         .TabWindow { host, session, tab, .. } => return .Some(.TabWindow { host, session, tab, token: w.sh.activation_token() ?? "" })
         .GoToWindow { host, tab, .. } => return .Some(.GoToWindow { host, tab, token: w.sh.activation_token() ?? "" })
         .GiveTab(_) => return .Some(.GiveTab(w.sh.activation_token() ?? ""))
+        .QuickKeys(_) => return .Some(.QuickKeys(w.sh.activation_token() ?? ""))
         .HandOut { paths, label } => if !w.sh.begin_drag(files_out(paths, label, u.pal)) { u.set_out(.Stuck) }
         .EndDrag => w.sh.end_drag()
         .Win(.Minimize) => { let _ = w.sh.minimize() }

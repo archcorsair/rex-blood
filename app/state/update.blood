@@ -138,8 +138,8 @@ pub enum Out {
     Quick(str)
     /// Look at the settings again.
     QuickLook
-    /// Ask the desktop for its shortcut.
-    QuickKeys
+    /// Let the person choose its shortcut in the desktop, with the token that brings that window to the front.
+    QuickKeys(str)
     /// Ask GitHub for the newest version of the app, and install it.
     FindUpdate
     InstallUpdate
@@ -317,7 +317,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .TakeOver => u.claim = true
         .ToHere => u.way_back = .Some(WayBack {})
         .CopyText(s) => u.out.push(.Copy(s))
-        .QuickKeys => u.out.push(.QuickKeys)
+        .QuickKeys => u.out.push(.QuickKeys(""))
         .CancelUpload(call) => u.cancel_upload(call)
         .ForwardPort(host) => u.ask_port(host)
         .PortHere(s) => if u.overlay.clone() is .ForwardPort { host, port, form, .. } { u.overlay = .ForwardPort { host, port, here: s, form } }

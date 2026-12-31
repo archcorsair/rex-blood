@@ -92,6 +92,25 @@ test "a shortcut recorded in Settings works, and takes its keys from the action 
     assert r.u.recording is .None && r.u.overlay is .Settings
 }
 
+test "the quick terminal's keys are chosen in the desktop, wherever Settings shows them" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.cfg.quick_terminal = true
+    r.u.quick_info = QuickInfo { portal: .Ready, opens: true }
+    // Recorded here they would only work in this window, so the config's keys do nothing in it.
+    r.u.set_keys([("quick_terminal", .Some("ctrl+shift+t"))])
+    assert r.u.keys.hints(.NewTab) == "Ctrl+Shift+T" && r.u.keys.hints(.QuickTerminal).is_empty()
+    r.u.apply(.SettingsAt(.Behavior))
+    r.u.apply(.Seek("quick"))
+    r.settle()
+    let i = settings.ACTIONS.find_index({ a => a.act is .QuickTerminal }) ?? 0
+    for id in [settings_page().child("quick_terminal_keys").child("c"), settings_page().child("a$i").child("c")] {
+        r.left = []
+        assert r.click_id(id.child("box").child("act").child("box").child("b"))
+        assert r.u.recording is .None && r.left.any({ o => o is .QuickKeys(_) })
+    }
+}
+
 test "Escape leaves the search first, and a setting from the command palette opens its page where it is" {
     let r = Rig.open(false)
     defer r.close()

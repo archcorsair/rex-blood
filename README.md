@@ -328,7 +328,11 @@ rex do pane.split direction=right
 # Quick terminal
 
 A terminal that slides over your other windows and hides again with the same shortcut. Turn it on in `Settings > Behavior`, and your
-desktop asks you for the keys. If it doesn't ask, give this command a shortcut in the desktop's keyboard settings:
+desktop asks you for the keys. To pick them later, click `Choose` or `Change` next to `Shortcut`. On Plasma that opens System Settings, so
+don't forget `Apply` there. Your desktop suggests the keys you write under `[keys]` in the config file, such as
+`quick_terminal = "alt+shift+q"`, when it asks for the first time
+
+If Settings shows no button for it, give this command a shortcut in the desktop's keyboard settings:
 
 ```sh
 rex-blood --quick

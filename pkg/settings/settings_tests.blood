@@ -46,6 +46,13 @@ test "a chord is spelled the way the config file has it" {
     }
 }
 
+test "a chord is told to the desktop in the words of its portal" {
+    for x in [("alt+shift+q", "ALT+SHIFT+q"), ("super+grave", "LOGO+grave"), ("ctrl+space", "CTRL+space"), ("ctrl+enter", "CTRL+Return"), ("f12", "F12"), ("alt+pageup", "ALT+Page_Up"), ("ctrl+#", "")] {
+        let .Some(c) = Chord.parse(x.0) else { assert false; return }
+        assert c.trigger() == x.1
+    }
+}
+
 test "every setting key parses its own default" {
     for kv in [("quick_terminal", "false"), ("quick_terminal_host", ""), ("quick_terminal_hides", "true"), ("quick_terminal_edge", "top"), ("quick_terminal_width", "100"), ("quick_terminal_height", "50"), ("update_channel", "release"), ("tabs", "top"), ("appearance", "auto"), ("animation", "true"), ("dark_theme", "Default"), ("light_theme", "Default"), ("line_height", "1"), ("padding", "10"), ("pane_headers", "true"), ("desktop_title_bar", "false"), ("back_buttons", "false"), ("notifications", "true"), ("play_sounds", "true"), ("confirm_close", "auto"), ("closing_last_tab", "close_session"), ("check_updates", "daily"), ("copy_on_select", "false"), ("programs_may_copy", "true"), ("clipboard_read", "ask"), ("connect_through_tailscale", "false"),
         ("app_icon", "sunset"), ("font_size", "13"), ("ligatures", "true"), ("sidebar_width", "250"), ("cursor_blink", "true"), ("cursor_shape", "block"), ("force_cursor_shape", "false"), ("cursor_thickness", "2"), ("improve_contrast", "false"), ("bold_bright", "off"),

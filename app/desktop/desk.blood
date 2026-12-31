@@ -3,7 +3,7 @@
 /// Without a bus the app works the same, with its own defaults.
 namespace app
 
-enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Theme, Own, Keys, Names, Give, Quiet }
+enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Theme, Own, Keys, KeysVersion, Configure, Names, Give, Quiet }
 
 struct Asked { serial: u32, what: BusAsk }
 
@@ -208,6 +208,8 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
                 .Give => if failed { u.toast = "The main window can't show this tab right now."; u.dirty = true } else { u.closing = true }
                 .Own => d.handed = .Some(!failed && m.body == [dbus.Value.Num(1)])
                 .Keys => d.take_keys(if !failed && m.body.len() > 0 && m.body[0] is .Text(path) { path.clone() } else { "" })
+                .KeysVersion => d.set_opens(!failed && m.body.len() > 0 && m.body[0] is .Num(n) && n >= 2)
+                .Configure => if failed { d.lose_quick(u.now_ns) }
                 _ => {}
             }
             drop_at(mut d.asked, i)
@@ -315,6 +317,7 @@ fn Desktop.send_notes(mut d: Desktop, now: u64) needs { std.sys.Net } {
 
 /// Milliseconds until the next notification may go, if one waits.
 fn Desktop.rest(d: Desktop, now: u64) -> u64 {
+    if d.keys is .Some(k) && k.again_ns > 0 { return (k.again_ns - std.num.min(now, k.again_ns)) / 1_000_000 + 1 }
     if d.notes.list.is_empty() { return 60_000 }
     // One held back by an answer still to come goes when the bus wakes us.
     if d.notes.next_ns > now { (d.notes.next_ns - now) / 1_000_000 + 1 } else { 1_000 }
@@ -534,7 +537,7 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
         .SaveKeys(all) => cfg.save_shortcuts(mut u, all)
         .Quick(_) => if !start_app(["--quick"]) { u.toast = "Can't start the quick terminal."; u.dirty = true }
         .QuickLook => d.tell_quick("look")
-        .QuickKeys => d.tell_quick("keys")
+        .QuickKeys(token) => d.tell_quick("keys", token)
         other => return .Some(other)
     }
     .None
