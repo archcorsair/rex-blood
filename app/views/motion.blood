@@ -186,6 +186,6 @@ fn draw_gone(u: Ui, mut v: ui.View<Msg>, g: Gone) {
     let p = u.pal
     let left = std.num.min(g.end_ns - std.num.min(g.end_ns, u.now_ns), GONE_NS).to_f32() / GONE_NS.to_f32()
     let r = g.spring.at
-    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.ground, p.pane_idle, left)), radius: PANE_R, border: .Some(ui.Color.over_srgb(p.ground, p.pane_edge_idle, left)), border_w: 1.0 })
+    let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.ground, p.pane_idle, left)), see_through: p.clear, radius: PANE_R, border: .Some(ui.Color.over_srgb(p.ground, p.pane_edge_idle, left)), border_w: 1.0 })
     at(mut v, "gone:${g.block}", r.x, r.y, r.w, r.h, st) { mut v => v.decorative() }
 }

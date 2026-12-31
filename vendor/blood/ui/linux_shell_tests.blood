@@ -651,7 +651,8 @@ priv fn run_wayland_probe(probe: str) -> bool needs { std.sys.Fs, std.sys.Env, s
     // No probe links the GPU, so every one needs its limit.
     let resize_px = if probe.contains("void ui_gpu_resize_px(") { "" } else { "void ui_gpu_resize_px(UiGpu *, uint32_t, uint32_t, float) {}\n" }
     let corners = if probe.contains("bool ui_gpu_set_corners(") { "" } else { "bool ui_gpu_set_corners(UiGpu *, float) { return false; }\n" }
-    std.sys.write_text(cpath, "${probe}\nuint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }\n${resize_px}${corners}")?
+    let ground = if probe.contains("bool ui_gpu_set_ground(") { "" } else { "bool ui_gpu_set_ground(UiGpu *, float) { return true; }\n" }
+    std.sys.write_text(cpath, "${probe}\nuint32_t ui_gpu_max_dim(const UiGpu *) { return UI_MAX_IMAGE_DIM; }\n${resize_px}${corners}${ground}")?
     let argv: Vec<str> = ["clang", "-std=c23", "-Wall", "-Wextra", "-Wshadow", "-Werror", "-pthread", "-I."]
     for f in cflags { argv.push(f.clone()) }
     for a in [
@@ -10046,6 +10047,56 @@ int main(void) {
 }
 "##
         assert run_wayland_probe(probe)?
+    }
+}
+
+test "Linux lets the desktop through a window's ground and nothing else" {
+    if std.os.target_os() != 0u8 { return }
+    provide { std.sys.FsSys, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let probe: str = r##"#include "vendor/blood/ui/linux/wgpu_linux.c"
+#include <assert.h>
+
+static uint8_t px[64u * 64u * 4u];
+static QuadInst sq(float x, float y, float w, float h, float light, float a, uint32_t flags) {
+    return (QuadInst){ .rect = { x, y, w, h }, .fill = { light, light, light, a }, .flags = flags };
+}
+static const uint8_t *at(uint32_t x, uint32_t y) { return px + (y * 64u + x) * 4u; }
+static void frame(UiGpu *g, const QuadInst *q, uint32_t n) {
+    assert(ui_gpu_render_scene(g, NULL, 0, q, n, NULL, 0, NULL, 0, NULL, 0, NULL, 0, NULL, 0, 0.0f) > 0uLL);
+    assert(ui_gpu_read_pixels(g, px, sizeof(px)) == sizeof(px));
+}
+
+int main(void) {
+    UiGpu *g = ui_gpu_create(NULL, 64, 64, 1.0f);
+    assert(g);
+    const QuadInst q[] = {
+        sq(0, 0, 64, 64, 0.5f, 1.0f, UI_QUAD_SEE_THROUGH), // the window
+        sq(8, 8, 48, 48, 0.2f, 1.0f, UI_QUAD_SEE_THROUGH), // a pane on it
+        sq(16, 16, 16, 16, 1.0f, 1.0f, 0u),                // a cell with a color of its own
+        sq(40, 16, 8, 8, 1.0f, 0.5f, 0u),                  // a mark that is half there
+        sq(16, 24, 16, 8, 0.2f, 1.0f, UI_QUAD_SEE_THROUGH), // a ground that covers half of the cell
+    };
+    frame(g, q, 5);
+    uint8_t solid[sizeof(px)];
+    memcpy(solid, px, sizeof(px));
+    for (uint32_t i = 0; i < 64u * 64u; i++) assert(px[i * 4u + 3u] == 255u);
+    assert(ui_gpu_set_ground(g, 0.6f));
+    frame(g, q, 5);
+    // One ground on another lets through as much as one alone, and hides what was there.
+    assert(at(2, 2)[3] == 153u && at(12, 12)[3] == 153u && at(20, 28)[3] == 153u);
+    assert(at(20, 20)[3] == 255u && at(20, 20)[0] == solid[(20u * 64u + 20u) * 4u]);
+    assert(abs((int)at(44, 20)[3] - 204) <= 1);
+    // The colors are multiplied by alpha, for the compositor.
+    assert(at(2, 2)[0] < solid[(2u * 64u + 2u) * 4u] && at(2, 2)[0] > 0u);
+    ui_gpu_set_ground(g, 1.0f);
+    frame(g, q, 5);
+    assert(memcmp(px, solid, sizeof(px)) == 0);
+    ui_gpu_destroy(g);
+    return 0;
+}
+"##
+        let .Some(ran) = run_gpu_probe(probe)? else { return }
+        assert ran.status is .Code(0)
     }
 }
 

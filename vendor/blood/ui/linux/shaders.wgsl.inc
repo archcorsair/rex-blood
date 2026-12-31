@@ -425,6 +425,17 @@ fn corner_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(vec3<f32>(1.0 - txb_srgb_decode(keep)), 1.0 - keep);
 }
 
+// Over the whole window, for blending that takes everything from what is there: see ui_gpu_set_ground.
+@vertex
+fn cover_vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32((0x1Au >> vid) & 1u) * 2.0 - 1.0, 1.0 - f32((0x34u >> vid) & 1u) * 2.0, 0.0, 1.0);
+}
+
+@fragment
+fn cover_fs() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
 // Vibrancy hole punch (kind 1): clears premultiplied RGB and alpha by (1 - fill_cov) under
 // vibrancy_pso (Zero, OneMinusSrcAlpha) so whatever lies behind the surface shows through cleanly.
 @fragment

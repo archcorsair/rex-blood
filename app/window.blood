@@ -32,10 +32,10 @@ struct Win {
 
 /// What the window was set up with: the fonts from the config and the desktop, and whose title bar.
 @derive(Eq)
-struct WinLook { font: str = "", style: str = "", desk: str = "", size: f32 = 0.0, own: Vec<(str, str, f32)> = [], line: f32 = 0.0, ligatures: bool = true, title_bar: bool = false, zoom: f32 = 100.0 }
+struct WinLook { font: str = "", style: str = "", desk: str = "", size: f32 = 0.0, own: Vec<(str, str, f32)> = [], line: f32 = 0.0, ligatures: bool = true, title_bar: bool = false, zoom: f32 = 100.0, clear: f32 = 0.0, blur: bool = true }
 
 fn WinLook.of(u: Ui) -> WinLook {
-    WinLook { font: u.cfg.font.clone(), style: u.cfg.font_style.clone(), desk: u.desk_mono.clone(), size: u.cfg.font_size, own: u.own_text.clone(), line: u.cfg.line_height, ligatures: u.cfg.ligatures, title_bar: u.cfg.desktop_title_bar, zoom: u.cfg.zoom }
+    WinLook { font: u.cfg.font.clone(), style: u.cfg.font_style.clone(), desk: u.desk_mono.clone(), size: u.cfg.font_size, own: u.own_text.clone(), line: u.cfg.line_height, ligatures: u.cfg.ligatures, title_bar: u.cfg.desktop_title_bar, zoom: u.cfg.zoom, clear: u.cfg.window_transparency, blur: u.cfg.background_blur }
 }
 
 /// Goes around the panes' own corners at the gap's distance.
@@ -46,8 +46,12 @@ fn decorations_for(u: Ui) -> ui.WindowDecorations { if u.cfg.desktop_title_bar {
 /// The name of the `.desktop` file, by which Plasma finds the icon.
 pub const APP_ID: str = "io.github.archcorsair.RexBlood"
 
+fn window_defaults(u: Ui) -> ui.WindowDefaults {
+    ui.WindowDefaults { app_id: APP_ID, decorations: decorations_for(u), corner_radius: WINDOW_R, shadow: true, see_through: u.cfg.window_transparency > 0.0, quit_chord: false, fullscreen_keys: false }
+}
+
 fn Win.open(mut u: Ui, title: str) -> Win needs { ui.WindowHost, ui.LinuxHost } {
-    ui.set_window_defaults(ui.WindowDefaults { app_id: APP_ID, decorations: decorations_for(u), corner_radius: WINDOW_R, shadow: true, quit_chord: false, fullscreen_keys: false })
+    ui.set_window_defaults(window_defaults(u))
     let sh = ui.Window.open(u.w, u.h, title, if u.dark() { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, .Standard {})
     let _ = sh.set_min_size(420.0, 260.0)
     let w = Win.on(move sh, u)
@@ -90,11 +94,12 @@ fn Win.load_fonts(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
     u.repaint()
 }
 
-/// Takes up settings that changed: the font, the zoom, and whose title bar to show.
+/// Takes up settings that changed: the font, the zoom, how much shows through, and whose title bar to show.
 fn Win.follow(mut w: Win, mut u: Ui) needs { ui.WindowHost, ui.LinuxHost } {
     let now = WinLook.of(u)
     if w.look == now { return }
     if w.look.title_bar != now.title_bar { let _ = w.sh.set_decorations(decorations_for(u)); w.read_state(mut u) }
+    if (w.look.clear, w.look.blur) != (now.clear, now.blur) { u.sees = w.sh.see_through(std.f32.round(1000.0 - now.clear * 10.0).to_i32(), now.blur) }
     let zoomed = w.look.zoom != now.zoom && w.sh.zoom(std.f32.round(now.zoom * 10.0).to_i32())
     w.load_fonts(mut u)
     // The next frame is laid out for the points the window has now.
@@ -356,6 +361,7 @@ fn Win.paint(mut w: Win, mut u: Ui, now: u64) needs { ui.WindowHost, ui.LinuxHos
     if !w.first && !u.dirty && !w.sh.has_pending_submit() && now - w.drawn_ns < FRAME_NS { return }
     let kind = w.compose(mut u, stale)
     if !(kind is .Idle) || w.sh.has_pending_submit() {
+        if u.pal.clear && u.quick_radii() is .Some(_) { let s = u.quick_shape(); let _ = w.sh.set_shape(s.0, s.1, u.quick_r(), s.2) }
         let _ = w.sh.present(mut w.scene, kind, w.scene.wants_frame())
         w.drawn_ns = now
         w.first = false

@@ -167,4 +167,13 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   release as before: with their place over its own window, outside it elsewhere. On Wayland each request is answered on a thread of
   its own, at most 16 at once and 2 seconds long, so a slow reader never holds up the window. `shm_image` in `frame_linux.h` was part
   of `shadow_draw`.
+- **See-through windows.** `Style.see_through` and `PaintRect.see_through` (`QUAD_SEE_THROUGH`) mark what belongs to a window's own ground,
+  and `Window.see_through` (`ui/window/linux.blood`, control 9 in `shell_linux.c`) says how opaque that is. Text, borders, shadows and
+  every other quad stay solid. `ui_gpu_set_ground` in `wgpu_linux.c` blends the marked quads' alpha with a constant and multiplies the
+  colors by alpha in a last pass (`cover_vs`, `cover_fs`); at 1 there is no extra pass and pictures are the same as before.
+  `gpu/encode.blood` draws a marked surface's shadow, ground and border as quads of their own. A see-through window has no opaque region
+  (`wayland_dress`), and its shadow is left out under it (`frame_linux.h`). X11 needs a compositor and a window with alpha, which
+  `WindowDefaults.see_through` asks for before it opens. Checked in `linux_shell_tests.blood`.
+- **Blur behind a window.** `blur_linux.h` asks for it by `ext-background-effect-v1` (`third_party/`) or KDE's `org_kde_kwin_blur`, in the
+  shape of the window. `Window.set_shape` (control 10) gives the shape of a layer surface's content while it slides. Wayland only.
 - `ui/examples` is ours, not upstream's: a window with a text field and an echoing terminal pane, to look at in KWin.

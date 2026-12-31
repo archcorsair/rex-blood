@@ -99,6 +99,10 @@ pub struct Config {
     pub idle_in_activity: bool = true
     /// How large the window draws everything, in percent.
     pub zoom: f32 = 100.0
+    /// How much of the desktop shows through the window's and the panes' background, in percent.
+    pub window_transparency: f32 = 0.0
+    /// The desktop blurs what shows through.
+    pub background_blur: bool = true
     pub sidebar_width: f32 = SIDE_W
     pub sidebar_font_size: f32 = 13.0
     /// Panes move to their place, and pop in and out.
@@ -122,6 +126,8 @@ pub const FONT_MAX: f32 = 48.0
 pub const CURSOR_MIN: f32 = 0.5
 pub const CURSOR_MAX: f32 = 3.0
 pub const QUICK_MIN: f32 = 20.0
+/// More would leave text on a busy desktop with too little ground to be read on.
+pub const TRANSPARENCY_MAX: f32 = 80.0
 
 /// The next larger or smaller zoom, or the same at the end.
 pub fn zoom_beside(now: f32, larger: bool) -> f32 {
@@ -264,6 +270,8 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "line_height" => set_num(mut c.line_height, val, 0.8, 2.0)
         "padding" => set_num(mut c.padding, val, 0.0, 64.0)
         "zoom" => set_num(mut c.zoom, val, ZOOMS[0], ZOOMS[ZOOMS.len() - 1])
+        "window_transparency" => set_num(mut c.window_transparency, val, 0.0, TRANSPARENCY_MAX)
+        "background_blur" => set_bool(mut c.background_blur, val)
         "sidebar_width" => set_num(mut c.sidebar_width, val, SIDE_MIN, SIDE_MAX)
         "sidebar_font_size" => set_num(mut c.sidebar_font_size, val, SIDE_FONT_MIN, SIDE_FONT_MAX)
         "pane_headers" => set_bool(mut c.pane_headers, val)

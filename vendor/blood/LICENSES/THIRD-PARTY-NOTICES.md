@@ -193,7 +193,8 @@ tests in `sourcegraph/zoekt/index/*_test.go` using fresh synthetic data.
 The generated Wayland protocol client stubs in `pkg/ui/linux/third_party/`
 (`xdg-shell-client-protocol.h`, `xdg-shell-protocol.c`,
 `xdg-decoration-unstable-v1-client-protocol.h`, `xdg-decoration-unstable-v1-protocol.c`,
-`cursor-shape-v1-client-protocol.h`, and `cursor-shape-v1-protocol.c`) are produced from
+`cursor-shape-v1-client-protocol.h`, `cursor-shape-v1-protocol.c`,
+`ext-background-effect-v1-client-protocol.h`, and `ext-background-effect-v1-protocol.c`) are produced from
 upstream `wayland-protocols` XML definitions and retain their upstream MIT headers.
 
 - `xdg-shell`: Copyright © 2008-2013 Kristian Høgsberg; Copyright © 2013 Rafael Antognolli;
@@ -201,6 +202,8 @@ upstream `wayland-protocols` XML definitions and retain their upstream MIT heade
   Copyright © 2015-2017 Samsung Electronics Co., Ltd; Copyright © 2015-2017 Red Hat Inc.
 - `xdg-decoration-unstable-v1`: Copyright © 2018 Simon Ser
 - `cursor-shape-v1`: Copyright 2018 The Chromium Authors; Copyright 2023 Simon Ser
+- `ext-background-effect-v1`: Copyright (C) 2015 Martin Gräßlin; Copyright (C) 2015 Marco Martin;
+  Copyright (C) 2020 Vlad Zahorodnii; Copyright (C) 2024 Xaver Hugl
 - Licensed under the MIT License (text below)
 - Source: <https://gitlab.freedesktop.org/wayland/wayland-protocols>
 

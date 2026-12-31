@@ -361,6 +361,8 @@ pub struct Ui {
     pub quick_info: QuickInfo = QuickInfo {}
     /// There is a window that isn't for one tab only, so a tab in a window of its own can go back there.
     pub main_there: bool = false
+    /// What the desktop does for a see-through window. Known once the window asked to be one.
+    pub sees: ui.SeeThrough = ui.SeeThrough {}
     /// Start the program again once this window is closed.
     pub restart: bool = false
     pub past: KeysPast = .None
@@ -588,6 +590,7 @@ pub fn Ui.repaint(mut u: Ui) {
     let dark = u.dark()
     let t = u.term_theme()
     u.pal = u.pal_for(dark)
+    u.pal.clear = u.cfg.window_transparency > 0.0 && u.sees.window
     for p in mut u.panes { style_pane(mut p.term, t, dark, u.cfg, u.fonts, text_pt(u.own_text, u.cfg, p.host, p.block)) }
     // Programs hear of a theme's colors once those are saved.
     if u.theme_edit is .None { u.colors = colors_text(t, dark) }

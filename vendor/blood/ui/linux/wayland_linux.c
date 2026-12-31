@@ -737,6 +737,7 @@ static const struct wl_keyboard_listener kbd_l = {
 
 #include "frame_linux.h"
 #include "drag_out_wayland.h"
+#include "blur_linux.h"
 
 // The compositor accepts only the latest enter serial, even for the default arrow.
 static bool apply_cursor(LinuxShell *s, uint32_t kind) {
@@ -1523,6 +1524,7 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
             }
         }
     } else if (s->has_shadow && frame_bind(s, reg, name, iface)) {
+    } else if (blur_bind(s, reg, name, iface)) {
     } else if (strcmp(iface, zwp_primary_selection_device_manager_v1_interface.name) == 0) {
         if (primary_bind(s, reg, name)) primary_ensure_device(s);
     } else if (strcmp(iface, wl_seat_interface.name) == 0 && !s->wl_seat) {
@@ -1566,6 +1568,7 @@ static void drop_output(LinuxShell *s, uint32_t i) {
 static void reg_remove(void *d, struct wl_registry *r, uint32_t name) {
     (void)r;
     LinuxShell *s = ((WaylandRegistry *)d)->shell;
+    blur_forget(s, name);
     for (uint32_t i = 0; i < s->out_n; i++) {
         if (s->wl_out[i] && s->out_name[i] == name) {
             output_left(s, i);
@@ -1629,6 +1632,7 @@ static bool create_toplevel(LinuxShell *s, const char *app_id) {
 UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     primary_release(s);
     frame_release(s);
+    blur_release(s);
     wl_clip_release(s);
 #if UI_LINUX_HAS_TEXT_INPUT
     if (s->ti) { zwp_text_input_v3_destroy(s->ti); s->ti = NULL; }
@@ -2071,9 +2075,13 @@ static bool client_decorated(const LinuxShell *s) {
                           (s->client_deco && (s->state & UI_DISPLAY_WINDOW_FULLSCREEN)));
 }
 
+UI_LINUX_INTERNAL uint64_t wayland_see_through(const LinuxShell *s) {
+    return UI_SEE_THROUGH_WINDOW | (blur_can(s) ? UI_SEE_THROUGH_BLUR : 0u);
+}
+
 // Before each frame: the corners, the shadow and what they mean to the compositor, in its commit.
 UI_LINUX_INTERNAL void wayland_dress(LinuxShell *s) {
-    if ((!(s->corner_pt > 0.0f) && !s->frame) || !s->xdg_surf) return;
+    if (((!(s->corner_pt > 0.0f) && !s->frame) || !s->xdg_surf) && !s->blur) return;
     // Alone on the screen: `state` has a bit for each thing that a corner may meet.
     bool alone = client_decorated(s) && s->state == 0u;
     float us = ui_scale_of(s);
@@ -2081,15 +2089,17 @@ UI_LINUX_INTERNAL void wayland_dress(LinuxShell *s) {
     uint32_t h = s->surf_h ? s->surf_h : (uint32_t)fmaxf(roundf((float)s->h_pt * us), 1.0f);
     int32_t cut = ui_gpu_set_corners(s->gpu, alone ? s->corner_pt : 0.0f) ? (int32_t)ceilf(s->corner_pt * us) : 0;
     if (w != s->dressed_w || h != s->dressed_h || cut != s->dressed_cut) {
-        struct wl_region *solid = wl_compositor_create_region(s->wl_comp);
+        // A panel never says that it is solid: what it draws may leave some of it empty.
+        struct wl_region *solid = s->is_panel || s->see_through > 0.0f ? NULL : wl_compositor_create_region(s->wl_comp);
         if (solid) {
             wl_region_add(solid, cut, 0, (int32_t)w - 2 * cut, (int32_t)h);
             wl_region_add(solid, 0, cut, (int32_t)w, (int32_t)h - 2 * cut);
             wl_surface_set_opaque_region(s->wl_surf, solid);
             wl_region_destroy(solid);
-        }
+        } else if (s->see_through > 0.0f) wl_surface_set_opaque_region(s->wl_surf, NULL);
+        blur_place(s, w, h, cut > 0);
         // The shadow is no part of the window to the desktop.
-        xdg_surface_set_window_geometry(s->xdg_surf, 0, 0, (int32_t)w, (int32_t)h);
+        if (s->xdg_surf) xdg_surface_set_window_geometry(s->xdg_surf, 0, 0, (int32_t)w, (int32_t)h);
         s->dressed_w = w;
         s->dressed_h = h;
         s->dressed_cut = cut;

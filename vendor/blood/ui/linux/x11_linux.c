@@ -1217,6 +1217,22 @@ static xcb_visualid_t x11_argb_visual(xcb_screen_t *screen) {
     return XCB_NONE;
 }
 
+// A window keeps the visual it was made with, so one without alpha has to be opened again. Without a compositor nothing shows
+// through any window.
+UI_LINUX_INTERNAL uint64_t x11_see_through(LinuxShell *s) {
+    char name[32];
+    xcb_screen_iterator_t it = xcb_setup_roots_iterator(xcb_get_setup(s->xcb));
+    int n = 0;
+    while (it.rem && it.data->root != s->xroot) { xcb_screen_next(&it); n++; }
+    if (!it.rem) return 0u;
+    (void)snprintf(name, sizeof(name), "_NET_WM_CM_S%d", n);
+    xcb_get_selection_owner_reply_t *r = xcb_get_selection_owner_reply(s->xcb, xcb_get_selection_owner(s->xcb, intern(s->xcb, name)), NULL);
+    bool composited = r && r->owner != XCB_WINDOW_NONE;
+    free(r);
+    if (!composited || !x11_argb_visual(it.data)) return 0u;
+    return s->x11_argb_colormap ? UI_SEE_THROUGH_WINDOW : UI_SEE_THROUGH_RESTART;
+}
+
 static bool x11_create_window(LinuxShell *s, xcb_screen_t *scr, uint32_t events, bool override_redirect, xcb_visualid_t argb) {
     uint32_t mask = XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK;
     xcb_create_window_value_list_t attrs = {
@@ -1342,7 +1358,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
                  | XCB_EVENT_MASK_POINTER_MOTION | XCB_EVENT_MASK_LEAVE_WINDOW;
     }
     bool override_redirect = s->no_key || s->is_overlay;
-    xcb_visualid_t argb = s->is_panel ? x11_argb_visual(scr) : XCB_NONE;
+    xcb_visualid_t argb = s->wants_argb ? x11_argb_visual(scr) : XCB_NONE;
     bool created = argb && x11_create_window(s, scr, ev_mask, override_redirect, argb);
     if (!created && !x11_create_window(s, scr, ev_mask, override_redirect, XCB_NONE)) return false;
     uint32_t tlen = (uint32_t)strlen(s->title);

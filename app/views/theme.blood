@@ -47,6 +47,8 @@ pub struct Palette {
     pub warn: ui.Color
     /// How much of an unfocused pane fades into its card.
     pub fade: f32
+    /// The desktop shows through the ground and the panes. What lies on them stays solid.
+    pub clear: bool = false
 }
 
 /// How much of the text color is over the ground behind a button under the pointer, and a pressed one.

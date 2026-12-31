@@ -182,7 +182,7 @@ fn draw_melt(u: Ui, mut v: ui.View<Msg>) {
                 let y = m.fallen(k, secs)
                 down.push(y)
                 // A little wider than the column, so that no gap shows between two.
-                if y < m.at.h { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.left(k), y, m.left(k + 1) - m.left(k) + 0.5, m.at.h - y), fill: m.ground }) }
+                if y < m.at.h { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.left(k), y, m.left(k + 1) - m.left(k) + 0.5, m.at.h - y), fill: m.ground, see_through: u.pal.clear }) }
             }
             for f in m.fills { if f.1.y + down[f.0] < m.at.h { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(f.1.x, f.1.y + down[f.0], f.1.w + 0.5, f.1.h), fill: f.2 }) } }
             for x in m.marks {
@@ -206,7 +206,7 @@ fn draw_melt(u: Ui, mut v: ui.View<Msg>) {
             draw_signs(mut v, m, down, false)
             if m.veil > 0.0 {
                 v.stack("veil", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-                    for k in 0..down.len() { if down[k] < m.at.h { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.left(k), down[k], m.left(k + 1) - m.left(k), m.at.h - down[k]), fill: m.ground.with_alpha(m.veil) }) } }
+                    for k in 0..down.len() { if down[k] < m.at.h { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(m.left(k), down[k], m.left(k + 1) - m.left(k), m.at.h - down[k]), fill: m.ground.with_alpha(m.veil), see_through: u.pal.clear }) } }
                 }
             }
             draw_signs(mut v, m, down, true)

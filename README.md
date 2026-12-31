@@ -347,6 +347,8 @@ app_icon = "crimson"        # blood red; or "sunset", the one it starts with
 sidebar_width = 250
 sidebar_font_size = 13      # 11 to 16
 zoom = 100                  # 80 to 200 percent: the size of everything in the window, terminals too
+window_transparency = 0     # up to 80 percent: how much of the desktop shows through the window and its panes
+background_blur = true      # blurs what shows through, on desktops that can, such as Plasma
 pane_headers = true         # each pane's program and folder, above it
 desktop_title_bar = false   # true: the desktop's own title bar above the toolbar
 back_buttons = false        # true: buttons to go back and forward between panes
@@ -409,6 +411,7 @@ copy is yours to edit. Saving in the editor changes nothing in the file but the 
 - Servers behind a login page can't be added
 - Secure connections need TLS 1.3
 - On X11 there are no input methods or round corners, and a shadow only where the desktop draws one
+- A see-through window on X11 needs a compositor, shows after you restart the app, and has no blur
 - Slanted text needs a font with a real italic, and emoji fonts in the COLRv1 and SVG formats are skipped
 - Arabic letters in a terminal are not joined
 - Shortcuts from `init.lua` don't work in copy mode

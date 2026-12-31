@@ -13,11 +13,13 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 75] = [
+const SETTING_ROWS: [SettingRow; 77] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
     SettingRow { page: .Look, group: "Window", key: "zoom", name: "Zoom", note: "Size of everything in the window, terminals too", more: "interface scale bigger larger smaller percent" }
+    SettingRow { page: .Look, group: "Window", key: "window_transparency", name: "Window transparency", note: "Let the desktop show through the window and its panes", more: "transparent background opacity see through translucent alpha" }
+    SettingRow { page: .Look, group: "Window", key: "background_blur", name: "Background blur", note: "Blur what shows through the window", more: "frosted transparency behind" }
     SettingRow { page: .Look, group: "Window", key: "sidebar_font_size", name: "Sidebar text size", note: "Tabs and sessions in the sidebar", more: "font" }
     SettingRow { page: .Look, group: "Window", key: "desktop_title_bar", name: "Desktop title bar", note: "Show the desktop's own title bar above the toolbar", more: "window decorations" }
     SettingRow { page: .Look, group: "Window", key: "back_buttons", name: "Back and forward buttons", note: "Go to the panes you were in before", more: "navigate history toolbar" }

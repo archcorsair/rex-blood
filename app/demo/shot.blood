@@ -83,6 +83,7 @@ pub fn run_shot(move o: ShotOptions) -> u8 needs { ui.WindowHost, ui.LinuxHost }
     u.scale = o.scale
     u.keys = settings.Keymap.build([])
     set_scene(mut u, o.scene)
+    if u.cfg.window_transparency > 0.0 { u.sees = sh.see_through(std.f32.round(1000.0 - u.cfg.window_transparency * 10.0).to_i32(), false) }
     load_state(mut u, if o.scene.starts_with("theme:") { themes_state() } else { demo_state() }, 1_000_000_000)
     open_scene(mut u, o.scene)
     fit_panes(mut u, 1_000_000_000)
@@ -126,6 +127,7 @@ fn set_scene(mut u: Ui, name: str) {
         "sidebar" | "card" | "card-picture" | "marks" | "disconnected" | "host-menu" | "minimized-side" | "login-needed" | "elsewhere-side" => u.cfg.tabs = .Side
         "buttons-left" => { u.chrome.left = [.Close, .Minimize, .Maximize]; u.chrome.right = [] }
         "desktop-title-bar" => u.chrome.client = false
+        "see-through" => u.cfg.window_transparency = 40.0
         _ => {}
     }
 }

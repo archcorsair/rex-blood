@@ -15,6 +15,7 @@
 #include "third_party/fractional-scale-v1-client-protocol.h"
 #include "third_party/primary-selection-unstable-v1-client-protocol.h"
 #include "third_party/xdg-activation-v1-client-protocol.h"
+#include "third_party/ext-background-effect-v1-client-protocol.h"
 #if UI_LINUX_HAS_TEXT_INPUT
 #include "third_party/text-input-unstable-v3-client-protocol.h"
 #endif
@@ -110,6 +111,12 @@ typedef struct DragOffer {
 #define UI_TAKE_DROPPED_TEXT    2u
 // The one of blood_linux_window_control that both desktops share. The others are where they are done.
 #define UI_CONTROL_ZOOM 8u
+#define UI_CONTROL_SEE_THROUGH 9u
+#define UI_CONTROL_SHAPE 10u
+// What it answers.
+#define UI_SEE_THROUGH_WINDOW  1u
+#define UI_SEE_THROUGH_BLUR    2u
+#define UI_SEE_THROUGH_RESTART 4u
 
 // HostEvent.mods, as the Mac host sends them.
 #define MOD_PRIMARY 1u
@@ -249,6 +256,13 @@ typedef struct LinuxShell {
     uint32_t              frame_edge; // the edge under a pointer that is over the shadow, or 0
     uint32_t              dressed_w, dressed_h; // what the opaque region and the window geometry are set for
     int32_t               dressed_cut;
+    float                 see_through; // how much the window's own ground lets through, 0 to 1
+    bool                  wants_blur;
+    bool                  wants_argb; // X11: whether it is to have a window that can be see-through
+    struct UiBlur        *blur; // blur_linux.h; NULL without a protocol for it
+    // Where in the surface a layer surface's content is, for the blur behind it: its offset, and the round corners from the top
+    // left clockwise, a bit for each.
+    struct { int32_t x, y; float radius; uint32_t round; } shape;
     uint32_t              edge_cursor; // xdg_toplevel resize edge whose cursor to show, or 0
     double                ptr_x, ptr_y;
     // What wl_pointer has said about scrolling since its last frame, across ([1]) and down ([0]).
@@ -383,6 +397,8 @@ UI_LINUX_INTERNAL float    ui_scale_of(const LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_window_control(LinuxShell *s, uint32_t op, int32_t a, int32_t b);
 UI_LINUX_INTERNAL uint64_t wayland_zoom(LinuxShell *s, float next);
 UI_LINUX_INTERNAL void wayland_dress(LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t wayland_see_through(const LinuxShell *s);
+UI_LINUX_INTERNAL uint64_t x11_see_through(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_primary_read(LinuxShell *s, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL uint64_t wayland_offered_image(LinuxShell *s, bool dropped, int32_t *fd);
 UI_LINUX_INTERNAL uint64_t wayland_offered_text(LinuxShell *s, uint32_t what, uint8_t *out, uint64_t cap);

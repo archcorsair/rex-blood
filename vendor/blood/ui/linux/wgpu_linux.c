@@ -111,6 +111,9 @@ struct UiGpu {
     WGPURenderPipeline  quad_pso;
     WGPURenderPipeline  vibrancy_pso;
     WGPURenderPipeline  corner_pso;
+    // Made when a window is first see-through; NULL until then.
+    WGPURenderPipeline  ground_pso;
+    WGPURenderPipeline  cover_pso;
     WGPURenderPipeline  glyph_pso;
     WGPURenderPipeline  stroke_pso;
     WGPURenderPipeline  image_pso;
@@ -156,6 +159,8 @@ struct UiGpu {
     // Whether an opaque window shows what is behind its corners, and how far they are cut.
     bool                cut_corners;
     float               corner_pt;
+    // How much quads with QUAD_SEE_THROUGH hide of what is behind the window, 1 for all of it.
+    float               ground;
     bool                headless;
     bool                theme_light;
     uint32_t            width_pt, height_pt;
@@ -790,6 +795,7 @@ UiGpu *ui_gpu_create(const UiSurface *surf, uint32_t width_pt, uint32_t height_p
     g->height_pt = height_pt > 0 ? height_pt : 1u;
     g->scale = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
     g->headless = !surf || surf->kind == UI_SURFACE_HEADLESS;
+    g->ground = 1.0f;
     g->surface_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
     g->view_fmt = WGPUTextureFormat_BGRA8UnormSrgb;
 
@@ -938,6 +944,28 @@ bool ui_gpu_set_corners(UiGpu *g, float radius_pt) {
     }
     g->corner_pt = g->cut_corners && radius_pt > 0.0f ? radius_pt : 0.0f;
     return g->corner_pt > 0.0f;
+}
+
+// Colors are blended as if every ground were solid, and only alpha says that it isn't, so what fades into a ground or lies half
+// over it looks as it does on a solid one. In the end cover_pso multiplies the colors by the alpha they came to.
+bool ui_gpu_set_ground(UiGpu *g, float alpha) {
+    if (!g) return false;
+    if (alpha < 1.0f && !g->headless) ui_gpu_enable_transparency(g);
+    WGPUCompositeAlphaMode mode = alpha < 1.0f ? g->alpha_mode : g->panel_alpha_mode;
+    bool can = g->headless || mode == WGPUCompositeAlphaMode_Premultiplied || mode == WGPUCompositeAlphaMode_Inherit;
+    if (can && alpha < 1.0f && !g->ground_pso) {
+        WGPUBlendState blend = {
+            .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+            .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Constant, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+        };
+        g->ground_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "quad_fs", blend);
+        blend.color.srcFactor = blend.alpha.srcFactor = WGPUBlendFactor_Zero;
+        blend.color.dstFactor = WGPUBlendFactor_DstAlpha;
+        blend.alpha.dstFactor = WGPUBlendFactor_One;
+        g->cover_pso = make_pso_with_blend(g, g->frame_pl, "cover_vs", "cover_fs", blend);
+    }
+    g->ground = can && alpha < 1.0f && g->ground_pso && g->cover_pso ? fmaxf(alpha, 0.0f) : 1.0f;
+    return can;
 }
 
 void ui_gpu_set_theme(UiGpu *g, bool light) {
@@ -1122,16 +1150,21 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
     wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
 }
 
-// Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
-// preserving exact painter's order.
+static WGPURenderPipeline quad_pso_of(const UiGpu *g, const QuadInst *q) {
+    if (q->kind == 1u) return g->vibrancy_pso;
+    return g->ground < 1.0f && (q->flags & UI_QUAD_SEE_THROUGH) != 0u ? g->ground_pso : g->quad_pso;
+}
+
+// Coalesces contiguous runs of regular quads, see-through ones and QUAD_VIBRANCY (kind == 1) hole
+// punches while preserving exact painter's order.
 static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
     if (count == 0) return;
     uint32_t i = first, end = first + count;
     while (i < end) {
-        bool is_vib = g->quads[i].kind == 1u;
+        WGPURenderPipeline pso = quad_pso_of(g, &g->quads[i]);
         uint32_t j = i + 1;
-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
-        wgpuRenderPassEncoderSetPipeline(rp, is_vib ? g->vibrancy_pso : g->quad_pso);
+        while (j < end && quad_pso_of(g, &g->quads[j]) == pso) j++;
+        wgpuRenderPassEncoderSetPipeline(rp, pso);
         wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
         i = j;
     }
@@ -1592,7 +1625,7 @@ uint64_t ui_gpu_render_scene(
     ca.view = view;
     ca.loadOp = WGPULoadOp_Clear;
     ca.storeOp = WGPUStoreOp_Store;
-    ca.clearValue = ((transparent && !g->cut_corners) || g->post_next) ? (WGPUColor){0}
+    ca.clearValue = ((transparent && !g->cut_corners) || g->ground < 1.0f || g->post_next) ? (WGPUColor){0}
         : g->theme_light
             ? (WGPUColor){ srgb_to_lin(236), srgb_to_lin(236), srgb_to_lin(236), 1.0 }
             : (WGPUColor){ srgb_to_lin(22), srgb_to_lin(22), srgb_to_lin(24), 1.0 };
@@ -1607,6 +1640,7 @@ uint64_t ui_gpu_render_scene(
         return 0;
     }
     wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
+    if (g->ground < 1.0f) wgpuRenderPassEncoderSetBlendConstant(rp, &(WGPUColor){ g->ground, g->ground, g->ground, g->ground });
     draw_layer(g, rp, 0u, base_q, 0u, base_t, 0u, base_i, s_src, 0u, base_s,
         base_g + ov_g, base_ig, 0u, base_g,
         base_max_band, base_mask, base_ig_mask,
@@ -1619,6 +1653,12 @@ uint64_t ui_gpu_render_scene(
         (ic_prefix && ov_max_band) ? ov_ig_first : NULL, (ic_prefix && ov_max_band) ? ov_ig_count : NULL,
         ov_g_mask,
         ov_max_band ? ov_g_first : NULL, ov_max_band ? ov_g_count : NULL);
+    if (g->ground < 1.0f) {
+        // The compositor multiplies sRGB values by alpha. Here they are linear, where multiplying twice comes close to it. A
+        // picture gets its colors divided by alpha again as they are.
+        wgpuRenderPassEncoderSetPipeline(rp, g->cover_pso);
+        wgpuRenderPassEncoderDraw(rp, 6, g->headless ? 1 : 2, 0, 0);
+    }
     if (g->corner_pt > 0.0f) {
         wgpuRenderPassEncoderSetPipeline(rp, g->corner_pso);
         wgpuRenderPassEncoderDraw(rp, 6, 4, 0, 0);
@@ -2093,8 +2133,8 @@ void ui_gpu_destroy(UiGpu *g) {
     if (g->color_tex) wgpuTextureRelease(g->color_tex);
     WGPUBuffer bufs[6] = { g->uni_buf, g->quad_buf, g->glyph_buf, g->clip_buf, g->stroke_buf, g->image_buf };
     for (int i = 0; i < 6; i++) if (bufs[i]) wgpuBufferRelease(bufs[i]);
-    WGPURenderPipeline psos[6] = { g->quad_pso, g->vibrancy_pso, g->corner_pso, g->glyph_pso, g->stroke_pso, g->image_pso };
-    for (int i = 0; i < 6; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
+    WGPURenderPipeline psos[8] = { g->quad_pso, g->vibrancy_pso, g->corner_pso, g->ground_pso, g->cover_pso, g->glyph_pso, g->stroke_pso, g->image_pso };
+    for (int i = 0; i < 8; i++) if (psos[i]) wgpuRenderPipelineRelease(psos[i]);
     if (g->image_pl) wgpuPipelineLayoutRelease(g->image_pl);
     if (g->frame_pl) wgpuPipelineLayoutRelease(g->frame_pl);
     if (g->image_bgl) wgpuBindGroupLayoutRelease(g->image_bgl);
@@ -2128,6 +2168,7 @@ uint64_t blood_linux_draws_in_software(void) { return 0u; }
 
 void ui_gpu_enable_transparency(UiGpu *g) { (void)g; }
 bool ui_gpu_set_corners(UiGpu *g, float radius_pt) { (void)g; (void)radius_pt; return false; }
+bool ui_gpu_set_ground(UiGpu *g, float alpha) { (void)g; (void)alpha; return false; }
 
 void ui_gpu_set_theme(UiGpu *g, bool light) { (void)g; (void)light; }
 

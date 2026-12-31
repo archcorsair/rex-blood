@@ -41,12 +41,15 @@ pub struct WindowDefaults {
     /// Whether such a window has a shadow, while its corners meet nothing. The shadow is outside the
     /// window and none of its size; the window can be resized by the ten points of it nearest the edge.
     pub shadow: bool = false
+    /// Whether `Window.see_through` may be used. X11 has to know when the window opens; Wayland does without.
+    pub see_through: bool = false
 }
 
 priv const DEFAULTS_CLIENT_DECORATIONS: u64 = 1
 priv const DEFAULTS_NO_QUIT_CHORD: u64 = 2
 priv const DEFAULTS_NO_FULLSCREEN_KEYS: u64 = 4
 priv const DEFAULTS_SHADOW: u64 = 8
+priv const DEFAULTS_SEE_THROUGH: u64 = 16
 priv const DEFAULTS_RADIUS_SHIFT: u64 = 16
 
 /// Sets what every window opened after this starts with. Call it before the first `Window.open`.
@@ -56,6 +59,7 @@ pub fn set_window_defaults(d: ui.WindowDefaults) needs { ui.LinuxHost } {
     if !d.quit_chord { flags |= DEFAULTS_NO_QUIT_CHORD }
     if !d.fullscreen_keys { flags |= DEFAULTS_NO_FULLSCREEN_KEYS }
     if d.shadow { flags |= DEFAULTS_SHADOW }
+    if d.see_through { flags |= DEFAULTS_SEE_THROUGH }
     if d.corner_radius > 0.0 {
         flags |= (std.num.min(d.corner_radius, 63.0) * 16.0).round().to_u64() << DEFAULTS_RADIUS_SHIFT
     }
@@ -75,6 +79,8 @@ priv const CONTROL_MENU: u32 = 5
 priv const CONTROL_DECORATIONS: u32 = 6
 priv const CONTROL_EDGE_CURSOR: u32 = 7
 priv const CONTROL_ZOOM: u32 = 8
+priv const CONTROL_SEE_THROUGH: u32 = 9
+priv const CONTROL_SHAPE: u32 = 10
 
 /// `edge` as `xdg_toplevel.resize_edge` numbers it.
 priv fn window_edge_code(edge: ui.WindowEdge) -> i32 {
@@ -141,6 +147,30 @@ pub fn Window.zoom(mut sh: ui.Window, milli: i32) -> bool needs { ui.LinuxHost }
     let ok = window_control(sh, CONTROL_ZOOM, milli, 0)
     if ok { sh.fontset_rev = sh.fontset_rev + 1 }
     ok
+}
+
+/// What the desktop can do for a see-through window.
+@derive(Copy, Eq, Show)
+pub struct SeeThrough {
+    pub window: bool = false
+    /// Whether it can blur what is behind one.
+    pub blur: bool = false
+    /// On X11, that the window has to be opened again first, with `WindowDefaults.see_through`.
+    pub reopen: bool = false
+}
+
+/// Makes everything drawn with `Style.see_through` `milli` thousandths opaque, from the next frame on. All else stays as it is.
+/// With `blur` the desktop blurs what is behind the window while that is less than 1000.
+pub fn Window.see_through(sh: ui.Window, milli: i32, blur: bool) -> ui.SeeThrough needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    let can = if handle == 0 { 0u64 } else { ui.LinuxHost.control(handle, CONTROL_SEE_THROUGH, milli, if blur { 1 } else { 0 }) }
+    ui.SeeThrough { window: can & 1 != 0, blur: can & 2 != 0, reopen: can & 4 != 0 }
+}
+
+/// Where in a layer surface its content is now, for the blur behind it: how far from its place, in points, and which corners
+/// `radius` rounds (1 top left, 2 top right, 4 bottom right, 8 bottom left).
+pub fn Window.set_shape(sh: ui.Window, x: i32, y: i32, radius: f32, corners: i32) -> bool needs { ui.LinuxHost } {
+    window_control(sh, CONTROL_SHAPE, x * 65536 + (y & 65535), (radius * 16.0).round().to_i32() * 16 + (corners & 15))
 }
 
 /// Asks the desktop to bring the window to the front and give it the keyboard. `token` is the one the

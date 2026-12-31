@@ -69,7 +69,7 @@ fn draw_glow(u: Ui, mut v: ui.View<Msg>, i: u64, g: Glow, w: f32, h: f32, bg: ui
     for n in 0..parts.len() {
         let r = parts[n]
         let s = ui.Rect.new(mx + (r.x - mx) * k, my + (r.y - my) * k, r.w * k, r.h * k)
-        at(mut v, "glow$n", std.f32.max(0.0, s.x), std.f32.max(0.0, s.y), s.w, s.h, v.style(ui.Style { bg: .Some(bg), clip_children: true })) { mut v =>
+        at(mut v, "glow$n", std.f32.max(0.0, s.x), std.f32.max(0.0, s.y), s.w, s.h, v.style(ui.Style { bg: .Some(bg), see_through: p.clear, clip_children: true })) { mut v =>
             v.decorative()
             // The same terminal again, a little larger, of which this shows the copied part.
             v.col("lens", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>

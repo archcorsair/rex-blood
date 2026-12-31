@@ -14,7 +14,7 @@ pub fn draw(u: Ui, mut v: ui.View<Msg>) {
 
 priv fn draw_window(u: Ui, mut v: ui.View<Msg>) {
     let p = u.pal
-    v.stack("root", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: u.h }, style: v.style(ui.Style { bg: .Some(p.ground), radii: u.quick_radii(), clip_children: true }) }) { mut v =>
+    v.stack("root", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: u.h }, style: v.style(ui.Style { bg: .Some(p.ground), see_through: p.clear, radii: u.quick_radii(), clip_children: true }) }) { mut v =>
         if u.guide.welcome { draw_welcome(u, mut v) } else if u.guide.left_ns is .Some(_) { draw_leaving(u, mut v, draw_app) } else { draw_app(u, mut v) }
         draw_overlay(u, mut v)
         draw_mark(u, mut v)

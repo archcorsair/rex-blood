@@ -228,6 +228,10 @@ void     ui_gpu_enable_transparency(UiGpu *g);
 // Cuts the corners of the window to a radius from the next frame on. False when the window cannot be
 // see-through: its corners stay square.
 bool     ui_gpu_set_corners(UiGpu *g, float radius_pt);
+// ui.engine.QUAD_SEE_THROUGH in QuadInst.flags: a part of the window's own ground.
+#define UI_QUAD_SEE_THROUGH 128u
+// How opaque such quads are from the next frame on. False when the window cannot be see-through.
+bool     ui_gpu_set_ground(UiGpu *g, float alpha);
 uint64_t blood_linux_draws_in_software(void);
 // Lines about the installed fixed-width fonts, as ui_fc_fixed_fonts (fonts_linux.h) writes them.
 uint64_t blood_linux_fixed_fonts(uint8_t *out, uint64_t cap);

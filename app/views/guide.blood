@@ -141,7 +141,7 @@ fn draw_leaving(u: Ui, mut v: ui.View<Msg>, app: |Ui, mut ui.View<Msg>| -> ()) {
     let old = if shown { 1.0 - eased(t / 0.62) } else { 0.0 }
     let new = if shown { 1.0 } else { eased(t / 0.8) }
     let st = v.style(ui.Style {
-        bg: .Some(p.ground), radius: WINDOW_R, clip_children: true, opacity: new, group_opacity: new < 1.0
+        bg: .Some(p.ground), see_through: p.clear, radius: WINDOW_R, clip_children: true, opacity: new, group_opacity: new < 1.0
         shadow_blur: 48.0, shadow_dy: 18.0, shadow_alpha: (if p.dark { 0.5 } else { 0.2 }) * (1.0 - k)
         scale: size, anchor_x: 0.0, anchor_y: 0.0
     })

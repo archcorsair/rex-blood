@@ -536,6 +536,11 @@ fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     let tw = std.f32.min(268.0, w - CARD_PAD * 2.0)
     setting(u, mut v, "tabs", w, p, tw) { mut v => segments(u, mut v, "tabs", if c.tabs is .Top { "top" } else { "sidebar" }, [("Across the top", "top"), ("In a sidebar", "sidebar")], tw, p, [], [.TopBar, .Sidebar]) }
     choice(u, mut v, "zoom", w, p)
+    let clear = c.window_transparency > 0.0
+    let seen: str = if !clear || u.sees.window { setting_row("window_transparency").note } else if u.sees.reopen { "Shows once you restart Rex Blood" } else { "This desktop can't show it" }
+    setting_now(u, mut v, "window_transparency", seen, w, p, STEPPER_W) { mut v => stepper(mut v, "window_transparency", "window transparency", c.window_transparency, 5.0, 0.0, settings.TRANSPARENCY_MAX, " %", p) }
+    let blurs: str = if clear && u.sees.window && !u.sees.blur { "This desktop doesn't blur behind windows" } else { setting_row("background_blur").note }
+    setting_now(u, mut v, "background_blur", blurs, w, p, SWITCH_W) { mut v => switch(u, mut v, "background_blur", setting_row("background_blur").name, c.background_blur, p) }
     setting(u, mut v, "sidebar_font_size", w, p, STEPPER_W) { mut v => stepper(mut v, "sidebar_font_size", "sidebar text size", c.sidebar_font_size, 1.0, settings.SIDE_FONT_MIN, settings.SIDE_FONT_MAX, " pt", p) }
     on_off(u, mut v, "desktop_title_bar", c.desktop_title_bar, w, p)
     on_off(u, mut v, "back_buttons", c.back_buttons, w, p)

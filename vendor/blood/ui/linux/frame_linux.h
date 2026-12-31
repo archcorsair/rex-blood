@@ -22,6 +22,7 @@ struct UiFrame {
     struct wl_shm           *shm;
     struct wl_buffer        *image, *old; // the one before stays until the desktop has the new one for sure
     float    radius;
+    bool     hollow; // the image has nothing under the window
     struct { struct wl_surface *surf; struct wl_subsurface *sub; struct wp_viewport *vp; } side[8];
     bool     shown, failed;
     uint32_t w, h;
@@ -68,14 +69,24 @@ static struct wl_buffer *shm_image(struct wl_shm *shm, uint32_t w, uint32_t h, u
     return out;
 }
 
-static struct wl_buffer *shadow_draw(struct wl_shm *shm, float radius) {
+// How much of a point a window at the origin covers, by the distance to its edge.
+static float window_at(float x, float y, float w, float h, float r) {
+    float qx = fabsf(x - w * 0.5f) - w * 0.5f + r, qy = fabsf(y - h * 0.5f) - h * 0.5f + r;
+    float cx = fmaxf(qx, 0.0f), cy = fmaxf(qy, 0.0f);
+    return fminf(fmaxf(0.5f - (sqrtf(cx * cx + cy * cy) + fminf(fmaxf(qx, qy), 0.0f) - r) * SHADOW_RES, 0.0f), 1.0f);
+}
+
+// `hollow` leaves out what lies under the window, which would show through one that is see-through.
+static struct wl_buffer *shadow_draw(struct wl_shm *shm, float radius, bool hollow) {
     uint32_t *px = NULL;
     struct wl_buffer *out = shm_image(shm, SHADOW_PX, SHADOW_PX, &px);
     if (!out) return NULL;
     const float win = 2.0f * SHADOW_IN + 1.0f;
     for (int y = 0; y < SHADOW_PX; y++) {
         for (int x = 0; x < SHADOW_PX; x++) {
-            float a = shadow_at(((float)x + 0.5f) / SHADOW_RES - SHADOW_OUT, ((float)y + 0.5f) / SHADOW_RES - SHADOW_OUT, win, win, radius);
+            float at_x = ((float)x + 0.5f) / SHADOW_RES - SHADOW_OUT, at_y = ((float)y + 0.5f) / SHADOW_RES - SHADOW_OUT;
+            float a = shadow_at(at_x, at_y, win, win, radius);
+            if (hollow) a *= 1.0f - window_at(at_x, at_y, win, win, radius);
             px[y * SHADOW_PX + x] = (uint32_t)lroundf(a * 255.0f) << 24;
         }
     }
@@ -118,10 +129,12 @@ static bool frame_bind(LinuxShell *s, struct wl_registry *reg, uint32_t name, co
 static bool frame_make(LinuxShell *s, struct UiFrame *f) {
     if (f->failed) return false;
     float radius = s->corner_pt * ui_scale_of(s);
-    if (f->image && f->radius == radius) return true;
+    bool hollow = s->see_through > 0.0f;
+    if (f->image && f->radius == radius && f->hollow == hollow) return true;
     if (f->image) {
-        struct wl_buffer *next = shadow_draw(f->shm, radius);
+        struct wl_buffer *next = shadow_draw(f->shm, radius, hollow);
         f->radius = radius;
+        f->hollow = hollow;
         if (!next) return true;
         if (f->old) wl_buffer_destroy(f->old);
         f->old = f->image;
@@ -131,7 +144,8 @@ static bool frame_make(LinuxShell *s, struct UiFrame *f) {
     }
     f->failed = true;
     f->radius = radius;
-    if (!f->sub || !f->shm || !s->vp_mgr || !(f->image = shadow_draw(f->shm, radius))) return false;
+    f->hollow = hollow;
+    if (!f->sub || !f->shm || !s->vp_mgr || !(f->image = shadow_draw(f->shm, radius, hollow))) return false;
     for (int i = 0; i < 8; i++) {
         if (!(f->side[i].surf = wl_compositor_create_surface(s->wl_comp))) return false;
         f->side[i].vp = wp_viewporter_get_viewport(s->vp_mgr, f->side[i].surf);

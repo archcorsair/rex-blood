@@ -190,7 +190,7 @@ fn QuickWatch.follow(mut q: QuickWatch, mut u: Ui, mut d: Desktop, now: u64) nee
 
 /// Opens the window hidden, over the others if the desktop has layers for that, else as a normal one.
 fn Win.open_quick(mut u: Ui) -> Win needs { ui.WindowHost, ui.LinuxHost, ui.WaylandHost } {
-    ui.set_window_defaults(ui.WindowDefaults { app_id: APP_ID, decorations: decorations_for(u), corner_radius: WINDOW_R, shadow: true, quit_chord: false, fullscreen_keys: false })
+    ui.set_window_defaults(window_defaults(u))
     let theme = if u.dark() { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
     let sh = ui.Window.open_layer(u.w, u.h, "Quick Terminal", theme, QUICK_MODE, layer_for(u.cfg))
     let plain = !sh.uses_layer_shell()

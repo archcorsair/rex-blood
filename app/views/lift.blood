@@ -55,7 +55,7 @@ priv fn Lift.list(l: Lift) -> ui.Id { if l.of_host() { settings_page() } else { 
 /// The colors for a session's rows. A card is under them while the session is dragged.
 fn Ui.rows_pal(u: Ui, host: str, session: str) -> Palette {
     let p = u.pal
-    if u.lifts_session(host, session) && u.lift is .Some(l) { p.ground = ui.Color.mix_srgb(p.ground, p.raised, l.card * (if p.dark { 0.6 } else { 1.0 })) }
+    if u.lifts_session(host, session) && u.lift is .Some(l) { p.clear = false; p.ground = ui.Color.mix_srgb(p.ground, p.raised, l.card * (if p.dark { 0.6 } else { 1.0 })) }
     p
 }
 

@@ -39,6 +39,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Shortcuts and actions from `init.lua`:** Key sequences like `Ctrl+A C`, key modes and your own actions work here too. The actions are in the command palette
 - **Tab previews:** Rest the pointer on a tab to see a small live picture of its panes. Tabs you haven't opened yet only list what's in them
 - **`rex open` and `rex do`:** Open links and files from any host on your computer, and control the app from a script. Turn on Remote Control in `Settings > Behavior` first
+- **Transparent background:** Let your desktop show through the window, with or without blur, in `Settings > Appearance`. Text, colors and menus stay solid
 
 ## 0.0.3 - 2026-12-31
 

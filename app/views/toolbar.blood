@@ -99,8 +99,8 @@ fn draw_place(u: Ui, mut v: ui.View<Msg>, w: f32) {
     let tw = w - 44.0
     at(mut v, "names", 36.0, 1.0, tw, 36.0, ui.StyleId.none()) { mut v =>
         v.decorative()
-        at(mut v, "s", 0.0, if host.is_empty() { 8.0 } else { 1.0 }, tw, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", ses, "", tw, TEXT_PT, ui.FACE_SEMIBOLD, if u.active { p.soft() } else { p.text_2 }, p.text_2, p.ground) }
-        at(mut v, "h", 0.0, 18.0, tw, 16.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", host, "", tw, 10.5, ui.FACE_REGULAR, p.text_2, p.text_2, p.ground) }
+        at(mut v, "s", 0.0, if host.is_empty() { 8.0 } else { 1.0 }, tw, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", ses, "", tw, TEXT_PT, ui.FACE_SEMIBOLD, if u.active { p.soft() } else { p.text_2 }, p.text_2, p.ground, p.clear) }
+        at(mut v, "h", 0.0, 18.0, tw, 16.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", host, "", tw, 10.5, ui.FACE_REGULAR, p.text_2, p.text_2, p.ground, p.clear) }
     }
 }
 
@@ -293,8 +293,8 @@ fn draw_corner(u: Ui, mut v: ui.View<Msg>) {
     if u.cfg.pane_headers {
         let lit = u.active && u.pane_at(u.w - GAP - 2.0, CORNER_H + 1.0) is .Some(on) && on.block == u.m.focused_block()
         let h = CORNER_H - GAP
-        let ground = v.style(ui.Style { bg: .Some(p.ground) })
-        let round = v.style(ui.Style { bg: .Some(p.ground), radius: r })
+        let ground = v.style(ui.Style { bg: .Some(p.ground), see_through: p.clear })
+        let round = v.style(ui.Style { bg: .Some(p.ground), see_through: p.clear, radius: r })
         let edge = if lit { p.pane_edge } else { p.pane_edge_idle }
         // One point more covers the end of the pane's own edge, and the row above it that the edge touches at a scale like 1.25.
         at(mut v, "corner", u.w - GAP - w, GAP - 1.0, w + 1.0, h + 1.0, ui.StyleId.none()) { mut v =>

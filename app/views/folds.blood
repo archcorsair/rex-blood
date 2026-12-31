@@ -56,7 +56,7 @@ fn rows_under(u: Ui, mut v: ui.View<Msg>, host: str, session: str, w: f32, h: f3
                 v.col("rows", ui.Box.fixed(w, h)) { mut v => draw(mut v) }
             }
             let veil = 1.0 - part * part * (3.0 - 2.0 * part)
-            at(mut v, "veil", 0.0, 0.0, w, h * part, v.style(ui.Style { bg: .Some(u.pal.ground.with_alpha(veil)) })) { mut v => v.decorative() }
+            at(mut v, "veil", 0.0, 0.0, w, h * part, v.style(ui.Style { bg: .Some(u.pal.ground.with_alpha(veil)), see_through: u.pal.clear })) { mut v => v.decorative() }
             v.decorative()
         }
     } else if u.shows_rows(host, session) { draw(mut v) }

@@ -959,6 +959,7 @@ static void take_window_defaults(LinuxShell *s) {
     s->client_deco = (g_default_flags & 1u) != 0u;
     s->no_quit_chord = (g_default_flags & 2u) != 0u;
     s->no_fullscreen_keys = (g_default_flags & 4u) != 0u;
+    s->wants_argb = s->is_panel || (g_default_flags & 16u) != 0u;
     if (!s->is_panel) {
         if (g_default_flags & 8u) s->has_shadow = true;
         s->corner_pt = (float)((g_default_flags >> 16) & 0x3ffu) / 16.0f;
@@ -974,6 +975,31 @@ uint64_t blood_linux_window_control(uint64_t host, uint32_t op, int32_t a, int32
         float next = (float)a / 1000.0f;
         if (fabsf(next - ui_scale_of(s)) < 0.0005f) return 1u;
         return s->kind == UI_SURFACE_XCB ? x11_zoom(s, next) : s->kind == UI_SURFACE_WAYLAND ? wayland_zoom(s, next) : 0u;
+    }
+    if (op == UI_CONTROL_SEE_THROUGH) {
+        float clear = 1.0f - fminf(fmaxf((float)a / 1000.0f, 0.0f), 1.0f);
+        uint64_t can = s->kind == UI_SURFACE_XCB ? x11_see_through(s) : s->kind == UI_SURFACE_WAYLAND ? wayland_see_through(s) : UI_SEE_THROUGH_WINDOW;
+        if (!ui_gpu_set_ground(s->gpu, (can & UI_SEE_THROUGH_WINDOW) ? 1.0f - clear : 1.0f)) can &= ~(uint64_t)(UI_SEE_THROUGH_WINDOW | UI_SEE_THROUGH_BLUR);
+        if (!(can & UI_SEE_THROUGH_WINDOW)) clear = 0.0f;
+        if (clear != s->see_through || (b != 0) != s->wants_blur) {
+            s->see_through = clear;
+            s->wants_blur = b != 0;
+            s->dressed_w = 0u;
+            ui_linux_request_repaint(s);
+        }
+        return can;
+    }
+    if (op == UI_CONTROL_SHAPE) {
+        int32_t x = a >> 16, y = (int16_t)a;
+        float radius = (float)((uint32_t)b >> 4) / 16.0f;
+        uint32_t round = (uint32_t)b & 15u;
+        if (x == s->shape.x && y == s->shape.y && radius == s->shape.radius && round == s->shape.round) return 1u;
+        s->shape.x = x;
+        s->shape.y = y;
+        s->shape.radius = radius;
+        s->shape.round = round;
+        s->dressed_w = 0u;
+        return 1u;
     }
     if (s->kind == UI_SURFACE_XCB) return x11_window_control(s, op, a, b);
     return s->kind == UI_SURFACE_WAYLAND ? wayland_window_control(s, op, a, b) : 0u;

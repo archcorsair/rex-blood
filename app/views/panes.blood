@@ -41,7 +41,7 @@ fn draw_pane(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on:
     let bare = u.melt is .Some(_) || (u.pane_ix(u.m.host, b.id) is .Some(i) && u.panes[i].bare)
     if bare { bg = ui.Color.over_srgb(bg, p.ground, 0.5) }
     let st = v.style(ui.Style {
-        bg: .Some(bg), radius: PANE_R, border: .Some(if lit { p.pane_edge } else { p.pane_edge_idle }), border_w: 1.0, clip_children: true
+        bg: .Some(bg), see_through: p.clear, radius: PANE_R, border: .Some(if lit { p.pane_edge } else { p.pane_edge_idle }), border_w: 1.0, clip_children: true
         shadow_blur: if pr.floating { 28.0 } else { 0.0 }, shadow_dy: 8.0, shadow_alpha: if pr.floating { if p.dark { 0.5 } else { 0.18 } } else { 0.0 }
     })
     at(mut v, "pane:${b.id}", r.x, r.y, r.w, r.h, st) { mut v =>
@@ -64,7 +64,7 @@ fn draw_pane(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on:
             }
         }
         if u.pane_ix(u.m.host, b.id) is .Some(i) && u.panes[i].ended is .Failed {
-            at(mut v, "ended", 0.0, r.h - 52.0, r.w - 2.0, 50.0, v.style(ui.Style { bg: .Some(bg) })) { mut v =>
+            at(mut v, "ended", 0.0, r.h - 52.0, r.w - 2.0, 50.0, v.style(ui.Style { bg: .Some(bg), see_through: p.clear })) { mut v =>
                 hline(mut v, "hl", 0.0, 0.0, r.w - 2.0, p.line)
                 v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                     txt(mut v, "t", "The connection to this pane failed.", TEXT_PT, ui.FACE_REGULAR, p.text_2)
@@ -74,7 +74,7 @@ fn draw_pane(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on:
             }
         }
         if !on {
-            at(mut v, "veil", 0.0, 0.0, r.w - 2.0, r.h - 2.0, v.style(ui.Style { bg: .Some(bg.with_alpha(p.fade)) })) { mut v => v.decorative() }
+            at(mut v, "veil", 0.0, 0.0, r.w - 2.0, r.h - 2.0, v.style(ui.Style { bg: .Some(bg.with_alpha(p.fade)), see_through: p.clear })) { mut v => v.decorative() }
         }
         if hh > 0.0 && k > 0.0 { draw_head_actions(u, mut v, b, pr, on, k) }
         if u.pane_ix(u.m.host, b.id) is .Some(i) && u.other_size(i) is .Some(size) { draw_sized(u, mut v, size, sized_rect(r.w - 2.0, size, u.panes[i].term.overlay is .Find(_)), hh) }
@@ -233,10 +233,10 @@ fn draw_head(u: Ui, mut v: ui.View<Msg>, b: model.Block, r: model.Rect, k: f32, 
         let hot = plan.title && ((u.carry is .Some(c) && c.on && c.load == .Pane(b.id.clone())) || v.hover_within(v.scope_id().child("title").child("box")))
         let ground = if hot { ui.Color.over_srgb(bg, p.text, if p.dark { 0.1 } else { 0.07 }) } else { bg }
         let (ink, ink_2) = (p.text.with_alpha(seen), p.text_2.with_alpha(seen))
-        at(mut v, "title", 6.0 + lead, 6.0, if shown > 0.0 { from + shown + 2.0 } else { HEAD_ICON - 6.0 }, 22.0, v.style(ui.Style { bg: .Some(ground), corners: .Capsule })) { mut v =>
+        at(mut v, "title", 6.0 + lead, 6.0, if shown > 0.0 { from + shown + 2.0 } else { HEAD_ICON - 6.0 }, 22.0, v.style(ui.Style { bg: .Some(ground), see_through: p.clear, corners: .Capsule })) { mut v =>
             v.on_click(.Nothing)
             if glyph != .Letter { at(mut v, "ic", 5.0, 3.5, 15.0, 15.0, ui.StyleId.none()) { mut v => icon(mut v, "g", if hot { .Move } else { glyph }, 15.0, ink, 1.35) } }
-            if shown > 0.0 { at(mut v, "t", from - 6.0, 1.0, shown, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, note, shown, TEXT_PT, ui.FACE_MEDIUM, ink, ink_2, ground) } }
+            if shown > 0.0 { at(mut v, "t", from - 6.0, 1.0, shown, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, note, shown, TEXT_PT, ui.FACE_MEDIUM, ink, ink_2, ground, p.clear) } }
         }
     }
 }
@@ -372,7 +372,7 @@ fn draw_empty(u: Ui, mut v: ui.View<Msg>) {
     } else { ("No tabs open.", "", .NewTab, "New Tab") }
     // The quick terminal's shell is on its way.
     let coming = u.quick is .Some(_) && host is .Some(h) && u.m.hosts[h].conn is .Online
-    at(mut v, "empty", g.x, g.y, g.w, g.h, v.style(ui.Style { bg: .Some(p.pane_idle), radius: PANE_R, border: .Some(p.pane_edge_idle), border_w: 1.0 })) { mut v =>
+    at(mut v, "empty", g.x, g.y, g.w, g.h, v.style(ui.Style { bg: .Some(p.pane_idle), see_through: p.clear, radius: PANE_R, border: .Some(p.pane_edge_idle), border_w: 1.0 })) { mut v =>
         if coming { return }
         center(mut v, "c") { mut v =>
             v.col("in", ui.Box { w: .Fixed { pt: std.f32.min(320.0, std.f32.max(80.0, g.w - 40.0)) }, gap: 8.0 }) { mut v =>
@@ -393,7 +393,7 @@ fn draw_elsewhere(u: Ui, mut v: ui.View<Msg>) {
     let back = u.restore_word(here.0, here.2)
     let both = line_width(mut v, settings.action_title(.GoToWindow), TEXT_PT, ui.FACE_MEDIUM) + line_width(mut v, back, TEXT_PT, ui.FACE_MEDIUM) + 56.0 + 8.0
     let room = std.f32.max(80.0, g.w - 40.0)
-    at(mut v, "elsewhere", g.x, g.y, g.w, g.h, v.style(ui.Style { bg: .Some(p.pane_idle), radius: PANE_R, border: .Some(p.pane_edge_idle), border_w: 1.0 })) { mut v =>
+    at(mut v, "elsewhere", g.x, g.y, g.w, g.h, v.style(ui.Style { bg: .Some(p.pane_idle), see_through: p.clear, radius: PANE_R, border: .Some(p.pane_edge_idle), border_w: 1.0 })) { mut v =>
         center(mut v, "c") { mut v =>
             v.col("in", ui.Box { w: .Fixed { pt: std.f32.min(both, room) }, gap: 8.0 }) { mut v =>
                 para(mut v, "l", ELSEWHERE, 15.0, p.text)

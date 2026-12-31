@@ -126,7 +126,7 @@ fn side_host(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32) {
         let room = w - 48.0 - (if bw > 0.0 { bw + 6.0 } else { tools_room(hot, folded) })
         // The button says it.
         let note: str = if h.conn is .Locked { "" } else { conn_note(h) }
-        at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, note, room, TEXT_PT, ui.FACE_MEDIUM, if ok { p.soft() } else { p.text_2 }, p.text_3, p.ground) }
+        at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, note, room, TEXT_PT, ui.FACE_MEDIUM, if ok { p.soft() } else { p.text_2 }, p.text_3, p.ground, p.clear) }
     }
     let tall: f32 = 0.0
     for s in h.sessions { tall += u.session_h(h.id, s) }
@@ -149,7 +149,7 @@ fn side_off(u: Ui, mut v: ui.View<Msg>, n: u64, w: f32) {
     v.stack("off", ui.Box.fixed(w, SIDE_HEAD)) { mut v =>
         v.on_click(flip.clone())
         v.describe(ui.SELECTABLE, "Disconnected")
-        at(mut v, "n", 10.0, 5.0, w - 50.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Disconnected", "$n", w - 50.0, SMALL_PT, ui.FACE_MEDIUM, p.text_2, p.text_3, p.ground) }
+        at(mut v, "n", 10.0, 5.0, w - 50.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Disconnected", "$n", w - 50.0, SMALL_PT, ui.FACE_MEDIUM, p.text_2, p.text_3, p.ground, p.clear) }
         row_tools(mut v, p, w, 2.0, hot, .None, !open, u.fold_turn("", OFF_OPEN), "Disconnected Hosts", flip)
     }
     rows_under(u, mut v, "", OFF_OPEN, w, n.to_f32() * 30.0) { mut v => for h in u.m.hosts { if h.conn is .Off { off_row(u, mut v, h, w) } } }
@@ -174,7 +174,7 @@ priv fn off_row(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32) {
         v.on_click(.Nothing)
         at(mut v, "ic", 10.0, 6.5, 17.0, 17.0, ui.StyleId.none()) { mut v => icon(mut v, "g", host_icon(h), 17.0, p.text_3, 1.15) }
         let room = w - 48.0 - bw - 6.0
-        at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, "", room, TEXT_PT, ui.FACE_MEDIUM, p.text_2, p.text_3, p.ground) }
+        at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, "", room, TEXT_PT, ui.FACE_MEDIUM, p.text_2, p.text_3, p.ground, p.clear) }
         side_button(mut v, p, go, w - bw - 8.0, bw, .Retry(h.id.clone()))
     }
 }
@@ -192,7 +192,7 @@ fn side_session(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, w: 
         let room = w - 20.0 - tools_room(hot, folded)
         // With its tabs hidden, the name is all that shows which session is on screen.
         let ink = if folded && h.id == u.m.host && s.id == u.m.session { p.text } else { p.text_2 }
-        at(mut v, "n", 10.0, 5.0 - (u.cfg.sidebar_font_size - TEXT_PT) * 0.6, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", session_name(s), "", room, u.cfg.sidebar_font_size - 1.5, ui.FACE_MEDIUM, ink, ink, p.ground) }
+        at(mut v, "n", 10.0, 5.0 - (u.cfg.sidebar_font_size - TEXT_PT) * 0.6, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", session_name(s), "", room, u.cfg.sidebar_font_size - 1.5, ui.FACE_MEDIUM, ink, ink, p.ground, p.clear) }
         row_tools(mut v, p, w, 2.0, hot, if h.conn is .Online { .Some((.PlusRing, "New Tab", .NewTabIn { host: h.id.clone(), session: s.id.clone() })) } else { .None }, folded, u.fold_turn(h.id, s.id), "Session", fold)
     }
     rows_under(u, mut v, h.id, s.id, w, s.tabs.len().to_f32() * SIDE_STEP) { mut v =>
@@ -219,7 +219,7 @@ fn side_group(u: Ui, mut v: ui.View<Msg>, name: str, w: f32) {
     v.stack(key, ui.Box.fixed(w, WATCH_HEAD)) { mut v =>
         let fold = Msg.Fold { host: "", session: name.clone() }
         v.on_click(fold.clone())
-        at(mut v, "n", 10.0, 8.0, w - 60.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", w - 60.0, SMALL_PT, ui.FACE_MEDIUM, p.text_2, p.text_2, p.ground) }
+        at(mut v, "n", 10.0, 8.0, w - 60.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", w - 60.0, SMALL_PT, ui.FACE_MEDIUM, p.text_2, p.text_2, p.ground, p.clear) }
         row_tools(mut v, p, w, 5.0, hot, .None, u.is_folded("", name), u.fold_turn("", name), name, fold)
     }
 }
@@ -282,9 +282,10 @@ fn side_ground(p: Palette, s: RowState) -> ui.Color {
     }
 }
 
+/// The tab on screen is solid and lies on the ground, the others are a part of it.
 fn side_look(p: Palette, on: bool, ground: ui.Color) -> ui.Style {
     ui.Style {
-        bg: .Some(ground), border: .Some(if on { if p.dark { ui.Color.mix_srgb(ground, p.text, 0.16) } else { p.raised_edge.with_alpha(0.6) } } else { ground.with_alpha(0.0) }), border_w: 1.0
+        bg: .Some(ground), see_through: p.clear && !on, border: .Some(if on { if p.dark { ui.Color.mix_srgb(ground, p.text, 0.16) } else { p.raised_edge.with_alpha(0.6) } } else { ground.with_alpha(0.0) }), border_w: 1.0
         shadow_blur: if on && !p.dark { 8.0 } else { 0.0 }, shadow_dy: 1.5, shadow_alpha: if on && !p.dark { 0.10 } else { 0.0 }
     }
 }
@@ -300,9 +301,10 @@ fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: mode
     // Only an outline while others are selected and it isn't, so it is clear what an action is about.
     let ground = side_ground(p, if on && !(picked is .None && !u.picked().is_empty() && !u.lifted(h.id, t.id)) { .On } else if picked is .Some(_) { .Picked } else if hot { .Hot } else { .Plain })
     let under = side_ground(p, .Picked)
+    let clear = p.clear && !on
     v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: SIDE_ROW }, style: v.style(ui.Style { corners: .Capsule, ..(if picked is .Some(_) { side_look(p, false, under) } else { side_look(p, on, ground) }) }) }) { mut v =>
         if picked is .Some((above, below)) {
-            let fill = v.style(ui.Style { bg: .Some(under) })
+            let fill = v.style(ui.Style { bg: .Some(under), see_through: p.clear })
             if above { at(mut v, "above", 0.0, 0.0, w, SIDE_ROW / 2.0, fill) { mut v => v.decorative() } }
             if below { at(mut v, "below", 0.0, SIDE_ROW / 2.0, w, SIDE_ROW / 2.0 + SIDE_GAP, fill) { mut v => v.decorative() } }
             if on { at(mut v, "on", 0.0, 0.0, w, SIDE_ROW, v.style(ui.Style { corners: .Capsule, ..side_look(p, on, ground) })) { mut v => v.decorative() } }
@@ -310,7 +312,7 @@ fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: mode
         v.on_click(Msg.ClickTab { host: h.id.clone(), session: s.id.clone(), tab: t.id.clone() })
         v.describe(if on || picked is .Some(_) { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, u.tab_label(h.id, t.id, title.text()))
         let programs = tab_programs(h, t)
-        at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0 + (if programs.len() > 1 { 1.0 } else { 0.0 }), tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, true, u.tab_key(h.id, s.id, s.tabs.find_index({ x => x.id == t.id }) ?? s.tabs.len(), s.tabs.len())) }
+        at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0 + (if programs.len() > 1 { 1.0 } else { 0.0 }), tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, true, u.tab_key(h.id, s.id, s.tabs.find_index({ x => x.id == t.id }) ?? s.tabs.len(), s.tabs.len()), clear) }
         let done = h.tab_progress(t)
         let working = act is .Working || done is .Some(_)
         // Titles line up whatever the number of tiles.
@@ -318,7 +320,7 @@ fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: mode
         let ty: f32 = if programs.len() > 1 { 8.0 } else { 7.0 }
         let room = std.f32.max(8.0, w - from - (if hot || working { 36.0 } else { 14.0 }) - u.signs_w(h.id, t.id))
         at(mut v, "title", from, ty - (u.cfg.sidebar_font_size - TEXT_PT) * 0.6, room, 20.0, ui.StyleId.none()) { mut v =>
-            title_line(mut v, "l", title.main, title.sub, room, u.cfg.sidebar_font_size, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on || hot || picked is .Some(_) { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, if on { p.text_2 } else { p.text_3 }, ground)
+            title_line(mut v, "l", title.main, title.sub, room, u.cfg.sidebar_font_size, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on || hot || picked is .Some(_) { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, if on { p.text_2 } else { p.text_3 }, ground, clear)
         }
         tab_end(u, mut v, w, SIDE_ROW, hot, act, done, .Tab { host: h.id.clone(), session: s.id.clone(), id: t.id.clone() })
     }

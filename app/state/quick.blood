@@ -68,13 +68,21 @@ fn Ui.quick_off(u: Ui) -> f32 { if u.quick is .Some(q) { std.f32.round(q.slide.a
 fn Ui.quick_radii(u: Ui) -> Option<ui.CornerRadii> {
     let .Some(q) = u.quick else { return .None }
     if q.plain { return .None }
-    let r: f32 = if u.cfg.quick_terminal_width < 100.0 && u.cfg.quick_terminal_height < 100.0 { WINDOW_R } else { 0.0 }
+    let r = u.quick_r()
     .Some(match u.cfg.quick_terminal_edge {
         .Top => ui.CornerRadii.new(0.0, 0.0, r, r)
         .Bottom => ui.CornerRadii.new(r, r, 0.0, 0.0)
         .Left => ui.CornerRadii.new(0.0, r, r, 0.0)
         .Right => ui.CornerRadii.new(r, 0.0, 0.0, r)
     })
+}
+
+fn Ui.quick_r(u: Ui) -> f32 { if u.cfg.quick_terminal_width < 100.0 && u.cfg.quick_terminal_height < 100.0 { WINDOW_R } else { 0.0 } }
+
+/// Where it is now, and its round corners, as `Window.set_shape` takes them.
+fn Ui.quick_shape(u: Ui) -> (i32, i32, i32) {
+    let off = u.quick_off().to_i32()
+    match u.cfg.quick_terminal_edge { .Top => (0, -off, 12), .Bottom => (0, off, 3), .Left => (-off, 0, 6), .Right => (off, 0, 9) }
 }
 
 /// How far it goes to be out of sight.

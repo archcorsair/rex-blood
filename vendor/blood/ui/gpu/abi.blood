@@ -178,6 +178,9 @@ pub const QUAD_OVERLAY_BAND_MASK: u32 = 65280u32
 pub const IMAGE_OVERLAY_BAND_SHIFT: u32 = 8u32
 pub const IMAGE_OVERLAY_BAND_MASK: u32 = 65280u32
 pub const MAX_OVERLAY_BAND: u32 = 255u32
+/// Bit 7 in `QuadInst.flags`: a part of the window's own ground (`Style.see_through`). It covers what is
+/// under it like any other quad, but lets through what is behind the window while `Window.see_through` says so. Linux only.
+pub const QUAD_SEE_THROUGH: u32 = 128u32
 /// Bit 6 in `QuadInst.flags`: internal caret, selection, or IME preedit mark emitted from
 /// `Shown.field_paints` for the focused single-line text field. Ignored by GPU shaders; hosts
 /// rendering native text inputs (such as `pkg/ui_web`) suppress quads carrying this bit directly.

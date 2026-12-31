@@ -957,6 +957,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
     let reach = surface_reach(shown.style[i], at, alpha, if draw_focus { .On } else { .Off }, if has_body { .Present } else { .Absent })
     let flags: u32 = (if eff_squircle { ui.engine.QUAD_SQUIRCLE } else { 0u32 })
         | quad_band_flags(mut bands, overlay, reach, clip, alpha > 0.0)
+    let see: u32 = if shown.style[i].see_through && !is_glass && !(frost > 0.0) { ui.engine.QUAD_SEE_THROUGH } else { 0u32 }
     if draw_focus {
         // Leave two points of the surface between the control and its
         // 1.5 pt ring. Both contours have the same corner centers.
@@ -982,7 +983,7 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
         let grad_border = gradient_border(shown.style[i], state)
         let rim_w: f32 = if grad_border is .Some(_) { 0.0 } else { border_w }
         let rim_a: f32 = if grad_border is .Some(_) { 0.0 } else { g.rim_alpha }
-        let q = ui.engine.gradient_quad(at, clip, flags, eff_radius, g.from, g.to, g.vertical, rim_w, rim_a, alpha)
+        let q = ui.engine.gradient_quad(at, clip, flags | see, eff_radius, g.from, g.to, g.vertical, rim_w, rim_a, alpha)
         let q2 = if asym { q.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { q }
         let q3 = if frost > 0.0 { ui.engine.frosted(q2, frost) } else { q2 }
         if has_visible_shadow(shown.style[i], alpha) {
@@ -1004,7 +1005,24 @@ priv fn emit_surface(shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, is_
             .Some(bc) => bc
             .None => if border_w > 0.0 { theme_palette(theme).border } else { clear }
         }
-        let q = if !is_glass {
+        let edge = border_w > 0.0 && b_col.a > 0.0
+        let edged = edge || shadow_alpha > 0.0
+        if see != 0u32 && edged {
+            // The ground goes between the shadow and the border, which are solid and take one quad each.
+            if shadow_alpha > 0.0 {
+                let sq = ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags, eff_radius, 0.0, clear, clear, shown.style[i].shadow_blur, shown.style[i].shadow_dy, shadow_alpha, alpha)
+                let sq2 = if asym { sq.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { sq }
+                fb.quads.push(apply_quad_clip(sq2, clip, clip_r, mut fb))
+            }
+            let gq = ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags | see, eff_radius, 0.0, fill, clear, 0.0, 0.0, 0.0, alpha)
+            let gq2 = if asym { gq.with_radii(eff_radii[0u64], eff_radii[1u64], eff_radii[2u64], eff_radii[3u64]) } else { gq }
+            fb.quads.push(apply_quad_clip(gq2, clip, clip_r, mut fb))
+            if !edge { return true }
+        }
+        let q = if see != 0u32 {
+            let (ink, more) = if edged { (clear, 0u32) } else { (fill, see) }
+            ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags | more, eff_radius, border_w, ink, b_col, 0.0, 0.0, 0.0, alpha)
+        } else if !is_glass {
             ui.engine.quad(at, clip, ui.engine.QUAD_RECT, flags, eff_radius, border_w, fill, b_col, shown.style[i].shadow_blur, shown.style[i].shadow_dy, shadow_alpha, alpha)
         } else {
             let kind: u32 = if shown.style[i].glass is ui.Glass.Pill { ui.engine.QUAD_GLASS_PILL } else { ui.engine.QUAD_GLASS }
