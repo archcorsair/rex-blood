@@ -8,8 +8,8 @@ A Rex server describes its own API with `rex api list --json`. `fixtures/rex/<ch
 for each channel, and `tools/apigen/apigen regen` rebuilds `pkg/rexapi` from the snapshot one.
 
 `.github/workflows/update.yml` does this for every new Rex build. It captures the API, regenerates the code and tests it
-against all three channels. If that passes, it commits and starts a release. If not, it changes nothing and opens an
-issue. `tools/update/check --force` tries the same on your machine and changes nothing.
+against all three channels. If that passes, it commits, and the next release has it. If not, it changes nothing and opens an
+issue. It never starts a release. `tools/update/check --force` tries the same on your machine and changes nothing.
 
 The description does not cover the terminal stream. A pane starts with a Ghostty snapshot, which `pkg/snap` decodes. A
 change in that format shows up only when a test opens a real terminal.
@@ -110,8 +110,8 @@ The downloads and the link to every change are added too. `packaging/release/not
 If a run fails before step 4, nobody has noticed anything. Delete the tag, fix the cause and start again with the same version:
 `git push --delete origin v0.0.2 && git tag -d v0.0.2`
 
-For new Rex builds, `update.yml` starts the same runs by itself. Such a release gets a fourth number, as in 0.0.2.57. It is published
-without you only if nothing else changed since the last release. Otherwise its draft waits, and an issue says so.
+To release `master` for a new Rex build without a new version, run `gh workflow run release.yml`. The draft gets a fourth number, as in
+0.0.2.57. Go on with step 3.
 
 The Arch package is signed if the repository has a `PACKAGE_SIGNING_KEY` secret with an armored GPG private key.
 

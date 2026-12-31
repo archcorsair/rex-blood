@@ -471,24 +471,12 @@ def finish(work, report, parts):
 # --- Taking an update over
 
 
-def code_of(root):
-    """The generated package without its comments and tests: what ends up in the program."""
-    folder = os.path.join(root, "pkg/rexapi/generated")
-    code = {}
-    for name in sorted(os.listdir(folder)):
-        if not name.endswith("_tests.blood"):
-            with open(os.path.join(folder, name), encoding="utf-8") as f:
-                code[name] = [line for line in f if not line.lstrip().startswith("//")]
-    return code
-
-
 def apply(root, work):
     """Writes the captures of new builds into this repository and regenerates.
 
     The generated code is not taken from the work directory. This makes it again, so a job that ran the downloaded
     programs hands over nothing but data. The sample replies change only with the API, to keep the history readable.
     """
-    before = code_of(root)
     names = []
     for build in read_json(os.path.join(work, "builds.json")):
         channel = known_channel(build)
@@ -507,9 +495,8 @@ def apply(root, work):
     message = "Follow Rex " + ", ".join(names) if names else "Nothing new"
     with open(os.path.join(work, "message.txt"), "w", encoding="utf-8") as f:
         f.write(f"{message}\n\n{CHECKED}\n{PROVEN}\n")
-    release = code_of(root) != before
-    print(message + (", with a release" if release else ", without a release"))
-    output(release=str(release).lower(), changed=str(bool(names)).lower())
+    print(message)
+    output(changed=str(bool(names)).lower())
 
 
 # --- The command line

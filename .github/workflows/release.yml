@@ -1,14 +1,9 @@
 # Tests the app, builds and installs every package, and puts them into a draft that only maintainers see. Nobody gets
-# anything from here: publish.yml does that. Runs on a v* tag, or when update.yml asks because of new Rex builds.
+# anything from here: publish.yml does that. Runs on a v* tag, or when a maintainer starts it.
 # docs/RELEASING.md has the steps.
 name: Release
 on:
   workflow_dispatch:
-    inputs:
-      publish:
-        description: Publish it when everything passed, unless something changed that a person should try first
-        type: boolean
-        default: false
   push:
     tags: ['v*']
 permissions:
@@ -26,7 +21,6 @@ jobs:
       pull-requests: read
     outputs:
       version: ${{ steps.v.outputs.version }}
-      news: ${{ steps.v.outputs.news }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,13 +32,6 @@ jobs:
         run: |
           version=$(packaging/release/version "$FROM")
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          # News is all that update.yml doesn't write itself, compared with what people have.
-          last=$(jq -r '.version // empty' packaging/nix/release.json)
-          if [ -n "$last" ] && git diff --quiet "v$last" HEAD -- . ':!fixtures/rex' ':!pkg/rexapi/generated' ':!tools/update/used.txt' ':!packaging/nix/release.json' ':!*.md'; then
-            echo "news=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "news=true" >> "$GITHUB_OUTPUT"
-          fi
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.v.outputs.version }}
@@ -193,23 +180,3 @@ jobs:
           diff files/SHA256SUMS back/SHA256SUMS
           cd back && sha256sum --check --strict SHA256SUMS
           echo "The draft of $VERSION is on the [releases page]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases). Install it, try it, then press Publish there." >> "$GITHUB_STEP_SUMMARY"
-  publish:
-    if: inputs.publish
-    needs: [start, draft]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      issues: write
-    steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.start.outputs.version }}
-          NEWS: ${{ needs.start.outputs.news }}
-        run: |
-          if [ "$NEWS" = false ]; then
-            gh workflow run publish.yml --ref master -f version="$VERSION"
-          else
-            gh issue create --title "Release $VERSION waits for you" --body "It is for new Rex builds, but it also has changes nobody has tried in a release. Install the draft from the [releases page]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases), try it, then press Publish there."
-          fi
