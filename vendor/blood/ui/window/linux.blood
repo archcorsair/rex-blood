@@ -14,6 +14,8 @@ pub extern service LinuxHost {
     priv fn offered_image(host: u64, dropped: u32, mut fd: [i32]) -> u64 = "blood_linux_offered_image"
     priv fn offered_text(host: u64, what: u32, mut out: [u8]) -> u64 = "blood_linux_offered_text"
     priv fn drag_answer(host: u64, answer: u32) = "blood_linux_drag_answer"
+    priv fn drag_start(host: u64, files: [u8], text: [u8], label: [u8], face: u32, paper: u32, edge: u32, ink: u32) -> u64 = "blood_linux_drag_start"
+    priv fn drag_end(host: u64) = "blood_linux_drag_end"
     priv fn draws_in_software() -> u64 = "blood_linux_draws_in_software"
     priv fn fixed_fonts(mut out: [u8]) -> u64 = "blood_linux_fixed_fonts"
 }
@@ -319,6 +321,28 @@ pub fn Window.take_drag(sh: ui.Window, takes: bool) needs { ui.LinuxHost } {
 pub fn Window.drag_done(sh: ui.Window) needs { ui.LinuxHost } {
     let handle = sh.core.host_handle()
     if handle != 0 { ui.LinuxHost.drag_answer(handle, 2) }
+}
+
+/// Files to drag out of the window: a `text/uri-list`, the same as text, and the name on the card at the pointer, up to
+/// 256 bytes of it, with its colors.
+pub struct DragOut { pub files: str, pub text: str, pub label: str, pub face: u8, pub paper: ui.Color, pub edge: ui.Color, pub ink: ui.Color }
+
+/// Hands a drag with the left button over to the desktop, which lets other programs copy the files, never move them. Call
+/// it while the button is down. The app still gets a move for every place over its window, and the release: outside the
+/// window when the drag ended anywhere else. `false` when the desktop can't, and the drag stays the app's.
+pub fn Window.begin_drag(sh: ui.Window, d: ui.DragOut) -> bool needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle == 0 { return false }
+    let (files, text, label) = (ui.engine.shell_bytes(d.files), ui.engine.shell_bytes(d.text), ui.engine.shell_bytes(d.label))
+    ui.LinuxHost.drag_start(handle, files.view_of(), text.view_of(), label.view_of(), d.face.to_u32(), rgb_of(d.paper), rgb_of(d.edge), rgb_of(d.ink)) != 0
+}
+
+priv fn rgb_of(c: ui.Color) -> u32 { (ui.linear_to_srgb_u8(c.r).to_u32() << 16) | (ui.linear_to_srgb_u8(c.g).to_u32() << 8) | ui.linear_to_srgb_u8(c.b).to_u32() }
+
+/// Ends a drag that `begin_drag` handed over, with nothing dropped. The app gets no release for it.
+pub fn Window.end_drag(sh: ui.Window) needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle != 0 { ui.LinuxHost.drag_end(handle) }
 }
 
 /// Makes `text` the primary selection. Call it when a selection is finished, from the release or the key

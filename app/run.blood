@@ -244,7 +244,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         if !win.turn(mut u, if u.errands.is_empty() { rest } else { std.num.min(rest, 1000) }) { break }
     }
     files.close()
-    for d in u.downloads { if !d.part.is_empty() { std.sys.Fs.remove(d.part) ?? () } }
+    for d in u.downloads { if !d.part.is_empty() { std.sys.Fs.remove_tree(d.part) ?? () } }
     if move wake_link is .Some(f) { f.close() }
     if move wake_hosts is .Some(f) { f.close() }
     if move wake_desk is .Some(f) { f.close() }

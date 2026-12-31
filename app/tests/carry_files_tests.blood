@@ -76,3 +76,88 @@ test "files held over a tab of another host show it, and a drop there copies the
     assert !r.u.dragging() && r.u.m.host == "1" && r.u.uploads.len() == 1
     r.release(tab.0, tab.1)
 }
+
+test "dragged files are offered to other programs once, outside the window, and still go to a pane" {
+    let r = Rig.open(true)
+    defer r.close()
+    let files = r.browser()
+    let to = heart(r.rect("a2"))
+    r.pull(r.file_row(files, 4), to)
+    r.u.hand_out()
+    assert r.u.out.is_empty() && r.u.dragging()
+    for _ in 0..2 {
+        r.point(-40.0, 200.0)
+        r.u.hand_out()
+    }
+    assert r.u.gone_out() && r.u.out.len() == 1 && r.u.out[0] is .HandOut { paths, label } && paths == ["/home/mira/code/harbor/package.json"] && label == "package.json"
+    r.u.out = []
+    // The keyboard may leave with them.
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_BLUR, mods: 0, a: 0, b: 0, t_ns: 0 }, .None)
+    r.point(to.0, to.1)
+    r.release(to.0, to.1)
+    assert !r.u.dragging() && r.shows("1", "a2", "/home/mira/code/harbor/package.json")
+    // Escape ends it for the desktop too.
+    r.pull(r.file_row(files, 4), to)
+    r.point(-40.0, 200.0)
+    r.u.hand_out()
+    r.u.out = []
+    r.u.stop_carry()
+    assert !r.u.dragging() && r.u.out.any({ o => o is .EndDrag })
+}
+
+fn Rig.point(mut r: Rig, x: f32, y: f32) { r.u.px = x; r.u.py = y; let _ = carry_event(mut r.u, mut r.scene, ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: r.t }) }
+
+test "files dragged out are told of by their addresses, also with odd names" {
+    let p = Ui.new(800.0, 600.0).pal
+    let d = files_out(["/a/b c%.txt", "/a/x\ny"], "${std.text.join(Vec.filled(200, "é"), "")}", p)
+    assert d.files == "file:///a/b%20c%25.txt\r\nfile:///a/x%0Ay\r\n"
+    assert d.text == "/a/b c%.txt\nfile:///a/x%0Ay"
+    assert d.label.len() <= LABEL_MAX
+}
+
+fn pack(all: Vec<(tar.Header, str)>) -> Vec<u8> fails { tar.Error } {
+    let (w, out): (tar.Writer, Vec<u8>) = (tar.Writer.with_options(tar.Options { validate_paths: false }), [])
+    for x in all { w.write_entry(x.0, std.bytes.of_str(x.1), mut out)? }
+    w.finish(mut out)?
+    out
+}
+
+fn Live.begin_out(mut l: Live, mut u: Ui, id: u64, items: Vec<DragItem>) {
+    l.takes.push(Takeout { id, from: IN_A3, items: items.clone(), tar: out_tar() })
+    u.downloads.push(Download { host: "2", call: id, path: "", name: "x", since_ns: id, out: id })
+}
+
+test "files of another machine for a drag stay in their folder, whatever its server calls them" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rexblood")?
+        defer dir.close_quiet()
+        let l = a_live(dir.path())
+        let u = Ui.new(800.0, 600.0)
+        let here = std.path.join(dir.path(), "Downloads/Rex/studio")
+        let folder = DragItem { folder: true, name: "docs", mime: "", size: .None, path: "/srv/docs", ref: "r" }
+        let one = DragItem { folder: false, name: "a.txt", mime: "", size: .Some(2), path: "/srv/a.txt", ref: "s" }
+        l.begin_out(mut u, 1, [folder.clone(), one])
+        let bytes = pack([(tar.Header.dir("docs/"), ""), (tar.Header.file("docs/in/n.md", 3), "abc"), (tar.Header.symlink("docs/pw", "/etc/passwd"), ""), (tar.Header.file("../../evil", 1), "x"), (tar.Header.file("/evil", 1), "x")])?
+        // In pieces, as it comes.
+        for i in 0..(bytes.len() + 699) / 700 { l.unpack(mut u.downloads[0], "studio", bytes[i * 700..std.num.min(bytes.len(), i * 700 + 700)].to_vec())? }
+        l.unpacked(mut u, 0)
+        assert u.out.len() == 1 && u.out[0] is .TakeNext(id) && id == 1 && !std.sys.Fs.exists(std.path.join(here, "docs"))?
+        l.takes[0].tar = out_tar()
+        l.unpack(mut u.downloads[0], "studio", pack([(tar.Header.file("a.txt", 2), "hi")])?)?
+        l.unpacked(mut u, 0)
+        assert u.downloads.is_empty() && l.takes.is_empty() && u.toast.contains("Downloads/Rex/studio")
+        assert std.sys.Fs.read_text(std.path.join(here, "docs/in/n.md"))? == "abc" && std.sys.Fs.read_text(std.path.join(here, "a.txt"))? == "hi"
+        // Nothing beside the two, inside or outside: no links, no parts.
+        assert std.sys.Fs.list(here)?.len() == 2 && !std.sys.Fs.exists(std.path.join(here, "docs/pw"))? && !std.sys.Fs.exists(std.path.join(dir.path(), "evil"))?
+        // Cut off, it is not handed out. A folder that is there already stays as it is.
+        l.begin_out(mut u, 2, [folder.clone()])
+        l.unpack(mut u.downloads[0], "studio", bytes[..1200].to_vec())?
+        l.unpacked(mut u, 0)
+        assert u.downloads.is_empty() && u.toast.contains("Not all of it arrived.")
+        l.takes = []
+        l.begin_out(mut u, 3, [folder])
+        l.unpack(mut u.downloads[0], "studio", bytes)?
+        l.unpacked(mut u, 0)
+        assert std.sys.Fs.exists(std.path.join(here, "docs (2)/in/n.md"))?
+    }
+}

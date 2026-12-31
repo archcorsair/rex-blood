@@ -97,6 +97,13 @@
 #define UI_DRAG_REFUSE 0u
 #define UI_DRAG_TAKE   1u
 #define UI_DRAG_DONE   2u
+// What the app lets be dragged out of its window: files as a list of addresses and as text, and the look of the card at
+// the pointer, with colors as 0xRRGGBB. Borrowed for the call.
+typedef struct DragOffer {
+    const uint8_t *files, *text, *label;
+    uint64_t       files_len, text_len, label_len;
+    uint32_t       face, paper, edge, ink;
+} DragOffer;
 // What wayland_offered_text and x11_offered_text read.
 #define UI_TAKE_CLIPBOARD_FILES 0u
 #define UI_TAKE_DROPPED_FILES   1u
@@ -380,6 +387,8 @@ UI_LINUX_INTERNAL uint64_t wayland_primary_read(LinuxShell *s, uint8_t *out, uin
 UI_LINUX_INTERNAL uint64_t wayland_offered_image(LinuxShell *s, bool dropped, int32_t *fd);
 UI_LINUX_INTERNAL uint64_t wayland_offered_text(LinuxShell *s, uint32_t what, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL void     wayland_drag_answer(LinuxShell *s, uint32_t answer);
+UI_LINUX_INTERNAL uint64_t wayland_drag_start(LinuxShell *s, const DragOffer *offer);
+UI_LINUX_INTERNAL void     wayland_drag_end(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_primary_write(LinuxShell *s, const uint8_t *text, size_t len);
 UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const uint8_t *token, size_t len);
 UI_LINUX_INTERNAL uint64_t wayland_activation_token(LinuxShell *s, uint8_t *out, uint64_t cap);
@@ -437,6 +446,8 @@ UI_LINUX_INTERNAL uint64_t x11_primary_write(LinuxShell *s, const uint8_t *text,
 UI_LINUX_INTERNAL uint64_t x11_offered_image(LinuxShell *s, bool dropped, int32_t *fd);
 UI_LINUX_INTERNAL uint64_t x11_offered_text(LinuxShell *s, uint32_t what, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL void     x11_drag_answer(LinuxShell *s, uint32_t answer);
+UI_LINUX_INTERNAL uint64_t x11_drag_start(LinuxShell *s, const DragOffer *offer);
+UI_LINUX_INTERNAL void     x11_drag_end(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_activate(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t x11_window_control(LinuxShell *s, uint32_t op, int32_t a, int32_t b);
 UI_LINUX_INTERNAL uint64_t x11_zoom(LinuxShell *s, float next);

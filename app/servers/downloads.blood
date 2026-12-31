@@ -11,10 +11,12 @@ const COMPARE_MAX: u64 = 16_777_216
 /// A file on its way here. Until all of it is there it grows in `part`.
 pub struct Download {
     pub host: str, pub call: u64, pub path: str, pub name: str, pub size: u64 = 0, pub done: u64 = 0, pub since_ns: u64 = 0, pub part: str = ""
-    /// The person closed the toast.
+    /// The person closed the toast, or something else tells of it.
     pub hidden: bool = false
     /// The command that waits to hear whether the file comes.
     pub call_id: str = ""
+    /// The number of the drag that takes it out of the window, or 0. It can be several files, and `call` is the one of the moment.
+    pub out: u64 = 0
 }
 
 /// What came of a download, for `Live.save_downloads`.
@@ -47,9 +49,16 @@ fn Live.save_downloads(mut l: Live, mut u: Ui) needs { std.sys.Fs } {
         match move x {
             .Bytes { call, size, bytes } => {
                 let .Some(i) = u.downloads.find_index({ d => d.call == call }) else { continue }
-                u.downloads[i].size = size
+                let out = u.downloads[i].out > 0
+                if !out { u.downloads[i].size = size }
                 if std.num.max(size, u.downloads[i].done + bytes.len()) > DOWNLOAD_MAX { u.download_failed(call, "It is over 1 GB."); continue }
                 let host = u.host_label(u.downloads[i].host)
+                if out {
+                    let why: str = try { l.unpack(mut u.downloads[i], host, bytes)?; "" } catch { Unpacked { why } => why, std.sys.IoError { .. } => "It can't be saved here." }
+                    if !why.is_empty() { u.download_failed(call, why) }
+                    u.dirty = true
+                    continue
+                }
                 if (try l.keep(mut u.downloads[i], host, bytes)) is .Err(_) { u.download_failed(call, "It can't be saved here."); continue }
                 // The rest can take longer than the command waits.
                 let (from, call_id) = (u.downloads[i].host.clone(), std.mem.replace(mut u.downloads[i].call_id, ""))
@@ -58,6 +67,7 @@ fn Live.save_downloads(mut l: Live, mut u: Ui) needs { std.sys.Fs } {
             .End { call, result } => {
                 let .Some(i) = u.downloads.find_index({ d => d.call == call }) else { continue }
                 if result is .Err(e) { u.download_failed(call, if e is .Lost { "The connection dropped." } else { call_error(e) }); continue }
+                if u.downloads[i].out > 0 { l.unpacked(mut u, i); continue }
                 let d = u.downloads[i].clone()
                 match try settle_copy(d.part, d.name, mut l.copies) {
                     .Ok(path) => { drop_at(mut u.downloads, i); u.out.push(.OpenCopy(path)); u.dirty = true }
@@ -92,7 +102,8 @@ priv fn drop_old_parts(dir: str, new: str) needs { std.sys.Fs } {
     for e in all {
         if !e.name.starts_with(".rex-") || !e.name.ends_with(".part") { continue }
         let path = std.path.join(dir, e.name)
-        if (try std.sys.Fs.stat(path)) is .Ok(s) && now.modified.ns - s.modified.ns > 3_600_000_000_000 { std.sys.Fs.remove(path) ?? () }
+        // A folder does not tell of what is written to the files in it.
+        if (try std.sys.Fs.lstat(path)) is .Ok(s) && now.modified.ns - s.modified.ns > (if s.kind is .Dir { 24 } else { 1 }) * 3_600_000_000_000 { std.sys.Fs.remove_tree(path) ?? () }
     }
 }
 
@@ -213,8 +224,11 @@ fn Ui.download_wake(u: Ui) -> Option<u64> {
 }
 
 fn Ui.download_face(u: Ui, d: Download) -> ToastFace {
-    let note = if d.size == 0 { size_text(d.done) } else { "${std.num.min(d.done, d.size) * 100 / d.size}% of ${size_text(d.size)}" }
+    let note = if d.size == 0 { size_text(d.done) } else { "${d.part_done()} of ${size_text(d.size)}" }
     ToastFace { busy: true, text: "Downloading ${d.name} from ${u.host_label(d.host)}", note, button: "Cancel" }
 }
+
+/// How much of it is here: a share, or without its size the amount.
+fn Download.part_done(d: Download) -> str { if d.size == 0 { size_text(d.done) } else { "${std.num.min(d.done, d.size) * 100 / d.size}%" } }
 
 fn size_text(n: u64) -> str { if n < 1_048_576 { "${(n + 1023) / 1024} KB" } else { "${n / 1_048_576} MB" } }

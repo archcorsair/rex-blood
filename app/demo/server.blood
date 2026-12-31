@@ -33,6 +33,7 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                 }
                 .FindThere { host, block, link, .. } => { let name = split_path(path_there(link.target)).1; if DEMO_FILES.any({ e => e.1 && e.0 == name }) { u.found_file(host, block, link) } }
                 .AskDrag { at, cell } => u.took_drag(at.host, at.block, cell, if u.block_of(at) is .Some(b) { row_files(b.cwd, cell.1) } else { [] })
+                .HandOut { .. } | .TakeOut { .. } => { u.set_out(.Stuck); u.toast = "The demo has no files for other apps." }
                 .HandFiles { from, to, items, .. } => d.take_files(mut u, from, to, items)
                 .Download { .. } => { u.toast = "The demo has no files to open."; u.dirty = true }
                 // Its themes are only in memory.

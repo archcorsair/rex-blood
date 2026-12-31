@@ -13,7 +13,6 @@ Something looks as if it should work, or another client did something this app c
 
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
-| Drag files out of a file browser to other apps | mac/1.0.2 | L | The window can only take what is dragged, not give it: that needs a drag source for Wayland and one for X11 in `vendor/blood/ui/linux`, and files of another host have to be fetched first. Dragging between panes and hosts works |
 | Open an `ssh://` host, or list the machines of your tailnet, without Tailscale on this computer | iPhone and iPad | L | The server's `/api/tailnet/dial` refuses port 22 and has no list of machines. `https://` hosts work, by their full address |
 
 ## Small additions

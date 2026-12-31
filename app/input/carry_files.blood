@@ -3,7 +3,74 @@ namespace app
 
 /// What a press in a pane drags, once its server said what there is.
 @derive(Eq)
-pub struct Dragged { pub block: str, pub cell: (u64, u64), pub asked: bool = false, pub items: Vec<DragItem> = [] }
+pub struct Dragged { pub block: str, pub cell: (u64, u64), pub asked: bool = false, pub items: Vec<DragItem> = [], pub out: Leaving = .No }
+
+/// How far dragged files are on their way to other programs, which starts when the pointer leaves the window.
+@derive(Eq)
+pub enum Leaving {
+    No
+    /// They come from their machine first, as the download with this number in `Download.out`. The desktop gets the drag
+    /// once they are here: a program that is told of files too early gives up on them after a second.
+    Fetching(u64)
+    /// They are here, at these paths, and the pointer is back in the window.
+    Ready(Vec<str>)
+    /// The desktop has the drag. Over the window we still hear of it. These are the copies that were made for it.
+    Given(Vec<str>)
+    /// They can't leave.
+    Stuck
+}
+
+/// Whether the pointer is outside the window. While a button is down, the desktop tells where.
+fn Ui.outside(u: Ui) -> bool { u.px < 0.0 || u.py < 0.0 || u.px >= u.w || u.py >= u.h }
+
+/// Whether other programs have the drag now, and the desktop shows it.
+fn Ui.gone_out(u: Ui) -> bool { u.given_out() && u.outside() }
+fn Ui.given_out(u: Ui) -> bool { u.carry is .Some(c) && c.load is .Files(d) && d.out is .Given(_) }
+
+/// Offers dragged files to other programs once the pointer has left the window.
+fn Ui.hand_out(mut u: Ui) {
+    let .Some(c) = u.carry.clone() else { return }
+    let .Files(d) = c.load else { return }
+    if !c.on || !u.outside() { return }
+    let from = FocusAt { host: c.host.clone(), session: c.session.clone(), block: d.block.clone() }
+    let out: Leaving = match d.out {
+        .No => if u.files_here(from) && d.items.all({ x => x.path.starts_with("/") }) {
+            u.out.push(.HandOut { paths: d.items.map({ x => x.path.clone() }), label: d.label() })
+            .Given([])
+        } else if d.items.any({ x => x.ref.is_empty() }) { .Stuck } else {
+            u.out.push(.TakeOut { id: u.now_ns, from, items: d.items.clone() })
+            .Fetching(u.now_ns)
+        }
+        .Fetching(id) => if u.downloads.any({ x => x.out == id }) { return } else { .Stuck }
+        .Ready(paths) => { u.out.push(.HandOut { paths: paths.clone(), label: d.label() }); .Given(paths.clone()) }
+        .Given(_) | .Stuck => return
+    }
+    u.set_out(out)
+}
+
+fn Ui.set_out(mut u: Ui, out: Leaving) {
+    let .Some(c) = u.carry.clone() else { return }
+    if c.load is .Files(d) { u.carry = .Some(Carry { load: .Files(Dragged { out: out.clone(), ..d.clone() }), ..c.clone() }); u.dirty = true }
+}
+
+/// Whether a pane's files are those of this computer.
+fn Ui.files_here(u: Ui, at: FocusAt) -> bool { u.is_here(at.host) && u.block_of(at) is .Some(b) && !b.elsewhere }
+
+/// The drag is over, with the button `let_go` or without. Files that are still coming in go on if it was let go outside.
+fn Ui.end_out(mut u: Ui, d: Dragged, let_go: bool) {
+    if d.out is .Given(copies) {
+        // A program may not have taken them, and the desktop does not always say.
+        if !let_go { u.out.push(.EndDrag) } else if u.outside() && !copies.is_empty() { u.say_where(d.label(), copies) }
+    }
+    let .Fetching(id) = d.out else { return }
+    let .Some(i) = u.downloads.find_index({ x => x.out == id }) else { return }
+    let call = u.downloads[i].call
+    if let_go && u.outside() { u.downloads[i].hidden = false } else { u.drop_download(call) }
+}
+
+fn Ui.say_where(mut u: Ui, name: str, copies: Vec<str>) { u.toast = "$name ${if copies.len() == 1 { "is" } else { "are" }} in ${u.with_tilde(std.path.parent(copies[0]) ?? "/")}." }
+
+fn Dragged.label(d: Dragged) -> str { if d.items.len() == 1 { model.clean_line(d.items[0].name) } else { "${d.items.len()} items" } }
 
 /// The cell of a pane at a point, or the one nearest to it.
 fn Ui.cell_at(u: Ui, p: model.PaneRect, x: f32, y: f32) -> (u64, u64) {
@@ -66,6 +133,7 @@ fn aim_files(scene: ui.Scene<Msg>, u: Ui, c: Carry, d: Dragged, x: f32, y: f32) 
 
 /// Gives the files to the pane they were dropped on. What was on screen when the drag began comes back if they went nowhere.
 fn Ui.let_files_go(mut u: Ui, c: Carry, d: Dragged) {
+    u.end_out(d, true)
     let .Some(p) = u.pane_at(u.px, u.py) else { u.go_back(c); return }
     if !(c.drop == .Give(p.block.clone())) {
         if u.takes_files(p.block) && u.block(p.block) is .Some(b) && !b.takes_files { u.toast = "Files need Rex 1.1.0 or newer there." }
@@ -87,6 +155,12 @@ fn Ui.files_hints(u: Ui, c: Carry, d: Dragged) -> (Vec<str>, u64) {
     } else {
         ["Drop on a terminal or file browser", "Hold to open this tab", "Types their paths", "Copies them there and types their paths", "Copies them there", "Opens them there", "Drops them there"]
     }
+    if d.out is .Fetching(id) && u.downloads.find_index({ x => x.out == id }) is .Some(i) {
+        all.push("Downloading ${u.downloads[i].part_done()}, keep holding")
+        // The widest it gets while it counts.
+        all.push("Downloading 888.8 MB, keep holding")
+        if u.outside() { return (all, 7) }
+    }
     if c.drop is .Look { .. } { return (all, 1) }
     let .Give(to) = c.drop else { return (all, 0) }
     let .Some(b) = u.block(to) else { return (all, 0) }
@@ -97,9 +171,10 @@ fn Ui.files_hints(u: Ui, c: Carry, d: Dragged) -> (Vec<str>, u64) {
 /// The dragged files beside the pointer, and what letting go would do. It is as wide as the longest of those lines, so
 /// that it keeps its size.
 fn draw_files(u: Ui, mut v: ui.View<Msg>, c: Carry, d: Dragged) {
+    if u.gone_out() { return }
     let p = u.pal
     let one = d.items.len() == 1
-    let name: str = if one { model.clean_line(d.items[0].name) } else { "${d.items.len()} items" }
+    let name = d.label()
     let (hints, now) = u.files_hints(c, d)
     let room: f32 = 0.0
     for x in hints { room = std.f32.max(room, line_width(mut v, x, SMALL_PT, ui.FACE_REGULAR)) }

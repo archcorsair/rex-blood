@@ -135,7 +135,7 @@ fn Ui.tick_motion(mut u: Ui, now: u64) {
     next.up = Spring.still(up)
     if !jump { next.up = (Spring { to: up, ..old.up }).step(secs) }
     if !next.up.rests() { next.on = true }
-    if u.dragging() {
+    if u.dragging() && !u.gone_out() {
         let to = (u.px, u.py)
         next.chip = .Some(to)
         if !still && old.chip is .Some(at) {

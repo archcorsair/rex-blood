@@ -1,0 +1,148 @@
+/// Files dragged out of the window to other programs. Those of this computer go by their paths. Those of another machine
+/// come here first, one after another and each as a tar, into the folder where opened files go too.
+namespace app
+
+/// Files on their way here for a drag. `id` is `Download.out`.
+struct Takeout {
+    id: u64, from: FocusAt, items: Vec<DragItem>
+    /// The item that comes now, its tar, and the file in it that is being written with what is there of it.
+    at: u64 = 0, tar: tar.Reader, file: str = "", wrote: u64 = 0
+    /// Of all items.
+    entries: u64 = 0
+}
+
+/// The longest name on the card at the pointer, in bytes.
+const LABEL_MAX: u64 = 240
+
+/// The reader would refuse a whole folder for one link in it that leads elsewhere. `unpack_place` checks the paths, and links are left out.
+fn out_tar() -> tar.Reader { tar.Reader.with_options(tar.Options { validate_paths: false }) }
+
+/// What other programs get of files here: their addresses, and their paths as text.
+fn files_out(paths: Vec<str>, label: str, p: Palette) -> ui.DragOut {
+    let (files, text): (str, str) = ("", "")
+    for x in paths {
+        let url = url_of_path(x)
+        files.push("$url\r\n")
+        if !text.is_empty() { text.push("\n") }
+        // A path with a line break in it could end a line in a terminal.
+        text.push(if model.clean_line(x) == x { x.clone() } else { url.clone() })
+    }
+    ui.DragOut { files, text, label: label[..label.floor_char_boundary(std.num.min(label.len(), LABEL_MAX))].clone(), face: ui.FACE_MEDIUM, paper: p.raised, edge: p.raised_edge, ink: p.text }
+}
+
+/// Starts to bring dragged files here.
+fn Live.take_out(mut l: Live, mut u: Ui, mut w: Wires, id: u64, from: FocusAt, items: Vec<DragItem>) {
+    let size: u64 = 0
+    // A folder has no size, and then neither has the whole.
+    let known = items.all({ x => !x.folder && x.size is .Some(n) && n >= 0 && n.to_u64() <= DOWNLOAD_MAX })
+    if known { for x in items { size += (x.size ?? 0).to_u64() } }
+    let name: str = if items.len() == 1 { safe_name(items[0].name) } else { "${items.len()} items" }
+    u.downloads.push(Download { host: from.host.clone(), call: 0, path: "", name, size, since_ns: u.now_ns, hidden: true, out: id })
+    l.takes.push(Takeout { id, from: from.clone(), items: items.clone(), tar: out_tar() })
+    l.take_next(mut u, mut w, id)
+}
+
+fn Live.take_next(mut l: Live, mut u: Ui, mut w: Wires, id: u64) {
+    let (.Some(k), .Some(i)) = (l.takes.find_index({ t => t.id == id }), u.downloads.find_index({ d => d.out == id })) else { return }
+    let from = l.takes[k].from.clone()
+    let call = l.next_call
+    l.next_call += 1
+    u.downloads[i].call = call
+    let .Some(wire) = l.wire(from.host) else { u.download_failed(call, "Its host is not connected."); return }
+    l.takes[k].tar = out_tar()
+    l.waiting.push(Waiting { call, host: from.host.clone(), why: .Download })
+    let _ = w.client.send(.FetchDragged { host: l.wires[wire].num, session: from.session, block: from.block, call, ref: l.takes[k].items[l.takes[k].at].ref.clone() })
+}
+
+/// Why something from another machine can't be unpacked.
+struct Unpacked { why: str }
+
+/// Writes down what arrived of an item, in a folder of its own until all of them are there.
+fn Live.unpack(mut l: Live, mut d: Download, host: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError, Unpacked } {
+    let .Some(k) = l.takes.find_index({ t => t.id == d.out }) else { return }
+    if d.part.is_empty() {
+        let dir = copies_folder(l.ctx, host)?
+        let part = std.path.join(dir, ".rex-${d.since_ns}-${d.call}.part")
+        std.sys.Fs.create_dir_mode(part, 0o700)?
+        d.part = part.clone()
+        drop_old_parts(dir, part)
+    }
+    d.done += bytes.len()
+    let folder = l.takes[k].items[l.takes[k].at].folder
+    let root = std.path.join(d.part, "${l.takes[k].at}")
+    l.takes[k].tar.push(bytes.view_of())
+    loop {
+        let step = try { l.takes[k].tar.next()? } catch { _ => fail Unpacked { why: "Its server sent something unreadable." } }
+        match step {
+            .Entry { header } => {
+                l.takes[k].entries += 1
+                if l.takes[k].entries > DROP_FILES_MAX { fail Unpacked { why: "That is over 100,000 files." } }
+                l.takes[k].file = ""
+                l.takes[k].wrote = 0
+                let path = unpack_place(root, header.path, folder)
+                // Links lead to places that are not here.
+                if path.is_empty() || !(header.kind is .Regular | .Directory) || (path == root && folder != (header.kind is .Directory)) { continue }
+                if header.kind is .Directory { std.sys.Fs.make_dir_all(path)?; continue }
+                if path != root { std.sys.Fs.make_dir_all(std.path.parent(path) ?? root)? }
+                make_private(path)?
+                l.takes[k].file = path
+            }
+            .Data { at, len } => if !l.takes[k].file.is_empty() {
+                let fd = std.sys.Fs.open(l.takes[k].file, .WriteOnlyNoFollow)?
+                let wrote = try std.sys.Fs.write_at(fd, l.takes[k].wrote, l.takes[k].tar.buffer()[at..at + len])
+                std.sys.Fs.close(move fd)?
+                let _ = wrote?
+                l.takes[k].wrote += len
+            }
+            .EntryEnd => l.takes[k].file = ""
+            .End | .NeedMore => return
+        }
+    }
+}
+
+/// Where a tar's entry goes when its first folder or its only file is `root`. Empty for one that has no place there.
+fn unpack_place(root: str, path: str, folder: bool) -> str {
+    let parts = path.split("/")
+    parts.retain({ x => !x.is_empty() && x != "." })
+    if parts.is_empty() || parts.contains("..") || path.contains("\0") || (!folder && parts.len() > 1) { return "" }
+    parts[0] = root.clone()
+    std.text.join(parts, "/")
+}
+
+/// An item is here. After the last one they all get their names.
+fn Live.unpacked(mut l: Live, mut u: Ui, i: u64) needs { std.sys.Fs } {
+    let d = u.downloads[i].clone()
+    let .Some(k) = l.takes.find_index({ t => t.id == d.out }) else { return }
+    let there = !d.part.is_empty() && (std.sys.Fs.exists(std.path.join(d.part, "${l.takes[k].at}")) ?? false)
+    if !there || (try l.takes[k].tar.expect_end()) is .Err(_) { u.download_failed(d.call, "Not all of it arrived."); return }
+    l.takes[k].at += 1
+    if l.takes[k].at < l.takes[k].items.len() { u.out.push(.TakeNext(d.out)); return }
+    let paths: Vec<str> = []
+    for n in 0..l.takes[k].items.len() {
+        let item = l.takes[k].items[n].clone()
+        match try settle_item(d.part, n, item, mut l.copies) { .Ok(path) => paths.push(path), .Err(_) => { u.download_failed(d.call, "It can't be saved here."); return } }
+    }
+    std.sys.Fs.remove_tree(d.part) ?? ()
+    drop_at(mut l.takes, k)
+    drop_at(mut u.downloads, i)
+    u.dirty = true
+    if u.carry is .Some(c) && c.load is .Files(x) && x.out == .Fetching(d.out) { u.set_out(.Ready(paths)); return }
+    // Let go too early for another program, but not lost.
+    u.say_where(d.name, paths)
+}
+
+/// Moves an item from the folder it was unpacked in to its place beside that, and says where it is. What is there stays.
+fn settle_item(from: str, n: u64, item: DragItem, mut copies: Vec<(str, i64)>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let part = "${from[..from.len() - 5]}-$n.part"
+    let name = safe_name(item.name)
+    std.sys.Fs.rename(std.path.join(from, "$n"), part)?
+    if !item.folder { return settle_copy(part, name, mut copies)? }
+    for k in 1..=99 {
+        let path = std.path.join(std.path.parent(part) ?? "/", "$name${if k == 1 { "" } else { " ($k)" }}")
+        // Taken with an empty folder first, which a move may replace.
+        if (try std.sys.Fs.create_dir_mode(path, 0o700)) is .Err(e) { if std.sys.Fs.exists(path)? { continue }; fail e }
+        std.sys.Fs.rename(part, path)?
+        return path
+    }
+    fail std.sys.io(.Exists, name)
+}

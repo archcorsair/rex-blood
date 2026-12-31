@@ -46,31 +46,40 @@ static float shadow_at(float x, float y, float w, float h, float r) {
     return (1.0f - clear) * fminf(fmaxf(((float)SHADOW_OUT - out) / 12.0f, 0.0f), 1.0f);
 }
 
-static struct wl_buffer *shadow_draw(struct wl_shm *shm, float radius) {
-    size_t size = (size_t)SHADOW_PX * SHADOW_PX * 4u;
+// A picture for the desktop, and its pixels to fill and unmap.
+static struct wl_buffer *shm_image(struct wl_shm *shm, uint32_t w, uint32_t h, uint32_t **px) {
+    size_t size = (size_t)w * h * 4u;
     char name[64];
     (void)snprintf(name, sizeof(name), "/ui-shadow-%ld-%llx", (long)getpid(), (unsigned long long)mono_ns());
     int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0) return NULL;
     (void)shm_unlink(name);
     struct wl_buffer *out = NULL;
-    uint32_t *px = ftruncate(fd, (off_t)size) == 0 ? mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
-    if (px != MAP_FAILED) {
-        const float win = 2.0f * SHADOW_IN + 1.0f;
-        for (int y = 0; y < SHADOW_PX; y++) {
-            for (int x = 0; x < SHADOW_PX; x++) {
-                float a = shadow_at(((float)x + 0.5f) / SHADOW_RES - SHADOW_OUT, ((float)y + 0.5f) / SHADOW_RES - SHADOW_OUT, win, win, radius);
-                px[y * SHADOW_PX + x] = (uint32_t)lroundf(a * 255.0f) << 24;
-            }
-        }
-        munmap(px, size);
+    *px = ftruncate(fd, (off_t)size) == 0 ? mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    if (*px != MAP_FAILED) {
         struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)size);
         if (pool) {
-            out = wl_shm_pool_create_buffer(pool, 0, SHADOW_PX, SHADOW_PX, SHADOW_PX * 4, WL_SHM_FORMAT_ARGB8888);
+            out = wl_shm_pool_create_buffer(pool, 0, (int32_t)w, (int32_t)h, (int32_t)w * 4, WL_SHM_FORMAT_ARGB8888);
             wl_shm_pool_destroy(pool);
         }
+        if (!out) munmap(*px, size);
     }
     close(fd);
+    return out;
+}
+
+static struct wl_buffer *shadow_draw(struct wl_shm *shm, float radius) {
+    uint32_t *px = NULL;
+    struct wl_buffer *out = shm_image(shm, SHADOW_PX, SHADOW_PX, &px);
+    if (!out) return NULL;
+    const float win = 2.0f * SHADOW_IN + 1.0f;
+    for (int y = 0; y < SHADOW_PX; y++) {
+        for (int x = 0; x < SHADOW_PX; x++) {
+            float a = shadow_at(((float)x + 0.5f) / SHADOW_RES - SHADOW_OUT, ((float)y + 0.5f) / SHADOW_RES - SHADOW_OUT, win, win, radius);
+            px[y * SHADOW_PX + x] = (uint32_t)lroundf(a * 255.0f) << 24;
+        }
+    }
+    munmap(px, (size_t)SHADOW_PX * SHADOW_PX * 4u);
     return out;
 }
 

@@ -160,4 +160,11 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   screen in use, for the quick terminal. Hiding now destroys the layer surface and showing makes a new one (`create_layer`, `show_layer` in
   `wayland_linux.c`), so it can move to another screen and edge. `uses_layer_shell` is true for a hidden one too, and `wayland_activate`
   takes a layer surface. Normal windows go the way they went.
+- **Files dragged out of the window.** `Window.begin_drag` and `end_drag` (`ui/window/linux.blood`, `blood_linux_drag_start` and
+  `blood_linux_drag_end` in `shell_linux.c`) give the desktop the drag of the button that is down, with `text/uri-list` and
+  `text/plain` and only the copy action. New `linux/drag_out_wayland.h` (`wl_data_source`, version 3 or newer) and
+  `linux/drag_out_x11.h` (XDND 5), and `linux/drag_out.h` for the data and the small card at the pointer. The app gets moves and the
+  release as before: with their place over its own window, outside it elsewhere. On Wayland each request is answered on a thread of
+  its own, at most 16 at once and 2 seconds long, so a slow reader never holds up the window. `shm_image` in `frame_linux.h` was part
+  of `shadow_draw`.
 - `ui/examples` is ours, not upstream's: a window with a text field and an echoing terminal pane, to look at in KWin.

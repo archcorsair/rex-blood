@@ -254,6 +254,11 @@ browser to copy it there. Hold it over a tab to open that tab first, also one of
 this computer, and a terminal there gets the path of the copy. The original always stays, and a copy whose name is taken gets a
 number. It needs Rex 1.1.0 or newer on both hosts
 
+Drag a file or folder on out of the window and drop it on another app, such as a file manager or an upload box in a browser. The
+app gets a copy, never the original. A file on another host is downloaded to `Downloads/Rex` first, up to 1 GB, so keep holding
+until the download at the pointer is done. If you let go earlier the file still arrives there, and a message says where. Links in
+a folder from another host are left out
+
 Minimized floating panes wait in the lower right corner of their tab, also those you minimized in another client. Click one to
 bring it back
 
@@ -409,7 +414,7 @@ copy is yours to edit. Saving in the editor changes nothing in the file but the 
 - Notifications make no sound on Plasma before 6.4
 - A port is forwarded only for a link that you click or that `rex open` opens, and links to names such as `app.localhost` open
   without a forward
-- Files can't be dragged out of the window to other apps
+- Apps in a sandbox, such as Flatpaks, may not be able to read a file you drag to them
 - Output can be missing or repeated right after a busy pane opens or reconnects. Open the pane again when it is quiet
 
 ## Contribute

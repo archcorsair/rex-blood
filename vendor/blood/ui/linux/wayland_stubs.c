@@ -48,6 +48,15 @@ uint64_t blood_linux_offered_text(uint64_t host, uint32_t what, uint8_t *out, ui
 void blood_linux_drag_answer(uint64_t host, uint32_t answer) {
     (void)host; (void)answer;
 }
+uint64_t blood_linux_drag_start(uint64_t host, const uint8_t *files, uint64_t files_len, const uint8_t *text, uint64_t text_len,
+                                const uint8_t *label, uint64_t label_len, uint32_t face, uint32_t paper, uint32_t edge, uint32_t ink) {
+    (void)host; (void)files; (void)files_len; (void)text; (void)text_len; (void)label; (void)label_len;
+    (void)face; (void)paper; (void)edge; (void)ink;
+    return 0;
+}
+void blood_linux_drag_end(uint64_t host) {
+    (void)host;
+}
 uint64_t blood_linux_primary_write(uint64_t host, const uint8_t *text, uint64_t len) {
     (void)host; (void)text; (void)len;
     return 0;

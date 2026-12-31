@@ -102,6 +102,8 @@ struct Live {
     /// What came of files from there, to write down, and the copies made since the start, each with its `file_stamp`.
     landed: Vec<Landed> = []
     copies: Vec<(str, i64)> = []
+    /// Files on their way through here to other programs.
+    takes: Vec<Takeout> = []
     /// Terminals whose block is gone, to close.
     closed: Vec<(str, str)> = []
     /// The session to show again once its host has answered.
@@ -689,6 +691,8 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         .Type { host, session, block, input } => {
             if l.wire(host) is .Some(i) { let _ = w.client.send(.Input { host: l.wires[i].num, session, block, input: wire_input(input) }) }
         }
+        .TakeOut { id, from, items } => l.take_out(mut u, mut w, id, from, items)
+        .TakeNext(id) => l.take_next(mut u, mut w, id)
         .CancelUpload { host, call } => {
             l.waiting.retain({ x => x.call != call })
             l.to_send.retain({ x => x.call != call })
@@ -735,7 +739,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         }
         .Win(.Close) => u.closing = true
         // Done by the time it gets here. A new `Out` is an error until it is in one of the four.
-        .Copy(_) | .Select(_) | .AskPaste { .. } | .AskSecret | .ReadClip(_) | .FocusField | .FullScreen | .Raise(_) | .Win(_) => {}
+        .Copy(_) | .Select(_) | .AskPaste { .. } | .AskSecret | .ReadClip(_) | .FocusField | .FullScreen | .Raise(_) | .Win(_) | .HandOut { .. } | .EndDrag => {}
         .GiveFiles { .. } | .TakeDrop { .. } | .AskImage { .. } => {}
         .AskDrag { at, cell } => { let (method, payload) = drag_call(at, cell); l.call(mut w, at.host, method, payload, .Dragging { block: at.block.clone(), cell }) }
         .HandFiles { from, to, cell, items } => l.hand_files(mut u, mut w, from, to, cell, items)
@@ -752,7 +756,8 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         .DropDownload { host, call, part } => {
             l.waiting.retain({ x => x.call != call })
             if l.wire(host) is .Some(i) { let _ = w.client.send(.CancelDownload { host: l.wires[i].num, call }) }
-            if !part.is_empty() { std.sys.Fs.remove(part) ?? () }
+            l.takes.retain({ t => u.downloads.any({ d => d.out == t.id }) })
+            if !part.is_empty() { std.sys.Fs.remove_tree(part) ?? () }
         }
         .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenFor { .. } | .OpenCopy(_) | .NewWindow | .TabWindow { .. } | .GoToWindow { .. } | .TakeTab { .. } | .GiveTab(_) | .Quick(_) | .QuickLook | .QuickKeys | .TryDemo | .OpenConfig | .ImportTheme | .TakeTheme(_) | .OpenThemes | .CopyTheme { .. } | .ReadTheme(_) | .SaveTheme | .RenameTheme { .. } | .DropTheme(_) | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindNotes(_) | .Restart => {}
     }

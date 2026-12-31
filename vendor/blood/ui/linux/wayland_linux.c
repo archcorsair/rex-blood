@@ -9,6 +9,7 @@ UI_LINUX_DEP_LIB("wayland-client");
 #endif
 
 #include <signal.h>
+#include "drag_out.h"
 
 #include "protocols/wlr-layer-shell-unstable-v1-client-protocol.h"
 // The host and its standalone smoke driver both build this backend via shell_linux.c.
@@ -74,6 +75,18 @@ typedef struct WlClipOffer {
     bool                  files;
 } WlClipOffer;
 
+// See drag_out_wayland.h.
+typedef struct WlDragOut {
+    struct wl_data_source *src;
+    DragData              *data;
+    struct wl_surface     *icon;
+    struct wp_viewport    *icon_vp;
+    struct wl_buffer      *card;
+    bool                   held;   // the button is down, as far as the app knows
+    bool                   over;   // it is over the app's own surface, which may have a shadow
+    bool                   inside; // and inside its window
+} WlDragOut;
+
 typedef struct WlClipState {
     LinuxShell                    *owner;
     struct wl_data_device_manager *mgr;
@@ -95,6 +108,9 @@ typedef struct WlClipState {
     uint32_t                       drag_action;
     uint8_t                       *taken;
     size_t                         taken_len;
+    // What is dragged out of the window.
+    struct wl_shm                 *shm;
+    WlDragOut                      out;
     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
     uint32_t                       last_serial;
     bool                           has_serial;
@@ -106,6 +122,12 @@ typedef struct WlClipState {
     size_t                         pend_len;
     uint64_t                       pend_ns;
 } WlClipState;
+
+static void wl_out_forget(WlClipState *cs);
+static void wl_out_enter(WlClipState *cs, const struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y);
+static void wl_out_at(WlClipState *cs, wl_fixed_t x, wl_fixed_t y);
+static void wl_out_leave(WlClipState *cs);
+static void wl_out_drop(WlClipState *cs);
 
 static pthread_mutex_t g_wl_clip_mu = PTHREAD_MUTEX_INITIALIZER;
 static WlClipState     g_wl_clip[UI_MAX_WINDOWS];
@@ -137,6 +159,8 @@ static void wl_clip_destroy_slot(WlClipState *cs) {
     if (cs->drag.offer) { wl_data_offer_destroy(cs->drag.offer); cs->drag.offer = NULL; }
     if (cs->drop.offer) { wl_data_offer_destroy(cs->drop.offer); cs->drop.offer = NULL; }
     free(cs->taken);
+    wl_out_forget(cs);
+    if (cs->shm) { wl_shm_destroy(cs->shm); cs->shm = NULL; }
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer) {
             wl_data_offer_destroy(cs->pending_offers[i].offer);
@@ -308,6 +332,7 @@ static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser, 
     cs->drag_ok = false;
     cs->drag_action = 0u;
     wl_data_offer_accept(id, ser, NULL);
+    if (cs->out.held) { wl_out_enter(cs, sf, x, y); return; }
     // The shadow is no place to drop on.
     if (sf == cs->owner->wl_surf) wl_clip_drag_at(cs, x, y);
 }
@@ -316,6 +341,7 @@ static void wl_clip_dd_leave(void *d, struct wl_data_device *dev) {
     (void)dev;
     WlClipState *cs = (WlClipState *)d;
     if (!cs || !cs->drag.offer) return;
+    if (cs->out.held) { wl_out_leave(cs); return; }
     wl_clip_drag_tell(cs, UI_DRAG_LEFT);
     wl_data_offer_destroy(cs->drag.offer);
     memset(&cs->drag, 0, sizeof(cs->drag));
@@ -323,12 +349,15 @@ static void wl_clip_dd_leave(void *d, struct wl_data_device *dev) {
 static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
     (void)dev; (void)tm;
     WlClipState *cs = (WlClipState *)d;
-    if (cs && cs->drag.offer) wl_clip_drag_at(cs, x, y);
+    if (!cs || !cs->drag.offer) return;
+    if (cs->out.held) wl_out_at(cs, x, y);
+    else wl_clip_drag_at(cs, x, y);
 }
 static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) {
     (void)dev;
     WlClipState *cs = (WlClipState *)d;
     if (!cs || !cs->drag.offer) return;
+    if (cs->out.held) { wl_out_drop(cs); return; }
     if (!cs->drag_ok) { wl_clip_dd_leave(d, dev); return; }
     if (cs->drop.offer) wl_data_offer_destroy(cs->drop.offer);
     wl_clip_drag_tell(cs, UI_DRAG_DROPPED);
@@ -707,6 +736,7 @@ static const struct wl_keyboard_listener kbd_l = {
 };
 
 #include "frame_linux.h"
+#include "drag_out_wayland.h"
 
 // The compositor accepts only the latest enter serial, even for the default arrow.
 static bool apply_cursor(LinuxShell *s, uint32_t kind) {
@@ -838,6 +868,7 @@ static void ptr_button(void *d, struct wl_pointer *p, uint32_t ser, uint32_t t, 
         bool pressed = state == WL_POINTER_BUTTON_STATE_PRESSED;
         uint8_t bit = (uint8_t)(1u << btn);
         if (pressed) s->ptr_buttons |= bit; else s->ptr_buttons &= (uint8_t)~bit;
+        if (!pressed && btn == UI_BUTTON_LEFT) wl_out_released(s);
         push_point(s, pressed ? EV_DOWN : EV_UP, xkb_mods(s->xkb_st) | (btn << UI_BUTTON_SHIFT), s->ptr_x, s->ptr_y);
     } else if (state == WL_POINTER_BUTTON_STATE_PRESSED && button >= 0x113u && button <= 0x116u) {
         // BTN_SIDE and BTN_BACK, BTN_EXTRA and BTN_FORWARD: which pair a mouse sends is up to its maker.
@@ -1456,6 +1487,8 @@ static bool show_layer(LinuxShell *s, WaylandRegistry *reg) {
 static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
     WaylandRegistry *state = d;
     LinuxShell *s = state->shell;
+    WlClipState *drags = strcmp(iface, wl_shm_interface.name) == 0 ? wl_clip_find(s) : NULL;
+    if (drags && !drags->shm) drags->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
     if (s->is_panel && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
     } else if (strcmp(iface, wl_compositor_interface.name) == 0 && !s->wl_comp) {

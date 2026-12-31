@@ -1007,6 +1007,25 @@ void blood_linux_drag_answer(uint64_t host, uint32_t answer) {
     else if (s->kind == UI_SURFACE_XCB) x11_drag_answer(s, answer);
 }
 
+uint64_t blood_linux_drag_start(uint64_t host, const uint8_t *files, uint64_t files_len, const uint8_t *text, uint64_t text_len,
+                                const uint8_t *label, uint64_t label_len, uint32_t face, uint32_t paper, uint32_t edge, uint32_t ink) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead) return 0u;
+    DragOffer offer = {
+        .files = files, .text = text, .label = label, .files_len = files_len, .text_len = text_len, .label_len = label_len,
+        .face = face, .paper = paper, .edge = edge, .ink = ink,
+    };
+    if (s->kind == UI_SURFACE_XCB) return x11_drag_start(s, &offer);
+    return s->kind == UI_SURFACE_WAYLAND ? wayland_drag_start(s, &offer) : 0u;
+}
+
+void blood_linux_drag_end(uint64_t host) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead) return;
+    if (s->kind == UI_SURFACE_WAYLAND) wayland_drag_end(s);
+    else if (s->kind == UI_SURFACE_XCB) x11_drag_end(s);
+}
+
 uint64_t blood_linux_primary_write(uint64_t host, const uint8_t *text, uint64_t len) {
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0u;

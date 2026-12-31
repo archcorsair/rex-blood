@@ -72,6 +72,12 @@ pub enum Out {
     AskDrag { pub at: FocusAt, pub cell: (u64, u64) }
     /// Give what was dragged out of one pane to a cell of another.
     HandFiles { pub from: FocusAt, pub to: FocusAt, pub cell: (u64, u64), pub items: Vec<DragItem> }
+    /// Let other programs have files of this computer that are dragged out of the window, or end that drag.
+    HandOut { pub paths: Vec<str>, pub label: str }
+    EndDrag
+    /// Bring files here from another machine for that, and the next one of them.
+    TakeOut { pub id: u64, pub from: FocusAt, pub items: Vec<DragItem> }
+    TakeNext(u64)
     CancelUpload { pub host: str, pub call: u64 }
     /// What is in a folder of a pane's machine, for the path lists, or to `open` it in a tab.
     ListDir { pub host: str, pub session: str, pub block: str, pub dir: str, pub prefix: str, pub open: bool }

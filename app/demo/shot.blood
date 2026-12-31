@@ -241,7 +241,7 @@ fn open_scene(mut u: Ui, name: str) {
             u.m.show("2", "")
             u.downloads.push(Download { host: "2", call: 1, path: "/srv/api/backup.tar.gz", name: "backup.tar.gz", size: 251_658_240, done: 105_906_176 })
         }
-        "files-drag" => {
+        "files-drag" | "files-out" => {
             u.apply(.Do(.OpenFileBrowser))
             let d = Demo {}
             let _ = d.answer(mut u)
@@ -252,6 +252,12 @@ fn open_scene(mut u: Ui, name: str) {
             u.px = to.x + to.w * 0.3
             u.py = to.y + to.h * 0.4
             u.carry = .Some(Carry { load: .Files(Dragged { block: from, cell: (4, 4), asked: true, items: row_files("/home/mira/code/harbor", 4) }), host: "1", session: "harbor", tab: "t1", x: 0.0, y: 0.0, on: true, drop: .Give("a2"), mark: to })
+            if name == "files-out" {
+                u.px = -30.0
+                u.downloads.push(Download { host: "1", call: 1, path: "", name: "package.json", size: 251_658_240, done: 105_906_176, hidden: true, out: 1 })
+                u.set_out(.Fetching(1))
+                if u.carry is .Some(c) { u.carry = .Some(Carry { drop: .Nowhere, mark: model.Rect {}, ..c.clone() }) }
+            }
         }
         "zoom" => { u.m.hosts[0].sessions[0].tabs[0].tiled_zoomed = "a1"; u.m.hosts[0].sessions[0].tabs[0].zoomed = "a1" }
         "minimized" | "minimized-side" => {

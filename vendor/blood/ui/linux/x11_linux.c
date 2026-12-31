@@ -10,6 +10,8 @@ UI_LINUX_DEP_LIB("xcb-randr");
 #endif
 #endif
 
+#include "drag_out.h"
+
 // Pure X11 key repeat classification (no xcb types) so the host and the unit test share one rule:
 // X11 reports repeats as a release immediately followed by a press with the same keycode and time.
 static inline bool x11_repeat_consume_press(
@@ -180,6 +182,21 @@ typedef struct X11Drag {
     xcb_timestamp_t when; // it was dropped
 } X11Drag;
 
+// What is dragged out of the window: see drag_out_x11.h.
+typedef struct X11DragOut {
+    DragData       *data;
+    bool            held; // the button is down
+    bool            moved;
+    int16_t         root_x, root_y;
+    xcb_timestamp_t when;
+    xcb_window_t    over;     // the other window that is told of it
+    bool            ok;       // it would take it
+    bool            waiting;  // it has not answered yet
+    bool            again;    // the pointer has moved on meanwhile
+    bool            released; // the button is up, and its next answer decides
+    xcb_window_t    card;
+} X11DragOut;
+
 // The title bar when the app draws it: see chrome_x11.h.
 enum { X11_HINTS, X11_SUPPORTED, X11_MOVERESIZE, X11_CHANGE_STATE, X11_MAX_VERT, X11_MAX_HORZ, X11_WINDOW_MENU, X11_CHROME_ATOMS };
 typedef struct X11Chrome {
@@ -223,6 +240,7 @@ typedef struct X11ClipState {
     size_t            taken_len;
     xcb_atom_t        drag_atoms[X11_DRAG_ATOMS];
     X11Drag           drag, drop;
+    X11DragOut        out;
     xcb_timestamp_t   time; // of the last change to a property of the window
     X11Chrome         chrome;
 } X11ClipState;
@@ -258,6 +276,7 @@ static X11ClipState *x11_clip_acquire(const LinuxShell *s) {
         free(slot->read_buf);
         free(slot->primary);
         free(slot->taken);
+        drag_data_drop(slot->out.data);
         memset(slot, 0, sizeof(*slot));
         slot->owner = s;
     }
@@ -275,6 +294,7 @@ static void x11_clip_release(const LinuxShell *s) {
             free(g_x11_clip[i].read_buf);
             free(g_x11_clip[i].primary);
             free(g_x11_clip[i].taken);
+            drag_data_drop(g_x11_clip[i].out.data);
             memset(&g_x11_clip[i], 0, sizeof(g_x11_clip[i]));
             break;
         }
@@ -385,27 +405,34 @@ static void x11_clip_handle_request(LinuxShell *s, X11ClipState *cs, const xcb_s
     notify.property = XCB_ATOM_NONE;
     const uint8_t *text = NULL;
     size_t len = 0u;
+    bool dragged = false, files = false;
     if (cs && cs->owns_sel && cs->atom_clipboard != XCB_ATOM_NONE && sr->selection == cs->atom_clipboard) {
         text = cs->buf;
         len = cs->len;
     } else if (cs && sr->selection == XCB_ATOM_PRIMARY) {
         text = cs->primary;
         len = cs->primary_len;
+    } else if (cs && cs->out.data && sr->selection == cs->drag_atoms[X11_DRAGGED]) {
+        dragged = true;
+        files = sr->target == cs->atoms[X11_FILES];
+        text = files ? cs->out.data->bytes : cs->out.data->bytes + cs->out.data->files;
+        len = files ? cs->out.data->files : cs->out.data->text;
     }
     if (text) {
         xcb_atom_t prop = sr->property != XCB_ATOM_NONE ? sr->property : sr->target;
         if (sr->target == cs->atom_targets && cs->atom_targets != XCB_ATOM_NONE) {
-            xcb_atom_t cand[5] = {
+            xcb_atom_t cand[6] = {
                 cs->atom_targets, cs->atom_utf8, cs->atom_text_plain_utf8, cs->atom_text_plain, XCB_ATOM_STRING,
+                dragged ? cs->atoms[X11_FILES] : XCB_ATOM_NONE,
             };
-            xcb_atom_t atoms[5];
+            xcb_atom_t atoms[6];
             uint32_t na = 0u;
-            for (uint32_t i = 0u; i < 5u; i++) {
+            for (uint32_t i = 0u; i < 6u; i++) {
                 if (cand[i] != XCB_ATOM_NONE) atoms[na++] = cand[i];
             }
             xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, sr->requestor, prop, XCB_ATOM_ATOM, 32u, na, atoms);
             notify.property = prop;
-        } else if (x11_clip_is_text_target(cs, sr->target) && len > 0u) {
+        } else if ((files || x11_clip_is_text_target(cs, sr->target)) && len > 0u) {
             uint64_t max_bytes = (uint64_t)xcb_get_maximum_request_length(s->xcb) * 4uLL;
             if (max_bytes > 1024uLL && (uint64_t)len <= max_bytes - 1024uLL) {
                 xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, sr->requestor, prop, sr->target, 8u, (uint32_t)len, text);
@@ -426,6 +453,7 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
 
 #include "offers_x11.h"
 #include "drag_x11.h"
+#include "drag_out_x11.h"
 #include "chrome_x11.h"
 
 static void x11_set_identity(LinuxShell *s) {
@@ -1462,7 +1490,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
     X11ClipState *cs = x11_clip_find(s);
     xcb_generic_event_t *ev;
     bool exposed = false;
-    while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
+    while ((ev = x11_out_next(s, cs)) != NULL) {
         uint8_t type = ev->response_type & 0x7Fu;
         bool synthetic = (ev->response_type & 0x80u) != 0u;
         if (type == XCB_CLIENT_MESSAGE) {
@@ -1470,7 +1498,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
                 && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
                 ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
-            } else if (cs) {
+            } else if (cs && !x11_out_message(s, cs, cm)) {
                 x11_drag_message(s, cs, cm);
             }
         } else if (type == XCB_CONFIGURE_NOTIFY) {
@@ -1521,6 +1549,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
         } else if (type == XCB_MOTION_NOTIFY) {
             const xcb_motion_notify_event_t *mn = (const xcb_motion_notify_event_t *)ev;
             if (!s->ignores_mouse && !x11_chrome_moved(s, cs, mn)) {
+                x11_out_at(cs, mn->root_x, mn->root_y, mn->time);
                 push_point(s, EV_MOVE, x11_pointer_mods(s, mn->state),
                            mn->event_x / effective_scale(s), mn->event_y / effective_scale(s));
             }
@@ -1542,6 +1571,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 const xcb_button_press_event_t *bp = (const xcb_button_press_event_t *)ev;
                 uint32_t btn = 0u;
                 if (x11_button_code(bp->detail, &btn)) {
+                    if (type == XCB_BUTTON_RELEASE && btn == UI_BUTTON_LEFT) x11_out_released(s, cs, bp);
                     if (!x11_chrome_pressed(cs, bp, btn, type == XCB_BUTTON_PRESS)) push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state) | (btn << UI_BUTTON_SHIFT),
                         bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 8 || bp->detail == 9)) {

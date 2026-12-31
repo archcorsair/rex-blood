@@ -87,7 +87,8 @@ fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
         return true
     }
     let .Some(c) = u.carry.clone() else { return true }
-    if k == ui.engine.EV_BLUR { u.stop_carry(); return true }
+    // The desktop may take the keyboard along with the files.
+    if k == ui.engine.EV_BLUR { if !u.given_out() { u.stop_carry() }; return true }
     if k == ui.engine.EV_UP {
         if !left { return !c.on }
         u.carry = .None
@@ -121,6 +122,7 @@ fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
 /// Ends a drag that changes nothing, and shows again what was on screen when it began.
 fn Ui.stop_carry(mut u: Ui) {
     let .Some(c) = std.mem.replace(mut u.carry, .None) else { return }
+    if c.load is .Files(d) { u.end_out(d, false) }
     if c.on { u.land_row(false); u.go_back(c) }
     u.dirty = true
 }
@@ -385,7 +387,7 @@ fn Ui.drag_scroll(u: Ui) -> f32 {
         if !r.contains(u.px, u.py) { return 0.0 }
         return if u.py < r.y + GAP + SCROLL_EDGE { -SCROLL_STEP } else if u.py > r.y + r.h - GAP - SCROLL_EDGE { SCROLL_STEP } else { 0.0 }
     }
-    if !u.dragging() || !u.side_shown() || u.px >= u.geo().side.w { return 0.0 }
+    if !u.dragging() || !u.side_shown() || u.gone_out() || u.px >= u.geo().side.w { return 0.0 }
     if u.py < BAR_H + SCROLL_EDGE { -SCROLL_STEP } else if u.py > u.h - 44.0 - SCROLL_EDGE { SCROLL_STEP } else { 0.0 }
 }
 
@@ -403,6 +405,7 @@ fn Ui.rests_on(u: Ui) -> Option<(str, str, str)> {
 fn carry_tick(mut u: Ui, mut scene: ui.Scene<Msg>, now: u64) {
     // Files start to move without the pointer, and what is under it may be new.
     if u.carry is .Some(c) && c.on && c.load is .Files(_) { let (x, y) = (u.px, u.py); u.aim(scene, x, y) }
+    u.hand_out()
     let .Some(c) = u.carry.clone() else { return }
     let dy = u.drag_scroll()
     if dy != 0.0 && now >= c.scroll_ns {

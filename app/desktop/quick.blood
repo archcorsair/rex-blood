@@ -393,7 +393,7 @@ priv fn quick_loop(ctx: hosts.Context, info_path: str, mut u: Ui, mut win: Win, 
         if !win.turn(mut u, rest) { next = .Again; break }
     }
     files.close()
-    for d in u.downloads { if !d.part.is_empty() { std.sys.Fs.remove(d.part) ?? () } }
+    for d in u.downloads { if !d.part.is_empty() { std.sys.Fs.remove_tree(d.part) ?? () } }
     if move wake_link is .Some(f) { f.close() }
     if move wake_hosts is .Some(f) { f.close() }
     if move wake_desk is .Some(f) { f.close() }
