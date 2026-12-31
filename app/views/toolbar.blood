@@ -59,7 +59,7 @@ fn draw_toolbar(u: Ui, mut v: ui.View<Msg>) {
     let p = u.pal
     let plan = bar_plan(u, place_width(u, mut v))
     v.stack("bar", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: BAR_H } }) { mut v =>
-        if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.chrome.left) }
+        if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left) }
         at(mut v, "menu", plan.menu_x, (BAR_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => menu_button(mut v, quiet(p)) }
         at(mut v, "place", plan.place_x, 4.0, plan.place_w, BAR_H - 8.0, ui.StyleId.none()) { mut v => draw_place(u, mut v, plan.place_w) }
         if plan.count > 0 {
@@ -67,7 +67,7 @@ fn draw_toolbar(u: Ui, mut v: ui.View<Msg>) {
             at(mut v, "strip", plan.strip_x, (BAR_H - TAB_H) / 2.0, plan.strip_w, TAB_H, st) { mut v => draw_strip(u, mut v, plan) }
         }
         at(mut v, "acts", plan.actions_x, (BAR_H - ICON_BTN) / 2.0, actions_w(u), ICON_BTN, ui.StyleId.none()) { mut v => draw_actions(u, mut v) }
-        if u.chrome.client { win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.chrome.right) }
+        if u.chrome.client { win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.bar_mid(), u.chrome.right) }
     }
 }
 
@@ -273,14 +273,15 @@ fn draw_corner(u: Ui, mut v: ui.View<Msg>) {
             }
         }
     }
-    win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.chrome.right)
+    // In the middle of the corner, which is a little higher than the panes' headers.
+    win_buttons(u, mut v, "wr", u.w - (GAP + w + u.chrome.right.len().to_f32() * WIN_BTN) / 2.0, CORNER_H / 2.0, u.chrome.right)
 }
 
-/// Minimize, maximize and close, drawn the way Plasma's own title bars do.
-fn win_buttons(u: Ui, mut v: ui.View<Msg>, key: str, x: f32, list: Vec<WinButton>) {
+/// Minimize, maximize and close, drawn the way Plasma's own title bars do. `mid` is the height of their middle.
+fn win_buttons(u: Ui, mut v: ui.View<Msg>, key: str, x: f32, mid: f32, list: Vec<WinButton>) {
     if list.is_empty() { return }
     let p = u.pal
-    at(mut v, key, x, u.bar_mid() - 12.0, list.len().to_f32() * WIN_BTN, 24.0, ui.StyleId.none()) { mut v =>
+    at(mut v, key, x, mid - 12.0, list.len().to_f32() * WIN_BTN, 24.0, ui.StyleId.none()) { mut v =>
         v.row("r", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             for b in list {
                 let (ic, label) = match b {

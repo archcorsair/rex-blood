@@ -64,7 +64,7 @@ const LEAD_W: f32 = 65.0
 
 /// The buttons at the window's upper left, in the same place whether the sidebar shows or not.
 fn draw_lead(u: Ui, mut v: ui.View<Msg>) {
-    if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.chrome.left) }
+    if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left) }
     let look = quiet(u.pal)
     at(mut v, "lead", u.lead_x(), u.bar_mid() - ICON_BTN / 2.0, LEAD_W, ICON_BTN, ui.StyleId.none()) { mut v =>
         v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center }) { mut v =>
