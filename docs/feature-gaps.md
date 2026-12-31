@@ -13,7 +13,6 @@ Something looks as if it should work, or another client did something this app c
 
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
-| Drop a folder on a shell prompt of another host, or files into that shell's current folder | mac/1.0.1-preview.3 | M | Dropped and pasted files go to the server's upload folder (`app/servers/uploads.blood`), as `terminal.upload_begin` puts them there. Folders are refused |
 | Drag files out of a file browser, into one, and between machines | mac/1.0.2 | L | Drag and drop, then `fs.drag`, `fs.drop` and `fs.download_begin`. The file browser itself works |
 | Open a file path or `file://` link of a remote host | mac/0.1.0-preview.29 | M | `terminal.download_begin` and a place for the files. Files on this computer open |
 | Open a `localhost` link of a remote host through a forwarded port | mac/0.1.0-preview.31 | L | Local listeners and `com.superlogical.tunnel`. The link opens on this computer today, where nothing listens |
@@ -33,7 +32,6 @@ Something looks as if it should work, or another client did something this app c
 | A tab or pane dragged out of the window gets a window of its own | mac/0.1.0-preview.16 | M | Dragging is in `app/input/carry.blood` |
 | List a host's port forwards and close them | mac/1.0.1 | M | The app forwards no ports, see the `localhost` links above |
 | Font list with styles and ligatures | mac/0.1.0-preview.25 | M | The font is a typed name |
-| Answer questions a script asks (`rex.ui.input`, `rex.ui.pick`) | ios/0.1.0-preview.2127 | M | `client.reply` and a dialog. The script gets no answer from this app |
 | Sounds when a program waits, fails or finishes | mac/0.1.0-preview.13 | M | No audio code |
 | Open a folder in the running window, also through `rex app FOLDER` with `REX_APP` | server/1.1.0-preview.1 | M | The app has no single-instance handoff |
 
