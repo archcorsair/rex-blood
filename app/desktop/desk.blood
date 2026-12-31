@@ -247,8 +247,8 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
                 .Names => if !failed && m.body.len() > 0 && m.body[0] is .List(all) { for x in all { if x is .Text(name) { d.note_window(name, true) } } }
                 .Give => if failed { u.toast = "The main window can't show this tab right now."; u.dirty = true } else { u.closing = true }
                 .Own => d.handed = .Some(!failed && m.body == [dbus.Value.Num(1)])
-                .Keys => d.take_keys(if !failed && m.body.len() > 0 && m.body[0] is .Text(path) { path.clone() } else { "" })
-                .KeysVersion => d.set_opens(!failed && m.body.len() > 0 && m.body[0] is .Num(n) && n >= 2)
+                .Keys => d.take_keys(if !failed && m.body.len() > 0 && m.body[0] is .Text(path) { path.clone() } else { "" }, if failed { m.error } else { "" }, u.now_ns)
+                .KeysVersion => if !failed { d.set_opens(m.body.len() > 0 && m.body[0] is .Num(n) && n >= 2) }
                 .Configure => if failed { d.miss_quick_keys(u.now_ns) } else { d.hold_with({ mut k => k.choosing = .None }) }
                 .Choose => d.heard_quick(failed)
                 _ => {}

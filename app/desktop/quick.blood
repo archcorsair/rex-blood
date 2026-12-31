@@ -14,6 +14,9 @@ const PORTAL_SESSION: str = "org.freedesktop.portal.Session"
 const PORTAL_HALF: str = "org.freedesktop.impl.portal.desktop"
 /// How long a portal that went away has to come back. Each time without a use of the shortcut doubles it.
 const PORTAL_BACK_NS: u64 = 1_000_000_000
+/// After this many questions that reached nobody, Settings no longer counts on the portal, and after the second number we wait
+/// for its name on the bus.
+const PORTAL_MISSES: (u64, u64) = (4, 8)
 
 /// Where asking the portal for the shortcut stands.
 @derive(Copy, Eq)
@@ -36,6 +39,8 @@ struct QuickHold {
     /// When to ask again after the portal went away, and how often it did.
     again_ns: u64 = 0
     losses: u64 = 0
+    /// How often in a row nobody was there to ask.
+    misses: u64 = 0
 }
 
 /// Says who we are, which the portal wants to hear before anything else, and listens for the shortcut.
@@ -208,23 +213,43 @@ priv fn Desktop.know(mut d: Desktop, portal: QuickPortal, keys: str) {
         k.info.portal = portal
         k.info.keys = cut(model.clean_line(keys), 60)
         if !(portal is .Ready) { k.choosing = .None }
+        if portal is .Ready | .Canceled { k.misses = 0 }
     })
 }
 
 fn Desktop.set_opens(mut d: Desktop, opens: bool) { d.hold_with({ mut k => k.info.opens = opens }) }
 
-/// The portal took a question, and answers at this path. Without one it doesn't know shortcuts.
-fn Desktop.take_keys(mut d: Desktop, request: str) {
+/// The portal took a question, and answers at this path. Without one it doesn't know shortcuts, or the error says that it
+/// isn't there.
+fn Desktop.take_keys(mut d: Desktop, request: str, error: str, now: u64) {
     let .Some(k) = d.keys else { return }
     let step = k.step
     if step is .Off { return }
-    if request.is_empty() { d.hold(.Off, ""); d.know(if step is .Listing { .Canceled } else { .Missing }, "") } else { d.hold(step, request) }
+    let knows = error.starts_with("org.freedesktop.DBus.Error.Unknown") || error.starts_with("org.freedesktop.portal.")
+    if !error.is_empty() && !knows { d.miss_portal(now) } else if request.is_empty() { d.hold(.Off, ""); d.know(if step is .Listing { .Canceled } else { .Missing }, "") } else { d.hold(step, request) }
 }
 
 /// The portal went away, or closed our session. It gets a new one in a moment.
 fn Desktop.lose_quick(mut d: Desktop, now: u64) {
     d.hold(.Off, "")
     d.hold_with({ mut k => k.session = ""; k.again_ns = now + (PORTAL_BACK_NS << std.num.min(k.losses, 8)); k.losses += 1 })
+}
+
+/// Nobody took the question: the portal crashed, isn't up yet, or there is none.
+priv fn Desktop.miss_portal(mut d: Desktop, now: u64) {
+    let .Some(k) = d.keys else { return }
+    let n = k.misses
+    if !(k.info.portal is .Ready) || n >= PORTAL_MISSES.0 { d.know(.Missing, "") }
+    d.hold(.Off, "")
+    d.hold_with({ mut k => k.session = ""; k.misses = n + 1; k.again_ns = if n < PORTAL_MISSES.1 { now + (PORTAL_BACK_NS << n) } else { 0 } })
+}
+
+/// Its name is on the bus again. One that keeps crashing is asked less and less often.
+priv fn Desktop.find_portal(mut d: Desktop, now: u64) {
+    let .Some(k) = d.keys else { return }
+    if !k.session.is_empty() || !(k.step is .Off) { return }
+    let at = now + (PORTAL_BACK_NS << std.num.min(k.losses, 8))
+    d.hold_with({ mut k => k.misses = 0; if k.again_ns == 0 || at < k.again_ns { k.again_ns = at } })
 }
 
 fn Desktop.tick_quick_keys(mut d: Desktop, now: u64) needs { std.sys.Net } { if d.keys is .Some(k) && k.again_ns > 0 && now >= k.again_ns { d.ask_quick_keys(true) } }
@@ -234,8 +259,8 @@ fn Desktop.quick_signal(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
     let .Some(k) = d.keys else { return false }
     let (step, session, quiet, opens, choosing, later) = (k.step, k.session.clone(), k.quiet, k.info.opens, k.choosing.clone(), k.later)
     if m.member == "NameOwnerChanged" && m.sender == DBUS {
-        let gone = m.body.len() == 3 && m.body[2] == .Text("") && m.body[0] is .Text(name) && (name == PORTAL || name.starts_with(PORTAL_HALF))
-        if gone && u.cfg.quick_terminal { d.lose_quick(u.now_ns) }
+        let ours = m.body.len() == 3 && m.body[0] is .Text(name) && (name == PORTAL || name.starts_with(PORTAL_HALF))
+        if ours && u.cfg.quick_terminal { if m.body[2] == .Text("") { d.lose_quick(u.now_ns) } else { d.find_portal(u.now_ns) } }
         return true
     }
     if m.iface == PORTAL_SESSION { if m.member == "Closed" && !session.is_empty() && m.path == session { d.lose_quick(u.now_ns) }; return true }
@@ -247,7 +272,8 @@ fn Desktop.quick_signal(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
             .Opening => {
                 let path = if fine { text_entry(m.body[1], "session_handle") } else { "" }
                 d.hold_with({ mut k => k.session = path.clone() })
-                if path.is_empty() { d.know(.Missing, "") } else if quiet { d.list_quick(path) } else { d.bind_quick(path, u) }
+                // The portal is there, but the desktop's half of it isn't.
+                if path.is_empty() { d.miss_portal(u.now_ns) } else if quiet { d.list_quick(path) } else { d.bind_quick(path, u) }
             }
             // Somebody who wants to choose gets the desktop's dialog after all.
             .Listing => if shortcut_in(all) is .Nothing && choosing is .None { d.know(.Canceled, "") } else {
