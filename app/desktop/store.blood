@@ -153,7 +153,7 @@ fn run_beside(script: str, args: Vec<str>) -> bool needs { std.sys.Process } {
 /// Where the window was when it closed.
 @derive(Eq, Show)
 struct Place {
-    w: f32 = 1240.0, h: f32 = 780.0, maximized: bool = false, host: str = "", session: str = "", folded: Vec<(str, str)> = [], muted: Vec<(str, str)> = []
+    w: f32 = 1240.0, h: f32 = 780.0, maximized: bool = false, fullscreen: bool = false, host: str = "", session: str = "", folded: Vec<(str, str)> = [], muted: Vec<(str, str)> = []
     /// The first page was still there, and the list of things to try with those that were done.
     welcome: bool = false, guide: bool = false, learned: Vec<str> = []
 }
@@ -171,6 +171,7 @@ fn Place.parse(text: str) -> Place {
             "width" => { let _ = settings.set_num(mut p.w, val, 420.0, 16000.0) }
             "height" => { let _ = settings.set_num(mut p.h, val, 260.0, 16000.0) }
             "maximized" => p.maximized = val == "true"
+            "fullscreen" => p.fullscreen = val == "true"
             "host" => p.host = model.clean_line(val)
             "session" => p.session = model.clean_line(val)
             // The session comes first, as its id has no spaces. A folded host has none.
@@ -193,6 +194,7 @@ priv fn add_pair(mut to: Vec<(str, str)>, val: str) {
 fn Place.text(p: Place) -> str {
     let out = "width=${std.f32.round(p.w).to_u64()}\nheight=${std.f32.round(p.h).to_u64()}\nmaximized=${p.maximized}\nhost=${model.clean_line(p.host)}\nsession=${model.clean_line(p.session)}\n"
     for f in p.folded { out = "${out}folded=${model.clean_line(f.1)} ${model.clean_line(f.0)}\n" }
+    if p.fullscreen { out.push("fullscreen=true\n") }
     if p.welcome { out.push("welcome=true\n") }
     if p.guide { out.push("guide=true\n") }
     for l in p.learned { out.push("learned=$l\n") }

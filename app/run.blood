@@ -47,6 +47,7 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
         1u8
     } else if o.demo { run_demo(mut u, mut win); 0u8 } else {
         if place.was.maximized { let _ = win.sh.set_maximized(true) }
+        if place.was.fullscreen { ui.engine.Backend.fullscreen(mut win.sh) }
         u.guide.list = place.was.guide
         u.guide.learned = place.was.learned.clone()
         if first || (o.host.is_empty() && place.was.welcome) { u.open_welcome() }
@@ -78,7 +79,7 @@ struct LastPlace { path: str, given: str, was: Place = Place {} }
 fn LastPlace.keep(p: LastPlace, u: Ui, st: ui.WindowState) needs { std.sys.Fs } {
     if !p.given.is_empty() { return }
     let full = st.maximized || st.fullscreen || st.is_tiled()
-    let next = Place { w: if full { p.was.w } else { u.w }, h: if full { p.was.h } else { u.h }, maximized: st.maximized, host: u.m.host.clone(), session: u.m.session.clone(), folded: u.folds_to_keep(), muted: u.mutes_to_keep(), welcome: u.guide.welcome, guide: u.guide.list, learned: u.guide.learned.clone() }
+    let next = Place { w: if full { p.was.w } else { u.w }, h: if full { p.was.h } else { u.h }, maximized: st.maximized, fullscreen: st.fullscreen, host: u.m.host.clone(), session: u.m.session.clone(), folded: u.folds_to_keep(), muted: u.mutes_to_keep(), welcome: u.guide.welcome, guide: u.guide.list, learned: u.guide.learned.clone() }
     let _ = write_file(p.path, next.text())
 }
 

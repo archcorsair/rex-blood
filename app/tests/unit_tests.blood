@@ -17,7 +17,7 @@ test "edges resize only where the window can grow" {
 }
 
 test "the window's place survives a round trip, and nonsense does not" {
-    let p = Place { w: 900.0, h: 700.0, maximized: true, host: "unix:/x", session: "abc", folded: [("a host", "s1"), ("local", "s2"), ("a host", "")], welcome: true, guide: true, learned: ["panes", "tabs"] }
+    let p = Place { w: 900.0, h: 700.0, maximized: true, fullscreen: true, host: "unix:/x", session: "abc", folded: [("a host", "s1"), ("local", "s2"), ("a host", "")], welcome: true, guide: true, learned: ["panes", "tabs"] }
     assert Place.parse(p.text()) == p
     let q = Place.parse("width=1e9\nheight=-4\nhost=a\x1bb\n=\nwat")
     assert q.w == Place {}.w && q.h == Place {}.h
