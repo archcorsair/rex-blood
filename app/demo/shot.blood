@@ -51,7 +51,9 @@ pub fn fit_panes(mut u: Ui, now: u64) -> Vec<(u64, vt.GridSize)> {
         let size = u.fonts.cell.grid_for(body.w, body.h)
         if u.panes[i].term.term.size() != size {
             u.panes[i].term.term.resize(size.rows, size.cols)
-            if full_screen(pr.block, demo_theme(u), size.cols, size.rows) is .Some(s) {
+            let files: Option<str> = if u.m.host_ix(host) is .Some(h) && u.m.hosts[h].blocks.get_cloned(pr.block) is .Some(b) { files_page(b, size, u.fonts.cell.cell_w / u.fonts.cell.cell_h) } else { .None }
+            let page = if files is .Some(_) { files } else { full_screen(pr.block, demo_theme(u), size.cols, size.rows) }
+            if page is .Some(s) {
                 let acts: Vec<ui.terminal.PaneAction> = []
                 u.panes[i].term.feed(std.bytes.of_str(s).view_of(), now, mut acts)
             }

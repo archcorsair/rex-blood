@@ -3,9 +3,9 @@
 namespace app
 
 /// The takes: the window's size, whether the tabs are in the sidebar, and the tab it starts with.
-priv const CLIPS: [(str, f32, f32, bool, str); 5] = [
+priv const CLIPS: [(str, f32, f32, bool, str); 6] = [
     ("clip-panes", 1100.0, 690.0, false, "t1"), ("clip-hosts", 880.0, 552.0, true, "t3"), ("clip-activity", 880.0, 552.0, true, "t4")
-    ("clip-commands", 880.0, 552.0, false, "t2"), ("clip-copy", 880.0, 552.0, true, "t1")
+    ("clip-commands", 880.0, 552.0, false, "t2"), ("clip-copy", 880.0, 552.0, true, "t1"), ("clip-files", 1100.0, 690.0, false, "t1")
 ]
 
 fn clip_of(take: str) -> Option<(f32, f32, bool, str)> {
@@ -20,10 +20,11 @@ fn Film.clip(mut f: Film, tab: str) needs { ui.WindowHost, ui.LinuxHost } {
     f.u.dirty = true
     // Two columns, so that a new pane has room.
     if f.o.take == "clip-panes" { take_out(mut f.u.m.hosts[0].sessions[0].tabs[0], "a2") }
+    if f.o.take == "clip-files" { for b in ["a2", "a1"] { take_out(mut f.u.m.hosts[0].sessions[0].tabs[0], b) } }
     if f.o.take == "clip-copy" { zoom(mut f.u.m.hosts[0].sessions[0].tabs[0], "a1") }
     let sized = fit_panes(mut f.u, f.now)
     redraw(mut f.u, sized, f.now)
-    let (x0, y0): (f32, f32) = (f.u.w * 0.66, f.u.h * 0.72)
+    let (x0, y0): (f32, f32) = (f.u.w * (if f.o.take == "clip-files" { 0.34f32 } else { 0.66f32 }), f.u.h * 0.72)
     f.point(x0, y0)
     f.rest(0.8)
     f.first = f.n + 1
@@ -33,6 +34,7 @@ fn Film.clip(mut f: Film, tab: str) needs { ui.WindowHost, ui.LinuxHost } {
         "clip-hosts" => f.clip_hosts()
         "clip-activity" => f.clip_activity()
         "clip-commands" => f.clip_commands()
+        "clip-files" => f.clip_files()
         _ => f.clip_copy()
     }
     f.go(x0, y0, 0.7)
@@ -114,6 +116,17 @@ fn Film.clip_commands(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
     f.rest(0.8)
     f.key(ui.engine.HOST_KEY_ENTER, 0)
     f.rest(1.5)
+}
+
+/// The file browser beside a shell, and a picture from it.
+fn Film.clip_files(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.key('E', FILM_CTRL | FILM_SHIFT)
+    let files = f.u.m.focused_block()
+    f.rest(1.5)
+    enter_folder(mut f.u, files)
+    f.rest(1.2)
+    let _ = f.d.view_file(mut f.u, files)
+    f.rest(2.6)
 }
 
 /// Copied text lights up.

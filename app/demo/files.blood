@@ -1,0 +1,209 @@
+/// The demo's file browser and viewer, drawn as Rex draws them. Only the icons of Rex's list are missing, which need a
+/// font that has them.
+namespace app
+
+priv const VIEWER: str = "com.superlogical.viewer"
+
+/// What is in a folder: name, size and date. A name that ends in / is a folder.
+priv const IN_HARBOR: [(str, str, str); 5] = [
+    ("docs/", "-", "Sep 14 09:12"), ("migrations/", "-", "Sep 21 13:58"), ("src/", "-", "Sep 21 13:51")
+    ("package.json", "1.4k", "Sep 18 10:26"), ("vite.config.ts", "612", "Aug 30 17:40")
+]
+priv const IN_DOCS: [(str, str, str); 3] = [("berths.png", "148k", "Sep 14 09:10"), ("depths.csv", "23k", "Sep 02 11:35"), ("tides.md", "3.8k", "Sep 14 09:12")]
+
+/// What the file browser or the viewer shows in a pane of this size, or nothing for other blocks.
+fn files_page(b: model.Block, size: vt.GridSize, shape: f32) -> Option<str> {
+    if b.flavor == model.BROWSER_FLAVOR { .Some(browser_page(b.cwd, size.cols, size.rows)) }
+    else if b.creator == VIEWER { .Some(viewer_page(size.cols, size.rows, shape)) }
+    else { .None }
+}
+
+/// Text at the left and at the right of a line, and how many cells each takes.
+priv fn ends(left: str, left_n: u64, right: str, right_n: u64, cols: u64) -> str {
+    if left_n + right_n + 2 > cols { left.clone() } else { "$left${" ".repeat(cols - left_n - right_n - 1)}$right" }
+}
+
+/// The keys in the last line, as many as fit.
+priv fn keys_line(all: [(str, str)], cols: u64, rows: u64) -> str {
+    let (o, n): (str, u64) = ("", 0)
+    for i in 0..all.len() {
+        let more = all[i].0.len() + 1 + all[i].1.len() + (if i == 0 { 0u64 } else { 3u64 })
+        if n + more > cols { break }
+        n += more
+        let dot: str = if i == 0 { "" } else { " \x1b[2m·\x1b[0m " }
+        o = "$o$dot\x1b[1m${all[i].0}\x1b[0;2m ${all[i].1}\x1b[0m"
+    }
+    "\x1b[$rows;1H$o"
+}
+
+priv fn browser_page(cwd: str, cols: u64, rows: u64) -> str {
+    let docs = cwd.ends_with("/docs")
+    let list: Vec<(str, str, str)> = if docs { IN_DOCS[..].to_vec() } else { IN_HARBOR[..].to_vec() }
+    let home = cwd.replace("/home/mira", "~")
+    let parts = home.split("/")
+    let cut = home.len() - parts[parts.len() - 1].len()
+    let (right, right_n): (str, u64) = if docs { ("\x1b[2m1/3\x1b[0m", 3) } else { ("\x1b[2m1/5 · 1 hidden\x1b[0m", 14) }
+    let o: str = "\x1b[?25l\x1b[?7l\x1b[0m\x1b[H\x1b[2J${ends("\x1b[2m${home[..cut]}\x1b[0;1m${home[cut..]}\x1b[0m", home.len(), right, right_n, cols)}"
+    for i in 0..list.len() {
+        let (name, size, date) = list[i].clone()
+        let folder = name.ends_with("/")
+        let gap = " ".repeat(31 - name.len() - size.len())
+        let line: str = if i == 0 {
+            let mode: str = if folder { "rwxr-xr-x" } else { "rw-r--r--" }
+            "\x1b[7m❯ $name$gap$size  $date  $mode${" ".repeat(cols)}\x1b[0m"
+        } else {
+            let mode: str = if folder { "\x1b[33mr\x1b[31mw\x1b[32mx\x1b[33mr\x1b[0;2m-\x1b[0;32mx\x1b[33mr\x1b[0;2m-\x1b[0;32mx\x1b[0m" } else { "\x1b[33mr\x1b[31mw\x1b[0;2m-\x1b[0;33mr\x1b[0;2m--\x1b[0;33mr\x1b[0;2m--\x1b[0m" }
+            let shown: str = if folder { "\x1b[1;34m$name\x1b[0m$gap\x1b[2m$size\x1b[0m" } else { "$name$gap$size" }
+            "  $shown  \x1b[2m$date\x1b[0m  $mode"
+        }
+        o = "$o\x1b[${i + 2};1H$line"
+    }
+    "$o${keys_line([("enter", "open"), ("h", "up"), ("/", "filter"), ("y", "copy path"), (".", "hidden"), ("q", "close"), ("?", "help")], cols, rows)}"
+}
+
+/// The picture berths.png. `shape` is how wide a cell is for its height.
+priv fn viewer_page(cols: u64, rows: u64, shape: f32) -> str {
+    let o: str = "\x1b_Ga=d,d=A,q=2\x1b\\\x1b[?25l\x1b[?7l\x1b[0m\x1b[H\x1b[2J${ends("\x1b[1mberths.png\x1b[0m", 10, "\x1b[2mimage  $MAP_W x $MAP_H\x1b[0m", 16, cols)}"
+    o = "$o${keys_line([("tab", "text"), ("x", "hex"), ("i", "details"), ("R", "reload"), ("q", "close"), ("?", "help")], cols, rows)}"
+    if rows < 6 || cols < 12 { return o }
+    // As large as it fits, in the middle.
+    let ratio = MAP_W.to_f32() / MAP_H.to_f32() / shape
+    let (h, w) = (rows - 2, std.num.min(cols, std.f32.round((rows - 2).to_f32() * ratio).to_u64()))
+    if w == cols { h = std.num.max<u64>(1, std.num.min(rows - 2, std.f32.round(cols.to_f32() / ratio).to_u64())) }
+    o = "$o\x1b[${2 + (rows - 2 - h) / 2};${1 + (cols - w) / 2}H"
+    let px = berths()
+    let data: str = std.enc.base64_str(px.view_of(), .Standard)
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min<u64>(data.len(), at + 4096)
+        let first: str = if at == 0 { "a=T,q=2,f=24,s=$MAP_W,v=$MAP_H,c=$w,r=$h,C=1," } else { "" }
+        let more: u64 = if end < data.len() { 1 } else { 0 }
+        o.push("\x1b_G${first}m=$more;${data[at..end]}\x1b\\")
+        at = end
+    }
+    o
+}
+
+/// Opens the file at the mark in a viewer below the browser, as Rex does.
+fn Demo.view_file(mut d: Demo, mut u: Ui, browser: str) -> str {
+    let .Some((h, s, t)) = u.m.current_tab() else { return "" }
+    let id = d.new_block(mut u, h, "")
+    if u.m.hosts[h].blocks.get_cloned(id) is .Some(b) {
+        b.creator = VIEWER.clone()
+        b.flavor = "$VIEWER.file"
+        b.process = ""
+        u.m.hosts[h].blocks.insert(id.clone(), move b)
+    }
+    split_in(mut u.m.hosts[h].sessions[s].tabs[t], browser, id, .Vertical, "p${d.made}")
+    u.dirty = true
+    id
+}
+
+/// Goes into the folder at the mark.
+fn enter_folder(mut u: Ui, browser: str) {
+    let .Some((h, _, _)) = u.m.current_tab() else { return }
+    let b = u.m.hosts[h].blocks.get_cloned(browser) ?? return
+    b.cwd = "${b.cwd}/docs"
+    let .Some(i) = u.pane_ix(u.m.hosts[h].id, browser) else { return }
+    let acts: Vec<ui.terminal.PaneAction> = []
+    if files_page(b, u.panes[i].term.term.size(), 0.5) is .Some(s) { u.panes[i].term.feed(std.bytes.of_str(s).view_of(), u.now_ns, mut acts) }
+    u.m.hosts[h].blocks.insert(browser.clone(), move b)
+    u.dirty = true
+}
+
+/// A map of a small harbor, seen from above.
+priv const MAP_W: u64 = 960
+priv const MAP_H: u64 = 600
+
+priv struct Paint { px: Vec<u8> }
+
+/// Mixes a color into the pixels of a box where `far`, the distance to the shape's edge in pixels, is below 0.
+priv fn Paint.shape(mut p: Paint, x0: f32, y0: f32, x1: f32, y1: f32, color: u32, alpha: f32, far: (f32, f32) -> f32) {
+    let (ax, ay) = (std.f32.max(0.0, x0).to_u64(), std.f32.max(0.0, y0).to_u64())
+    let (bx, by) = (std.num.min(MAP_W, std.f32.max(0.0, x1).to_u64()), std.num.min(MAP_H, std.f32.max(0.0, y1).to_u64()))
+    let c: [f32; 3] = [((color >> 16) & 255).to_f32(), ((color >> 8) & 255).to_f32(), (color & 255).to_f32()]
+    for y in ay..by { for x in ax..bx {
+        let k = std.f32.clamp(0.5 - far(x.to_f32() + 0.5, y.to_f32() + 0.5), 0.0, 1.0) * alpha
+        if k <= 0.0 { continue }
+        let i = (y * MAP_W + x) * 3
+        for j in 0..3 { p.px[i + j] = std.f32.round(p.px[i + j].to_f32() * (1.0 - k) + c[j] * k).to_u8() }
+    } }
+}
+
+/// The edge of the land.
+priv fn shore(x: f32) -> f32 { 92.0 + 20.0 * std.f32.sin(x / 150.0) + 9.0 * std.f32.sin(x / 57.0 + 1.0) }
+
+/// How far a point is from the line between two others.
+priv fn to_line(x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let (dx, dy) = (bx - ax, by - ay)
+    let t = std.f32.clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+    let (ex, ey) = (x - ax - dx * t, y - ay - dy * t)
+    std.f32.sqrt(ex * ex + ey * ey)
+}
+
+priv fn Paint.bar(mut p: Paint, ax: f32, ay: f32, bx: f32, by: f32, r: f32, color: u32, alpha: f32) {
+    p.shape(std.f32.min(ax, bx) - r - 1.0, std.f32.min(ay, by) - r - 1.0, std.f32.max(ax, bx) + r + 2.0, std.f32.max(ay, by) + r + 2.0, color, alpha, { x, y => to_line(x, y, ax, ay, bx, by) - r })
+}
+
+/// A boat at a pier, with its bow to the right or the left.
+priv fn Paint.boat(mut p: Paint, x: f32, y: f32, right: bool, color: u32) {
+    let way: f32 = if right { 1.0 } else { -1.0 }
+    let parts: [(f32, f32, u32, f32); 2] = [(29.0, 11.0, color, 1.0), (15.0, 5.5, 0xFFFFFF, 0.55)]
+    for part in parts {
+        let (long, half, ink, alpha) = part
+        p.shape(x - long - 1.0, y - half - 1.0, x + long + 2.0, y + half + 2.0, ink, alpha, { px, py =>
+            let along = (px - x) * way / long
+            let bow = std.f32.max(0.0, along)
+            let wide = half * std.f32.sqrt(std.f32.max(0.0, 1.0 - bow * bow * bow))
+            std.f32.max(std.f32.abs(py - y) - wide, std.f32.abs(along) * long - long)
+        })
+    }
+}
+
+priv fn berths() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(MAP_W * MAP_H * 3)
+    let shallow: [f32; 3] = [62.0, 143.0, 176.0]
+    let deepest: [f32; 3] = [22.0, 78.0, 116.0]
+    // Water, darker where it is deep, with lines of equal depth.
+    for y in 0..MAP_H { for x in 0..MAP_W {
+        let (fx, fy) = (x.to_f32(), y.to_f32())
+        let deep = fy - shore(fx) + 14.0 * std.f32.sin(fx / 110.0 + fy / 90.0)
+        let k = std.f32.clamp(deep / 520.0, 0.0, 1.0)
+        let near = std.f32.abs(deep / 74.0 - std.f32.round(deep / 74.0)) * 74.0
+        let line = std.f32.clamp(1.6 - near, 0.0, 1.0) * 0.13
+        for j in 0..3 {
+            let c = shallow[j] + (deepest[j] - shallow[j]) * k
+            px.push(std.f32.round(c + (255.0 - c) * line).to_u8())
+        }
+    } }
+    let p = Paint { px: move px }
+    p.shape(0.0, 0.0, 960.0, 140.0, 0xE3D3A8, 1.0, { x, y => y - shore(x) })
+    p.shape(0.0, 0.0, 960.0, 140.0, 0x7FA873, 1.0, { x, y => y - shore(x) + 22.0 })
+    // Where the tide warning is.
+    p.shape(300.0, 130.0, 660.0, 490.0, 0xFF9F43, 0.20, { x, y => to_line(x, y, 480.0, 312.0, 480.5, 312.0) - 172.0 })
+    p.shape(300.0, 130.0, 660.0, 490.0, 0xFFB45E, 0.95, { x, y => std.f32.abs(to_line(x, y, 480.0, 312.0, 480.5, 312.0) - 172.0) - 2.0 })
+    let hulls: [u32; 6] = [0xF4F1EA, 0xD9534F, 0xF4F1EA, 0x2F4B7C, 0xF2C14E, 0xF4F1EA]
+    let piers: [f32; 3] = [196.0, 480.0, 764.0]
+    let n: u64 = 0
+    for pier in piers {
+        p.bar(pier, shore(pier) - 26.0, pier, 482.0, 7.0, 0xB98F5F, 1.0)
+        for i in 0..7 {
+            let y = 168.0 + i.to_f32() * 52.0
+            p.bar(pier - 74.0, y, pier + 74.0, y, 2.5, 0xB98F5F, 1.0)
+            if i == 6 { continue }
+            for right in [false, true] {
+                n += 1
+                // Some berths are free.
+                if n * 7 % 5 == 1 { continue }
+                let side: f32 = if right { 43.0 } else { -43.0 }
+                p.boat(pier + side, y + 26.0, right, hulls[n * 5 % 6])
+            }
+        }
+    }
+    p.bar(40.0, 556.0, 404.0, 536.0, 9.0, 0x8E949C, 1.0)
+    p.bar(556.0, 536.0, 920.0, 556.0, 9.0, 0x8E949C, 1.0)
+    p.bar(430.0, 535.0, 430.5, 535.0, 7.0, 0xD9534F, 1.0)
+    p.bar(530.0, 535.0, 530.5, 535.0, 7.0, 0x4CAF6E, 1.0)
+    let Paint { px: done } = move p
+    done
+}

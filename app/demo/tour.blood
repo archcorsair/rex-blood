@@ -76,7 +76,7 @@ pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, std.sys.Fs } {
                 if alone && sight(v) is .Some(s) {
                     if stops.find_index({ x => x.sight == s }) is .Some(k) { to = k.to_i64() }
                     // One change to the panes is enough: every further one would double the views.
-                    else if now.panes == now.home || s.panes == s.home || !s.over.is_empty() { to = stops.len().to_i64(); stops.push(Stop { dark, by: next, sight: s }) }
+                    else if now.panes == now.home || !now.over.is_empty() || s.panes == s.home || !s.over.is_empty() { to = stops.len().to_i64(); stops.push(Stop { dark, by: next, sight: s }) }
                 }
             }
             buttons = "$buttons${if buttons.is_empty() { "" } else { "," }}[${r.x},${r.y},${r.w},${r.h},$to${if name.is_empty() { "" } else { ",\"$name\"" }}]"
@@ -135,7 +135,7 @@ priv fn message(scene: ui.Scene<Msg>, target: Option<ui.authority.Target>) -> Op
 priv fn sight(u: Ui) -> Option<Sight> {
     let plain = settings.Config { tabs: u.cfg.tabs, scheme: u.cfg.scheme }
     if u.cfg != plain || u.cfg.scheme is .Auto || (u.cfg.tabs is .Side && u.w < TOUR_SIDE_W) { return .None }
-    if !u.toast.is_empty() || !u.muted.is_empty() || !u.folded.is_empty() || !u.settings_query.is_empty() || !u.lit_setting.is_empty() { return .None }
+    if u.guide.list || u.guide.welcome || !u.toast.is_empty() || !u.muted.is_empty() || !u.folded.is_empty() || !u.settings_query.is_empty() || !u.lit_setting.is_empty() { return .None }
     let old = demo_state()
     // The same hosts, sessions and tabs as in the demo.
     let (was, now) = (tab_ids(old), tab_ids(u.m))
@@ -152,6 +152,7 @@ priv fn sight(u: Ui) -> Option<Sight> {
         .Settings => "Settings: ${page_name(u.settings_page)}"
         .Commands { query, .. } => if query.is_empty() { "Command Palette" } else { return .None }
         .Switcher { query, list, .. } => if !query.is_empty() { return .None } else { match list { .Sessions => "Sessions", .Blocks => "Blocks", .Activity => "Activity", .Tabs => "Go to Tab", _ => return .None } }
+        .Notes => if u.whats_new.page < u.whats_new.list.len() { "What's New: ${u.whats_new.list[u.whats_new.page].version}" } else { return .None }
         .AddHost { url, .. } => if url.is_empty() { "Add Host" } else { return .None }
         .Menu { of: .Main, path, query, .. } => if path.is_empty() && query.is_empty() { "Main Menu" } else { return .None }
         _ => return .None

@@ -82,13 +82,14 @@ fn demo_notes() -> Vec<updates.Release> {
     [
         updates.Release { version: "0.0.3", date: "December 31, 2026", lines: [
             updates.Line { kind: .Heading, text: "New" }
-            point("Get shown around", "`Getting Started` in the main menu points out what's worth knowing first")
+            point("Onboarding experience", "`Getting Started` in the main menu points out what's worth knowing first. A new install opens with a page that finds your Rex server")
             point("Resize panes in both directions at once", "Drag the point where the gaps between panes meet")
-            point("Read what's new in the app", "`What's New` shows what changed in each version. You can open it before you install an update")
-            point("Browse files next to your terminal", "`Open File Browser` starts in the folder of your pane, and opens files in a viewer")
-            point("Get every change before its release", "Choose Tip in `Settings > About > Update channel`")
+            point("Changelog viewer", "`What's New` shows what changed in each version. Check out what's new before you install an update")
+            point("Browse files next to your terminal", "`Open File Browser` starts in the folder of your pane, and opens files in a viewer. Rex 1.1.0 or higher required")
+            point("Faster updates with Tip update channel", "Choose Tip in `Settings > About > Update channel`")
             updates.Line { kind: .Heading, text: "Fixed" }
-            point("Pictures keep their shape", "The file viewer no longer stretches them")
+            point("Panes go back to the size of your window", "When opening your session from Rex on mobile your desktop session wouldn't size back to normal, fixed now")
+            point("Pictures keep their shape", "The file viewer no longer stretches them out")
         ] }
         updates.Release { version: "0.0.2", date: "December 31, 2026", lines: [
             updates.Line { kind: .Heading, text: "New" }
@@ -129,26 +130,16 @@ fn Demo.new_block(mut d: Demo, mut u: Ui, h: u64, cwd: str) -> str {
 /// What is in every folder of the demo, and whether it is a file.
 const DEMO_FILES: [(str, bool); 9] = [("apps", false), ("docs", false), ("packages", false), ("scripts", false), ("CHANGELOG.md", true), ("package.json", true), ("README.md", true), ("release notes.md", true), (".env.example", true)]
 
-/// Turns a new pane into the file browser, with a list that only stands there.
+/// Turns a new pane into the file browser, which takes no keys here.
 priv fn show_files(mut u: Ui, h: u64, id: str, cwd: str) {
     let b = u.m.hosts[h].blocks.get_cloned(id) ?? return
     b.creator = "com.superlogical.fs"
     b.flavor = model.BROWSER_FLAVOR.clone()
     b.process = ""
-    u.m.hosts[h].blocks.insert(id.clone(), b)
-    let home = cwd.replace("/home/mira", "~")
-    let parts = home.split("/")
-    let cut = home.len() - parts[parts.len() - 1].len()
-    let page: str = "\x1b[?25l\x1b[?7l\x1b[H\x1b[2J\x1b[90m${home[..cut]}\x1b[0;1m${home[cut..]}\x1b[0m"
-    let at: u64 = 0
-    for f in DEMO_FILES {
-        if f.0.starts_with(".") { continue }
-        let name: str = if f.1 { f.0.clone() } else { "${f.0}/" }
-        page.push(if at == 0 { "\r\n\x1b[7m❯ $name${" ".repeat(200)}\x1b[0m" } else if f.1 { "\r\n  $name" } else { "\r\n  \x1b[1;34m$name\x1b[0m" })
-        at += 1
-    }
+    b.cwd = cwd.clone()
     let acts: Vec<ui.terminal.PaneAction> = []
-    if u.pane_ix(u.m.hosts[h].id, id) is .Some(i) { u.panes[i].term.feed(std.bytes.of_str(page).view_of(), u.now_ns, mut acts) }
+    if u.pane_ix(u.m.hosts[h].id, id) is .Some(i) && files_page(b, u.panes[i].term.term.size(), 0.5) is .Some(s) { u.panes[i].term.feed(std.bytes.of_str(s).view_of(), u.now_ns, mut acts) }
+    u.m.hosts[h].blocks.insert(id.clone(), b)
 }
 
 /// What a server that starts again shows: every pane has a new shell.
@@ -347,6 +338,7 @@ fn take_out(mut t: model.Tab, block: str) {
 /// A shell of sorts: it shows what is typed and answers every line with a new prompt.
 fn echo(mut u: Ui, host: str, block: str, input: Typed) {
     let .Some(i) = u.pane_ix(host, block) else { return }
+    if u.m.host_ix(host) is .Some(h) && u.m.hosts[h].blocks.get_view(block) is .Some(b) && b.creator != model.TERMINAL { return }
     let shown: str = match input {
         .Key { key, mods, text, .. } => if key == "enter" { "\r\n$PROMPT" } else if key == "backspace" { "\x08 \x08" } else if mods == "ctrl" && key == "key_c" { "^C\r\n$PROMPT" } else { text.clone() }
         .Text(s) | .Paste(s) => s.replace("\n", "\r\n")
