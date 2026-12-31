@@ -15,8 +15,8 @@ linear struct Updater {
     updated: bool
 }
 
-@derive(Copy, Eq, Show)
-enum UpdateJob { Look, Install, ReadDisk }
+@derive(Eq, Show)
+enum UpdateJob { Look, Install, ReadDisk, Notes(str) }
 
 /// A new window has other things to do first, and a look that failed needs time for the network to come back.
 const FIRST_LOOK_NS: u64 = 10_000_000_000
@@ -53,6 +53,7 @@ fn Updater.local(mut up: Updater, mut u: Ui, move o: Out) -> Option<Out> {
     match move o {
         .FindUpdate => up.todo.push(.Look)
         .InstallUpdate => up.todo.push(.Install)
+        .FindNotes(version) => up.todo.push(.Notes(version))
         .Restart => { u.restart = true; u.closing = true }
         other => return .Some(other)
     }
@@ -76,9 +77,9 @@ fn Updater.tick(mut up: Updater, mut u: Ui, now: u64) needs { updates.Io } {
         up.look_by_itself(mut u, now)
     }
     if up.todo.is_empty() || up.worker.is_busy() { return }
-    let job = up.todo[0]
+    let job = up.todo[0].clone()
     drop_at(mut up.todo, 0)
-    match job { .Look => up.worker.look(), .Install => up.worker.install(), .ReadDisk => up.worker.read_disk() }
+    match job { .Look => up.worker.look(), .Install => up.worker.install(), .ReadDisk => up.worker.read_disk(), .Notes(version) => up.worker.read_notes(version) }
 }
 
 priv fn Updater.look_by_itself(mut up: Updater, mut u: Ui, now: u64) needs { std.sys.Fs } {

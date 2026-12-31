@@ -606,7 +606,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         // Done by the time it gets here. A new `Out` is an error until it is in one of the four.
         .Copy(_) | .Select(_) | .AskPaste { .. } | .FocusField | .FullScreen | .Raise(_) | .Win(_) => {}
         .GiveFiles { .. } | .TakeDrop { .. } | .AskImage { .. } => {}
-        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .NewWindow | .OpenConfig | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .Restart => {}
+        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .NewWindow | .OpenConfig | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindNotes(_) | .Restart => {}
     }
 }
 

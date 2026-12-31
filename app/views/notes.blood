@@ -1,0 +1,56 @@
+/// The dialog that says what changed in each version of the app.
+namespace app
+
+const WHATS_NEW: str = "What's New"
+const NOTES_W: f32 = 560.0
+const NOTES_H: f32 = 620.0
+/// From the dialog's edges to its text, and how high the row of buttons is.
+const NOTES_PAD: f32 = 24.0
+const NOTES_FOOT: f32 = 67.0
+
+/// It is as large while GitHub is being asked, so nothing moves when the text comes.
+fn draw_notes(u: Ui, mut v: ui.View<Msg>) {
+    let p = on_sheet(u.pal)
+    let (w, h) = (std.f32.min(NOTES_W, u.w - 24.0), std.f32.min(NOTES_H, u.h - 24.0))
+    let (x, y) = dialog_place(u, w, h)
+    let room = w - 2.0 - NOTES_PAD * 2.0
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 14.0) { mut v =>
+        at(mut v, "title", NOTES_PAD, 18.0, room, 24.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", WHATS_NEW, "", room, 15.0, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
+        let body = h - NOTES_FOOT - 50.0
+        at(mut v, "body", 0.0, 50.0, w - 2.0, body, v.style(ui.Style { clip_children: true })) { mut v =>
+            if !u.whats_new.list.is_empty() {
+                // Another name each time it opens, so that it starts at the top.
+                v.scroll("scroll${u.opened_ns}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: NOTES_PAD, top: 0.0, right: NOTES_PAD, bottom: 22.0 } }) { mut v =>
+                    for i in 0..u.whats_new.list.len() { draw_release(mut v, "r$i", u.whats_new.list[i], i == 0, room, p) }
+                }
+            } else if u.whats_new.why.is_empty() {
+                center(mut v, "wait") { mut v => spinner(mut v, "s", 26.0, u.calm || !u.cfg.animation, p.text_2) }
+            } else {
+                center(mut v, "why") { mut v => txt(mut v, "t", u.whats_new.why, TEXT_PT, ui.FACE_REGULAR, p.text_2) }
+            }
+        }
+        hline(mut v, "hl", 0.0, h - NOTES_FOOT, w - 2.0, p.line)
+        at(mut v, "web", 20.0, h - 50.0, button_width(mut v, "Open GitHub"), 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", "Open GitHub", p, false, .OpenUrl(updates.PAGE)) }
+        let dw = button_width(mut v, "Done")
+        at(mut v, "done", w - 22.0 - dw, h - 50.0, dw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", "Done", p, true, .Dismiss) }
+    }
+}
+
+priv fn draw_release(mut v: ui.View<Msg>, key: str, r: updates.Release, first: bool, w: f32, p: Palette) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: if first { 4.0 } else { 26.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+        title_line(mut v, "v", r.version, if r.version == VERSION { "Installed" } else { "" }, w, 17.0, ui.FACE_SEMIBOLD, p.text, p.text_3, p.sheet)
+        for i in 0..r.lines.len() {
+            let l = r.lines[i].clone()
+            v.col("l$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: if l.kind is .Heading { 14.0 } else { 9.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
+                if l.kind is .Heading { title_line(mut v, "t", l.text, "", w, SMALL_PT, ui.FACE_SEMIBOLD, p.accent, p.text_2, p.sheet); return }
+                if !l.lead.is_empty() { wide_text(mut v, "b", l.lead, ui.FACE_MEDIUM, p.text) }
+                if !l.text.is_empty() { wide_text(mut v, "t", l.text, ui.FACE_REGULAR, if l.lead.is_empty() { p.text } else { p.text_2 }) }
+            }
+        }
+    }
+}
+
+priv fn wide_text(mut v: ui.View<Msg>, key: str, s: str, face: u8, ink: ui.Color) {
+    v.text_box(key, s, .Fill, .Hug, v.style(ui.Style { font: ui.Font { line_height: std.f32.round(TEXT_PT * 1.5), ..ui.Font.sized(TEXT_PT, face) }, color: .Some(ink) }))
+}

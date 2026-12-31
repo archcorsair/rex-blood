@@ -8,6 +8,7 @@ What people who use the app notice. Each section becomes the text of its release
 ### New
 
 - **Resize panes in both directions at once:** Drag the point where the gaps between panes meet
+- **Read what's new in the app:** `What's New` shows what changed in each version. You can open it before you install an update
 
 ## 0.0.2
 

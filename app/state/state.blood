@@ -85,6 +85,8 @@ pub enum Overlay {
     TrustKey { pub host: str, pub name: str, pub key_type: str, pub print: str }
     /// A QR code for another device. What it shows is in `Ui.pair`.
     Pair
+    /// What changed in each version of the app. The text is in `Ui.whats_new`..
+    Notes
     /// Text that would run commands or hide something, held until the person says yes.
     Paste { pub host: str, pub session: str, pub block: str, pub text: str, pub lines: u64, pub odd: bool }
 }
@@ -282,6 +284,7 @@ pub struct Ui {
     pub way_back: Option<WayBack> = .None
     pub toast: str = ""
     pub update: Updates = Updates {}
+    pub whats_new: Notes = Notes {}
     pub server: ServerView = ServerView {}
     /// Start the program again once this window is closed.
     pub restart: bool = false

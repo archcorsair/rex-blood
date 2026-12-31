@@ -208,6 +208,10 @@ fn open_scene(mut u: Ui, name: str) {
         "update" => { u.update = Updates { own: true }; u.take_update(.Newest { version: "9.0.0", way: .Install }) }
         "updated" => { u.update.step = .Installing; u.take_update(.OnDisk("9.0.0")) }
         "up-to-date" => { u.update.asked = true; u.take_update(.Newest { version: VERSION, way: .Page }) }
+        "just-updated" => u.say_updated()
+        "whats-new" => { u.apply(.Do(.WhatsNew)); u.take_update(.Notes { of: VERSION, list: demo_notes() }) }
+        "whats-new-waits" => u.apply(.Do(.WhatsNew))
+        "whats-new-away" => { u.apply(.Do(.WhatsNew)); u.take_update(.NoNotes { of: VERSION, why: "Can't reach GitHub." }) }
         "settings-hosts" | "edit-host" => {
             u.cfg.ssh_agent = DEMO_AGENT
             u.took_agent(demo_agent(DEMO_AGENT))

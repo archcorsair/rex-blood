@@ -24,7 +24,7 @@ runs the shells. The app connects to it, draws what is in them and sends back wh
 | `pkg/snap` | Reads the picture of a terminal that a server sends when a pane opens | none |
 | `pkg/rexapi` | The types of Rex's API. Generated, never edited by hand | none |
 | `pkg/hosts` | Addresses, SSH, host keys and agents, Tailscale and the list of saved hosts | yes |
-| `pkg/updates` | Finds the newest release of the app and installs it with the system's package manager | yes |
+| `pkg/updates` | Finds the newest release of the app, installs it with the system's package manager, and reads what changed | yes |
 | `pkg/qr` | Makes QR codes | none |
 | `pkg/dbus` | The message format of the desktop's session bus | none |
 | `vendor/blood` | Patched copies of Blood's `ui` and `vt` packages. `PATCHES.md` there lists every change | |

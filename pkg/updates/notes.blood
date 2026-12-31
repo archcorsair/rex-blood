@@ -1,0 +1,79 @@
+/// What changed in each version, as the changelog of a release says it. Read from GitHub when somebody wants to see it.
+namespace updates
+
+priv const TEXT_AT: str = "https://raw.githubusercontent.com/archcorsair/rex-blood"
+priv const TEXT_MAX: u64 = 1_048_576
+/// What the changelog calls the changes that have no version yet.
+const COMING: str = "Next"
+
+@derive(Copy, Eq, Show)
+pub enum LineKind { Heading, Point, Text }
+
+/// A paragraph without its Markdown. `lead` is the bold start of a point.
+@derive(Eq, Show)
+pub struct Line { pub kind: LineKind, pub lead: str = "", pub text: str = "" }
+
+@derive(Eq, Show)
+pub struct Release { pub version: str, pub lines: Vec<Line> = [] }
+
+/// What changed in `version` and in all before it, the newest first. A build that was never released gets the newest text.
+pub fn notes(version: str) -> Vec<Release> needs { http.Client } fails { Trouble } {
+    if is_version(version) && changelog("v$version")? is .Some(text) {
+        let list = read_changelog(text)
+        // A release for a new Rex has what was new by then, under no version of its own.
+        if !list.is_empty() && list[0].version == COMING { list[0].version = version.clone() }
+        return list
+    }
+    read_changelog(changelog("HEAD")? ?? fail Trouble { why: "GitHub has no release notes." })
+}
+
+/// The changelog as it is at a tag, or nothing if there is no such tag.
+priv fn changelog(at: str) -> Option<str> needs { http.Client } fails { Trouble } {
+    let req = http.ClientRequest.get("$TEXT_AT/$at/CHANGELOG.md").with_max_response_bytes(TEXT_MAX).with_timeout(http.ClientTimeout { total_ms: 20_000 })
+    let got: Result<http.ClientResponse, http.ClientError> = try http.execute_with_redirects(req, http.RedirectConfig {})
+    match got {
+        .Ok(r) => if r.is_ok() { .Some(std.text.from_utf8_lossy(r.body)) } else if r.status == 404 { .None } else { fail Trouble { why: "GitHub answered ${r.status}." } }
+        .Err(_) => fail Trouble { why: "Can't reach GitHub." }
+    }
+}
+
+/// The sections of a changelog that say something.
+fn read_changelog(text: str) -> Vec<Release> {
+    let out: Vec<Release> = []
+    let goes_on = false
+    for raw in text.lines() {
+        let l = raw.trim()
+        if l.starts_with("## ") { out.push(Release { version: l[3..].trim().clone() }); goes_on = false; continue }
+        if out.is_empty() { continue }
+        let n = out.len() - 1
+        if l.is_empty() { goes_on = false; continue }
+        if l.starts_with("### ") { out[n].lines.push(Line { kind: .Heading, text: l[4..].clone() }); goes_on = false; continue }
+        if l.starts_with("- ") { out[n].lines.push(Line { kind: .Point, text: l[2..].clone() }); goes_on = true; continue }
+        let last = out[n].lines.len()
+        if goes_on && last > 0 { out[n].lines[last - 1].text = "${out[n].lines[last - 1].text} $l" } else { out[n].lines.push(Line { kind: .Text, text: l.clone() }) }
+        goes_on = true
+    }
+    out.retain({ r => !r.lines.is_empty() })
+    for r in mut out { for l in mut r.lines {
+        if l.kind is .Point && l.text.starts_with("**") {
+            let end = 2 + (l.text[2..].find("**") ?? 0)
+            let lead = plain(l.text[2..end].clone())
+            l.lead = if lead.ends_with(":") || lead.ends_with(".") { lead[..lead.len() - 1].clone() } else { lead }
+            l.text = l.text[end + 2..].trim().clone()
+        }
+        l.text = plain(l.text)
+    } }
+    out
+}
+
+/// Text without the marks for bold, code and links.
+priv fn plain(s: str) -> str {
+    let out = s.replace("**", "").replace("`", "")
+    loop {
+        let m = out.find("](") ?? break
+        let a = out[..m].rfind("[") ?? break
+        let end = out[m..].find(")") ?? break
+        out = "${out[..a]}${out[a + 1..m]}${out[m + end + 1..]}"
+    }
+    out
+}

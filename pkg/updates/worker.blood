@@ -8,6 +8,9 @@ pub enum News {
     Newest { version: str, way: Way }
     /// Why it can't be told, as a sentence.
     NoAnswer(str)
+    /// What changed in the version `of` and before it, or why that can't be told, as a sentence.
+    Notes { of: str, list: Vec<Release> }
+    NoNotes { of: str, why: str }
     /// The version of the program's file, which may be newer than the one that runs.
     OnDisk(str)
     /// The person closed the question for the password.
@@ -18,8 +21,7 @@ pub enum News {
     NotInstalled(str)
 }
 
-@derive(Copy)
-priv enum Task { Look, Install, ReadDisk }
+priv enum Task { Look, Install, ReadDisk, Notes(str) }
 
 priv linear struct Order { task: Task, program: str, stop: std.tasks.CancelSource, ring: std.sync.Shared<std.sync.Mutex<std.os.Fd>> }
 
@@ -49,6 +51,9 @@ pub fn Worker.look(mut w: Worker) needs { Io } { w.begin(.Look) }
 
 /// Asks the person for the password and installs the newest release.
 pub fn Worker.install(mut w: Worker) needs { Io } { w.begin(.Install) }
+
+/// Asks GitHub what changed in this version and before it.
+pub fn Worker.read_notes(mut w: Worker, version: str) needs { Io } { w.begin(.Notes(version.clone())) }
 
 /// Asks the program's file for its version.
 pub fn Worker.read_disk(mut w: Worker) needs { Io } { w.begin(.ReadDisk) }
@@ -81,10 +86,11 @@ priv fn Job.end(move j: Job) -> News {
 
 priv fn run_order(move o: Order) -> News needs { Io } {
     let Order { task, program, stop, ring } = move o
-    let news: News = match task {
+    let news: News = match move task {
         .Look => look(program)
         .Install => ask_and_install(program, stop)
         .ReadDisk => read_disk(program)
+        .Notes(version) => read_notes(version)
     }
     // The last thing it does, so whoever hears it has nothing to wait for.
     let one: [u8; 1] = [1]
@@ -97,6 +103,11 @@ priv fn run_order(move o: Order) -> News needs { Io } {
 priv fn look(program: str) -> News needs { Io } {
     let got: Result<str, Trouble> = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { try newest() }
     match got { .Ok(version) => .Newest { version, way: way(origin(program)) }, .Err(e) => .NoAnswer(e.why) }
+}
+
+priv fn read_notes(version: str) -> News needs { Io } {
+    let got: Result<Vec<Release>, Trouble> = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { try notes(version) }
+    match move got { .Ok(list) => .Notes { of: version.clone(), list }, .Err(e) => .NoNotes { of: version.clone(), why: e.why.clone() } }
 }
 
 priv fn read_disk(program: str) -> News needs { std.sys.Process } {

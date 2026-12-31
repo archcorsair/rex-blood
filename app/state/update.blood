@@ -81,6 +81,8 @@ pub enum Out {
     /// Ask GitHub for the newest version of the app, and install it.
     FindUpdate
     InstallUpdate
+    /// Ask GitHub what changed in this version of the app and before it.
+    FindNotes(str)
     /// Close this window and start the program again.
     Restart
     Win(WinButton)
@@ -251,7 +253,7 @@ pub fn Ui.open(mut u: Ui, move o: Overlay) {
         u.out.push(.CheckServer)
     }
     let back = o is .Settings && was_there
-    u.on_settings = o is .EditHost { .. } || (was_there && o is .Confirm { .. } | .Rename { .. } | .TrustKey { .. } | .Pair | .Menu { of: .Choice(_), .. })
+    u.on_settings = o is .EditHost { .. } || (was_there && o is .Confirm { .. } | .Rename { .. } | .TrustKey { .. } | .Pair | .Notes | .Menu { of: .Choice(_), .. })
     if o is .AddHost { .. } { u.out.push(.Rescan) } else { u.leave_add() }
     if u.overlay is .Pair { u.drop_link() }
     u.overlay = match move o {
@@ -359,6 +361,7 @@ fn Ui.accept(mut u: Ui) {
         // This question comes up by itself, maybe while the person types. Enter must not answer it.
         .TrustKey { .. } => {}
         // The same goes for a device that asks.
+        .Notes => u.step_back()
         .Pair => if !u.pair.linked || !(u.pair.step is .Request { .. }) { u.step_back() }
         _ => {}
     }
@@ -734,6 +737,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .Settings => u.toggle(.Settings)
         .About => if u.overlay is .Settings && u.settings_page is .About { u.close_overlay() } else { u.apply(.SettingsAt(.About)) }
         .CheckForUpdates => u.check_for_updates()
+        .WhatsNew => if u.overlay is .Notes { u.step_back() } else { u.open_notes() }
         .DismissNotice => { if u.overlay is .Commands { .. } { u.close_overlay() }; u.apply(.CloseUpdate); u.apply(.CloseToast) }
         .CopyVersionInfo => u.copy_info(u.version_info(), "Version info copied.")
         .CopyDebugInfo => u.copy_info(u.debug_info(), "Debug info copied.")

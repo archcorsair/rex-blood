@@ -127,7 +127,8 @@ can set the driver up for them
 
 Once a day Rex Blood asks GitHub for the newest version, you'll be alerted with a notification when there's an update available. Install downloads the package, compares
 its checksum and gives it to your package manager, after your desktop has asked for the password. Your sessions keep running
-while the app restarts. Check for Updates in the main menu, or with the default shortcut: `Alt+Shift+U`
+while the app restarts. Check for Updates in the main menu, or with the default shortcut: `Alt+Shift+U`. What's New in the same menu shows what changed
+in each version
 
 #### Updates without opening Rex Blood
 

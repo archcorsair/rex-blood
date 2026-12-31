@@ -37,3 +37,15 @@ test "the line that says what went wrong is found in a package manager's output"
     assert reason("E: Could not get lock /var/lib/dpkg/lock\nrex-blood: The package manager did not install 0.0.2.\n") == "Could not get lock /var/lib/dpkg/lock"
     assert reason("rex-blood: Can't reach GitHub.\n") == "Can't reach GitHub."
 }
+
+test "a changelog is read without its marks, and a line that goes on is one paragraph" {
+    let text = "# Changelog\n\nHow to write [one](docs/x.md)\n\n## Next\n\n## 0.0.2\n\n### New\n\n- **Pair your phone:** Scan the code in `Settings > Server`,\n  or type it\n- Plain point (#12)\n\n## 0.0.1\n\nExpect bugs. The README lists the\n[known limits](https://example.com/a#b).\n"
+    let got = read_changelog(text)
+    assert got.len() == 2 && got[0].version == "0.0.2" && got[1].version == "0.0.1"
+    assert got[0].lines == [
+        Line { kind: .Heading, text: "New" }
+        Line { kind: .Point, lead: "Pair your phone", text: "Scan the code in Settings > Server, or type it" }
+        Line { kind: .Point, text: "Plain point (#12)" }
+    ]
+    assert got[1].lines == [Line { kind: .Text, text: "Expect bugs. The README lists the known limits." }]
+}

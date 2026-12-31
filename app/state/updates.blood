@@ -30,11 +30,17 @@ pub struct Updates {
     pub end_ns: u64 = 0
 }
 
+/// What changed in the version `of` and before it. Without a list or a reason GitHub is still being asked.
+@derive(Eq)
+pub struct Notes { pub of: str = "", pub list: Vec<updates.Release> = [], pub why: str = "" }
+
 /// Somebody waits for GitHub's answer.
 fn Updates.checking(x: Updates) -> bool { x.asked && x.since_ns is .Some(_) }
 
 /// How long the toast stays that says all is well. One with a button stays until somebody uses or closes it.
 priv const SHOWN_NS: u64 = 5_000_000_000
+/// The same for one that offers something to read.
+priv const OFFERED_NS: u64 = 10_000_000_000
 /// How long an answer holds, however often somebody asks.
 priv const FRESH_NS: u64 = 60_000_000_000
 
@@ -44,10 +50,10 @@ pub fn Ui.update_toast(u: Ui) -> ToastFace {
     let v = u.update.version.clone()
     let button = u.update_button()
     match u.update.step {
-        .Newer => ToastFace { icon: .Some(.ArrowUp), text: "Update available", note: "Rex Blood $v", button }
+        .Newer => ToastFace { icon: .Some(.ArrowUp), text: "Update available", note: "Rex Blood $v", more: WHATS_NEW, button }
         .Installing => ToastFace { busy: true, text: "Installing update", note: "Rex Blood $v" }
         .Installed => ToastFace { tone: .News, icon: .Some(.Check), text: "Update ready", note: "Restart to finish installing $v", button }
-        .Idle if u.update.updated => ToastFace { tone: .News, icon: .Some(.Check), text: "Updated to $VERSION" }
+        .Idle if u.update.updated => ToastFace { tone: .News, icon: .Some(.Check), text: "Updated to $VERSION", more: WHATS_NEW }
         .Idle => ToastFace { icon: .Some(.Check), text: "Rex Blood is up to date" }
     }
 }
@@ -80,7 +86,7 @@ pub fn Ui.update_row(u: Ui) -> ToastFace {
 
 priv fn Ui.show_update(mut u: Ui) {
     u.update.shown = true
-    u.update.end_ns = u.now_ns + SHOWN_NS
+    u.update.end_ns = u.now_ns + (if u.update.updated { OFFERED_NS } else { SHOWN_NS })
     u.dirty = true
 }
 
@@ -105,6 +111,14 @@ priv fn Ui.ask_for_update(mut u: Ui) {
 
 /// The first thing a new version says.
 fn Ui.say_updated(mut u: Ui) { u.update.updated = true; u.show_update() }
+
+/// Shows what changed, up to the newest version it knows of.
+fn Ui.open_notes(mut u: Ui) {
+    let of = if u.update.step is .Idle { VERSION.clone() } else { u.update.version.clone() }
+    if u.whats_new.of != of || !u.whats_new.why.is_empty() { u.whats_new = Notes { of: of.clone() }; u.out.push(.FindNotes(of)) }
+    if u.update.step is .Idle && u.update.updated { u.update.shown = false }
+    u.open(.Notes)
+}
 
 fn Ui.look_for_update(mut u: Ui) {
     if u.update.since_ns is .Some(_) { return }
@@ -163,6 +177,8 @@ fn Ui.take_update(mut u: Ui, news: updates.News) {
             if u.update.step is .Installed && u.update.version == version { return }
             if updates.is_version(version) && version != VERSION { u.update.step = .Installed; u.update.version = version.clone(); u.show_update() } else if u.update.step is .Installing { u.not_installed("The installation failed.") }
         }
+        .Notes { of, list } => if of == u.whats_new.of { u.whats_new = if list.is_empty() { Notes { of: of.clone(), why: "There are no release notes for this version" } } else { Notes { of: of.clone(), list: list.clone() } } }
+        .NoNotes { of, why } => if of == u.whats_new.of { u.whats_new = Notes { of: of.clone(), why: plain_end(why) } }
         .Dismissed => u.not_installed("")
         .NotAllowed => { let c = "sudo rex-blood --update"; u.not_installed("No password dialog. Copied: $c"); u.out.push(.Copy(c)) }
         .NotInstalled(why) => u.not_installed(why)

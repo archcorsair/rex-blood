@@ -53,6 +53,7 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                     u.step_back()
                 }
                 .FindUpdate => u.take_update(.Newest { version: VERSION, way: .Page })
+                .FindNotes(of) => u.take_update(.Notes { of, list: demo_notes() })
                 .CheckAgent => u.took_agent(demo_agent(u.cfg.ssh_agent))
                 .CheckServer | .CheckPairing => {}
                 .StepServer(step) => if u.server_host() is .Some(h) {
@@ -73,6 +74,28 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
 }
 
 const DEMO_AGENT: str = "~/.1password/agent.sock"
+
+priv fn point(lead: str, text: str) -> updates.Line { updates.Line { kind: .Point, lead: lead.clone(), text: text.clone() } }
+
+/// What the first versions brought, in short.
+fn demo_notes() -> Vec<updates.Release> {
+    [
+        updates.Release { version: "0.0.2", lines: [
+            updates.Line { kind: .Heading, text: "New" }
+            point("Pair your phone with a QR code", "Scan the code in Settings > Server to open your computer's sessions on another device, with Tailscale or without it")
+            point("Select several tabs at once", "Hold Ctrl or Shift and click tabs, then move, mute or close them together")
+            point("Icons for many more programs", "Coding agents such as Pi, Amp and GitHub Copilot have their own icon now. So do more languages and terminal tools")
+            updates.Line { kind: .Heading, text: "Changed" }
+            point("Smoother Activity", "Programs in the sidebar slide to their new place, and rows grow and shrink smoothly")
+        ] }
+        updates.Release { version: "0.0.1", lines: [
+            updates.Line { kind: .Text, text: "The first public release of Rex Blood, an unofficial Linux client for Rex terminal servers." }
+            updates.Line { kind: .Heading, text: "New" }
+            point("Connect to your Rex servers", "Open the one on your own computer, or add others over SSH, Tailscale or HTTPS")
+            point("Arrange your panes", "Split a tab, drag panes to swap them, or float one over the others")
+        ] }
+    ]
+}
 
 /// The desktop's own agent, and one more.
 fn demo_agent(chosen: str) -> hosts.AgentLook {

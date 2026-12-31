@@ -179,7 +179,7 @@ fn main_menu(u: Ui) -> Vec<Item> {
     let host = act_lines(u, [.Some(.AddHost), .Some(.Reconnect)])
     if can_leave(u.m.host) { host.push(act_item(u, .Disconnect, "")) }
     out.push(sub("Host", move host))
-    out.append_move(act_lines(u, [.None, .Some(.Settings), .Some(.Commands), .Some(.CheckForUpdates), .Some(.About), .None, .Some(.CloseWindow)]))
+    out.append_move(act_lines(u, [.None, .Some(.Settings), .Some(.Commands), .Some(.CheckForUpdates), .Some(.WhatsNew), .Some(.About), .None, .Some(.CloseWindow)]))
     out
 }
 

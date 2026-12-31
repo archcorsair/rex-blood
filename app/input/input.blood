@@ -166,7 +166,7 @@ fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     }
     if picker && u.shortcut(ev) is .Some(.NewSession) { if !is_repeat(ev) { u.run(.NewSession, "") }; return false }
     // The shortcut that opened it closes it, or opens another one. Alt with a letter comes as text.
-    if u.shortcut(ev) is .Some(act) && act is .Commands | .SwitchSession | .GoToTab | .Activity | .ViewActivity | .AddHost | .PairDevice | .Settings | .InsertPath | .GoToFolder | .GoToFavorite | .CheckForUpdates | .DismissNotice {
+    if u.shortcut(ev) is .Some(act) && act is .Commands | .SwitchSession | .GoToTab | .Activity | .ViewActivity | .AddHost | .PairDevice | .Settings | .InsertPath | .GoToFolder | .GoToFavorite | .CheckForUpdates | .WhatsNew | .DismissNotice {
         if !is_repeat(ev) { u.run(act, "") }
         return false
     }

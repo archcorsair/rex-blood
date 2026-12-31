@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 50] = [
+const SETTING_ROWS: [SettingRow; 51] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -58,6 +58,7 @@ const SETTING_ROWS: [SettingRow; 50] = [
     SettingRow { page: .Hosts, group: "SSH", key: "ssh_agent", name: "SSH agent", note: "Where ssh finds keys for ssh:// hosts" }
     SettingRow { page: .About, key: "updates", name: "Updates", more: "version install restart" }
     SettingRow { page: .About, key: "app_version", name: "Rex Blood", note: "An unofficial client for Rex servers", more: "version commit" }
+    SettingRow { page: .About, key: "whats_new", name: "What's new", note: "What changed in each version", more: "release notes changelog history" }
     SettingRow { page: .About, key: "check_updates", name: "Check for updates", note: "Asks GitHub for the newest version", more: "daily weekly never automatic" }
     SettingRow { page: .About, group: "Help", key: "version_info", name: "Version", note: "Copy client and server versions to clipboard", more: "info" }
     SettingRow { page: .About, group: "Help", key: "debug_info", name: "Debug info", note: "Copy debug info to clipboard for filing a bug report", more: "diagnostics" }

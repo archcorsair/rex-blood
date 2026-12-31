@@ -595,8 +595,8 @@ test "arrow keys walk a menu past its lines, and Enter picks" {
     let r = Rig.open(false)
     defer r.close()
     r.u.apply(.Open(.Menu { of: .Main, x: 8.0, y: 40.0 }))
-    for _ in 0..5 { r.key(ui.engine.HOST_KEY_UP, 0) }
-    // Close Window, then About Rex Blood, Check for Updates, Command Palette and Settings before the separator.
+    for _ in 0..6 { r.key(ui.engine.HOST_KEY_UP, 0) }
+    // Close Window, then About Rex Blood, What's New, Check for Updates, Command Palette and Settings before the separator.
     r.key(ui.engine.HOST_KEY_ENTER, 0)
     assert r.u.overlay is .Settings
 }

@@ -25,6 +25,7 @@ priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
         .Rename { what, text } => draw_rename(u, mut v, what, text)
         .TrustKey { name, key_type, print, .. } => draw_trust(u, mut v, name, key_type, print)
         .Pair => draw_pair(u, mut v)
+        .Notes => draw_notes(u, mut v)
         .Confirm { what, running, name } => draw_confirm(u, mut v, what, running, name)
         .EditHost { host, to, problem } => draw_edit_host(u, mut v, host, to, problem)
         .AddHost { url, problem } => draw_add_host(u, mut v, url, problem)
