@@ -813,7 +813,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         }
         .CopyMode => { u.close_overlay(); u.toggle_copy_mode(block) }
         .SelectAll => { u.close_overlay(); u.select_all(block) }
-        .PageUp | .PageDown | .ScrollTop | .ScrollBottom => u.scroll(block, act)
+        .PageUp | .PageDown | .HalfPageUp | .HalfPageDown | .ScrollTop | .ScrollBottom => u.scroll(block, act)
     }
 }
 
@@ -1035,9 +1035,10 @@ fn Ui.select_all(mut u: Ui, block: str) {
 fn Ui.scroll(mut u: Ui, block: str, act: settings.Action) {
     let host = u.m.host.clone()
     let .Some(i) = u.pane_ix(host, block) else { return }
-    let page = std.num.max<u64>(2, u.panes[i].term.term.rows()) - 1
+    let rows = u.panes[i].term.term.rows()
+    let (page, half) = ((std.num.max<u64>(2, rows) - 1).to_i64(), std.num.max<u64>(1, rows / 2).to_i64())
     let to: vt.ScrollTarget = match act {
-        .PageUp => .Delta(page.to_i64()), .PageDown => .Delta(-page.to_i64()), .ScrollTop => .Top, _ => .Bottom
+        .PageUp => .Delta(page), .PageDown => .Delta(-page), .HalfPageUp => .Delta(half), .HalfPageDown => .Delta(-half), .ScrollTop => .Top, _ => .Bottom
     }
     u.panes[i].term.term.scroll(to)
     u.panes[i].term.snap_dirty = true

@@ -8,6 +8,7 @@ What people who use the app notice. Each section becomes the text of its release
 ### New
 
 - **More settings:** Sidebar text size, cursor thickness, bright colors for bold text, and opening Rex Blood at login
+- **Scroll by half pages:** `Scroll Half Page Up` and `Scroll Half Page Down`. Give them a shortcut in `Settings > Shortcuts`
 
 ## 0.0.3 - 2026-12-31
 
