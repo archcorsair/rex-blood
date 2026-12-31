@@ -30,6 +30,8 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                     let r = rexapi.TerminalListDirResponse { path: at, home: "/home/mira", status: "ok", entries: .Some(some), truncated: false }
                     if open { u.found_folder(host, session, dir, .Ok(r)) } else { u.took_listing(dir, prefix, .Ok(r)) }
                 }
+                .FindThere { host, block, link, .. } => { let name = split_path(path_there(link.target)).1; if DEMO_FILES.any({ e => e.1 && e.0 == name }) { u.found_file(host, block, link) } }
+                .Download { .. } => { u.toast = "The demo has no files to open."; u.dirty = true }
                 .Rescan => u.machines = demo_machines()
                 .AddHost { name, url } => {
                     d.made += 1

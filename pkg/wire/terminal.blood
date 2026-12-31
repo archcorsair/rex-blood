@@ -5,8 +5,9 @@ namespace wire
 
 pub const DATA_PATH: str = "/api/data"
 pub const TERMINAL_SUBPROTOCOL: str = "rex.data.terminal.v1"
-/// Plain bytes, such as a file on its way to the server. The handshake is the terminal's. An empty
-/// message ends the file, and the server answers with a normal close once it has all of it.
+/// Plain bytes, such as a file on its way to the server or from it. The handshake is the terminal's. An
+/// empty message ends a file for the server, which answers with a normal close once it has all of it. The
+/// same close ends a file from the server.
 pub const BYTES_SUBPROTOCOL: str = "rex.data.bytes.v1"
 /// The most a server takes in one message of plain bytes.
 pub const BYTES_MESSAGE_MAX: u64 = 65_536
@@ -118,6 +119,8 @@ priv enum Phase { Greeting, Live, Refused }
 pub struct Terminal {
     priv stream: Option<Stream> = .None
     priv phase: Phase = .Greeting
+    /// What arrives is a file's bytes and nothing else.
+    priv plain: bool = false
 }
 
 /// Starts a new stream. The second value is the first message to send.
@@ -126,6 +129,13 @@ pub fn Terminal.open(move ticket: Ticket) -> (Terminal, Vec<u8>) {
     out.push_byte(1)
     out.push_bytes(ticket.bytes)
     (Terminal {}, out.into_vec())
+}
+
+/// Starts a stream of plain bytes, which arrive as `.Output`.
+pub fn Terminal.open_plain(move ticket: Ticket) -> (Terminal, Vec<u8>) {
+    let (t, greeting) = Terminal.open(move ticket)
+    t.plain = true
+    (t, greeting)
 }
 
 /// Continues a stream on a new connection. The second value is the first message to send.
@@ -155,6 +165,7 @@ pub fn Terminal.receive(mut t: Terminal, move data: Vec<u8>, mut out: Vec<Termin
     match t.phase {
         .Greeting => t.greet(data, mut out)?,
         .Refused => fail bad("data after a refused handshake"),
+        .Live if t.plain => out.push(.Output(move data)),
         .Live => {
             let .Some(s) = std.mem.replace(mut t.stream, .None) else { fail .NotReady }
             stream_receive(mut s, move data, mut out)?

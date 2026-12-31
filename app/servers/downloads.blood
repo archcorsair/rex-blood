@@ -1,0 +1,208 @@
+/// A click on a file in a pane of another machine: fetches a copy, keeps it where the official apps do, and opens it.
+namespace app
+
+/// The most that one click fetches.
+const DOWNLOAD_MAX: u64 = 1_073_741_824
+/// How long a file may take before a toast tells of it.
+const DOWNLOAD_QUIET_NS: u64 = 700_000_000
+/// Up to this size a file is compared with the copy that is there already.
+const COMPARE_MAX: u64 = 16_777_216
+
+/// A file on its way here. Until all of it is there it grows in `part`.
+pub struct Download {
+    pub host: str, pub call: u64, pub path: str, pub name: str, pub size: u64 = 0, pub done: u64 = 0, pub since_ns: u64 = 0, pub part: str = ""
+    /// The person closed the toast.
+    pub hidden: bool = false
+}
+
+/// What came of a download, for `Live.save_downloads`.
+enum Landed { Bytes { call: u64, size: u64, bytes: Vec<u8> }, End { call: u64, result: Result<str, link.CallError> } }
+
+/// The path behind a link in a pane of another machine. A `file://` address names that machine as it calls itself, which
+/// can be any name.
+fn path_there(l: ui.terminal.LinkTarget) -> str {
+    match l { .File { path, .. } => path.clone(), .Url(url) => path_in_url("file://${url[(url.find_from("/", 7) ?? url.len())..]}", "") }
+}
+
+/// Asks for a file, unless it is on its way already.
+fn Live.download(mut l: Live, mut u: Ui, mut w: Wires, at: FocusAt, path: str) {
+    let .Some(i) = l.wire(at.host) else { return }
+    if u.downloads.find_index({ d => d.host == at.host && d.path == path }) is .Some(k) { u.downloads[k].hidden = false; return }
+    let call = l.next_call
+    l.next_call += 1
+    l.waiting.push(Waiting { call, host: at.host.clone(), why: .Download })
+    u.downloads.push(Download { host: at.host.clone(), call, path: path.clone(), name: safe_name(split_path(path).1), since_ns: u.now_ns })
+    let _ = w.client.send(.Download { host: l.wires[i].num, session: at.session.clone(), block: at.block.clone(), call, path: path.clone() })
+}
+
+/// Writes down what arrived, and opens what is whole.
+fn Live.save_downloads(mut l: Live, mut u: Ui) needs { std.sys.Fs } {
+    for x in move std.mem.replace(mut l.landed, []) {
+        match move x {
+            .Bytes { call, size, bytes } => {
+                let .Some(i) = u.downloads.find_index({ d => d.call == call }) else { continue }
+                u.downloads[i].size = size
+                if std.num.max(size, u.downloads[i].done + bytes.len()) > DOWNLOAD_MAX { u.download_failed(call, "It is over 1 GB."); continue }
+                let host = u.host_label(u.downloads[i].host)
+                if (try l.keep(mut u.downloads[i], host, bytes)) is .Err(_) { u.download_failed(call, "It can't be saved here.") }
+            }
+            .End { call, result } => {
+                let .Some(i) = u.downloads.find_index({ d => d.call == call }) else { continue }
+                if result is .Err(e) { u.download_failed(call, if e is .Lost { "The connection dropped." } else { call_error(e) }); continue }
+                let d = u.downloads[i].clone()
+                match try settle_copy(d.part, d.name, mut l.copies) {
+                    .Ok(path) => { drop_at(mut u.downloads, i); u.out.push(.OpenCopy(path)); u.dirty = true }
+                    .Err(_) => u.download_failed(call, "It can't be saved here.")
+                }
+            }
+        }
+    }
+}
+
+/// Adds bytes to a file's part. The first ones make it.
+fn Live.keep(l: Live, mut d: Download, host: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if d.part.is_empty() {
+        let dir = copies_folder(l.ctx, host)?
+        let part = std.path.join(dir, ".rex-${d.since_ns}-${d.call}.part")
+        make_private(part)?
+        d.part = part.clone()
+        drop_old_parts(dir, part)
+    }
+    if bytes.is_empty() { return }
+    let fd = std.sys.Fs.open(d.part, .WriteOnlyNoFollow)?
+    let wrote = try std.sys.Fs.write_at(fd, d.done, bytes)
+    std.sys.Fs.close(move fd)?
+    let _ = wrote?
+    d.done += bytes.len()
+}
+
+/// Removes parts that nobody has written to for an hour: their window ended without a last word.
+priv fn drop_old_parts(dir: str, new: str) needs { std.sys.Fs } {
+    let now = std.sys.Fs.stat(new) ?? return
+    let all = std.sys.Fs.list(dir) ?? return
+    for e in all {
+        if !e.name.starts_with(".rex-") || !e.name.ends_with(".part") { continue }
+        let path = std.path.join(dir, e.name)
+        if (try std.sys.Fs.stat(path)) is .Ok(s) && now.modified.ns - s.modified.ns > 3_600_000_000_000 { let _ = try std.sys.Fs.remove(path) }
+    }
+}
+
+/// Makes a new file that only this user can read, and none can run.
+priv fn make_private(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?)?
+}
+
+/// `Rex` and in it the host's name, in the folder for downloads. Neither may be a link that leads elsewhere.
+priv fn copies_folder(ctx: hosts.Context, host: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = downloads_dir(read_file(std.path.join(std.path.parent(ctx.config_dir) ?? "", "user-dirs.dirs")), ctx.home)
+    std.sys.Fs.make_dir_all(dir)?
+    for name in ["Rex", safe_name(host)] {
+        dir = std.path.join(dir, name)
+        if (try std.sys.Fs.create_dir_mode(dir, 0o700)) is .Err(e) && !(std.sys.Fs.stat(dir)?.kind is .Dir) { fail e }
+    }
+    dir
+}
+
+/// The folder for downloads as the desktop's `user-dirs.dirs` names it.
+fn downloads_dir(dirs: str, home: str) -> str {
+    for line in dirs.lines() {
+        if !line.trim().starts_with("XDG_DOWNLOAD_DIR=") { continue }
+        let at = line.trim().replace("XDG_DOWNLOAD_DIR=", "").replace("\"", "")
+        if at.starts_with("$$HOME/") { at = "$home/${at[6..]}" }
+        // The home folder itself stands for none.
+        if at.starts_with("/") && std.path.normalize(at) != std.path.normalize(home) { return std.path.normalize(at) }
+    }
+    std.path.join(home, "Downloads")
+}
+
+/// A name from another machine as one for a file here: a single visible one of a bounded length.
+fn safe_name(name: str) -> str {
+    let out = model.clean_line(name).replace("/", "_").replace("\\", "_")
+    while out.starts_with(".") || out.starts_with("-") || out.starts_with(" ") { out = out[1..].clone() }
+    if out.len() > 200 {
+        let end = name_end(out)
+        out = "${out[..out.floor_char_boundary(200 - end.len())]}$end"
+    }
+    if out.is_empty() { "file" } else { out }
+}
+
+/// The ending of a file's name with its dot, if it has a short one.
+priv fn name_end(name: str) -> str {
+    let dot = 0u64
+    for i in 1..name.len() { if name.byte(i) == '.' { dot = i } }
+    if dot == 0 || name.len() - dot > 20 { "" } else { name[dot..].clone() }
+}
+
+/// Gives a whole file its name, and says where it is. A file that is there stays, unless it is a copy from this window that
+/// nobody changed: then the new one takes its place.
+fn settle_copy(part: str, name: str, mut copies: Vec<(str, i64)>) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(part) ?? "/"
+    let end = name_end(name)
+    let stem = name[..name.len() - end.len()]
+    for n in 1..=99 {
+        let path = std.path.join(dir, if n == 1 { "$stem$end" } else { "$stem ($n)$end" })
+        if std.sys.Fs.exists(path)? {
+            if same_file(part, path) { std.sys.Fs.remove(part)?; return path }
+            if !copies.contains((path.clone(), file_stamp(path))) { continue }
+        } else { make_private(path)? }
+        std.sys.Fs.rename(part, path)?
+        copies.retain({ c => c.0 != path })
+        copies.push((path.clone(), file_stamp(path)))
+        return path
+    }
+    fail std.sys.io(.Exists, name)
+}
+
+priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let (x, y) = (std.sys.Fs.stat(a) ?? return false, std.sys.Fs.stat(b) ?? return false)
+    if !(y.kind is .File) || x.len != y.len || x.len > COMPARE_MAX { return false }
+    (std.sys.Fs.read(a) ?? return false) == (std.sys.Fs.read(b) ?? return false)
+}
+
+/// Whether a file begins as programs and scripts do. A copy has lost the permission to run that would tell.
+fn starts_program(path: str) -> bool needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return true
+    let head = std.bytes.Bytes.new()
+    let read = try std.sys.Fs.read_some_max(fd, mut head, 1024)
+    let _ = try std.sys.Fs.close(move fd)
+    if read is .Err(_) { return true }
+    let text = std.text.from_utf8_lossy(head.view_of())
+    text.starts_with("\x7fELF") || text.starts_with("MZ") || text.starts_with("#!") || text.contains("[Desktop Entry]")
+}
+
+fn Ui.host_label(u: Ui, id: str) -> str { if u.m.host_ix(id) is .Some(h) { u.m.hosts[h].name.clone() } else { "" } }
+
+fn Ui.download_failed(mut u: Ui, call: u64, why: str) {
+    let .Some(i) = u.downloads.find_index({ d => d.call == call }) else { return }
+    u.toast = "${u.downloads[i].name} was not downloaded. $why"
+    u.drop_download(call)
+}
+
+/// Takes a download off the list, with what is here of it.
+fn Ui.drop_download(mut u: Ui, call: u64) {
+    let .Some(i) = u.downloads.find_index({ d => d.call == call }) else { return }
+    let d = u.downloads[i].clone()
+    u.out.push(.DropDownload { host: d.host, call, part: d.part })
+    drop_at(mut u.downloads, i)
+    u.dirty = true
+}
+
+/// The connection to a host is gone for good, and its files with it.
+fn Ui.drop_downloads(mut u: Ui, host: str) { for d in u.downloads.clone() { if d.host == host { u.download_failed(d.call, "The connection dropped.") } } }
+
+/// The download that a toast tells of, if one takes that long.
+fn Ui.slow_download(u: Ui) -> Option<u64> { u.downloads.find_index({ d => !d.hidden && u.now_ns >= d.since_ns + DOWNLOAD_QUIET_NS }) }
+
+/// When the next toast about one is due.
+fn Ui.download_wake(u: Ui) -> Option<u64> {
+    let next: Option<u64> = .None
+    for d in u.downloads { let at = d.since_ns + DOWNLOAD_QUIET_NS; if !d.hidden && at > u.now_ns { next = .Some(std.num.min(at, next ?? at)) } }
+    next
+}
+
+fn Ui.download_face(u: Ui, d: Download) -> ToastFace {
+    let note = if d.size == 0 { size_text(d.done) } else { "${std.num.min(d.done, d.size) * 100 / d.size}% of ${size_text(d.size)}" }
+    ToastFace { busy: true, text: "Downloading ${d.name} from ${u.host_label(d.host)}", note, button: "Cancel" }
+}
+
+priv fn size_text(n: u64) -> str { if n < 1_048_576 { "${(n + 1023) / 1024} KB" } else { "${n / 1_048_576} MB" } }

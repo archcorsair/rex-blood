@@ -170,6 +170,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         l.follow_agent(mut u, mut w)
         files.read_on(mut l, mut u, mut w, mut win)
         let sending = l.send_drops(mut u, mut w)
+        l.save_downloads(mut u)
         l.show_wanted(mut u)
         l.retry(mut u, mut w, now)
         u.set_wall((std.time.wall_ns() / 1_000_000_000).to_u64())
@@ -217,6 +218,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         if !win.turn(mut u, if u.errands.is_empty() { rest } else { std.num.min(rest, 1000) }) { break }
     }
     files.close()
+    for d in u.downloads { if !d.part.is_empty() { let _ = try std.sys.Fs.remove(d.part) } }
     if move wake_link is .Some(f) { f.close() }
     if move wake_hosts is .Some(f) { f.close() }
     if move wake_desk is .Some(f) { f.close() }

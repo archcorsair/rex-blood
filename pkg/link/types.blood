@@ -37,6 +37,10 @@ pub enum Command {
     SendDrop { host: u32, session: str, block: str, call: u64, ref: str, size: u64 }
     /// More bytes for a `.SendDrop`. Nothing follows the `last` ones.
     Feed { host: u32, call: u64, data: Vec<u8>, last: bool }
+    /// Fetch a file from a terminal's machine. Its bytes come as `.Downloading`, and a `.Reply` with the same
+    /// `call` ends it, unless it is canceled. A relative path starts where the terminal's program is.
+    Download { host: u32, session: str, block: str, call: u64, path: str }
+    CancelDownload { host: u32, call: u64 }
     /// Type, click or paste. Input goes out in order, and is dropped while the host is offline.
     Input { host: u32, session: str, block: str, input: Input }
 }
@@ -112,6 +116,9 @@ pub enum Event {
     Reply { host: u32, call: u64, seq: u64, result: Result<str, CallError> }
     /// How many bytes of a file have left. The end is a `.Reply`.
     Uploading { host: u32, call: u64, done: u64 }
+    /// The next bytes of a file, none in the first. `size` is what the file had when it was opened, and it can have
+    /// changed since. `source` tells its stream from others.
+    Downloading { host: u32, call: u64, source: str, size: u64, bytes: Vec<u8> }
     /// The result of a `session.attach` that opening a terminal needed.
     Attached { host: u32, session: str, seq: u64, json: str }
 

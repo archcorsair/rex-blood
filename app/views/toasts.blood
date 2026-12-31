@@ -29,9 +29,15 @@ priv fn Pop.next(p: Pop, want: Option<ToastFace>, now: u64, still: bool) -> Pop 
     Pop { face, spring: (Spring { to, ..p.spring }).step(secs, if to.x > 0.0 { POP_IN } else { POP_OUT }), last_ns: now }
 }
 
+/// What the upper toast says: a message for its time, or else how far a download is.
+fn Ui.said(u: Ui) -> Option<ToastFace> {
+    if !u.toast.is_empty() { return .Some(ToastFace { text: u.toast.clone() }) }
+    if u.slow_download() is .Some(i) { .Some(u.download_face(u.downloads[i])) } else { .None }
+}
+
 fn Ui.tick_toasts(mut u: Ui, now: u64) {
     let still = u.calm || !u.cfg.animation
-    let said: Option<ToastFace> = if u.toast.is_empty() { .None } else { .Some(ToastFace { text: u.toast.clone() }) }
+    let said = u.said()
     let news: Option<ToastFace> = if u.update.shown { .Some(u.update_toast()) } else { .None }
     let (a, b) = (u.pop_said.next(said, now, still), u.pop_news.next(news, now, still))
     if a.spring != u.pop_said.spring || b.spring != u.pop_news.spring || a.face != u.pop_said.face || b.face != u.pop_news.face { u.dirty = true }
@@ -40,11 +46,11 @@ fn Ui.tick_toasts(mut u: Ui, now: u64) {
 }
 
 /// Time between two frames while only the canvas moves something. The spinner needs more of them than the working dots.
-fn Ui.drift(u: Ui) -> u64 { if u.pop_news.stays() && u.pop_news.face.busy { std.num.min<u64>(u.drift_ns, 16_000_000) } else { u.drift_ns } }
+fn Ui.drift(u: Ui) -> u64 { if (u.pop_news.stays() && u.pop_news.face.busy) || (u.pop_said.stays() && u.pop_said.face.busy) { std.num.min<u64>(u.drift_ns, 16_000_000) } else { u.drift_ns } }
 
 /// Whether a toast moves, or has to start.
 fn Ui.popping(u: Ui) -> bool {
-    !u.pop_said.spring.rests() || !u.pop_news.spring.rests() || u.pop_said.stays() == u.toast.is_empty() || u.pop_news.stays() != u.update.shown
+    !u.pop_said.spring.rests() || !u.pop_news.spring.rests() || u.pop_said.stays() == (u.said() is .None) || u.pop_news.stays() != u.update.shown
 }
 
 /// The pill itself. Its parent is as large as the window.
@@ -53,7 +59,7 @@ priv fn toast_id(key: str) -> ui.Id { root_id().child(key).child("box") }
 /// The button with a word on it.
 fn toast_button() -> ui.Id { toast_id("update").child("b").child("box").child("go") }
 
-fn Ui.has_toast(u: Ui) -> bool { u.update.shown || !u.toast.is_empty() }
+fn Ui.has_toast(u: Ui) -> bool { u.update.shown || u.said() is .Some(_) }
 
 /// Notes what the pointer is on that lies over the panes: a press there is not for the terminal behind it.
 fn see_covers(mut u: Ui, scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
@@ -89,11 +95,12 @@ fn ToastTone.tint(t: ToastTone, p: Palette) -> ui.Color {
 /// the host is away, which ends at `strip`.
 fn draw_toasts(u: Ui, mut v: ui.View<Msg>, strip: f32) {
     let up = u.tray_up() + u.guide_up()
-    draw_pop(u, mut v, "update", u.pop_news, up, strip, .CloseUpdate)
-    draw_pop(u, mut v, "toast", u.pop_said, up + u.pop_news.part() * (u.pop_news.face.height() + TOAST_GAP), strip, .CloseToast)
+    draw_pop(u, mut v, "update", u.pop_news, up, strip, .UpdateNext, .CloseUpdate)
+    let stop: Msg = if u.slow_download() is .Some(i) { .CancelDownload(u.downloads[i].call) } else { .Nothing }
+    draw_pop(u, mut v, "toast", u.pop_said, up + u.pop_news.part() * (u.pop_news.face.height() + TOAST_GAP), strip, move stop, .CloseToast)
 }
 
-priv fn draw_pop(u: Ui, mut v: ui.View<Msg>, key: str, pop: Pop, up: f32, strip: f32, move close: Msg) {
+priv fn draw_pop(u: Ui, mut v: ui.View<Msg>, key: str, pop: Pop, up: f32, strip: f32, move go: Msg, move close: Msg) {
     let part = pop.part()
     if part <= 0.0 { return }
     let f = pop.face.clone()
@@ -133,7 +140,7 @@ priv fn draw_pop(u: Ui, mut v: ui.View<Msg>, key: str, pop: Pop, up: f32, strip:
         let text_w = w - left - tail
         at(mut v, "t", left, 10.0, text_w, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", f.text, "", text_w, TEXT_PT, ui.FACE_MEDIUM, tint, tint, ground) }
         if !f.note.is_empty() { at(mut v, "n", left, 27.0, text_w, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", f.note, "", text_w, SMALL_PT, ui.FACE_REGULAR, u.pal.text_2, u.pal.text_2, ground) } }
-        if !f.button.is_empty() { at(mut v, "b", w - rim - TOAST_BTN - 7.0 - bw, rim, bw, TOAST_BTN, ui.StyleId.none()) { mut v => pill_button(mut v, "go", f.button, bw, tint, ui.Color.over_srgb(ground, tint, 0.14), ui.Color.over_srgb(ground, tint, 0.24), ui.Color.over_srgb(ground, tint, 0.32), .UpdateNext) } }
+        if !f.button.is_empty() { at(mut v, "b", w - rim - TOAST_BTN - 7.0 - bw, rim, bw, TOAST_BTN, ui.StyleId.none()) { mut v => pill_button(mut v, "go", f.button, bw, tint, ui.Color.over_srgb(ground, tint, 0.14), ui.Color.over_srgb(ground, tint, 0.24), ui.Color.over_srgb(ground, tint, 0.32), go.clone()) } }
         if more { at(mut v, "m", w - plain_tail + (if f.button.is_empty() { 6.0 } else { 12.0 }) - mw - 6.0, rim, mw, TOAST_BTN, ui.StyleId.none()) { mut v => pill_button(mut v, "go", f.more, mw, u.pal.text, ui.Color.over_srgb(ground, u.pal.text, 0.07), ui.Color.over_srgb(ground, u.pal.text, 0.14), ui.Color.over_srgb(ground, u.pal.text, 0.20), .Do(.WhatsNew)) } }
         // Only the button is green, not the X beside it.
         let ink = if bad { tint } else { u.pal.text }

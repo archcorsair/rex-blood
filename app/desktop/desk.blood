@@ -401,18 +401,25 @@ pub fn Ui.go_to(mut u: Ui, host: str, block: str) {
     }
 }
 
+/// Opens a file, or only shows one that could run.
+priv fn Desktop.open_found(mut d: Desktop, mut u: Ui, f: FoundFile) needs { std.sys.Net } {
+    if !f.runs { u.out.push(.RunOpener(f.path.clone())); return }
+    if !d.show_file(f.path) { u.out.push(.RunOpener(std.path.parent(f.path) ?? "/")) }
+    u.toast = "${model.base_name(f.path)} can run as a program, so it's shown in the file manager."
+    u.dirty = true
+}
+
 /// Work that needs the desktop or this computer's files. Gives back what it is not for.
 fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlace, st: ui.WindowState, move o: Out) -> Option<Out> needs { std.sys.Fs, std.sys.Net, std.sys.Process } {
     match move o {
         .OpenUrl(url) => if !d.open_url(url) { u.out.push(.RunOpener(url)) }
         .RunOpener(url) => if !run_opener(url) { u.toast = "Can't open it: xdg-open is not installed."; u.dirty = true }
         .FindFile { host, block, link } => if find_file(link.target, u.home) is .Some(_) { u.found_file(host, block, link) }
-        .OpenFile(link) => if find_file(link, u.home) is .Some(f) {
-            if f.runs {
-                if !d.show_file(f.path) { u.out.push(.RunOpener(std.path.parent(f.path) ?? "/")) }
-                u.toast = "${model.base_name(f.path)} can run as a program, so it's shown in the file manager."
-                u.dirty = true
-            } else { u.out.push(.RunOpener(f.path)) }
+        .OpenFile(link) => if find_file(link, u.home) is .Some(f) { d.open_found(mut u, f) }
+        .OpenCopy(path) => if find_file(.File { path: path.clone(), line: .None, col: .None }, u.home) is .Some(f) {
+            u.toast = "Opened a copy of ${model.base_name(path)}. It's in ${u.with_tilde(std.path.parent(path) ?? "/")}."
+            u.dirty = true
+            d.open_found(mut u, FoundFile { runs: f.runs || starts_program(path), ..f })
         }
         .NewWindow => {
             place.keep(u, st)

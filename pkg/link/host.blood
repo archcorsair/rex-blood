@@ -43,6 +43,7 @@ priv enum Purpose {
     Ticket { block: str }
     Resize { block: str, indirect: bool }
     Upload { call: u64 }
+    Download { call: u64 }
     Typing
 }
 
@@ -84,6 +85,7 @@ priv struct Host {
     passes: Vec<Pass> = []
     panes: Vec<Pane> = []
     uploads: Vec<Upload> = []
+    downloads: Vec<Download> = []
     unread: u64 = 0
     paused: bool = false
 }
@@ -126,6 +128,7 @@ priv fn host_tick(mut h: Host, mut hub: Hub) -> u64
         i += 1
     }
     next = std.num.min(next, uploads_tick(mut h, mut hub))
+    next = std.num.min(next, downloads_tick(mut h, mut hub))
     let full = h.unread > HOST_UNREAD
     if full != h.paused {
         h.paused = full
@@ -243,6 +246,10 @@ priv fn host_offline(mut h: Host, mut hub: Hub, answer: CallError) {
     for u in mut h.uploads { hub_close(mut hub, mut u.conn, SECOND) }
     for u in std.mem.replace(mut h.uploads, []) {
         host_emit(mut h, mut hub, 0, .Reply { host: h.id, call: u.call, seq: 0, result: .Err(answer.clone()) })
+    }
+    for d in mut h.downloads { hub_close(mut hub, mut d.conn, SECOND) }
+    for d in std.mem.replace(mut h.downloads, []) {
+        host_emit(mut h, mut hub, 0, .Reply { host: h.id, call: d.call, seq: 0, result: .Err(answer.clone()) })
     }
 }
 
@@ -462,6 +469,11 @@ priv fn host_answer(mut h: Host, mut hub: Hub, move what: Purpose, seq: u64, mov
             let ticket = try { wire.Ticket.parse(text)? } catch { e => fail wire_fault(e) }
             upload_ticket(mut h, call, move ticket)
         }
+        .Download { call } => {
+            let r = std.json.decode<rexapi.TerminalDownloadBeginResponse>(payload) ?? { fail .Protocol { why: "a malformed download_begin result" } }
+            let ticket = try { wire.Ticket.parse(r.ticket ?? "")? } catch { e => fail wire_fault(e) }
+            download_ticket(mut h, call, move ticket, std.num.max(r.size, 0).to_u64())
+        }
         .Typing => { h.typing -= 1 }
     }
 }
@@ -495,6 +507,7 @@ priv fn host_refused(mut h: Host, mut hub: Hub, move what: Purpose, seq: u64, mo
             }
         }
         .Upload { call } => upload_refused(mut h, call, move error),
+        .Download { call } => download_refused(mut h, call, move error),
         // The block is gone, or a binding failed. Nobody waits for the answer.
         .Typing => { h.typing -= 1 }
     }
@@ -524,4 +537,5 @@ priv fn host_close(mut h: Host, mut hub: Hub, linger: u64) {
     hub_close(mut hub, mut key, linger)
     for p in mut h.panes { hub_close(mut hub, mut p.conn, linger) }
     for u in mut h.uploads { hub_close(mut hub, mut u.conn, linger) }
+    for d in mut h.downloads { hub_close(mut hub, mut d.conn, linger) }
 }

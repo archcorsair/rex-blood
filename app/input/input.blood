@@ -683,7 +683,7 @@ fn Ui.opens_link(mut u: Ui, i: u64, input: ui.terminal.PaneInput) -> Option<ui.t
     u.panes[i].term.handle_input(.PointerMove { col, row, x_pt, y_pt, mods }, u.now_ns, mut unsent)
     let .Some(h) = u.panes[i].term.hover.clone() else { return .None }
     let web = if h.target is .Url(url) { safe_url(url) } else { false }
-    if !web && !u.may_be_file(u.panes[i].host, h.target) { return .None }
+    if !web && !u.may_be_file(u.panes[i].host, u.panes[i].block, h.target) { return .None }
     .Some(.PointerDown { button, col, row, x_pt, y_pt, clicks, mods: vt.KeyMods { super_key: true, ..mods } })
 }
 

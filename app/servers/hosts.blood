@@ -87,6 +87,7 @@ fn Live.renumber(mut l: Live, mut u: Ui, mut w: Wires, i: u64) {
     let cut: Vec<u64> = []
     for x in u.uploads { if x.host == id && x.state is .Going { cut.push(x.call) } }
     for call in cut { u.upload_over(call, .Err(.Lost)) }
+    u.drop_downloads(id)
     for p in mut u.panes { if p.host == id { p.forget() } }
 }
 
@@ -254,6 +255,7 @@ fn Live.drop_host(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { std.sys
     u.drop_asks(id, "")
     u.panes.retain({ p => p.host != id })
     u.uploads.retain({ x => x.host != id })
+    u.drop_downloads(id)
     u.m.drop_host(id)
     // Its form may be open here while another window removes it.
     if u.overlay is .EditHost { host, .. } && host == id { u.step_back() }

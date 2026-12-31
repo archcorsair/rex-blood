@@ -115,6 +115,7 @@ priv fn turn(mut w: Worker, inbox: std.sync.Channel<Message>)
                         h.unread -= std.num.min(h.unread, weight)
                     } else {
                         for p in mut h.panes { if p.block == block { p.unread -= std.num.min(p.unread, weight) } }
+                        for d in mut h.downloads { if d.source == block { d.unread -= std.num.min(d.unread, weight) } }
                     }
                 }
             }
@@ -140,7 +141,7 @@ priv fn obey(mut w: Worker, serial: u64, move command: Command) needs { std.sys.
         return
     }
     let .Some(i) = at else {
-        if command is .Call { call, .. } | .Upload { call, .. } | .SendDrop { call, .. } {
+        if command is .Call { call, .. } | .Upload { call, .. } | .SendDrop { call, .. } | .Download { call, .. } {
             hub_emit(mut w.hub, serial, 64, .Reply { host: id, call, seq: 0, result: .Err(.Offline) })
         }
         return
@@ -169,6 +170,8 @@ priv fn command_host(c: Command) -> u32 {
         .CancelUpload { host, .. } => host,
         .SendDrop { host, .. } => host,
         .Feed { host, .. } => host,
+        .Download { host, .. } => host,
+        .CancelDownload { host, .. } => host,
         .Input { host, .. } => host,
     }
 }
@@ -202,6 +205,8 @@ priv fn host_obey(mut h: Host, mut hub: Hub, move command: Command) needs { std.
         .CancelUpload { call, .. } => upload_cancel(mut h, mut hub, call),
         .SendDrop { session, block, call, ref, size, .. } => host_send_drop(mut h, mut hub, call, session, block, ref, size)?,
         .Feed { call, data, last, .. } => upload_more(mut h, call, move data, last),
+        .Download { session, block, call, path, .. } => host_download(mut h, mut hub, call, session, block, path)?,
+        .CancelDownload { call, .. } => download_cancel(mut h, mut hub, call),
         .OpenTerminal { session, block, size, .. } => {
             for p in mut h.panes {
                 if p.block != block { continue }
@@ -270,6 +275,7 @@ priv fn conn_failed(mut w: Worker, key: u64, move fault: Fault) needs { std.sys.
             }
         }
         for u in mut w.hosts[i].uploads { if u.conn == key { upload_lost(mut u, fault); u.conn = 0 } }
+        for d in mut w.hosts[i].downloads { if d.conn == key { download_lost(mut d, fault); d.conn = 0 } }
     }
     let gone = key
     hub_drop(mut w.hub, mut gone)
@@ -314,6 +320,10 @@ priv fn deliver(mut w: Worker, key: u64, move arrived: Vec<Incoming>) -> Option<
             }
             if w.hosts[i].uploads.find_index({ u => u.conn == key }) is .Some(at) {
                 upload_incoming(mut w.hosts[i], at, mut w.hub, move m)?
+                continue
+            }
+            if w.hosts[i].downloads.find_index({ d => d.conn == key }) is .Some(at) {
+                download_incoming(mut w.hosts[i], at, mut w.hub, move m)?
                 continue
             }
             let at = w.hosts[i].panes.find_index({ p => p.conn == key }) ?? { return .None }

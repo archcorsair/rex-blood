@@ -296,11 +296,13 @@ pub struct Ui {
     pub menu_due: u64 = 0
     /// The link under the pointer when the open menu came up.
     pub menu_link: Option<ui.terminal.LinkTarget> = .None
-    /// The file link that was found last, and when one wasn't.
-    pub link_ok: str = ""
+    /// The host and the file of the link that was found last, and when one wasn't.
+    pub link_ok: Option<(str, str)> = .None
     pub dead_ns: u64 = 0
     /// Files sent to panes, the latest first.
     pub uploads: Vec<Upload> = []
+    /// Files on their way here, for a click on one in a pane.
+    pub downloads: Vec<Download> = []
     pub tab_scroll: f32 = 0.0
     /// Where the sidebar's row of the tab on screen is, if out of sight, and the list on its way there.
     pub away: Away = .None
@@ -468,6 +470,7 @@ pub enum Msg {
     CopyText(str)
     CancelUpload(u64)
     ClearUploads(str)
+    CancelDownload(u64)
     /// The button of the toast about a new version.
     UpdateNext
     CloseUpdate

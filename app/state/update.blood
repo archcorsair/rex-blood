@@ -67,6 +67,13 @@ pub enum Out {
     /// Look whether the file behind a link in a pane is there.
     FindFile { pub host: str, pub block: str, pub link: ui.terminal.HoverLink }
     OpenFile(ui.terminal.LinkTarget)
+    /// The same two for a pane of another machine. The file comes here first.
+    FindThere { pub host: str, pub session: str, pub block: str, pub link: ui.terminal.HoverLink }
+    Download { pub host: str, pub session: str, pub block: str, pub link: ui.terminal.LinkTarget }
+    /// Stop one, and remove what is here of it.
+    DropDownload { pub host: str, pub call: u64, pub part: str }
+    /// Open a file that came from another machine.
+    OpenCopy(str)
     /// The portal could not open it; start `xdg-open`.
     RunOpener(str)
     /// Put the caret in the open overlay's text field.
@@ -247,9 +254,15 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .CopyText(s) => u.out.push(.Copy(s))
         .CancelUpload(call) => u.cancel_upload(call)
         .ClearUploads(block) => u.clear_uploads(block)
+        .CancelDownload(call) => u.drop_download(call)
         .UpdateNext => u.update_next()
         .CloseUpdate => { u.update.shown = false; u.update.asked = false; u.update.go_on = false; u.update.why = ""; u.dirty = true }
-        .CloseToast => { u.toast = ""; u.toast_seen = ""; u.dirty = true }
+        .CloseToast => {
+            if u.toast.is_empty() { for d in mut u.downloads { d.hidden = true } }
+            u.toast = ""
+            u.toast_seen = ""
+            u.dirty = true
+        }
         .Nothing => {}
     }
 }
@@ -1157,7 +1170,7 @@ pub fn Ui.take_actions(mut u: Ui, i: u64, move acts: Vec<ui.terminal.PaneAction>
                 if s == u.panes[i].term.term.selected_text() { u.glow_over(i) }
                 u.out.push(.Copy(s))
             }
-            .OpenLink(link) => u.open_link(host, link)
+            .OpenLink(link) => u.open_link(host, block, link)
             .RequestPaste => u.out.push(.AskPaste { host: host.clone(), session: u.m.session.clone(), block: block.clone(), primary: false })
             .TitleChanged(_) | .CwdChanged(_) | .ResizePty { .. } | .Bell | .OscExt(_) | .TmuxControl(_) => {}
         }
@@ -1165,17 +1178,21 @@ pub fn Ui.take_actions(mut u: Ui, i: u64, move acts: Vec<ui.terminal.PaneAction>
     if host == u.m.host { u.dirty = true }
 }
 
-fn Ui.open_link(mut u: Ui, host: str, link: ui.terminal.LinkTarget) {
+fn Ui.open_link(mut u: Ui, host: str, block: str, link: ui.terminal.LinkTarget) {
     // The program never got the press, so it doesn't get the release either.
     u.grab = .Elsewhere
-    if link is .Url(url) && safe_url(url) { u.out.push(.OpenUrl(url.clone())) } else if u.may_be_file(host, link) { u.out.push(.OpenFile(link.clone())) }
+    if link is .Url(url) && safe_url(url) { u.out.push(.OpenUrl(url.clone())); return }
+    if !u.may_be_file(host, block, link) { return }
+    u.out.push(if u.is_here(host) { .OpenFile(link.clone()) } else { .Download { host: host.clone(), session: u.m.session.clone(), block: block.clone(), link: link.clone() } })
 }
 
-/// A link to a file on this computer, if it is there. Files of other hosts would have to come here first.
-fn Ui.may_be_file(u: Ui, host: str, link: ui.terminal.LinkTarget) -> bool {
-    let here = if u.m.host_ix(host) is .Some(h) { u.m.hosts[h].kind is .Local } else { false }
-    here && match link { .File { .. } => true, .Url(url) => is_file_url(url) }
+/// A link to a file, if it is there. On another host a terminal has to fetch it.
+fn Ui.may_be_file(u: Ui, host: str, block: str, link: ui.terminal.LinkTarget) -> bool {
+    (u.is_here(host) || (host == u.m.host && u.takes_files(block))) && match link { .File { .. } => true, .Url(url) => is_file_url(url) }
 }
+
+/// Whether a host is this computer.
+fn Ui.is_here(u: Ui, host: str) -> bool { if u.m.host_ix(host) is .Some(h) { u.m.hosts[h].kind is .Local } else { false } }
 
 /// Takes the underline off a link that doesn't open. A file has to be found first, and until then it is
 /// text like any other.
@@ -1183,12 +1200,13 @@ fn Ui.check_link(mut u: Ui, i: u64) {
     let .Some(h) = u.panes[i].term.hover.clone() else { return }
     if h.target is .Url(url) && safe_url(url) { return }
     let key = h.target.key()
-    if key == u.link_ok { return }
     let (host, block) = (u.panes[i].host.clone(), u.panes[i].block.clone())
+    if u.link_ok == .Some((host.clone(), key.clone())) { return }
     u.panes[i].term.dead_link = move key
     u.panes[i].term.hover = .None
     u.dead_ns = u.now_ns
-    if u.may_be_file(host, h.target) { u.out.push(.FindFile { host, block, link: h }) }
+    if !u.may_be_file(host, block, h.target) { return }
+    u.out.push(if u.is_here(host) { .FindFile { host, block, link: h } } else { .FindThere { host, session: u.m.session.clone(), block, link: h } })
 }
 
 /// The file behind a link is there, so the link is one if the pointer hasn't moved on.
@@ -1196,9 +1214,10 @@ pub fn Ui.found_file(mut u: Ui, host: str, block: str, link: ui.terminal.HoverLi
     let .Some(i) = u.pane_ix(host, block) else { return }
     if u.panes[i].term.dead_link != link.target.key() { return }
     u.panes[i].term.dead_link = ""
-    u.link_ok = link.target.key()
-    u.panes[i].term.hover = .Some(link.clone())
-    u.panes[i].term.dirty = true
+    u.link_ok = .Some((host.clone(), link.target.key()))
+    // The answer of another host takes a moment. This looks again at what is under the pointer now.
+    u.panes[i].term.snap_dirty = true
+    u.panes[i].term.flush_snapshot()
     u.dirty = true
 }
 

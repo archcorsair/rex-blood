@@ -13,6 +13,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Answer questions from scripts:** When a Rex script asks for text or a choice with `rex.ui.input` or `rex.ui.pick`, you can answer it right in the app
 - **Go back and forward between panes:** `Navigate Back` returns to the pane you were in before, in any tab, session or host. Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or the side buttons of your mouse
 - **More settings:** Sidebar text size, cursor thickness, bright colors for bold text, and opening Rex Blood at login
+- **Open files from other hosts:** `Ctrl+click` a file path or `file://` link in a pane on another computer. You get a copy in `Downloads/Rex`, and it opens right away
 - **Count on the app icon:** See in your taskbar or dock how many tabs need you
 - **Waiting tabs first:** Switching to a session opens the tab that waits for you
 - **Ctrl+J and Ctrl+K in lists:** Move down and up without leaving the letters

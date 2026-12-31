@@ -219,7 +219,7 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Ctrl+Shift+Up, Ctrl+Shift+Down | Previous prompt, next prompt |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+wheel | Font size |
 | Ctrl+Shift+F, F3, Shift+F3 | Find, next match, previous match |
-| Ctrl+click | Open a link, or a file on this computer |
+| Ctrl+click | Open a link or a file. A file on another host is downloaded to `Downloads/Rex` first |
 | Ctrl+Insert, Ctrl+Shift+Insert | Send the next key to the program, or all of them until pressed again |
 | Ctrl+Shift+P | Command palette, with every other action |
 | Ctrl+, or Ctrl+Shift+, | Settings |
