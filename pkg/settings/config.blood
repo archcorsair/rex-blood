@@ -13,7 +13,7 @@ pub enum LastTab { CloseSession, KeepSession }
 @derive(Copy, Eq, Show)
 pub enum AppIcon { Sunset, Crimson }
 @derive(Copy, Eq, Show)
-pub enum Checks { Daily, Weekly, Never }
+pub enum Checks { Hourly, Daily, Weekly, Never }
 
 /// Which versions of the app people get: those that were released, or a build of every change.
 @derive(Copy, Eq, Show)
@@ -231,7 +231,7 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         }
         "confirm_close" => { if val == "auto" { c.confirm_close = .Auto } else if val == "always" { c.confirm_close = .Always } else if val == "never" { c.confirm_close = .Never } else { return false }; true }
         "update_channel" => { if val == "release" { c.update_channel = .Release } else if val == "tip" { c.update_channel = .Tip } else { return false }; true }
-        "check_updates" => { if val == "daily" { c.check_updates = .Daily } else if val == "weekly" { c.check_updates = .Weekly } else if val == "never" { c.check_updates = .Never } else { return false }; true }
+        "check_updates" => { if val == "hourly" { c.check_updates = .Hourly } else if val == "daily" { c.check_updates = .Daily } else if val == "weekly" { c.check_updates = .Weekly } else if val == "never" { c.check_updates = .Never } else { return false }; true }
         "closing_last_tab" => { if val == "close_session" { c.closing_last_tab = .CloseSession } else if val == "keep_session" { c.closing_last_tab = .KeepSession } else { return false }; true }
         _ => false
     }

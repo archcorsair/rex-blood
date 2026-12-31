@@ -85,7 +85,7 @@ fn Updater.tick(mut up: Updater, mut u: Ui, now: u64) needs { updates.Io } {
 }
 
 priv fn Updater.look_by_itself(mut up: Updater, mut u: Ui, now: u64) needs { std.sys.Fs } {
-    let every: u64 = match u.cfg.check_updates { .Daily => 86_400, .Weekly => 604_800, .Never => return }
+    let every: u64 = match u.cfg.check_updates { .Hourly => 3_600, .Daily => 86_400, .Weekly => 604_800, .Never => return }
     if !u.update.own || now < up.auto_ns || u.update.step is .Installing | .Installed || u.wall < u.update.looked + every { return }
     // Another window may have looked since.
     u.update.looked = last_look(up.path)
