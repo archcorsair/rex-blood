@@ -20,7 +20,9 @@ priv struct Stop { dark: bool, by: Vec<Press>, sight: Sight }
 
 /// Draws every view to DIR and writes DIR/tour.json: for each view a `Sight` and its buttons from back to front, as left, top,
 /// width, height, the view a press leads to, and the name of a button that shows only an icon. The view is -1 for what takes
-/// the press and leads nowhere here.
+/// the press and leads nowhere here. A view of the panes also has its tab, all panes of the tab, where those on screen are, the left
+/// edge of the area for them, and the width of the corner with the window's buttons. With a floating pane, 7-back.png is the view
+/// without it.
 /// View 7 is 7.png. A menu or a dialog is only drawn once for each tab, without the panes behind it: 7-black.png and
 /// 7-white.png show it on these two colors, which tells how much shines through it.
 pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, std.sys.Fs } {
@@ -45,6 +47,22 @@ pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, std.sys.Fs } {
             shoot(mut sh, mut scene, mut u, draw_on_white, "${o.dir}/$at-white.png") && shoot(mut sh, mut scene, mut u, draw_on_black, "${o.dir}/$at-black.png")
         }
         if !drawn { return 1 }
+        // Where the panes are, for the page to move them as motion.blood does.
+        let place: str = ""
+        if now.over.is_empty() && u.m.current_tab() is .Some((h, s, t)) {
+            let tab = u.m.hosts[h].sessions[s].tabs[t].clone()
+            let known = std.text.join(tab.blocks().map({ b => "\"$b\"" }), ",")
+            let panes = std.text.join(u.placement().panes.map({ p => "[\"${p.block}\",${p.rect.x},${p.rect.y},${p.rect.w},${p.rect.h},${p.floating}]" }), ",")
+            // What is behind a floating pane shows while that one moves.
+            if u.placement().panes.any({ p => p.floating }) {
+                let (bare, _) = replay(mut sh, o, icons, dark, by)
+                for l in mut bare.m.hosts[h].sessions[s].tabs[t].layers { if l.floating { l.minimized = true } }
+                let back: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, o.w, o.h)
+                defer back.close()
+                if !shoot(mut sh, mut back, mut bare, draw, "${o.dir}/$at-back.png") { return 1 }
+            }
+            place = ",\"tab\":\"${tab.id}\",\"known\":[$known],\"rects\":[$panes],\"edge\":${u.geo().panes.x},\"corner\":${u.corner_w()}"
+        }
         let buttons: str = ""
         for r in scene.latch.routes().rows {
             if !(r.lane is .Control) || r.w < 1.0 || r.h < 1.0 { continue }
@@ -63,7 +81,7 @@ pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, std.sys.Fs } {
             }
             buttons = "$buttons${if buttons.is_empty() { "" } else { "," }}[${r.x},${r.y},${r.w},${r.h},$to${if name.is_empty() { "" } else { ",\"$name\"" }}]"
         }
-        views = "$views${if at == 0 { "" } else { "," }}\n{\"look\":\"${now.look}\",\"home\":\"${now.home}\",\"panes\":\"${now.panes}\",\"over\":\"${now.over}\",\"title\":\"${now.title}\",\"buttons\":[$buttons]}"
+        views = "$views${if at == 0 { "" } else { "," }}\n{\"look\":\"${now.look}\",\"home\":\"${now.home}\",\"panes\":\"${now.panes}\",\"over\":\"${now.over}\",\"title\":\"${now.title}\"$place,\"buttons\":[$buttons]}"
         at += 1
     }
     if write_file("${o.dir}/tour.json", "{\"size\":[${o.w},${o.h}],\"views\":[$views\n]}\n") { 0 } else { 1 }
@@ -76,6 +94,8 @@ priv fn replay(mut sh: ui.Window, o: TourOptions, icons: AppIcons, dark: bool, b
     u.config_path = "~/.config/rex-blood/config.toml"
     u.fonts = bind_fonts(mut sh, u.cfg.font, "")
     u.app_icons = icons
+    // A picture shows where things end up, not the first moment of their way there.
+    u.calm = true
     u.fonts.cell = measure_cell(sh, u.cfg, u.fonts.mono, 2.0)
     u.keys = settings.Keymap.build([])
     u.chrome.client = true
