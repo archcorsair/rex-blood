@@ -538,7 +538,7 @@ fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     choice(u, mut v, "zoom", w, p)
     let clear = c.window_transparency > 0.0
     let seen: str = if !clear || u.sees.window { setting_row("window_transparency").note } else if u.sees.reopen { "Shows once you restart Rex Blood" } else { "This desktop can't show it" }
-    setting_now(u, mut v, "window_transparency", seen, w, p, STEPPER_W) { mut v => stepper(mut v, "window_transparency", "window transparency", c.window_transparency, 5.0, 0.0, settings.TRANSPARENCY_MAX, " %", p) }
+    setting_now(u, mut v, "window_transparency", seen, w, p, STEPPER_W) { mut v => stepper(mut v, "window_transparency", "window transparency", c.window_transparency, 5.0, 0.0, settings.TRANSPARENCY_MAX, "%", p) }
     let blurs: str = if clear && u.sees.window && !u.sees.blur { "This desktop doesn't blur behind windows" } else { setting_row("background_blur").note }
     setting_now(u, mut v, "background_blur", blurs, w, p, SWITCH_W) { mut v => switch(u, mut v, "background_blur", setting_row("background_blur").name, c.background_blur, p) }
     setting(u, mut v, "sidebar_font_size", w, p, STEPPER_W) { mut v => stepper(mut v, "sidebar_font_size", "sidebar text size", c.sidebar_font_size, 1.0, settings.SIDE_FONT_MIN, settings.SIDE_FONT_MAX, " pt", p) }
@@ -670,8 +670,8 @@ priv fn quick_rows(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
     choice(u, mut v, "quick_terminal_host", w, p)
     on_off(u, mut v, "quick_terminal_hides", c.quick_terminal_hides, w, p)
     choice(u, mut v, "quick_terminal_edge", w, p)
-    setting(u, mut v, "quick_terminal_width", w, p, STEPPER_W) { mut v => stepper(mut v, "quick_terminal_width", "quick terminal width", c.quick_terminal_width, 5.0, settings.QUICK_MIN, 100.0, " %", p) }
-    setting(u, mut v, "quick_terminal_height", w, p, STEPPER_W) { mut v => stepper(mut v, "quick_terminal_height", "quick terminal height", c.quick_terminal_height, 5.0, settings.QUICK_MIN, 100.0, " %", p) }
+    setting(u, mut v, "quick_terminal_width", w, p, STEPPER_W) { mut v => stepper(mut v, "quick_terminal_width", "quick terminal width", c.quick_terminal_width, 5.0, settings.QUICK_MIN, 100.0, "%", p) }
+    setting(u, mut v, "quick_terminal_height", w, p, STEPPER_W) { mut v => stepper(mut v, "quick_terminal_height", "quick terminal height", c.quick_terminal_height, 5.0, settings.QUICK_MIN, 100.0, "%", p) }
 }
 
 fn page_notifications(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
