@@ -8,6 +8,7 @@ pub extern service LinuxHost {
     priv fn defaults(app_id: [u8], flags: u64) = "blood_linux_window_defaults"
     priv fn control(host: u64, op: u32, a: i32, b: i32) -> u64 = "blood_linux_window_control"
     priv fn activate(host: u64, token: [u8]) -> u64 = "blood_linux_window_activate"
+    priv fn activation_token(host: u64, mut out: [u8]) -> u64 = "blood_linux_window_activation_token"
     priv fn primary_read(host: u64, mut out: [u8]) -> u64 = "blood_linux_primary_read"
     priv fn primary_write(host: u64, text: [u8]) -> u64 = "blood_linux_primary_write"
     priv fn offered_image(host: u64, dropped: u32, mut fd: [i32]) -> u64 = "blood_linux_offered_image"
@@ -148,6 +149,18 @@ pub fn Window.activate(sh: ui.Window, token: str) -> bool needs { ui.LinuxHost }
     if handle == 0 { return false }
     let bytes = ui.engine.shell_bytes(token)
     ui.LinuxHost.activate(handle, bytes.view_of()) != 0
+}
+
+/// Leave to bring another window to the front, for a program that the last press or key in this window starts: it gives the
+/// token to `Window.activate`. The usual way there is `XDG_ACTIVATION_TOKEN` in its environment. `None` on X11, which needs none.
+pub fn Window.activation_token(sh: ui.Window) -> Option<str> needs { ui.LinuxHost } {
+    let handle = sh.core.host_handle()
+    if handle == 0 { return .None }
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(512, 0)
+        let n = ui.LinuxHost.activation_token(handle, mut out)
+        if n == 0 { .None } else { .Some(std.text.from_utf8_lossy(out[..n])) }
+    }
 }
 
 /// How the desktop shows a window.

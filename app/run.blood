@@ -3,7 +3,11 @@ namespace app
 
 pub bundle Desk = { ui.WindowHost, ui.LinuxHost, std.sys.Env, std.sys.Stdio }
 
-pub struct Options { pub demo: bool = false, pub host: str = "", pub w: f32 = 0.0, pub h: f32 = 0.0, pub scheme: Option<settings.Scheme> = .None, pub errand: Option<Errand> = .None }
+pub struct Options {
+    pub demo: bool = false, pub host: str = "", pub w: f32 = 0.0, pub h: f32 = 0.0, pub scheme: Option<settings.Scheme> = .None, pub errand: Option<Errand> = .None
+    /// Show only this tab, as host, session and tab. See `model.Apart`.
+    pub tab: Option<(str, str, str)> = .None
+}
 
 /// What programs need to open windows on this desktop and to look like the others there.
 const DESKTOP_VARS: [str; 17] = [
@@ -54,8 +58,15 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
         std.sys.Stdio.eprintln("rex-blood: can't open a window. Is WAYLAND_DISPLAY set?")
         1u8
     } else if o.demo { run_demo(mut u, mut win); 0u8 } else {
-        if place.was.maximized { let _ = win.sh.set_maximized(true) }
-        if place.was.fullscreen { ui.engine.Backend.fullscreen(mut win.sh) }
+        // One for a tab goes beside the window it comes from, not over it.
+        if place.was.maximized && o.tab is .None { let _ = win.sh.set_maximized(true) }
+        if place.was.fullscreen && o.tab is .None { ui.engine.Backend.fullscreen(mut win.sh) }
+        if o.tab is .Some(t) {
+            place.was.host = t.0.clone()
+            place.was.session = t.1.clone()
+            u.m.apart = .Some(model.Apart { host: t.0.clone(), session: t.1.clone(), own: t.2.clone(), want: t.2.clone() })
+            u.out.push(.Raise(std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? ""))
+        }
         u.guide.list = place.was.guide
         u.guide.learned = place.was.learned.clone()
         if first || (o.host.is_empty() && place.was.welcome) { u.open_welcome() }
@@ -131,6 +142,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
     l.follow_agent(mut u, mut w)
     if !place.given.is_empty() {
         l.add(mut u, mut w, GIVEN_HOST, host_name(place.given), place.given)
+        if u.m.apart is .Some(a) { l.want = .Some(Want { host: a.host.clone(), session: a.session.clone(), since: u.touches, made: false }) }
     } else {
         l.add_local(mut u, mut w)
         for h in l.saved.hosts.clone() { l.add(mut u, mut w, h.id, h.label, h.endpoint, h.off, h.icon) }
@@ -178,6 +190,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         let sending = l.send_drops(mut u, mut w)
         l.save_downloads(mut u)
         l.show_wanted(mut u)
+        u.mind_own_tab()
         l.retry(mut u, mut w, now)
         u.set_wall((std.time.wall_ns() / 1_000_000_000).to_u64())
         win.tick(mut u, now)

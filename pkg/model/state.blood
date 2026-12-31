@@ -133,6 +133,23 @@ pub struct State {
     pub hosts: Vec<Host> = []
     pub host: str = ""
     pub session: str = ""
+    pub apart: Option<Apart> = .None
+}
+
+/// Set in a window that was opened for one tab. All clients of a session share its active tab, so in this session such a window
+/// neither follows the others nor tells them where it is.
+@derive(Eq, Show)
+pub struct Apart {
+    pub host: str
+    pub session: str
+    /// The tab the window is for, until the person shows another one, and the panes in it.
+    pub own: str
+    pub blocks: Vec<str> = []
+    /// A tab or pane to show as soon as it is there.
+    pub want: str
+    /// What the server says about the others: the active tab, and the pane with the focus in every tab.
+    pub front: str = ""
+    pub held: Vec<str> = []
 }
 
 pub fn State.host_ix(s: State, id: str) -> Option<u64> { s.hosts.find_index({ h => h.id == id }) }

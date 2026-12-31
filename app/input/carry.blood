@@ -11,6 +11,8 @@ const HOLD_NS: u64 = 700_000_000
 const SCROLL_EDGE: f32 = 26.0
 const SCROLL_STEP: f32 = 7.0
 const SCROLL_NS: u64 = 16_000_000
+/// How far outside the window a tab or pane gets one of its own. Nearer, it was an accident.
+const OUTSIDE: f32 = 24.0
 
 @derive(Eq)
 pub enum Load { Pane(str), Tab, Session, Host }
@@ -31,6 +33,8 @@ pub enum Drop {
     Order(str)
     /// A floating window, to this place in its tab.
     Float(model.Rect)
+    /// To a window of its own.
+    Window
 }
 
 /// A press on something that can be dragged. It is a drag once `on`.
@@ -144,9 +148,11 @@ fn load_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<Carry> {
 fn Ui.aim(mut u: Ui, scene: ui.Scene<Msg>, x: f32, y: f32) {
     let .Some(c) = u.carry.clone() else { return }
     let float = u.float_to(c, x, y)
-    let row: Option<RowSpot> = if u.lift is .Some(l) && l.land is .None { .Some(aim_row(scene, u, l, x, y)) } else { .None }
-    if row is .Some(to) { u.carry = .Some(Carry { drop: u.make_room(to), ..c }); return }
-    let (drop, mark) = if float is .Some(to) { (Drop.Float(to), model.Rect {}) } else if c.load is .Session | .Host { NO_DROP } else { aim_tab(scene, u, c, x, y) }
+    // A floating pane stops at the edges, unless Ctrl takes it out of the layer.
+    let out = (c.float is .None || c.dock) && u.leaves(c, x, y)
+    let row: Option<RowSpot> = if u.lift is .Some(l) && l.land is .None { .Some(if out { l.from.clone() } else { aim_row(scene, u, l, x, y) }) } else { .None }
+    if row is .Some(to) { let drop = u.make_room(to); u.carry = .Some(Carry { drop: if out { .Window } else { drop }, ..c }); return }
+    let (drop, mark) = if float is .Some(to) { (Drop.Float(to), model.Rect {}) } else if out { (Drop.Window, model.Rect {}) } else if c.load is .Session | .Host { NO_DROP } else { aim_tab(scene, u, c, x, y) }
     if c.float is .Some((layer, from)) { u.m.set_bounds(layer, float ?? from) }
     if drop == c.drop && mark == c.mark { return }
     u.carry = .Some(Carry { since_ns: if drop == c.drop { c.since_ns } else { u.now_ns }, drop, mark, ..c })
@@ -162,6 +168,12 @@ fn Ui.float_to(u: Ui, c: Carry, x: f32, y: f32) -> Option<model.Rect> {
     to.x = std.f32.max(0.0, std.f32.min(b.x + (x - c.x) / std.f32.max(1.0, area.w), 1.0 - b.w))
     to.y = std.f32.max(0.0, std.f32.min(b.y + (y - c.y) / std.f32.max(1.0, area.h), 1.0 - b.h))
     .Some(to)
+}
+
+/// Whether a load let go here gets a window of its own. While a button is down, the desktop tells where the pointer is outside too.
+fn Ui.leaves(u: Ui, c: Carry, x: f32, y: f32) -> bool {
+    if !(c.load is .Tab | .Pane(_)) || (x > -OUTSIDE && y > -OUTSIDE && x < u.w + OUTSIDE && y < u.h + OUTSIDE) { return false }
+    (c.load is .Pane(_) && u.panes_of(c) > 1) || u.can_leave_tab(c.host, c.session, c.tab)
 }
 
 const NO_DROP: (Drop, model.Rect) = (.Nowhere, model.Rect {})
@@ -257,14 +269,19 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
     let whole = c.load is .Tab || panes == 1
     let own: str = if c.load is .Pane(b) { b.clone() } else { "" }
     if panes == 0 || (!own.is_empty() && !(u.tab_of(host, from, c.tab) is .Some(t) && t.blocks().contains(own))) { u.go_back(c); return }
+    if c.drop is .Window && whole { u.go_back(c); u.out.push(.TabWindow { host, session: from, tab: c.tab.clone(), token: "" }); return }
     if c.drop is .Swap(other) {
         // The dragged pane keeps the keyboard, also in another tab.
         let swap = step(rexapi.SessionSwapBlocksRequest { session_id: from.clone(), block_id: .Some(own.clone()), other_block_id: .Some(other.clone()) })
-        u.out.push(.Calls { host, calls: [swap, step(rexapi.SessionFocusBlockRequest { session_id: from, block_id: .Some(own) })] })
+        let calls: Vec<(str, str)> = [swap, step(rexapi.SessionFocusBlockRequest { session_id: from.clone(), block_id: .Some(own.clone()) })]
+        calls.append_move(u.give_back(host, from))
+        u.m.turn_to(own)
+        u.out.push(.Calls { host, calls })
         return
     }
     let (to, before, near, axis, after): (str, str, str, model.Axis, bool) = match c.drop {
         .Slot { session, before } => (session.clone(), before.clone(), "", .Horizontal, true)
+        .Window => (from.clone(), "", "", .Horizontal, true)
         .Beside { block, axis, after } => (u.m.session.clone(), "", block.clone(), axis, after)
         .Into { session, tab } => {
             let anchor: str = if tab != c.tab && u.tab_of(host, session, tab) is .Some(t) { docked(t) } else { "" }
@@ -292,6 +309,17 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
             calls.push(step(rexapi.SessionMoveWindowRequest { session_id: from.clone(), window_id: .Some(tab), before_window_id: some_id(before) }))
         }
     }
+    let back = u.give_back(host, from)
+    if c.drop is .Window {
+        u.go_back(c)
+        // A pane with the focus takes this window along to its new tab, so another one gets the focus first.
+        if back.is_empty() && u.tab_of(host, from, c.tab) is .Some(t) && t.blocks().find_index({ b => b != own }) is .Some(k) {
+            let _ = u.m.focus_block(t.blocks()[k])
+            calls.insert(0, step(rexapi.SessionFocusBlockRequest { session_id: from.clone(), block_id: .Some(t.blocks()[k].clone()) })) ?? ()
+        }
+        back.push((OPEN_WINDOW, focus_step(from, MADE_TAB).1))
+    }
+    calls.append_move(back)
     u.out.push(.Calls { host, calls })
     if c.load is .Tab { u.learned(.Tabs) }
 }
@@ -391,8 +419,10 @@ fn draw_carry(u: Ui, mut v: ui.View<Msg>, c: Carry) {
         .Session => if host.session_ix(c.session) is .Some(s) { session_name(host.sessions[s]) } else { "" }
         .Host => host.name.clone()
     }
+    let sub: str = if c.drop is .Window { "in a new window" } else { "" }
     let from: f32 = if programs.is_empty() { 14.0 } else { 9.0 + tiles_width(programs.len() - 1) + 8.0 }
     let room = std.f32.min(line_width(mut v, name, TEXT_PT, ui.FACE_MEDIUM), 220.0)
+    if !sub.is_empty() { room += 6.0 + line_width(mut v, sub, TEXT_PT, ui.FACE_REGULAR) }
     let w = from + room + 14.0
     let at_x = u.motion.chip ?? (u.px, u.py)
     let x = std.f32.max(4.0, std.f32.min(u.w - w - 4.0, at_x.0 - w / 2.0))
@@ -401,6 +431,6 @@ fn draw_carry(u: Ui, mut v: ui.View<Msg>, c: Carry) {
     at(mut v, "chip", x, y, w, SIDE_ROW, st) { mut v =>
         v.decorative()
         if !programs.is_empty() { at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0, tiles_width(programs.len() - 1) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), .Idle, p, p.raised) } }
-        at(mut v, "t", from, 7.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, "", room, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.raised) }
+        at(mut v, "t", from, 7.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, sub, room, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.raised) }
     }
 }

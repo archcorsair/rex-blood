@@ -402,6 +402,8 @@ pub enum Msg {
     Fold { host: str, session: str }
     /// Move a tab to another session of its host.
     SendTab { host: str, session: str, tab: str, to: str }
+    /// Show a tab in a window of its own.
+    TabToWindow { host: str, session: str, tab: str }
     MarkTab { host: str, tab: str, unread: bool }
     MuteTab { host: str, tab: str }
     /// Put a session before another one of its host, or last.

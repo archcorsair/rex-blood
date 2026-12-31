@@ -49,9 +49,39 @@ pub fn State.order_hosts(mut s: State, ids: Vec<str>) {
 
 /// Puts a session on screen, or the first one the host has if this is "".
 pub fn State.show(mut s: State, host: str, session: str) {
+    if !session.is_empty() && !s.is_apart(host, session) { s.apart = .None }
     s.host = host.clone()
     s.session = session.clone()
     if session.is_empty() { s.settle_session() }
+}
+
+/// Whether this window keeps its place in the session to itself.
+pub fn State.is_apart(s: State, host: str, session: str) -> bool { s.apart is .Some(a) && a.host == host && a.session == session }
+
+/// Shows a tab or a pane that was made here, now or when it arrives, in a window that keeps its place to itself.
+pub fn State.turn_to(mut s: State, id: str) {
+    let .Some(a) = s.apart.clone() else { return }
+    s.apart = .Some(Apart { want: id.clone(), ..a.clone() })
+    let .Some(h) = s.host_ix(a.host) else { return }
+    if s.hosts[h].session_ix(a.session) is .Some(x) { s.settle_apart(h, x) }
+}
+
+/// Goes to what such a window waits for, and notes what is in its own tab.
+fn State.settle_apart(mut s: State, h: u64, x: u64) {
+    let .Some(a) = s.apart.clone() else { return }
+    if !a.want.is_empty() {
+        for t in mut s.hosts[h].sessions[x].tabs {
+            let pane = t.blocks().contains(a.want)
+            if !pane && t.id != a.want { continue }
+            if pane { t.focused = a.want.clone() }
+            if t.id != a.own { a.own = "" }
+            s.hosts[h].sessions[x].active_tab = t.id.clone()
+            a.want = ""
+            break
+        }
+    }
+    if s.hosts[h].sessions[x].tab_ix(a.own) is .Some(t) { a.blocks = s.hosts[h].sessions[x].tabs[t].blocks() }
+    s.apart = .Some(a)
 }
 
 /// A block's program ended.

@@ -108,6 +108,36 @@ test "a pane held over a tab shows it, and Escape puts everything back" {
     assert r.u.m.focused_block() == "a7"
 }
 
+test "a tab or pane let go outside the window asks for one of its own, and stays in its session" {
+    let r = Rig.open(true)
+    defer r.close()
+    let was = r.layout("harbor")
+    // Just past the edge is an accident, and Escape takes it back.
+    r.drag(r.row("t:1:t1", 0.5), (600.0, 790.0))
+    r.u.lift = .None
+    r.settle()
+    r.pull(r.row("t:1:t1", 0.5), (-60.0, 300.0))
+    assert r.u.carry is .Some(c) && c.drop is .Window
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    r.release(-60.0, 300.0)
+    r.u.lift = .None
+    r.settle()
+    assert r.left.is_empty() && r.layout("harbor") == was
+    r.drag(r.row("t:1:t1", 0.5), (-60.0, 300.0))
+    assert r.left == [Out.TabWindow { host: "1", session: "harbor", tab: "t1", token: "" }] && r.layout("harbor") == was
+    r.u.lift = .None
+    // It leaves this window once the other one has started.
+    assert r.u.m.focused_block() == "a1"
+    r.u.leave_tab("1", "harbor", "t1")
+    r.settle()
+    assert r.u.here() == .Some(("1", "harbor", "t2")) && r.layout("harbor") == was
+    // A pane gets a tab first, and what is on screen here stays.
+    r.left = []
+    r.drag(r.header("a5"), (600.0, 900.0))
+    assert r.layout("harbor") == "a1 a2 a3, a4, a6, a7, a5" && r.u.m.focused_block() == "a4"
+    assert r.left.len() == 1 && r.left[0] is .TabWindow { tab, .. } && r.u.find_tab("1", tab) is .Some(t) && t.blocks() == ["a5"]
+}
+
 test "a session dragged by its heading changes places, and the tab bar takes tabs and panes too" {
     let r = Rig.open(true)
     defer r.close()

@@ -29,6 +29,10 @@ uint64_t blood_linux_window_activate(uint64_t host, const uint8_t *token, uint64
     (void)host; (void)token; (void)len;
     return 0;
 }
+uint64_t blood_linux_window_activation_token(uint64_t host, uint8_t *out, uint64_t cap) {
+    (void)host; (void)out; (void)cap;
+    return 0;
+}
 uint64_t blood_linux_primary_read(uint64_t host, uint8_t *out, uint64_t cap) {
     (void)host; (void)out; (void)cap;
     return 0;

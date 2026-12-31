@@ -1938,6 +1938,42 @@ UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const uint8_t *token,
     return 1u;
 }
 
+struct TokenAnswer { uint8_t *out; uint64_t cap, len; };
+static void token_done(void *d, struct xdg_activation_token_v1 *t, const char *text) {
+    (void)t;
+    struct TokenAnswer *a = d;
+    size_t n = text ? strlen(text) : 0u;
+    if (n > a->cap) return;
+    memcpy(a->out, text, n);
+    a->len = n;
+}
+static const struct xdg_activation_token_v1_listener k_token_l = { .done = token_done };
+
+// The compositor answers at once. The answer comes in a queue of its own, so no other event is handled meanwhile.
+UI_LINUX_INTERNAL uint64_t wayland_activation_token(LinuxShell *s, uint8_t *out, uint64_t cap) {
+    WlClipState *cs = wl_clip_find(s);
+    if (!s->act_mgr || !s->wl_seat || !s->wl_surf || !cs || !cs->has_serial || !out || cap == 0u) return 0u;
+    struct wl_event_queue *queue = wl_display_create_queue(s->wl_dpy);
+    struct xdg_activation_v1 *mgr = queue ? wl_proxy_create_wrapper(s->act_mgr) : NULL;
+    if (!mgr) { if (queue) wl_event_queue_destroy(queue); return 0u; }
+    wl_proxy_set_queue((struct wl_proxy *)mgr, queue);
+    struct xdg_activation_token_v1 *t = xdg_activation_v1_get_activation_token(mgr);
+    wl_proxy_wrapper_destroy(mgr);
+    struct TokenAnswer a = { .out = out, .cap = cap, .len = 0u };
+    bool ok = false;
+    if (t) {
+        xdg_activation_token_v1_add_listener(t, &k_token_l, &a);
+        xdg_activation_token_v1_set_serial(t, cs->last_serial, s->wl_seat);
+        xdg_activation_token_v1_set_surface(t, s->wl_surf);
+        xdg_activation_token_v1_commit(t);
+        ok = wl_display_roundtrip_queue(s->wl_dpy, queue) >= 0;
+        xdg_activation_token_v1_destroy(t);
+    }
+    wl_event_queue_destroy(queue);
+    if (t && !ok) { shell_die(s); return 0u; }
+    return a.len;
+}
+
 static bool wayland_transform_swaps_axes(int32_t tr) {
     switch (tr) {
         case WL_OUTPUT_TRANSFORM_90:

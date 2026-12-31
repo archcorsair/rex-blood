@@ -1021,6 +1021,11 @@ uint64_t blood_linux_window_activate(uint64_t host, const uint8_t *token, uint64
     return s->kind == UI_SURFACE_WAYLAND ? wayland_activate(s, token, (size_t)len) : 0u;
 }
 
+uint64_t blood_linux_window_activation_token(uint64_t host, uint8_t *out, uint64_t cap) {
+    BORROW_SHELL(s, host);
+    return s && !s->dead && s->kind == UI_SURFACE_WAYLAND ? wayland_activation_token(s, out, cap) : 0u;
+}
+
 // Opens the window; with UI_WINDOW_START_HIDDEN it stays unmapped (no buffer reaches a Wayland
 // surface, no map request an X11 one) until blood_linux_set_visible(host, 1).
 uint64_t blood_linux_open_kind(uint64_t w, uint64_t h, const uint8_t *title, uint64_t title_len, uint64_t kind) {

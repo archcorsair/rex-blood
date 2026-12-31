@@ -238,6 +238,9 @@ that one, and in the middle the two change places. A floating pane goes where yo
 another pane. The gaps between panes, the edges of a floating pane and the sidebar's edge can be dragged too. Where gaps meet, a
 drag resizes in both directions. With the sidebar hidden, the empty part of the headers along the top moves the window
 
+Drop a tab or a pane outside the window and it opens in a window of its own. `Move Tab to New Window` in the tab's menu does the
+same. The tab stays in its session, so closing that window closes nothing in it
+
 Minimized floating panes wait in the lower right corner of their tab, also those you minimized in another client. Click one to
 bring it back
 

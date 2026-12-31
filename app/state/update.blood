@@ -94,6 +94,8 @@ pub enum Out {
     FullScreen
     /// Start the program again on this session.
     NewWindow
+    /// The same for one tab, which leaves this window. The token lets the new one come to the front.
+    TabWindow { pub host: str, pub session: str, pub tab: str, pub token: str }
     /// Another window, with made-up content.
     TryDemo
     /// Ask GitHub for the newest version of the app, and install it.
@@ -182,6 +184,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         }
         .Fold { host, session } => u.fold(host, session)
         .SendTab { host, session, tab, to } => { u.close_overlay(); u.send_tab((host, session, tab), to) }
+        .TabToWindow { host, session, tab } => u.tab_to_window(host, session, tab)
         .MarkTab { host, tab, unread } => { u.close_overlay(); u.mark_tab(host, tab, unread) }
         .MuteTab { host, tab } => {
             u.close_overlay()
@@ -513,9 +516,12 @@ pub fn Ui.see(mut u: Ui) {
 pub fn Ui.focus_pane(mut u: Ui, block: str) {
     if block.is_empty() || u.m.focused_block() == block { u.see(); return }
     let (host, session) = (u.m.host.clone(), u.m.session.clone())
+    let zoomed = u.is_zoomed()
     if u.m.focus_block(block) {
         u.moves += 1
         u.touches += 1
+        // The server ends the zoom itself where it hears of the focus.
+        if zoomed && !u.is_zoomed() && u.m.is_apart(host, session) && u.here() is .Some(at) { call<rexapi.SessionZoomBlockRequest>(mut u, host, rexapi.SessionZoomBlockRequest { session_id: session.clone(), window_id: .Some(at.2), zoom: .Some(false) }) }
         call<rexapi.SessionFocusBlockRequest>(mut u, host, rexapi.SessionFocusBlockRequest { session_id: session, block_id: .Some(block.clone()) })
         u.dirty = true
     }
@@ -785,6 +791,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .MoveTabLeft | .MoveTabRight => u.move_tabs(act == .MoveTabRight)
         .MoveTabToSession => if u.here() is .Some(_) { u.toggle(u.pick(.Send, "")) }
         .MoveTabToNextSession | .MoveTabToPreviousSession => u.send_along(act == .MoveTabToNextSession)
+        .MoveTabToNewWindow => if u.here() is .Some((h, s, t)) { u.tab_to_window(h, s, t) }
         .MarkUnread => { u.close_overlay(); u.mark_tabs() }
         .MuteTab => { u.close_overlay(); u.mute_tabs() }
         .SplitRight => { u.close_overlay(); u.split(block, false) }
@@ -798,7 +805,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .CloseOtherPanes => if !block.is_empty() { u.ask_close(.OtherPanes { host, session, block }) }
         .ZoomPane => {
             u.close_overlay()
-            if !block.is_empty() { call<rexapi.SessionZoomBlockRequest>(mut u, host, rexapi.SessionZoomBlockRequest { session_id: session, block_id: .Some(block) }) }
+            u.zoom(block)
         }
         .FloatPane => { u.close_overlay(); u.float(block) }
         .MinimizePane => { u.close_overlay(); u.minimize(block) }
@@ -1117,6 +1124,7 @@ fn Ui.bring_back(mut u: Ui, layer: str) {
     u.touches += 1
     let (host, session) = (u.m.host.clone(), u.m.session.clone())
     call<rexapi.SessionSetLayerStateRequest>(mut u, host, rexapi.SessionSetLayerStateRequest { session_id: session, layer_id: .Some(layer.clone()), state: "normal", focus: .Some(true) })
+    if u.m.current_tab() is .Some((h, s, t)) { for l in u.m.hosts[h].sessions[s].tabs[t].layers.clone() { if l.id == layer { for b in l.blocks() { u.m.turn_to(b); break } } } }
 }
 
 /// Floats a tiled pane over the others, or puts a floating one back beside the focused tiled pane.
@@ -1133,7 +1141,9 @@ fn Ui.float(mut u: Ui, block: str) {
     if !floating {
         call<rexapi.SessionFloatBlockRequest>(mut u, host, rexapi.SessionFloatBlockRequest { session_id: session, block_id: .Some(block.clone()), bounds: "[0.2,0.15,0.6,0.7]" })
     } else if !tiled.is_empty() {
-        call<rexapi.SessionMoveBlockRequest>(mut u, host, rexapi.SessionMoveBlockRequest { session_id: session, block_id: .Some(block.clone()), anchor_block_id: .Some(tiled) })
+        let calls: Vec<(str, str)> = [step(rexapi.SessionMoveBlockRequest { session_id: session.clone(), block_id: .Some(block.clone()), anchor_block_id: .Some(tiled) })]
+        calls.append_move(u.give_back(host, session))
+        u.out.push(.Calls { host, calls })
     }
 }
 

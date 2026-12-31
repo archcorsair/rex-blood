@@ -49,6 +49,8 @@ fn start(args: Vec<str>) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.Io
         }
         let known = match a {
             "--host" | "--theme" | "--size" => true
+            // One window starts the next with it, see `app/state/apart.blood`.
+            "--tab" => true
             // For `app/dev/try` and `tools/film/make`, which draw pictures and films of the demo. Users have no need of them, so
             // `--help` is silent:
             //   --screenshot PATH    Draw a demo scene to a PNG file and exit
@@ -71,6 +73,11 @@ fn start(args: Vec<str>) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.Io
         match a {
             "--host" => o.host = if val.starts_with("/") { "unix://$val" } else { val }
             "--theme" => { shot.dark = val != "light"; film.dark = shot.dark; o.scheme = .Some(if val == "light" { settings.Scheme.Light } else { settings.Scheme.Dark }) }
+            // The host comes last, as only its ID may have spaces.
+            "--tab" => {
+                let ids = val.split(" ")
+                if ids.len() > 2 { o.tab = .Some((std.text.join(ids.slice(2, ids.len()), " "), ids[1].clone(), ids[0].clone())) }
+            }
             "--size" => {
                 let parts = val.split("x")
                 if parts.len() == 2 {

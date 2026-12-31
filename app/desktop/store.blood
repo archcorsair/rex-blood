@@ -133,11 +133,12 @@ fn run_opener(what: str) -> bool needs { std.sys.Process } { run_beside("command
 /// Starts this program once more, for another window. An update may have moved the file it came from.
 fn start_window(host: str) -> bool needs { std.sys.Process, std.sys.Fs } { start_app(if host.is_empty() { [] } else { ["--host", host.clone()] }) }
 
-fn start_app(with: Vec<str>) -> bool needs { std.sys.Process, std.sys.Fs } {
+/// `token` is the desktop's leave to come to the front. Without one, the one we were started with must not pass for it.
+fn start_app(with: Vec<str>, token: str = "") -> bool needs { std.sys.Process, std.sys.Fs } {
     let me = (std.sys.Fs.resolve("/proc/self/exe") ?? "rex-blood").replace(" (deleted)", "")
-    let args: Vec<str> = [me]
+    let args: Vec<str> = [me, token.clone()]
     args.append_move(with.clone())
-    run_beside("app=$$1; shift; [ -x \"$$app\" ] || app=rex-blood; command -v \"$$app\" >/dev/null || exit 9; \"$$app\" \"$$@\" >/dev/null 2>&1 &", args)
+    run_beside("app=$$1; export XDG_ACTIVATION_TOKEN=\"$$2\"; shift 2; [ -x \"$$app\" ] || app=rex-blood; command -v \"$$app\" >/dev/null || exit 9; \"$$app\" \"$$@\" >/dev/null 2>&1 &", args)
 }
 
 fn run_beside(script: str, args: Vec<str>) -> bool needs { std.sys.Process } {

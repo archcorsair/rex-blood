@@ -222,6 +222,7 @@ fn Win.local(mut w: Win, mut u: Ui, move o: Out) -> Option<Out> needs { ui.Windo
         .FocusField => { w.focus_field = true; u.dirty = true }
         .FullScreen => { ui.engine.Backend.fullscreen(mut w.sh); u.dirty = true }
         .Raise(token) => { let _ = w.sh.activate(token) }
+        .TabWindow { host, session, tab, .. } => return .Some(.TabWindow { host, session, tab, token: w.sh.activation_token() ?? "" })
         .Win(.Minimize) => { let _ = w.sh.minimize() }
         .Win(.Maximize) => { let _ = w.sh.set_maximized(!w.state.maximized) }
         other => return .Some(other)

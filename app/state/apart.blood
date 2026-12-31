@@ -1,0 +1,96 @@
+/// A tab in a window of its own. The tab stays in its session, and the other window is this program started once more, told to
+/// show that tab and to keep its place in the session to itself (`model.Apart`). So this window goes on to another tab, and
+/// closing the other one changes nothing.
+namespace app
+
+/// Stands among the calls of `Out.Calls`, after those that make the tab, for opening a window with it.
+const OPEN_WINDOW: str = "window"
+
+fn focus_step(session: str, tab: str) -> (str, str) { step(rexapi.SessionFocusWindowRequest { session_id: session.clone(), window_id: some_id(tab) }) }
+
+/// The window that such a step asks for.
+fn window_of(host: str, step: (str, str)) -> Out { .TabWindow { host: host.clone(), session: text_field(step.1, "session_id"), tab: text_field(step.1, "window_id"), token: "" } }
+
+/// What this window shows once a tab has a window of its own: the tab beside it, or else what was on screen before it.
+fn Ui.beside_tab(u: Ui, host: str, session: str, tab: str) -> Option<(str, str, str)> {
+    let h = u.m.host_ix(host)?
+    let s = u.m.hosts[h].session_ix(session)?
+    let i = u.m.hosts[h].sessions[s].tab_ix(tab)?
+    let n = u.m.hosts[h].sessions[s].tabs.len()
+    if n > 1 { return .Some((host.clone(), session.clone(), u.m.hosts[h].sessions[s].tabs[if i + 1 < n { i + 1 } else { i - 1 }].id.clone())) }
+    let best: Option<((str, str, str), u64)> = .None
+    for x in u.m.hosts {
+        if !(x.conn is .Online) { continue }
+        for y in x.sessions { for t in y.tabs {
+            if x.id == host && t.id == tab { continue }
+            let blocks = t.blocks()
+            let seen: u64 = 0
+            for k in 0..u.visits.len() { if u.visits[k].0 == x.id && blocks.contains(u.visits[k].1) { seen = k + 1 } }
+            if best is .None || (best is .Some(b) && seen > b.1) { best = .Some(((x.id.clone(), y.id.clone(), t.id.clone()), seen)) }
+        } }
+    }
+    if best is .Some(b) { .Some(b.0.clone()) } else { .None }
+}
+
+/// Whether a tab can leave this window. The only one there is stays.
+fn Ui.can_leave_tab(u: Ui, host: str, session: str, tab: str) -> bool {
+    u.here() != .Some((host.clone(), session.clone(), tab.clone())) || u.beside_tab(host, session, tab) is .Some(_)
+}
+
+fn Ui.tab_to_window(mut u: Ui, host: str, session: str, tab: str) {
+    u.close_overlay()
+    u.dirty = true
+    if !u.can_leave_tab(host, session, tab) { u.toast = "This is the only tab."; return }
+    u.out.push(.TabWindow { host: host.clone(), session: session.clone(), tab: tab.clone(), token: "" })
+}
+
+/// The tab has a window now. Another one takes its place here.
+fn Ui.leave_tab(mut u: Ui, host: str, session: str, tab: str) {
+    if u.here() != .Some((host.clone(), session.clone(), tab.clone())) { return }
+    if u.beside_tab(host, session, tab) is .Some(to) { u.show_tab(to.0, to.1, to.2) }
+}
+
+/// For a window apart: gives the session's other windows their tab back, after a call that takes the focus along.
+fn Ui.give_back(u: Ui, host: str, session: str) -> Vec<(str, str)> {
+    if u.m.apart is .Some(a) && u.m.is_apart(host, session) && !a.front.is_empty() { [focus_step(session, a.front)] } else { [] }
+}
+
+fn Ui.is_zoomed(u: Ui) -> bool {
+    let .Some((h, s, t)) = u.m.current_tab() else { return false }
+    let tab = u.m.hosts[h].sessions[s].tabs[t].clone()
+    !tab.zoomed.is_empty() || !tab.tiled_zoomed.is_empty()
+}
+
+/// Zooms a pane of the tab on screen, or ends its zoom.
+fn Ui.zoom(mut u: Ui, block: str) {
+    let .Some((host, session, tab)) = u.here() else { return }
+    if block.is_empty() { return }
+    if !u.m.is_apart(host, session) {
+        call<rexapi.SessionZoomBlockRequest>(mut u, host, rexapi.SessionZoomBlockRequest { session_id: session, block_id: .Some(block.clone()) })
+        return
+    }
+    let held = u.m.apart is .Some(a) && a.held.contains(block)
+    let _ = u.m.focus_block(block)
+    // By its tab, a zoom leaves the active tab alone. It is for the pane that has the focus there by the server's account.
+    let calls: Vec<(str, str)> = [step(rexapi.SessionZoomBlockRequest { session_id: session.clone(), window_id: .Some(tab) })]
+    if !held {
+        calls.insert(0, step(rexapi.SessionFocusBlockRequest { session_id: session.clone(), block_id: .Some(block.clone()) })) ?? ()
+        calls.append_move(u.give_back(host, session))
+    }
+    u.out.push(.Calls { host, calls })
+}
+
+/// Closes a window apart when its tab is gone, and follows the tab when it went to another session.
+fn Ui.mind_own_tab(mut u: Ui) {
+    let .Some(a) = u.m.apart.clone() else { return }
+    let .Some(h) = u.m.host_ix(a.host) else { return }
+    if a.own.is_empty() || !(u.m.hosts[h].conn is .Online) || u.m.hosts[h].sessions.any({ s => !s.loaded }) { return }
+    for s in u.m.hosts[h].sessions.clone() {
+        if s.tab_ix(a.own) is .None { continue }
+        if s.id != a.session { u.show_tab(a.host, s.id, a.own) }
+        return
+    }
+    // A pane that was moved into another tab took the program along, and one on its way has no place yet.
+    if a.blocks.any({ b => model.block_placed(u.m.hosts[h], b) }) { u.m.apart = .Some(model.Apart { own: "", ..a }); return }
+    if !a.blocks.any({ b => u.m.hosts[h].blocks.contains(b) }) { u.closing = true }
+}

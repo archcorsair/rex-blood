@@ -129,7 +129,11 @@ pub fn State.apply_view(mut s: State, host: str, v: rexapi.SessionViewResponse) 
         }
     }
     let was = s.hosts[hi].sessions[si].clone()
-    if was.steering > 0 {
+    // A window that keeps its place to itself has a focus of its own.
+    let apart = s.is_apart(host, id)
+    let ours = was.steering > 0 || apart
+    if apart && s.apart is .Some(a) { s.apart = .Some(Apart { front: line(v.active_window_id), held: tabs.map({ t => t.focused.clone() }), ..a.clone() }) }
+    if ours {
         for t in mut tabs { if was.tab_ix(t.id) is .Some(k) && t.blocks().contains(was.tabs[k].focused) { t.focused = was.tabs[k].focused.clone() } }
     }
     for t in mut tabs { settle_tab(mut t) }
@@ -137,7 +141,7 @@ pub fn State.apply_view(mut s: State, host: str, v: rexapi.SessionViewResponse) 
         id: id.clone(), label: line(v.label), revision: v.revision, loaded: true
         active_tab: line(v.active_window_id), tabs: move tabs, steering: was.steering, strayed: was.steering > 0
     }
-    if was.steering > 0 && ses.tab_ix(was.active_tab) is .Some(_) { ses.active_tab = was.active_tab.clone() }
+    if ours && ses.tab_ix(was.active_tab) is .Some(_) { ses.active_tab = was.active_tab.clone() }
     // A layout can name a block its `blocks` list left out.
     let now = session_blocks(ses)
     for b in now {
@@ -147,6 +151,7 @@ pub fn State.apply_view(mut s: State, host: str, v: rexapi.SessionViewResponse) 
     }
     s.hosts[hi].sessions[si] = move ses
     settle_active(mut s.hosts[hi].sessions[si])
+    if apart { s.settle_apart(hi, si) }
     // A layout still to come may be the one that shows it.
     let all_known = s.hosts[hi].sessions.all({ x => x.loaded })
     let waited: Vec<str> = if all_known { std.mem.replace(mut s.hosts[hi].waiting, []) } else { [] }
@@ -322,6 +327,7 @@ priv fn State.apply_session_event(mut s: State, host: str, session: str, ev: rex
         }
         .LabelChanged(label) => s.hosts[hi].sessions[k].label = clean_line(label)
         .ActiveWindowChanged(w) => {
+            if s.is_apart(host, session) && s.apart is .Some(a) { s.apart = .Some(Apart { front: clean_line(w.window_id), ..a.clone() }); return }
             if s.hosts[hi].sessions[k].steering > 0 { s.hosts[hi].sessions[k].strayed = true; return }
             if s.hosts[hi].sessions[k].tab_ix(w.window_id) is .Some(_) { s.hosts[hi].sessions[k].active_tab = w.window_id.clone() }
         }
@@ -533,6 +539,7 @@ pub fn State.focus_tab(mut s: State, tab: str) -> bool {
     let .Some((h, x)) = s.current() else { return false }
     if s.hosts[h].sessions[x].tab_ix(tab) is .None || s.hosts[h].sessions[x].active_tab == tab { return false }
     s.hosts[h].sessions[x].active_tab = tab.clone()
+    if s.is_apart(s.host, s.session) && s.apart is .Some(a) && a.own != tab { s.apart = .Some(Apart { own: "", ..a.clone() }) }
     true
 }
 

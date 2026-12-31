@@ -27,7 +27,6 @@ Something looks as if it should work, or another client did something this app c
 
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
-| A tab or pane dragged out of the window gets a window of its own | mac/0.1.0-preview.16 | M | Dragging is in `app/input/carry.blood` |
 | List a host's port forwards and close them | mac/1.0.1 | M | The app forwards no ports, see the `localhost` links above |
 
 ## Large

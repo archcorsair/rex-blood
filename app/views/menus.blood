@@ -71,6 +71,7 @@ fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
                     let others: Vec<Item> = []
                     for o in h.sessions { if o.id != s.id { others.push(Item { title: session_name(o), msg: .SendTab { host: h.id.clone(), session: s.id.clone(), tab: id.clone(), to: o.id.clone() } }) } }
                     if !others.is_empty() { out.push(sub("Move to Session", move others)) }
+                    out.push(Item { title: settings.action_title(.MoveTabToNewWindow), hint: u.keys.hint(.MoveTabToNewWindow), msg: .TabToWindow { host: h.id.clone(), session: s.id.clone(), tab: id.clone() } })
                     out.push(gap())
                     out.push(Item { title: tab_word(u, .MarkUnread, [(h.id.clone(), s.id.clone(), id.clone())]), hint: u.keys.hint(.MarkUnread), msg: .MarkTab { host: h.id.clone(), tab: id.clone(), unread: !u.tab_unread(h.id, id) } })
                     out.push(Item { title: tab_word(u, .MuteTab, [(h.id.clone(), s.id.clone(), id.clone())]), hint: u.keys.hint(.MuteTab), msg: .MuteTab { host: h.id.clone(), tab: id.clone() } })
@@ -204,7 +205,7 @@ fn tab_lines(u: Ui) -> Vec<Item> {
             out.push(Item { title: u.m.hosts[h].tab_title(ses.tabs[i]).text(), hint: u.keys.hint(go[i]), on: ses.tabs[i].id == ses.active_tab, msg: .ShowTab { host: u.m.host.clone(), session: ses.id.clone(), tab: ses.tabs[i].id.clone() } })
         }
         out.push(gap())
-        out.append_move(act_lines(u, [.Some(.RenameTab), .Some(.MoveTabLeft), .Some(.MoveTabRight), .Some(.MoveTabToSession), .Some(.MarkUnread), .Some(.MuteTab), .None, .Some(.CloseTab)]))
+        out.append_move(act_lines(u, [.Some(.RenameTab), .Some(.MoveTabLeft), .Some(.MoveTabRight), .Some(.MoveTabToSession), .Some(.MoveTabToNewWindow), .Some(.MarkUnread), .Some(.MuteTab), .None, .Some(.CloseTab)]))
         if ses.tabs.len() > 1 { out.push(act_item(u, .CloseOtherTabs, "")) }
     }
     out

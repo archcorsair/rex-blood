@@ -115,6 +115,7 @@ void blood_linux_window_defaults(const uint8_t *app_id, uint64_t len, uint64_t f
 // points, 6 client (a) or server decorations, 7 the resize cursor of edge a, or none.
 uint64_t blood_linux_window_control(uint64_t host, uint32_t op, int32_t a, int32_t b);
 uint64_t blood_linux_window_activate(uint64_t host, const uint8_t *token, uint64_t len);
+uint64_t blood_linux_window_activation_token(uint64_t host, uint8_t *out, uint64_t cap);
 uint64_t blood_linux_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap);
 
 // TextRun.face slots 0..3 are the system sans at regular, medium, semibold and bold, 4 the system

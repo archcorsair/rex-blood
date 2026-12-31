@@ -382,6 +382,7 @@ UI_LINUX_INTERNAL uint64_t wayland_offered_text(LinuxShell *s, uint32_t what, ui
 UI_LINUX_INTERNAL void     wayland_drag_answer(LinuxShell *s, uint32_t answer);
 UI_LINUX_INTERNAL uint64_t wayland_primary_write(LinuxShell *s, const uint8_t *text, size_t len);
 UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const uint8_t *token, size_t len);
+UI_LINUX_INTERNAL uint64_t wayland_activation_token(LinuxShell *s, uint8_t *out, uint64_t cap);
 UI_LINUX_INTERNAL float    effective_scale(const LinuxShell *s);
 UI_LINUX_INTERNAL void     ui_linux_wayland_gpu_dims(LinuxShell *s, float es, uint32_t *gw_out, uint32_t *gh_out, float *es_out);
 UI_LINUX_INTERNAL void     resize_gpu_for_shell(LinuxShell *s);

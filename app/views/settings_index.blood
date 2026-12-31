@@ -132,7 +132,7 @@ const ACTION_GROUPS: [str; 8] = ["Tabs", "Panes", "Sessions", "Hosts", "Terminal
 
 fn action_group(a: settings.Action) -> str {
     match a {
-        .NewTab | .CloseTab | .CloseOtherTabs | .RenameTab | .NextTab | .PreviousTab | .MoveTabLeft | .MoveTabRight | .MoveTabToSession | .MoveTabToNextSession | .MoveTabToPreviousSession => "Tabs"
+        .NewTab | .CloseTab | .CloseOtherTabs | .RenameTab | .NextTab | .PreviousTab | .MoveTabLeft | .MoveTabRight | .MoveTabToSession | .MoveTabToNextSession | .MoveTabToPreviousSession | .MoveTabToNewWindow => "Tabs"
         .MarkUnread | .MuteTab | .GoToTab | .Tab1 | .Tab2 | .Tab3 | .Tab4 | .Tab5 | .Tab6 | .Tab7 | .Tab8 | .LastTab => "Tabs"
         .SplitRight | .SplitDown | .SplitBest | .ClosePane | .CloseOtherPanes | .UndoClose | .ZoomPane | .FloatPane | .MinimizePane | .RenamePane | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane | .NavigateBack | .NavigateForward => "Panes"
         .MovePaneLeft | .MovePaneRight | .MovePaneUp | .MovePaneDown | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .BalanceSplits => "Panes"

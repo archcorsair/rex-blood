@@ -17,6 +17,7 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                 .Call { host, method, payload } => { d.calls.push(method.clone()); d.call(mut u, host, method, payload) }
                 .CallIn { host, method, payload, .. } => { d.calls.push("session.attach"); d.calls.push(method.clone()); d.call(mut u, host, method, payload) }
                 .Calls { host, calls } => for i in 0..calls.len() {
+                    if calls[i].0 == OPEN_WINDOW { left.push(window_of(host, calls[i])); continue }
                     d.calls.push(calls[i].0.clone())
                     d.call(mut u, host, calls[i].0, calls[i].1)
                     if calls[i].0 == "session.new_window" { calls = fill_made(calls, "w${d.made}", "x${d.made}") }
@@ -197,7 +198,7 @@ fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
             let b = d.new_block(mut u, h, "/home/mira/code/harbor")
             let t = "w${d.made}"
             u.m.hosts[h].sessions[s].tabs.push(single(t, b))
-            u.m.hosts[h].sessions[s].active_tab = t
+            if !payload.contains("\"focus\":false") { u.m.hosts[h].sessions[s].active_tab = t }
         }
         "session.create" => {
             let b = d.new_block(mut u, h, "/home/mira")
@@ -241,11 +242,14 @@ fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
         "session.move_block" => {
             let near = text_field(payload, "anchor_block_id")
             let axis: model.Axis = if text_field(payload, "direction") == "vertical" { .Vertical } else { .Horizontal }
+            let led = u.m.hosts[h].sessions[s].tabs.any({ t => t.focused == bid })
             for t in mut u.m.hosts[h].sessions[s].tabs { take_out(mut t, bid) }
             for t in mut u.m.hosts[h].sessions[s].tabs { split_in(mut t, near, bid, axis, "m-$bid", text_field(payload, "side") == "before") }
             u.m.hosts[h].sessions[s].tabs.retain({ t => !t.layers.is_empty() })
-            for t in u.m.hosts[h].sessions[s].tabs { if t.blocks().contains(bid) { u.m.hosts[h].sessions[s].active_tab = t.id.clone() } }
+            if led { for t in u.m.hosts[h].sessions[s].tabs { if t.blocks().contains(bid) { u.m.hosts[h].sessions[s].active_tab = t.id.clone() } } }
         }
+        "session.focus_window" => if u.m.hosts[h].sessions[s].tab_ix(wid) is .Some(_) { u.m.hosts[h].sessions[s].active_tab = wid }
+        "session.focus_block" => for t in mut u.m.hosts[h].sessions[s].tabs { if t.blocks().contains(bid) { t.focused = bid.clone(); u.m.hosts[h].sessions[s].active_tab = t.id.clone() } }
         "session.swap_blocks" => {
             let other = text_field(payload, "other_block_id")
             for t in mut u.m.hosts[h].sessions[s].tabs { for l in mut t.layers {
@@ -395,6 +399,7 @@ pub fn run_demo(mut u: Ui, mut win: Win) needs { ui.WindowHost, ui.LinuxHost, st
         win.tick(mut u, now)
         for o in d.answer(mut u) {
             if o is .Win(.Close) { return }
+            if o is .TabWindow { .. } { u.toast = "The demo has only this window."; u.dirty = true }
             let _ = win.local(mut u, o.clone())
         }
         u.pump()

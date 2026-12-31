@@ -12,6 +12,8 @@ enum Purpose {
     /// Attaching to a session, for this call after it. The server works on calls side by side, so one
     /// sent along with the attach can come first.
     Then { method: str, payload: str }
+    /// Makes a tab or pane, which a window apart then goes to by itself.
+    Made
     /// The calls that come after it.
     Next(Vec<(str, str)>)
     /// It answers with a session to show, unless the person went elsewhere: `moves` then.
@@ -500,6 +502,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
             // The tab made for a pane that could not go into it must not stay.
             .Err(e) => { u.toast = call_error(e); u.dirty = true; rest.filter({ c => c.0 == "block.close" && !c.1.contains(MADE_BLOCK) }) }
         }
+        if !left.is_empty() && left[0].0 == OPEN_WINDOW { u.out.push(window_of(host, left[0])); return }
         if !left.is_empty() { l.later.insert(0, Later { host, method: left[0].0.clone(), payload: left[0].1.clone(), why: .Next(left.slice(1, left.len())) }) ?? () }
         return
     }
@@ -513,7 +516,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     let text = match result {
         .Ok(t) => t.clone()
         .Err(e) => {
-            if why is .Asked | .Show(_) | .Then { .. } | .Tailscale | .Pairing { u.toast = call_error(e); u.dirty = true }
+            if why is .Asked | .Made | .Show(_) | .Then { .. } | .Tailscale | .Pairing { u.toast = call_error(e); u.dirty = true }
             // The switches show what was asked for.
             if why is .Tailscale { u.server.sign_in = false; u.server.leaving = false; l.ask_server(u) }
             return
@@ -522,6 +525,8 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     u.dirty = true
     match why {
         .Asked | .Own | .Upload | .Dropped(_) | .Download | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        // A new tab and a new split both name their panes.
+        .Made => if (try std.json.decode<rexapi.SessionNewSplitResponse>(text)) is .Ok(r) && r.block_ids is .Some(all) && !all.is_empty() && all[0] is .Some(b) { u.m.turn_to(model.clean_line(b)) }
         .Show(since) => {
             let session = model.clean_line(text_field(text, "session_id"))
             if !session.is_empty() { l.want = .Some(Want { host, session, since, made: true }) }
@@ -578,6 +583,11 @@ fn made_by(text: str, rest: Vec<(str, str)>) -> Vec<(str, str)> {
 /// Work for the servers and the list of hosts: all that `Win.local`, `Files.local` and `Desktop.local` gave back.
 fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
     match move o {
+        // A window apart keeps its focus to itself, also for what it makes.
+        .Call { host, method, payload } if u.m.is_apart(host, text_field(payload, "session_id")) && (method.starts_with("session.focus_") || payload.contains("\"focus\":true")) => {
+            if method.starts_with("session.focus_") { return }
+            l.call(mut w, host, method, payload.replace("\"focus\":true", "\"focus\":false"), if method.starts_with("session.new_") { .Made } else { .Asked })
+        }
         .Call { host, method, payload } => l.call(mut w, host, method, payload, match method {
             "session.create" | "client.undo_close" => .Show(u.moves)
             "session.focus_window" | "session.focus_block" => {
@@ -658,7 +668,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             if l.wire(host) is .Some(i) { let _ = w.client.send(.CancelDownload { host: l.wires[i].num, call }) }
             if !part.is_empty() { std.sys.Fs.remove(part) ?? () }
         }
-        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenCopy(_) | .NewWindow | .TryDemo | .OpenConfig | .ImportTheme | .TakeTheme(_) | .OpenThemes | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindNotes(_) | .Restart => {}
+        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenCopy(_) | .NewWindow | .TabWindow { .. } | .TryDemo | .OpenConfig | .ImportTheme | .TakeTheme(_) | .OpenThemes | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindNotes(_) | .Restart => {}
     }
 }
 

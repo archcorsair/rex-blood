@@ -107,7 +107,8 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   `linux/drag_x11.h` is XDND.
 - **Taking the focus.** `third_party/xdg-activation-v1-*` generated like the text input's. `Window.activate`
   (`ui/window/linux.blood`) brings the window to the front with a token from the desktop, such as the one that comes with a
-  click on a notification. X11 needs no token: `_NET_ACTIVE_WINDOW` with the server's time.
+  click on a notification. X11 needs no token: `_NET_ACTIVE_WINDOW` with the server's time. `Window.activation_token` asks
+  for one to give to a program that the window starts.
 - **A new scale on X11.** `x11_follow_scale` (`x11_linux.c`) follows `Xft.dpi` while the window is open; upstream reads it once.
   `x11_window_scaling` adds Xfce's window scaling, which is only in XSETTINGS (`Gdk/WindowScalingFactor`).
 - **Round corners and a shadow.** `WindowDefaults.corner_radius` and `shadow`, for a window whose title bar the app draws;

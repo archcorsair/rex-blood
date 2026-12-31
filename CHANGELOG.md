@@ -23,6 +23,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Scroll by half pages:** `Scroll Half Page Up` and `Scroll Half Page Down`. Give them a shortcut in `Settings > Shortcuts`
 - **Open a folder from the command line:** `rex-blood FOLDER` and `rex app FOLDER` open it in a tab of the window you already have. `rex://session` links work now too
 - **Font picker, font styles and ligatures:** Pick from the fixed-width fonts on your computer in `Settings > Terminal`, with a style like Light. Ligatures can be turned off
+- **Tabs in their own window:** Drag a tab or a pane out of the window, or pick `Move Tab to New Window` in the tab's menu. Close that window and the tab is still in its session
 - **Notification sounds:** Hear when a program needs you, fails or finishes while you look elsewhere. Turn them off in `Settings > Notifications`
 - **Zoom the whole app:** Make everything bigger or smaller, from 80% to 200%, in `Settings > Appearance` or with `Zoom In` and `Zoom Out`. Give them a shortcut in `Settings > Shortcuts`
 

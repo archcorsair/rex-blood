@@ -7,7 +7,7 @@ pub fn draw(u: Ui, mut v: ui.View<Msg>) {
         if u.guide.welcome { draw_welcome(u, mut v) } else if u.guide.left_ns is .Some(_) { draw_leaving(u, mut v, draw_app) } else { draw_app(u, mut v) }
         draw_overlay(u, mut v)
         draw_mark(u, mut v)
-        if u.lift is .Some(_) { draw_lift(u, mut v) } else if u.carry is .Some(c) && c.on && !(c.drop is .Float(_)) { draw_carry(u, mut v, c) }
+        if u.lift is .Some(_) && !(u.carry is .Some(c) && c.drop is .Window) { draw_lift(u, mut v) } else if u.carry is .Some(c) && c.on && !(c.drop is .Float(_)) { draw_carry(u, mut v, c) }
         if u.tip is .Some(t) { draw_tip(u, mut v, t) }
         if u.ptr is .Some(q) { draw_ptr(mut v, q) }
         // Sets a dark window off from a dark desktop, as its shadow can't. An overlay this size that

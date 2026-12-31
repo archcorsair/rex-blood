@@ -443,6 +443,27 @@ test "what the server says about focus waits while moves of ours are unanswered"
     assert s.steered("h", "s").is_empty()
 }
 
+test "a window apart stays on its tab whatever the session's other windows show" {
+    let s = State {}
+    s.hosts.push(Host.new("h", "h", .Local, ""))
+    s.host = "h"
+    s.apart = .Some(Apart { host: "h", session: "s", own: "w2", want: "w2" })
+    let doc = "{\"revision\":1,\"session_id\":\"s\",\"active_window_id\":\"w1\",\"windows\":[${one_pane("w1", "b1")},${one_pane("w2", "b2")},${one_pane("w3", "b3")}]}"
+    let _ = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>(doc)?)
+    assert s.focused_block() == "b2"
+    let there = rexapi.Event.parse("{\"type\":\"session_event\",\"payload\":{\"session_id\":\"s\",\"event\":{\"type\":\"active_window_changed\",\"payload\":{\"window_id\":\"w3\"}}}}")?
+    let _ = s.apply_event("h", there)
+    let _ = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>(doc)?)
+    assert s.focused_block() == "b2" && s.apart is .Some(a) && a.own == "w2" && a.blocks == ["b2"]
+    // What is made here shows once it is there.
+    s.turn_to("b4")
+    let _ = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>(doc.replace("${one_pane("w3", "b3")}", "${one_pane("w3", "b3")},${one_pane("w4", "b4")}"))?)
+    assert s.focused_block() == "b4" && s.apart is .Some(a) && a.own.is_empty()
+    // In another session it is a window like any other.
+    s.show("h", "elsewhere")
+    assert s.apart is .None
+}
+
 priv fn one_pane(tab: str, block: str) -> str {
     "{\"window_id\":\"$tab\",\"focused_block_id\":\"$block\",\"layers\":[{\"layer_id\":\"l\",\"kind\":\"tiled\",\"bounds\":[0,0,1,1],\"layout\":{\"rect\":[0,0,1,1],\"block_id\":\"$block\"}}]}"
 }
