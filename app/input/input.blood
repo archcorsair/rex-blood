@@ -29,6 +29,7 @@ pub fn Ui.on_event(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
     u.now_ns = std.num.max(u.now_ns, ev.t_ns)
     if k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT || k == ui.engine.EV_DOWN { u.stop_glide() }
     u.hold_mods(ev)
+    if k == ui.engine.EV_DOWN || k == ui.engine.EV_BLUR { u.end_seq() }
     if k == ui.engine.EV_KEY && (ev.a == ui.engine.HOST_KEY_BACK || ev.a == ui.engine.HOST_KEY_FORWARD) { u.on_side_button(ev); return false }
     if k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT { return u.on_key(ev) }
     if k == ui.engine.EV_PREEDIT || k == ui.engine.EV_COMMIT { return u.on_ime(ev, ime) }
@@ -97,19 +98,22 @@ fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     u.claim = true
     u.touches += 1
     u.key_ns = u.now_ns
-    if u.hushed() { return false }
+    if u.hushed() || u.held_on(ev) { return false }
     if !(u.overlay is .None) { return u.overlay_key(ev) }
-    if !u.picked().is_empty() && ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE { u.clear_picks(); return false }
+    if u.seq.keys.is_empty() && !u.picked().is_empty() && ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE { u.clear_picks(); return false }
     let past = u.past is .Next || (u.past is .All && !(u.shortcut(ev) is .Some(.RawInput)))
     if u.past is .Next { u.past = .None; u.toast = "" }
-    if u.pane_ix(u.m.host, u.m.focused_block()) is .Some(i) && u.panes[i].copying is .Some(_) && !u.finding() {
-        if key_event(ev) is .Some(ke) && u.copy_mode_key(i, ke) { return false }
-        let act = u.shortcut(ev)
+    let copying = u.pane_ix(u.m.host, u.m.focused_block()) is .Some(i) && u.panes[i].copying is .Some(_) && !u.finding()
+    if copying && u.seq.keys.is_empty() && u.pane_ix(u.m.host, u.m.focused_block()) is .Some(i) && key_event(ev) is .Some(ke) && u.copy_mode_key(i, ke) { return false }
+    let take: KeyTake = if past { .Program } else { u.host_key(ev) }
+    if take is .Taken { return false }
+    if copying && u.pane_ix(u.m.host, u.m.focused_block()) is .Some(i) {
+        let act: Option<settings.Action> = if take is .Ours { u.shortcut(ev) } else { .None }
         if act is .Some(.PreviousPrompt) | .Some(.NextPrompt) { u.copy_mode_prompt(i, act == .Some(.NextPrompt)) } else if act is .Some(a) && (!is_repeat(ev) || repeats(a)) { u.run(a, "") }
         return false
     }
     // F3 is the program's while there is nothing to find, and so are the keys that close a toast while there is none.
-    if !past && u.shortcut(ev) is .Some(act) && (u.finding() || !(act is .FindNext | .FindPrevious)) && (u.has_toast() || !(act is .DismissNotice)) {
+    if take is .Ours && u.shortcut(ev) is .Some(act) && (u.finding() || !(act is .FindNext | .FindPrevious)) && (u.has_toast() || !(act is .DismissNotice)) {
         // Holding a key repeats moving and scrolling, never opening or closing.
         if !is_repeat(ev) || repeats(act) { u.run(act, "") }
         return false
@@ -118,13 +122,19 @@ fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     let host = u.m.host.clone()
     let .Some(i) = u.pane_ix(host, block) else { return false }
     let .Some(ke) = key_event(ev) else { return false }
+    if u.panes[i].term.overlay is .Find(_) && ke.key is .Escape { u.in_pane(block, .CloseOverlay); return false }
+    u.type_key(i, ev, ke)
+    false
+}
+
+/// Types a key into a pane, or into its find bar.
+fn Ui.type_key(mut u: Ui, i: u64, ev: ui.engine.HostEvent, ke: vt.KeyEvent) {
+    let block = u.panes[i].block.clone()
     let finding = u.panes[i].term.overlay is .Find(_)
-    if finding && ke.key is .Escape { u.in_pane(block, .CloseOverlay); return false }
     let acts: Vec<ui.terminal.PaneAction> = []
     u.panes[i].term.handle_input(.Key(ke.clone()), ev.t_ns, mut acts)
     u.take_actions(i, move acts, .None)
     if !finding { u.clear_picks(); u.typed = true; u.type_into(block, typed_key(ev, ke)) }
-    false
 }
 
 fn repeats(a: settings.Action) -> bool {
@@ -277,6 +287,10 @@ fn Ui.on_ime(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
     let host = u.m.host.clone()
     let .Some(i) = u.pane_ix(host, block) else { return false }
     let commit = ev.kind == ui.engine.EV_COMMIT
+    // An input method passes plain letters on like this, and init.lua may have a use for one.
+    let first = std.text.decode_char(ime, 0)
+    let copying = u.panes[i].copying is .Some(_) && u.seq.keys.is_empty()
+    if commit && !copying && u.past is .None && first.len > 0 && first.len == ime.len() && u.host_key(ui.engine.HostEvent { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: (first.c | 0u32).to_i32(), t_ns: ev.t_ns }) is .Taken { return false }
     let finding = u.panes[i].term.overlay is .Find(_)
     if u.panes[i].copying is .Some(_) && !finding { if commit { u.copy_mode_text(i, ime) }; return false }
     // The terminal would draw it at the shell's cursor. The find bar shows it where it will go.

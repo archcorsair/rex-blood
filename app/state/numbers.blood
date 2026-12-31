@@ -40,7 +40,7 @@ fn Ui.tab_key(u: Ui, host: str, session: str, i: u64, n: u64) -> str {
     for last in [false, true] {
         for b in u.keys.binds {
             let .Some(at) = tab_at(b.act) else { continue }
-            if (b.act == .LastTab) != last || !b.chord.held_with(u.held) || b.chord.key >= settings.NAMED_BASE { continue }
+            if (b.act == .LastTab) != last || !b.chord.held_with(u.held) || b.chord.key >= settings.NAMED_BASE || !u.in_force(b) { continue }
             if (if last { n - 1 } else { at }) == i { return std.text.ascii_upper_str(settings.Chord { key: b.chord.key }.show()) }
         }
     }

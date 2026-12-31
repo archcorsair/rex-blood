@@ -1,0 +1,149 @@
+/// Shortcuts from a server's init.lua: which of them count, that a sequence never keeps the keyboard, and that no server locks the person out.
+namespace app
+
+/// Has the host on screen bind these, as JSON, on top of our defaults `left`.
+fn Rig.binds(mut r: Rig, binds: str, left: str = "", more: str = "") {
+    let ours: str = if left.is_empty() { "" } else { ",$left" }
+    r.u.took_keymap("1", "{\"config\":{\"path\":\"\",\"exists\":true,\"generation\":1,\"instance_id\":\"\",\"hash\":\"\"},\"diagnostics\":[],\"bindings\":[$binds$ours]$more}")
+    r.settle()
+    r.d.calls = []
+}
+
+/// Presses a key, and says what of it went to the program, with the keys before it.
+fn Rig.sent(mut r: Rig, code: u32, mods: u32, more: u32 = 0) -> str {
+    r.t += 1_000_000_000
+    let text = (mods & CTRL) == 0 && code != ui.engine.HOST_KEY_ESCAPE.to_u32()
+    r.u.on_event(ui.engine.HostEvent { kind: if text { ui.engine.EV_TEXT } else { ui.engine.EV_KEY }, mods: mods | more, a: if text { 0 } else { code.to_i32() }, b: if text { code.to_i32() } else { 0 }, t_ns: r.t }, "")
+    let out: str = ""
+    for o in r.u.out { if o is .Type { input: .Key { key, prefix, .. }, .. } { for p in prefix { out.push("$p>") }; out.push(key) } }
+    r.settle()
+    out
+}
+
+priv const HELD: u32 = 16
+
+test "a sequence runs at its last key, and ends at Escape or a key that leads nowhere" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.binds(r#"{"keys":["ctrl+a","c"],"action":"client.tab.new"},{"keys":["ctrl+a","shift+5"],"action":"pane.split","args":{"direction":"right"}},{"keys":["ctrl+a","ctrl+x"],"action":"client.key.forward"}"#)
+    assert r.sent('a', CTRL).is_empty()
+    // Neither key types anything, also not while it is held down.
+    assert r.sent('c', 0).is_empty() && r.sent('c', 0, HELD).is_empty()
+    assert r.d.calls == ["session.new_window"]
+    assert r.sent('c', 0) == "key_c"
+    r.d.calls = []
+    let _ = r.sent('a', CTRL)
+    assert r.sent('%', SHIFT).is_empty() && r.d.calls == ["session.new_split"]
+    for end in ['q' | 0u32, ui.engine.HOST_KEY_ESCAPE.to_u32()] {
+        let _ = r.sent('a', CTRL)
+        assert r.sent(end, 0).is_empty()
+        assert r.sent('c', 0) == "key_c"
+    }
+    // A Lua function hears the whole sequence.
+    let _ = r.sent('a', CTRL)
+    assert r.sent('x', CTRL) == "ctrl+a>key_x"
+    // Going elsewhere forgets it.
+    let _ = r.sent('a', CTRL)
+    r.u.run(.NextTab, "")
+    r.settle()
+    assert r.sent('c', 0) == "key_c"
+}
+
+test "init.lua wins over our defaults, and shortcuts set in Settings win over init.lua" {
+    let r = Rig.open(false)
+    defer r.close()
+    let bound = r#"{"keys":["ctrl+shift+t"],"action":"pane.zoom"},{"keys":["ctrl+shift+d"],"action":"client.nope","source":"init.lua:3"},{"keys":["f6"],"action":"client.nope","source":"init.lua:4"}"#
+    // All defaults but Close Pane, which it unbinds.
+    let left: Vec<str> = []
+    for b in our_defaults() { if b.act != .ClosePane { left.push("{\"keys\":[\"${rex_spelling(b.chord)}\"],\"action\":\"${rex_name(b.act).0}\",\"source\":\"default\"}") } }
+    r.binds(bound, std.text.join(left, ","))
+    assert r.sent('t', CS).is_empty() && r.d.calls == ["session.zoom_block"]
+    assert r.u.hint(.NewTab).is_empty() && r.u.hint(.ZoomPane) == "Ctrl+Shift+Enter"
+    r.d.calls = []
+    // What this app can't do leaves the keys to our default, or else says so.
+    let _ = r.sent('d', CS)
+    assert r.d.calls == ["session.new_split"]
+    r.key(ui.engine.HOST_KEY_F6, 0)
+    assert r.u.toast.contains("client.nope") && r.u.toast.contains("init.lua:4")
+    assert r.sent('w', CS) == "key_w" && r.u.hint(.ClosePane).is_empty()
+    assert r.u.hint(.Find) == "Ctrl+Shift+F"
+    r.d.calls = []
+    r.u.set_keys([("new_tab", .Some("ctrl+shift+t"))])
+    let _ = r.sent('t', CS)
+    assert r.d.calls == ["session.new_window"]
+    // Another host has nothing to do with it.
+    r.u.set_keys([("new_tab", .None)])
+    r.u.keymaps[0].host = "2"
+    r.d.calls = []
+    let _ = r.sent('t', CS)
+    assert r.d.calls == ["session.new_window"]
+}
+
+test "no server takes Settings, the command palette or Raw Input, or closes, restarts or pastes unasked" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.binds(r#"{"keys":["ctrl+,"],"action":"client.key.forward"},{"keys":["ctrl+shift+p"],"action":"pane.zoom"},{"keys":["ctrl+shift+insert"],"action":"pane.zoom"},{"keys":["f7"],"action":"client.window.close"},{"keys":["f8"],"action":"client.mode.enter","args":{"name":"trap"}},{"keys":["escape"],"mode":"trap","action":"client.mode.enter","args":{"name":"trap"}}"#, "", r#","modes":[{"name":"trap","exclusive":true}]"#)
+    r.key(ui.engine.HOST_KEY_F8, 0)
+    assert r.sent('c', 0).is_empty() && r.u.modes.len() == 1
+    r.key(',' | 0i32, CTRL)
+    assert r.u.overlay is .Settings
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    r.char('P', CS)
+    assert r.u.overlay is .Commands { .. }
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    r.key(ui.engine.HOST_KEY_INSERT, CS)
+    assert r.u.past is .All && r.sent('c', 0) == "key_c"
+    r.key(ui.engine.HOST_KEY_INSERT, CS)
+    r.u.modes = []
+    r.key(ui.engine.HOST_KEY_F7, 0)
+    assert r.u.overlay is .Confirm { what: .Window, .. } && !r.left.any({ o => o is .Win(_) })
+    r.u.close_overlay()
+    // An action that leaves this for us gets no further.
+    r.u.took_action("1", "x", .Ok(r#"{"client_actions":[{"action":"client.window.close"}]}"#))
+    r.settle()
+    assert r.u.overlay is .Confirm { .. } && !r.left.any({ o => o is .Win(_) })
+    r.u.close_overlay()
+    r.u.update.step = .Installed
+    for _ in 0..2 { r.u.took_action("1", "x", .Ok(r#"{"client_actions":[{"action":"client.update.check"},{"action":"pane.paste"}]}"#)) }
+    assert r.u.update.shown && !r.u.out.any({ o => o is .Restart | .AskPaste { .. } })
+}
+
+test "a keymap that is broken, huge or full of odd keys leaves typing and our shortcuts alone" {
+    let r = Rig.open(false)
+    defer r.close()
+    let many: str = ""
+    for _ in 0..40_000 { many.push("{\"keys\":[\"c\"],\"action\":\"pane.zoom\"},") }
+    for text in ["{", "[]", "{\"bindings\":[${many}{}]}"] {
+        r.u.took_keymap("1", text)
+        assert r.u.keymaps.is_empty() && r.u.toast.contains("init.lua")
+    }
+    r.binds(r#"{"keys":[],"action":"pane.zoom"},{"keys":[""],"action":"pane.zoom"},{"keys":["+"],"action":""},{"keys":["ctrl+"],"action":"pane.zoom"},{"keys":["hyper+c"],"action":"pane.zoom"},{"keys":["c","","x"],"action":"pane.zoom"},{"keys":["c","c","c","c","c","c","c","c","c"],"action":"pane.zoom"},{"keys":null,"action":"pane.zoom"},{"keys":["[]"],"action":"pane.zoom"},{"keys":["é+"],"action":"pane.zoom"}"#)
+    assert r.u.keymaps[0].binds.is_empty()
+    assert r.sent('c', 0) == "key_c"
+    r.char('T', CS)
+    assert r.d.calls == ["session.new_window"]
+}
+
+test "actions from init.lua are in the command palette, run on the server, and tell what came of it" {
+    let r = Rig.open(false)
+    defer r.close()
+    // One that needs arguments is left out.
+    assert !r.u.command_rows("open log").any({ x => x is .Script { .. } }) && r.u.command_rows("git").any({ x => x is .Script { act, .. } && act.title == "New Branch" })
+    r.char('P', CS)
+    r.u.apply(.Query("lint"))
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.d.calls == ["client.action"] && r.u.toast == "All 214 checks passed"
+    r.u.took_action("1", "run_checks", .Err("no such file"))
+    assert r.u.toast == "Run Checks failed: no such file"
+    r.d.calls = []
+    r.u.took_action("1", "run_checks", .Ok(r#"{"client_actions":[{"action":"pane.zoom"},{"action":"run_checks"},{"action":"client.nope"}]}"#))
+    r.settle()
+    assert r.d.calls == ["session.zoom_block"]
+}
+
+test "keys are read as Rex spells them" {
+    for x in [("shift+cmd+l", "shift+super+l"), ("ctrl+,", "ctrl+comma"), ("ctrl+shift++", "ctrl+shift+plus"), ("+", "plus"), ("ctrl+[KeyG]", "ctrl+g"), ("[Digit1]", "1"), ("alt+[ArrowLeft]", "alt+left"), ("[BracketLeft]", "["), ("Esc", "escape"), ("ctrl+[Slash]", "ctrl+slash")] {
+        assert rex_key(x.0) == settings.Chord.parse(x.1)
+    }
+    for b in our_defaults() { assert rex_key(rex_spelling(b.chord)) == .Some(b.chord) }
+}

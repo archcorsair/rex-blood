@@ -185,7 +185,7 @@ fn lay(u: Ui, mut v: ui.View<Msg>, text: str, room: f32, pt: f32, face: u8) -> V
         if i % 2 == 1 {
             let all: Vec<(str, PieceKind)> = [(parts[i].clone(), meant(parts[i]))]
             // An action comes with the keys it has now.
-            if all[0].1 is .Act(a) { let keys = u.keys.hint(a); if !keys.is_empty() { all.push((keys, .Key)) } }
+            if all[0].1 is .Act(a) { let keys = u.hint(a); if !keys.is_empty() { all.push((keys, .Key)) } }
             for (s, kind) in all {
                 let w = piece_width(mut v, s, kind, pt)
                 if apart { x += space }

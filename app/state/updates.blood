@@ -93,7 +93,7 @@ pub fn Ui.update_row(u: Ui) -> ToastFace {
     f
 }
 
-priv fn Ui.show_update(mut u: Ui) {
+fn Ui.show_update(mut u: Ui) {
     u.update.shown = true
     u.update.end_ns = u.now_ns + (if u.update.updated { OFFERED_NS } else { SHOWN_NS })
     u.dirty = true

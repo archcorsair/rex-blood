@@ -290,7 +290,7 @@ priv fn guide_row(u: Ui, mut v: ui.View<Msg>, i: u64, next: bool, w: f32, p: Pal
 priv struct Aim { at: model.Rect, title: str, text: str }
 
 /// The shortcut that does the same, if there is one.
-priv fn Ui.keys_too(u: Ui, a: settings.Action) -> str { let k = u.keys.hint(a); if k.is_empty() { "" } else { " `$k` does it too" } }
+priv fn Ui.keys_too(u: Ui, a: settings.Action) -> str { let k = u.hint(a); if k.is_empty() { "" } else { " `$k` does it too" } }
 
 priv fn aim(u: Ui, scene: ui.Scene<Msg>, l: Lesson) -> Option<Aim> {
     let (_, _, t) = u.m.current_tab()?

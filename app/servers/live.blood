@@ -52,6 +52,9 @@ enum Purpose {
     Listing { dir: str, prefix: str }
     /// Whether a folder is there, to open a tab in it.
     OpenDir { session: str, dir: str }
+    /// What its init.lua binds, and an action from there by its name.
+    Keymap
+    Acted(str)
 }
 
 struct Waiting { call: u64, host: str, why: Purpose }
@@ -127,6 +130,10 @@ enum Start { Itself, Person, Asking }
 
 /// How many questions about panes are open at once for one host, so a slow one holds up only itself.
 const ASK_MAX: u64 = 24
+/// How many actions from init.lua run at once for one host, and how long one may take. It can ask the person something, and the server
+/// waits up to an hour for that.
+const ACTIONS_MAX: u64 = 8
+const ACTION_MS: u64 = 3_700_000
 /// How many terminals stay open while off screen.
 const PANES_MAX: u64 = 32
 
@@ -218,6 +225,7 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
             if seq <= l.wires[i].seq { return }
             // The stream tells the owner only along with a new size.
             if event is .TailscaleStatusChanged && id == u.server.host { l.ask_server(u) }
+            if event is .KeymapChanged(c) && !u.keymaps.any({ k => k.host == id && c.hash == .Some(k.hash.clone()) }) { l.ask_keymap(id) }
             if event is .Session { event: .BlockOwnerChanged(c), .. } && u.pane_ix(id, c.block_id) is .Some(k) { u.set_owner(k, c.owner.clone() ?? "") }
             let fx = u.m.apply_event(id, event)
             l.on_effects(mut u, mut w, move fx)
@@ -315,6 +323,7 @@ fn Live.on_bootstrap(mut l: Live, mut u: Ui, i: u64, seq: u64, json: str) {
     let fx = u.m.apply_bootstrap(id, boot)
     l.on_boot_effects(mut u, id, move fx)
     l.ask(id, "server.version", std.json.encode(rexapi.ServerVersionRequest {}), .Version)
+    l.ask_keymap(id)
     if id == u.server.host { l.ask_server(u) }
     u.claim = true
     u.dirty = true
@@ -368,6 +377,11 @@ fn Live.on_boot_effects(mut l: Live, mut u: Ui, id: str, move fx: Vec<model.Effe
 
 fn Live.ask(mut l: Live, host: str, method: str, payload: str, move why: Purpose) {
     l.later.push(Later { host: host.clone(), method: method.clone(), payload: payload.clone(), why })
+}
+
+/// Asks for the shortcuts and actions of a host's init.lua, once.
+fn Live.ask_keymap(mut l: Live, host: str) {
+    if !l.later.any({ x => x.host == host && x.why is .Keymap }) { l.ask(host, rexapi.ClientKeymapRequest.METHOD, keymap_request(), .Keymap) }
 }
 
 /// Asks what a pane runs. Events only tell of changes from now on.
@@ -485,6 +499,9 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     if why is .Routes { l.took_routes(mut u, result); return }
     if why is .Route { listed, host } { l.took_route(mut u, result, listed, host); return }
     if why is .Listing { dir, prefix } { u.took_listing(dir, prefix, listing_of(result)); return }
+    // A server that refuses doesn't have one. Any other failure leaves what we know.
+    if why is .Keymap { if result is .Ok(text) { u.took_keymap(host, text) } else if result is .Err(.Api(_)) { u.took_keymap(host, "") }; return }
+    if why is .Acted(name) { u.took_action(host, name, match result { .Ok(text) => .Ok(text.clone()), .Err(e) => .Err(call_error(e)) }); return }
     if why is .OpenDir { session, dir } { u.found_folder(host, session, dir, listing_of(result)); return }
     if why is .Last(t) { u.close_last(t, blocks_of(result) is .Some(b) && !b.any({ x => x.placement != "placed" })); return }
     if why is .Emptied(session) {
@@ -524,7 +541,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     }
     u.dirty = true
     match why {
-        .Asked | .Own | .Upload | .Dropped(_) | .Download | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        .Asked | .Own | .Upload | .Dropped(_) | .Download | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
         // A new tab and a new split both name their panes.
         .Made => if (try std.json.decode<rexapi.SessionNewSplitResponse>(text)) is .Ok(r) && r.block_ids is .Some(all) && !all.is_empty() && all[0] is .Some(b) { u.m.turn_to(model.clean_line(b)) }
         .Show(since) => {
@@ -582,6 +599,7 @@ fn made_by(text: str, rest: Vec<(str, str)>) -> Vec<(str, str)> {
 
 /// Work for the servers and the list of hosts: all that `Win.local`, `Files.local` and `Desktop.local` gave back.
 fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
+    if o is .Call { host, method, .. } && method == rexapi.ClientActionRequest.METHOD && l.waiting.count({ x => x.host == host && x.why is .Acted(_) }) >= ACTIONS_MAX { u.toast = "Too many actions are still running."; u.dirty = true; return }
     match move o {
         // A window apart keeps its focus to itself, also for what it makes.
         .Call { host, method, payload } if u.m.is_apart(host, text_field(payload, "session_id")) && (method.starts_with("session.focus_") || payload.contains("\"focus\":true")) => {
@@ -599,6 +617,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             "server.pairing.open" => .PairLink
             // Somebody may have answered just before.
             "client.reply" => .Own
+            "client.action" => .Acted(text_field(payload, "action"))
             _ if method.starts_with("server.pairing.") => .Pairing
             _ => .Asked
         })
@@ -677,7 +696,8 @@ fn Live.call(mut l: Live, mut w: Wires, host: str, method: str, payload: str, mo
     let call = l.next_call
     l.next_call += 1
     l.waiting.push(Waiting { call, host: host.clone(), why })
-    let _ = w.client.send(.Call { host: l.wires[i].num, call, method: method.clone(), payload: payload.clone() })
+    let timeout_ms: u64 = if method == rexapi.ClientActionRequest.METHOD { ACTION_MS } else { 35_000 }
+    let _ = w.client.send(.Call { host: l.wires[i].num, call, method: method.clone(), payload: payload.clone(), timeout_ms })
 }
 
 /// A string member of a JSON object, or nothing.
@@ -698,7 +718,7 @@ fn Live.ask_more(mut l: Live, mut w: Wires) {
 fn Live.next_asks(mut l: Live) -> Vec<Later> {
     let (go, rest): (Vec<Later>, Vec<Later>) = ([], [])
     for q in move std.mem.replace(mut l.later, []) {
-        let open = l.waiting.count({ x => x.host == q.host }) + go.count({ x => x.host == q.host })
+        let open = l.waiting.count({ x => x.host == q.host && !(x.why is .Acted(_)) }) + go.count({ x => x.host == q.host })
         if open < ASK_MAX { go.push(q.clone()) } else { rest.push(q.clone()) }
     }
     l.later = rest
@@ -707,7 +727,7 @@ fn Live.next_asks(mut l: Live) -> Vec<Later> {
 
 fn wire_input(t: Typed) -> link.Input {
     match t {
-        .Key { key, mods, used, text, unshifted, repeat } => .Key(link.Key { key: key.clone(), action: if repeat { .Repeat } else { .Press }, mods: mods.clone(), consumed_mods: used.clone(), text: text.clone(), unshifted })
+        .Key { key, mods, used, text, unshifted, repeat, prefix } => .Key(link.Key { key: key.clone(), action: if repeat { .Repeat } else { .Press }, mods: mods.clone(), consumed_mods: used.clone(), text: text.clone(), unshifted, prefix: prefix.clone() })
         .Text(s) => .Text(s.clone())
         .Paste(s) => .Paste(s.clone())
         .Mouse { act, button, x, y, mods } => .Mouse(link.Mouse { action: match act { .Press => .Press, .Release => .Release, .Motion => .Motion }, button: button.clone(), x: x.to_u32(), y: y.to_u32(), mods: mods.clone() })

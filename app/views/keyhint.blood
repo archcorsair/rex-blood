@@ -1,0 +1,42 @@
+/// What shows of init.lua's keys while they are pressed: the keys that can come next in a sequence, and the name of a key mode that is
+/// on. It lies over the panes, at the bottom, and takes no clicks.
+namespace app
+
+const HINT_ROW: f32 = 22.0
+const HINT_HEAD: f32 = 28.0
+/// No wider and no longer than this, however much there is to say.
+const HINT_W: f32 = 420.0
+const HINT_ROWS: u64 = 12
+
+fn draw_keyhint(u: Ui, mut v: ui.View<Msg>) {
+    if !(u.overlay is .None) || (!u.seq.seen && u.modes.is_empty()) { return }
+    let p = u.pal
+    let g = u.geo().panes
+    let next = if u.seq.seen { u.next_keys() } else { [] }
+    let title: str = if u.seq.seen { std.text.join(u.seq.keys.map({ k => k[0].show() }), " ") } else { cut(model.clean_line(u.modes[u.modes.len() - 1].0), 60) }
+    let note: str = if u.seq.seen { "Esc to cancel" } else { "Esc to exit" }
+    // With too little room for the keys, what was pressed so far still shows.
+    let room = std.f32.max(0.0, (g.h - 20.0 - u.tray_up() - HINT_HEAD) / HINT_ROW).to_u64()
+    let rows = std.num.min<u64>(next.len(), std.num.min<u64>(HINT_ROWS, room))
+    let more = next.len() - rows
+    let (kw, tw): (f32, f32) = (0.0, 0.0)
+    for i in 0..rows { kw = std.f32.max(kw, line_width(mut v, next[i].key, SMALL_PT, ui.FACE_MEDIUM)); tw = std.f32.max(tw, line_width(mut v, next[i].does, SMALL_PT, ui.FACE_REGULAR)) }
+    let note_w = line_width(mut v, note, SMALL_PT, ui.FACE_REGULAR)
+    let head_w = line_width(mut v, title, SMALL_PT, ui.FACE_SEMIBOLD) + 14.0 + note_w
+    let w = std.f32.min(std.f32.min(HINT_W, g.w - 20.0), 24.0 + std.f32.max(head_w, if rows > 0 { kw + 14.0 + tw } else { 0.0 }))
+    if w < 60.0 || g.h < HINT_HEAD + 20.0 { return }
+    let h = HINT_HEAD + (if rows > 0 { rows.to_f32() * HINT_ROW + 6.0 } else { 0.0 })
+    let st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .Some(p.raised), radius: 9.0, border: .Some(p.raised_edge), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.35 } else { 0.14 } })
+    at(mut v, "keyhint", std.f32.round(g.x + (g.w - w) / 2.0), std.f32.round(g.y + g.h - 10.0 - u.tray_up() - h), w, h, st) { mut v =>
+        v.decorative()
+        let left = std.f32.max(0.0, w - 24.0 - note_w - 14.0)
+        at(mut v, "title", 11.0, 5.0, left, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", title, "", left, SMALL_PT, ui.FACE_SEMIBOLD, p.text, p.text_2, p.raised) }
+        at(mut v, "note", w - 13.0 - note_w, 5.0, note_w, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", if rows > 0 && more > 0 { "$more more" } else { note }, "", note_w, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.raised) }
+        for i in 0..rows {
+            let y = HINT_HEAD + i.to_f32() * HINT_ROW
+            at(mut v, "k$i", 11.0, y, kw, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", next[i].key, "", kw, SMALL_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.raised) }
+            let does_w = std.f32.max(0.0, w - 24.0 - kw - 14.0)
+            at(mut v, "d$i", 11.0 + kw + 14.0, y, does_w, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", next[i].does, "", does_w, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.raised) }
+        }
+    }
+}

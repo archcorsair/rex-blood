@@ -1,0 +1,562 @@
+/// Shortcuts and actions that a person defines in their server's init.lua with `rex.bind` and `rex.action`. The server reads the file. We press
+/// the keys: it only gets those bound to a Lua function, and runs the actions. What the host on screen says counts, and nothing else.
+///
+/// Who gets a key, the first one first, as Rex has it: a key mode that is on, a shortcut set in our Settings, init.lua, and our
+/// defaults that init.lua doesn't remove. Settings, the command palette and Raw Input come before all of them, so that no server
+/// can lock the person out.
+namespace app
+
+/// What a binding does here, by the names and arguments that Rex's own apps have.
+@derive(Eq)
+enum RexDo {
+    Act(settings.Action)
+    /// A tab by its number, or -1 for the last one.
+    Tab(i64)
+    /// Moves a border by this part of the split.
+    Size(model.Direction, f32)
+    /// Types a key into the terminal.
+    Press(settings.Chord)
+    Enter { mode: str, once: bool }
+    Leave
+    LeaveAll
+}
+
+/// A shortcut from init.lua. `said` is how the server spells its keys, and `known` whether anybody can do what it is bound to.
+/// With a `block` it belongs to panes of that type, and the server does it.
+struct RexBind {
+    keys: Vec<settings.Chord>, said: Vec<str>, action: str, args: str, source: str = "", mode: str = "", block: str = ""
+    does: Option<RexDo> = .None, known: bool = false
+}
+
+/// An action from init.lua. `find` is what the command palette searches in. One that needs arguments isn't `listed` there, as in Rex's own apps.
+@derive(Eq)
+pub struct Script { name: str, title: str, group: str, find: str, repeats: bool, listed: bool }
+
+struct RexMode { name: str, exclusive: bool, blocked: Vec<settings.Chord> }
+
+/// The keymap of one host. `off` has our defaults that it removes.
+pub struct HostKeys { host: str, hash: str, binds: Vec<RexBind> = [], scripts: Vec<Script> = [], modes: Vec<RexMode> = [], off: Vec<settings.Binding> = [] }
+
+/// The keys of a sequence so far, each in every spelling that fits it, in the mode it began in. `seen` once the next keys show.
+pub struct KeySeq { keys: Vec<Vec<settings.Chord>> = [], mode: str = "", due_ns: u64 = 0, seen: bool = false }
+
+/// The key that did something last. Held down it does that again if `bind` is there, and never starts to type.
+pub struct HeldKey { key: u32, bind: Option<RexBind> = .None }
+
+/// What a keymap says about the keys so far. `Run` and `Odd` have the place of the binding, and nobody can do what `Odd` is bound to.
+@derive(Copy, Eq)
+enum KeyFind { Nothing, More, Run(u64), Odd(u64), Block }
+
+/// Who gets a key: our own shortcuts and then the program, the program at once, or nobody any more.
+@derive(Copy, Eq)
+enum KeyTake { Ours, Program, Taken }
+
+/// A keymap larger than this is not read, and what goes past the other limits is left out.
+const KEYMAP_MAX: u64 = 1_048_576
+const BINDS_MAX: u64 = 2000
+const SCRIPTS_MAX: u64 = 500
+const SEQ_MAX: u64 = 8
+const REX_NAME_MAX: u64 = 200
+const ARGS_MAX: u64 = 16_384
+const MODES_ON_MAX: u64 = 8
+/// How many actions `rex.client.queue` can leave for us at once.
+const QUEUE_MAX: u64 = 32
+
+/// How long after the first key of a sequence the next ones show. Who knows them is faster.
+const SEQ_HINT_NS: u64 = 600_000_000
+
+/// The action that stands for a Lua function bound to a key.
+const TO_LUA: str = "client.key.forward"
+
+/// What Rex's own apps call our actions.
+priv const REX_NAMES: [(str, settings.Action); 77] = [
+    ("client.tab.new", .NewTab), ("client.tab.close", .CloseTab), ("client.tab.close_others", .CloseOtherTabs), ("client.tab.rename", .RenameTab)
+    ("client.tab.next", .NextTab), ("client.tab.previous", .PreviousTab), ("client.tab.move.backward", .MoveTabLeft), ("client.tab.move.forward", .MoveTabRight)
+    ("client.tab.move_to_next_session", .MoveTabToNextSession), ("client.tab.move_to_previous_session", .MoveTabToPreviousSession)
+    ("client.tab.unread", .MarkUnread), ("client.tab.mute", .MuteTab)
+    ("pane.split.right", .SplitRight), ("pane.split.down", .SplitDown), ("pane.split.auto", .SplitBest), ("pane.close", .ClosePane), ("client.close", .ClosePane)
+    ("pane.close_others", .CloseOtherPanes), ("pane.zoom", .ZoomPane), ("pane.float", .FloatPane), ("pane.minimize_floating", .MinimizePane), ("pane.rename", .RenamePane)
+    ("pane.focus.left", .FocusLeft), ("pane.focus.right", .FocusRight), ("pane.focus.up", .FocusUp), ("pane.focus.down", .FocusDown)
+    ("pane.focus_next", .NextPane), ("pane.focus_previous", .PreviousPane), ("client.navigate.back", .NavigateBack), ("client.navigate.forward", .NavigateForward)
+    ("pane.move.left", .MovePaneLeft), ("pane.move.right", .MovePaneRight), ("pane.move.up", .MovePaneUp), ("pane.move.down", .MovePaneDown), ("pane.balance", .BalanceSplits)
+    ("session.new", .NewSession), ("session.rename", .RenameSession), ("session.close", .CloseSession), ("session.next", .NextSession), ("session.previous", .PreviousSession)
+    ("session.switch", .SwitchSession), ("session.undo_close", .UndoClose)
+    ("client.host.add", .AddHost), ("client.host.connect", .Reconnect), ("client.host.disconnect", .Disconnect), ("client.pair_device", .PairDevice)
+    ("client.palette.toggle", .Commands), ("client.sidebar.activity.toggle", .Activity), ("pane.view_activity", .ViewActivity)
+    ("client.find.open", .Find), ("client.find.next", .FindNext), ("client.find.previous", .FindPrevious)
+    ("pane.copy", .Copy), ("pane.paste", .Paste), ("pane.select_all", .SelectAll), ("pane.copy_mode.enter", .CopyMode)
+    ("pane.insert_path", .InsertPath), ("pane.go_to_directory", .GoToFolder)
+    ("client.scroll.page_up", .PageUp), ("client.scroll.page_down", .PageDown), ("client.scroll.top", .ScrollTop), ("client.scroll.bottom", .ScrollBottom)
+    ("client.prompt.previous", .PreviousPrompt), ("client.prompt.next", .NextPrompt)
+    ("client.font.increase", .BiggerText), ("client.font.decrease", .SmallerText), ("client.font.reset", .ResetText)
+    ("client.sidebar.toggle", .ToggleSidebar), ("client.tab_style.toggle", .ToggleTabLayout), ("client.settings", .Settings)
+    ("client.window.new", .NewWindow), ("client.window.close", .CloseWindow), ("client.window.fullscreen.toggle", .FullScreen)
+    ("client.update.check", .CheckForUpdates), ("client.notice.dismiss", .DismissNotice), ("client.version.copy", .CopyVersionInfo), ("client.debug.copy", .CopyDebugInfo)
+]
+
+/// The arguments we know of all actions.
+@derive(std.Json)
+struct RexArgs {
+    index: Option<i64> = .None, direction: Option<str> = .None, amount: Option<f64> = .None, count: Option<f64> = .None
+    key: Option<str> = .None, name: Option<str> = .None, once: Option<bool> = .None
+}
+
+/// Actions that no server takes away or puts something else in the place of.
+fn is_kept(a: settings.Action) -> bool { a is .Settings | .Commands | .RawInput }
+
+/// A key as Rex spells it: `ctrl+shift+n`, `cmd+,`, or `ctrl+[KeyG]` for the key at that place on a US keyboard. No event tells us the
+/// place, so on other layouts that is the key which types a g.
+fn rex_key(s: str) -> Option<settings.Chord> {
+    if s.len() > 64 { return .None }
+    let parts = s.trim().split("+").map({ x => std.text.ascii_lower_str(x.trim()) })
+    let n = parts.len()
+    // The last two are empty when the key is a plus.
+    if n > 1 && parts[n - 1].is_empty() && parts[n - 2].is_empty() { parts.truncate(n - 1); parts[n - 2] = "+" }
+    let c = settings.Chord {}
+    for i in 0..parts.len() - 1 {
+        match parts[i] { "ctrl" | "control" => c.ctrl = true, "shift" => c.shift = true, "alt" | "opt" | "option" => c.alt = true, "cmd" | "command" | "super" | "meta" | "win" => c.super_key = true, _ => { return .None } }
+    }
+    let name = parts[parts.len() - 1].clone()
+    if name == "+" { c.key = '+'; return .Some(c) }
+    if name.len() > 2 && name.starts_with("[") && name.ends_with("]") {
+        let at = name.replace("[", "").replace("]", "")
+        for x in SIGNS { if x.0 != ' ' && x.2.replace("_", "") == at { c.key = x.0; return .Some(c) } }
+        name = at.replace("key", "").replace("arrow", "")
+    }
+    let k = settings.Chord.parse(match name { "esc" => "escape", "return" => "enter", "del" => "delete", "ins" => "insert", _ => name.clone() }) ?? return .None
+    c.key = k.key
+    .Some(c)
+}
+
+/// The same for a key that belongs to a type of pane. There the character counts, so that `G` and `g` are two keys.
+priv fn typed_rex_key(s: str) -> Option<settings.Chord> {
+    let c = rex_key(s)?
+    let last = 0u32
+    for ch in s.chars() { last = ch | 0u32 }
+    if last >= 'A' && last <= 'Z' && last + 32 == c.key { c.key = last }
+    .Some(c)
+}
+
+/// How Rex spells one of our shortcuts.
+fn rex_spelling(c: settings.Chord) -> str {
+    let out: str = ""
+    for m in [(c.ctrl, "ctrl+"), (c.alt, "alt+"), (c.shift, "shift+"), (c.super_key, "cmd+")] { if m.0 { out.push(m.1) } }
+    if c.key >= settings.NAMED_BASE { out.push(settings.Chord { key: c.key }.spell()) } else if std.text.Char.check(c.key) is .Some(ch) { out.push_char(ch) }
+    out
+}
+
+/// What Rex calls one of our actions, and the arguments it needs. One that only this app has gets a name of its own, for `rex.unbind` to go by.
+priv fn rex_name(a: settings.Action) -> (str, str) {
+    for x in REX_NAMES { if x.1 == a { return (x.0.clone(), "") } }
+    if tab_at(a) is .Some(i) { return ("client.tab.goto", "{\"index\":${if a == .LastTab { "-1" } else { "${i + 1}" }}}") }
+    ("client.app.${action_key(a)}", "")
+}
+
+/// Our default shortcuts, which the server puts beneath init.lua. What it leaves out of its answer was removed there.
+priv fn our_defaults() -> Vec<settings.Binding> {
+    let out: Vec<settings.Binding> = []
+    for b in settings.Keymap.build([]).binds { if !is_kept(b.act) { out.push(b) } }
+    out
+}
+
+/// The question for a server's keymap.
+fn keymap_request() -> str {
+    let binds: Vec<rexapi.KeyBinding> = []
+    for b in our_defaults() {
+        let (action, args) = rex_name(b.act)
+        binds.push(rexapi.KeyBinding { keys: .Some([rex_spelling(b.chord)]), action, args })
+    }
+    std.json.encode(rexapi.ClientKeymapRequest { server_actions: .Some("configured"), defaults: .Some([rexapi.KeymapLayer { name: "default", bindings: .Some(binds) }]) })
+}
+
+/// What an action of Rex's own apps is here, or nothing if this app can't do it.
+fn rex_do(name: str, args: str) -> Option<RexDo> {
+    for x in REX_NAMES { if x.0 == name { return .Some(.Act(x.1)) } }
+    if name == "client.mode.exit" { return .Some(.Leave) }
+    if name == "client.mode.exit_all" { return .Some(.LeaveAll) }
+    let a = std.json.decode<RexArgs>(if args.is_empty() { "{}" } else { args }) ?? return .None
+    let to = a.direction ?? ""
+    match name {
+        "client.tab.goto" => { let i = a.index?; if i == -1 || i > 0 { .Some(.Tab(i)) } else { .None } }
+        "client.tab.move" | "pane.split" | "pane.focus" | "pane.move" => { for x in REX_NAMES { if x.0 == "$name.$to" { return .Some(.Act(x.1)) } }; .None }
+        "pane.resize" => {
+            let d: model.Direction = match to { "left" => .Left, "right" => .Right, "up" => .Up, "down" => .Down, _ => { return .None } }
+            let by = (a.amount ?? 5.0) / 100.0
+            if by > 0.0 && by <= 1.0 { .Some(.Size(d, by.to_f32())) } else { .None }
+        }
+        "client.scroll.pages" => { let n = a.count?; if n == -1.0 { .Some(.Act(.PageUp)) } else if n == 1.0 { .Some(.Act(.PageDown)) } else if n == -0.5 { .Some(.Act(.HalfPageUp)) } else if n == 0.5 { .Some(.Act(.HalfPageDown)) } else { .None } }
+        "pane.send_key" => .Some(.Press(rex_key(a.key?)?))
+        "client.mode.enter" => .Some(.Enter { mode: a.name?, once: a.once ?? false })
+        _ => .None
+    }
+}
+
+/// Whether an action is one that only the app itself can do.
+priv fn is_apps(name: str) -> bool { name.starts_with("client.") || name.starts_with("pane.") || name.starts_with("session.") }
+
+/// Reads a server's answer. Nothing in it is trusted: what can't be read is left out.
+fn HostKeys.read(host: str, json: str) -> Option<HostKeys> {
+    if json.len() > KEYMAP_MAX { return .None }
+    let r = std.json.decode<rexapi.ClientKeymapResponse>(json) ?? return .None
+    let k = HostKeys { host: host.clone(), hash: r.config.hash.clone() }
+    for a in r.actions ?? [] {
+        if k.scripts.len() == SCRIPTS_MAX { break }
+        if a.kind != .Some("lua") || a.name.is_empty() || a.name.len() > REX_NAME_MAX || a.name.contains(".") { continue }
+        let said = model.clean_line(a.title ?? "")
+        let (title, group) = (cut(if said.is_empty() { model.clean_line(a.name) } else { said }, 100), cut(model.clean_line(a.category ?? ""), 40))
+        let find = std.text.ascii_lower_str("$title $group ${model.clean_line(a.name)} ${model.clean_line(a.keywords ?? "")} ${model.clean_line(a.description ?? "")}")
+        k.scripts.push(Script { name: a.name.clone(), title, group, find, repeats: a.repeats ?? false, listed: !(a.no_palette ?? false) && !needs_args(a.args) })
+    }
+    let left: Vec<(settings.Chord, str)> = []
+    for b in r.bindings ?? [] {
+        let said: Vec<str> = if b.keys is .Some(all) { all.clone() } else { [] }
+        let block: str = if b.block_type is .Some(of) { of.clone() } else { "" }
+        let mode: str = if b.mode is .Some(m) { m.clone() } else { "" }
+        let keys: Vec<settings.Chord> = []
+        for s in said { if (if block.is_empty() { rex_key(s) } else { typed_rex_key(s) }) is .Some(c) { keys.push(c) } }
+        if keys.is_empty() || keys.len() != said.len() || keys.len() > SEQ_MAX || b.action.is_empty() || b.action.len() > REX_NAME_MAX || b.args.len() > ARGS_MAX { continue }
+        if b.source == .Some("default") { left.push((keys[0], b.action.clone())); continue }
+        if k.binds.len() == BINDS_MAX { continue }
+        let does = rex_do(b.action, b.args)
+        let known = does is .Some(_) || b.action == TO_LUA || (if b.action.contains(".") { !is_apps(b.action) } else { k.scripts.any({ x => x.name == b.action }) })
+        k.binds.push(RexBind { keys, said, action: b.action.clone(), args: b.args.clone(), source: cut(model.clean_line(b.source ?? ""), 80), mode, block, does, known })
+    }
+    // A server that knows none of our defaults didn't look at them.
+    if !left.is_empty() { for b in our_defaults() { if !left.any({ x => x.0 == b.chord && x.1 == rex_name(b.act).0 }) { k.off.push(b) } } }
+    for m in r.modes ?? [] {
+        if k.modes.len() == SCRIPTS_MAX { break }
+        let blocked: Vec<settings.Chord> = []
+        for x in m.blocked ?? [] { if x is .Some(keys) && keys.len() == 1 && rex_key(keys[0]) is .Some(c) { blocked.push(c) } }
+        if m.name.len() <= REX_NAME_MAX { k.modes.push(RexMode { name: m.name.clone(), exclusive: m.exclusive, blocked }) }
+    }
+    .Some(k)
+}
+
+@derive(std.Json)
+struct ArgNeeds { required: Option<Vec<str>> = .None }
+
+/// Whether an action can't run without arguments, by its JSON Schema.
+priv fn needs_args(schema: str) -> bool {
+    if schema.is_empty() { return false }
+    let s = std.json.decode<ArgNeeds>(schema) ?? return true
+    !(s.required ?? []).is_empty()
+}
+
+/// Which binding the keys belong to. The first that fits counts, and one that is shorter has its keys to itself.
+fn HostKeys.find(k: HostKeys, mode: str, keys: Vec<Vec<settings.Chord>>, typed: settings.Chord, block: str) -> KeyFind {
+    let odd: KeyFind = .Nothing
+    for i in 0..k.binds.len() {
+        let .Some(b) = k.binds.get_view(i) else { break }
+        if b.mode != mode { continue }
+        if !b.block.is_empty() { if keys.len() == 1 && b.block == block && b.keys[0] == typed { return .Block }; continue }
+        if !b.fits(keys) { continue }
+        if b.keys.len() > keys.len() { return .More }
+        if b.keys.len() < keys.len() { return odd }
+        if b.known { return .Run(i) }
+        if odd is .Nothing { odd = .Odd(i) }
+    }
+    odd
+}
+
+/// Whether the keys are those of the binding, as far as both go.
+fn RexBind.fits(b: RexBind, keys: Vec<Vec<settings.Chord>>) -> bool {
+    for i in 0..std.num.min<u64>(b.keys.len(), keys.len()) { if !keys[i].contains(b.keys[i]) { return false } }
+    true
+}
+
+/// The keys of a binding for the person: `Ctrl+B C`.
+fn RexBind.show(b: RexBind) -> str { std.text.join(b.keys.map({ c => c.show() }), " ") }
+
+/// The keymap of the host on screen.
+fn Ui.host_keys(u: Ui) -> Option<u64> { u.keymaps.find_index({ k => k.host == u.m.host }) }
+
+/// Takes a server's keymap, or "" from an old server that has none. Then our own shortcuts are all there are.
+pub fn Ui.took_keymap(mut u: Ui, host: str, json: str) {
+    let k: Option<HostKeys> = if json.is_empty() { .None } else { HostKeys.read(host, json) }
+    if !json.is_empty() && k is .None { u.toast = "The shortcuts in init.lua on ${u.host_label(host)} can't be read." }
+    u.keymaps.retain({ x => x.host != host })
+    u.dirty = true
+    if host == u.m.host {
+        u.end_seq()
+        u.again = .None
+        u.modes.retain({ m => k is .Some(new) && new.has_mode(m.0) })
+    }
+    if move k is .Some(new) { u.keymaps.push(move new) }
+}
+
+fn HostKeys.has_mode(k: HostKeys, name: str) -> bool { k.modes.any({ m => m.name == name }) || k.binds.any({ b => b.mode == name }) }
+
+/// Every way to spell the key of an event. Rex means the key without Shift: `shift+5` for what types a % on a US keyboard. Where the
+/// layout has it elsewhere, the % itself fits too.
+priv fn spellings(ev: ui.engine.HostEvent) -> Vec<settings.Chord> {
+    let .Some(c) = chord_of(ev) else { return [] }
+    let out: Vec<settings.Chord> = [c]
+    if !c.shift || c.key >= settings.NAMED_BASE || (c.key >= 'a' && c.key <= 'z') { return out }
+    let (_, low) = key_of_char(c.key)
+    if low != c.key { out.push(settings.Chord { key: low, ..c }) }
+    if ev.kind == ui.engine.EV_TEXT { out.push(settings.Chord { shift: false, ..c }) }
+    out
+}
+
+/// What Shift makes of a key on a US keyboard.
+priv fn shifted(c: u32) -> u32 {
+    if c >= 'a' && c <= 'z' { return c - 32 }
+    for s in SIGNS { if s.0 == c { return s.1 } }
+    c
+}
+
+/// The key as it is spelled for a type of pane: by the character it types.
+priv fn typed_chord(ev: ui.engine.HostEvent, c: settings.Chord) -> settings.Chord {
+    if c.key >= settings.NAMED_BASE { return c }
+    settings.Chord { shift: false, key: if ev.kind == ui.engine.EV_TEXT { ev.b.to_u32() } else if c.shift { shifted(c.key) } else { c.key }, ..c }
+}
+
+/// A key without Shift, however it came.
+priv fn bare_key(c: settings.Chord) -> u32 { if c.key < settings.NAMED_BASE { key_of_char(c.key).1 } else { c.key } }
+
+/// Gives a key to the keymap of the host on screen. While the find bar is open, keys that type go there.
+fn Ui.host_key(mut u: Ui, ev: ui.engine.HostEvent) -> KeyTake {
+    let .Some(h) = u.host_keys() else { return .Ours }
+    let ours = u.shortcut(ev)
+    if ours is .Some(a) && is_kept(a) { u.end_seq(); return .Ours }
+    let said = spellings(ev)
+    if said.is_empty() { return .Ours }
+    let c = said[0]
+    let escape = c == settings.Chord { key: settings.NAMED_BASE + ui.engine.HOST_KEY_ESCAPE.to_u32() }
+    let typed = typed_chord(ev, c)
+    let held = HeldKey { key: bare_key(c) }
+    if !u.seq.keys.is_empty() {
+        let (mode, keys) = (u.seq.mode.clone(), u.seq.keys.clone())
+        keys.push(said)
+        // A key that leads nowhere ends the sequence, and goes nowhere itself: it was meant for us.
+        let got: KeyFind = if escape { .Nothing } else { u.keymaps[h].find(mode, keys, typed, "") }
+        u.again = .Some(held)
+        if got is .More { u.seq.keys = keys; u.dirty = true } else { u.end_seq() }
+        if got is .Run(i) { u.leave_once(mode); u.run_bind(h, i, c, ev) }
+        if got is .Odd(i) { u.cannot(h, i) }
+        return .Taken
+    }
+    if u.finding() && !(c.ctrl || c.alt || c.super_key) { return .Ours }
+    for n in 0..u.modes.len() {
+        let mode = u.modes[u.modes.len() - 1 - n].0.clone()
+        let got = u.keymaps[h].find(mode, [said.clone()], typed, "")
+        let rules = u.keymaps[h].modes.find_index({ m => m.name == mode })
+        let shut = rules is .Some(r) && u.keymaps[h].modes[r].blocked.any({ b => said.contains(b) })
+        let alone = rules is .Some(r) && u.keymaps[h].modes[r].exclusive
+        if got is .Nothing && !shut && !escape && !alone { continue }
+        u.again = .Some(held)
+        match got {
+            .More => u.start_seq(mode, said)
+            .Run(i) => { u.leave_once(mode); u.run_bind(h, i, c, ev) }
+            .Odd(i) => u.cannot(h, i)
+            _ => if escape && !shut { u.leave_mode(mode) }
+        }
+        return .Taken
+    }
+    if ours is .Some(a) && u.own_keys(action_key(a)) is .Some(_) { return .Ours }
+    let off = ours is .Some(a) && u.keymaps[h].off.any({ b => b.act == a && said.contains(b.chord) })
+    let block: str = if u.block(u.m.focused_block()) is .Some(b) { b.creator.clone() } else { "" }
+    match u.keymaps[h].find("", [said.clone()], typed, block) {
+        .More => { u.again = .Some(held); u.start_seq("", said); .Taken }
+        .Block => .Program
+        .Run(i) => {
+            let does = u.keymaps[h].binds[i].does.clone()
+            // Our own keys for these leave them to the program too while there is nothing to do.
+            let idle = (does is .Some(.Act(.FindNext)) | .Some(.Act(.FindPrevious)) && !u.finding()) || (does is .Some(.Act(.DismissNotice)) && !u.has_toast())
+            if idle || u.keymaps[h].binds[i].action == TO_LUA { return .Program }
+            u.run_bind(h, i, c, ev)
+            .Taken
+        }
+        // Nobody can do that, so what is beneath it counts.
+        .Odd(i) if ours is .None || off => { u.again = .Some(held); u.cannot(h, i); .Taken }
+        _ => if off { .Program } else { .Ours }
+    }
+}
+
+priv fn Ui.start_seq(mut u: Ui, mode: str, first: Vec<settings.Chord>) { u.seq = KeySeq { keys: [first.clone()], mode: mode.clone(), due_ns: u.now_ns + SEQ_HINT_NS } }
+
+/// Forgets the keys of a sequence that didn't come to its end.
+fn Ui.end_seq(mut u: Ui) { if !u.seq.keys.is_empty() { u.seq = KeySeq {}; u.dirty = true } }
+
+/// Runs what a key is bound to. A Lua function also hears which keys came before it.
+priv fn Ui.run_bind(mut u: Ui, h: u64, i: u64, c: settings.Chord, ev: ui.engine.HostEvent) {
+    let b = u.keymaps[h].binds[i].clone()
+    if b.action == TO_LUA {
+        let before = b.said.clone()
+        before.truncate(before.len() - 1)
+        let block = u.m.focused_block()
+        if key_event(ev) is .Some(ke) && typed_key(ev, ke) is .Key { key, mods, used, text, unshifted, repeat, .. } { u.type_into(block, .Key { key, mods, used, text, unshifted, repeat, prefix: before }) }
+        return
+    }
+    let again = match b.does { .Some(.Act(a)) => repeats(a), .Some(.Size(_, _)) | .Some(.Press(_)) => true, .Some(_) => false, .None => u.keymaps[h].scripts.any({ x => x.name == b.action && x.repeats }) }
+    u.again = .Some(HeldKey { key: bare_key(c), bind: if again { .Some(b.clone()) } else { .None } })
+    if !is_repeat(ev) || again { u.do_named(b.action, b.args, "key") }
+}
+
+/// Whether a key is only still held down since it did something.
+fn Ui.held_on(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
+    let .Some(was) = u.again.clone() else { return false }
+    if !is_repeat(ev) { u.again = .None; return false }
+    let .Some(c) = chord_of(ev) else { return false }
+    if bare_key(c) != was.key { return false }
+    if was.bind is .Some(b) && u.overlay is .None { u.do_named(b.action, b.args, "key") }
+    true
+}
+
+/// Says that nobody can do what a key is bound to, and where that is written.
+priv fn Ui.cannot(mut u: Ui, h: u64, i: u64) {
+    let b = u.keymaps[h].binds[i].clone()
+    let at: str = if b.source.is_empty() { "" } else { " from ${b.source}" }
+    u.toast = "This app can't do ${cut(model.clean_line(b.action), 60)}$at."
+    u.dirty = true
+}
+
+/// Does an action by its name: one of ours, or one of the server's.
+fn Ui.do_named(mut u: Ui, name: str, args: str, origin: str) {
+    if rex_do(name, args) is .Some(d) { u.do_rex(d); return }
+    if is_apps(name) { return }
+    let (host, session, block) = (u.m.host.clone(), u.m.session.clone(), u.m.focused_block())
+    call<rexapi.ClientActionRequest>(mut u, host, rexapi.ClientActionRequest { action: name.clone(), args: args.clone(), origin: .Some(origin.clone()), session_id: some_id(session), block_id: some_id(block) })
+}
+
+priv fn Ui.do_rex(mut u: Ui, d: RexDo) {
+    let block = u.m.focused_block()
+    match d {
+        // A server never closes the window without the person's yes.
+        .Act(.CloseWindow) => u.open(.Confirm { what: .Window, running: 0, name: "" })
+        // The same action installs an update and restarts the app. That takes our own keys or the toast's button.
+        .Act(.CheckForUpdates) if u.update.step is .Newer | .Installed => u.show_update()
+        .Act(.CopyMode) => if u.pane_ix(u.m.host, block) is .Some(i) && u.panes[i].copying is .None { u.run(.CopyMode, "") }
+        .Act(a) => u.run(a, "")
+        .Tab(i) => if i > 0 { u.goto_tab(i.to_u64() - 1) } else { u.run(.LastTab, "") }
+        .Size(to, by) => u.resize_pane(block, to, by)
+        .Press(c) => {
+            let mods = vt.KeyMods { ctrl: c.ctrl, shift: c.shift, alt: c.alt, super_key: c.super_key }
+            let named = c.key >= settings.NAMED_BASE
+            let ch = if c.shift { shifted(c.key) } else { c.key }
+            let text: str = if c == (settings.Chord { key: settings.NAMED_BASE + ui.engine.HOST_KEY_SPACE.to_u32() }) { " " } else { "" }
+            if !named && !c.ctrl && !c.super_key && std.text.Char.check(ch) is .Some(x) { text.push_char(x) }
+            let key: Option<vt.Key> = if named { ui.terminal.key_from_host((c.key - settings.NAMED_BASE).to_i32(), mods) } else { .Some(.Char(ch)) }
+            if key is .Some(k) && u.pane_ix(u.m.host, block) is .Some(i) { u.type_key(i, ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0, a: 0, b: 0, t_ns: u.now_ns }, vt.KeyEvent { key: k, mods, action: .Press, text }) }
+        }
+        .Enter { mode, once } => {
+            if !(u.host_keys() is .Some(h) && u.keymaps[h].has_mode(mode)) { u.toast = "There is no key mode ${cut(model.clean_line(mode), 60)}."; return }
+            u.leave_mode(mode)
+            if u.modes.len() < MODES_ON_MAX { u.modes.push((mode.clone(), once)) }
+        }
+        .Leave => if !u.modes.is_empty() { let n = u.modes.len(); u.modes.truncate(n - 1) }
+        .LeaveAll => u.modes = []
+    }
+    u.dirty = true
+}
+
+priv fn Ui.leave_mode(mut u: Ui, name: str) { u.modes.retain({ m => m.0 != name }); u.dirty = true }
+/// One entered for a single shortcut ends with it.
+priv fn Ui.leave_once(mut u: Ui, name: str) { if u.modes.contains((name.clone(), true)) { u.leave_mode(name) } }
+
+/// Key modes belong to a host, and a sequence to the pane it began in.
+fn Ui.follow_keys(mut u: Ui) {
+    let block = u.m.focused_block()
+    if u.m.host == u.keys_host && block == u.keys_block { return }
+    if u.m.host != u.keys_host && !u.modes.is_empty() { u.modes = []; u.dirty = true }
+    u.end_seq()
+    u.keys_host = u.m.host.clone()
+    u.keys_block = block
+}
+
+/// Shows what an action from init.lua gave back, and does what it left for the app to do, like a shortcut would.
+pub fn Ui.took_action(mut u: Ui, host: str, name: str, result: Result<str, str>) {
+    let title = model.clean_line(name)
+    for k in u.keymaps { if k.host == host { for s in k.scripts { if s.name == name { title = s.title.clone() } } } }
+    let r = match result {
+        .Ok(text) => std.json.decode<rexapi.ClientActionResponse>(text) ?? return
+        .Err(why) => { u.toast = "${cut(title, 60)} failed: ${cut(why, 160)}"; u.dirty = true; return }
+    }
+    if !r.result.is_empty() && r.result != "null" {
+        let said = model.clean_line(std.json.decode<str>(r.result) ?? r.result.clone())
+        if !said.is_empty() { u.toast = if cut(said, 160) != said { "${cut(said, 160)}…" } else { said }; u.dirty = true }
+    }
+    // The person may have gone on to something else by now.
+    if host != u.m.host || !(u.overlay is .None) { return }
+    let n: u64 = 0
+    for x in r.client_actions ?? [] {
+        if n == QUEUE_MAX { break }
+        n += 1
+        // What is on the clipboard goes to a server only when a person pastes it.
+        if rex_do(x.action, x.args) == .Some(.Act(.Paste)) { u.toast = "${cut(title, 60)} can't paste for you."; u.dirty = true; continue }
+        if is_apps(x.action) && x.args.len() <= ARGS_MAX { u.do_named(x.action, x.args, "key") }
+    }
+}
+
+/// Whether one of our shortcuts still does what it says, with the keymap of the host on screen.
+fn Ui.in_force(u: Ui, b: settings.Binding) -> bool {
+    if is_kept(b.act) || u.own_keys(action_key(b.act)) is .Some(_) { return true }
+    let .Some(h) = u.host_keys() else { return true }
+    !u.keymaps[h].off.any({ x => x.act == b.act && x.chord == b.chord }) && !u.keymaps[h].binds.any({ x => x.known && x.mode.is_empty() && x.block.is_empty() && x.keys[0] == b.chord })
+}
+
+/// Whether nothing else has the keys of a binding first.
+priv fn Ui.reaches(u: Ui, h: u64, i: u64) -> bool {
+    let b = u.keymaps[h].binds[i].clone()
+    if !b.mode.is_empty() || !b.block.is_empty() || u.keys.binds.any({ x => x.chord == b.keys[0] && (is_kept(x.act) || u.own_keys(action_key(x.act)) is .Some(_)) }) { return false }
+    let keys: Vec<Vec<settings.Chord>> = []
+    for c in b.keys { keys.push([c]) }
+    u.keymaps[h].find("", keys, settings.Chord {}, "") == .Run(i)
+}
+
+/// The shortcut of an action, for menus: ours, or the one from init.lua.
+fn Ui.hint(u: Ui, a: settings.Action) -> str {
+    for b in u.keys.binds { if b.act == a && u.in_force(b) { return b.chord.show() } }
+    let does: Option<RexDo> = .Some(.Act(a))
+    if u.host_keys() is .Some(h) { for i in 0..u.keymaps[h].binds.len() { if u.keymaps[h].binds[i].does == does && u.reaches(h, i) { return u.keymaps[h].binds[i].show() } } }
+    ""
+}
+
+/// The actions from init.lua that the command palette has, with every word of `want`, and each with its shortcut.
+fn Ui.script_rows(u: Ui, want: str) -> Vec<CommandRow> {
+    let out: Vec<CommandRow> = []
+    let .Some(h) = u.host_keys() else { return out }
+    for s in u.keymaps[h].scripts {
+        if !s.listed || !has_words(s.find, want) { continue }
+        let keys: str = ""
+        for i in 0..u.keymaps[h].binds.len() { if keys.is_empty() && u.keymaps[h].binds[i].action == s.name && u.reaches(h, i) { keys = u.keymaps[h].binds[i].show() } }
+        out.push(.Script { act: s.clone(), keys })
+    }
+    out
+}
+
+/// A key that goes on with what was pressed, and what it does.
+struct NextKey { key: str, does: str }
+
+/// What can come next in a sequence, in the order of the file. The server has the newest first.
+fn Ui.next_keys(u: Ui) -> Vec<NextKey> {
+    let out: Vec<NextKey> = []
+    let .Some(h) = u.host_keys() else { return out }
+    let n = u.seq.keys.len()
+    let had: Vec<settings.Chord> = []
+    for b in u.keymaps[h].binds {
+        if b.mode != u.seq.mode || !b.block.is_empty() || b.keys.len() <= n || !b.known || !b.fits(u.seq.keys) || had.contains(b.keys[n]) { continue }
+        had.push(b.keys[n])
+        out.push(NextKey { key: b.keys[n].show(), does: if b.keys.len() > n + 1 { "More keys" } else { u.bind_title(h, b) } })
+    }
+    out.reverse()
+    out
+}
+
+priv fn Ui.bind_title(u: Ui, h: u64, b: RexBind) -> str {
+    match b.does {
+        .Some(.Act(a)) => { return u.title_of(a) }
+        .Some(.Tab(i)) => { return if i > 0 { "Go to Tab $i" } else { settings.action_title(.LastTab) } }
+        .Some(.Size(to, _)) => { return settings.action_title(match to { .Left => .ResizePaneLeft, .Right => .ResizePaneRight, .Up => .ResizePaneUp, .Down => .ResizePaneDown }) }
+        .Some(.Press(c)) => { return "Send ${c.show()}" }
+        .Some(.Enter { mode, .. }) => { return "Key mode ${cut(model.clean_line(mode), 40)}" }
+        .Some(.Leave) | .Some(.LeaveAll) => { return "Leave the key mode" }
+        .None => {}
+    }
+    for s in u.keymaps[h].scripts { if s.name == b.action { return s.title.clone() } }
+    if b.action == TO_LUA { "Lua function" } else { cut(model.clean_line(b.action), 60) }
+}
+
+/// The next keys show when the person seems to think about them.
+fn Ui.tick_keys(mut u: Ui, now: u64) { if u.keys_wake() is .Some(at) && now >= at { u.seq.seen = true; u.dirty = true } }
+fn Ui.keys_wake(u: Ui) -> Option<u64> { if u.seq.keys.is_empty() || u.seq.seen { .None } else { .Some(u.seq.due_ns) } }

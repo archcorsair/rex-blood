@@ -27,6 +27,7 @@ priv fn draw_app(u: Ui, mut v: ui.View<Msg>) {
     if u.corner_w() > 0.0 { draw_corner(u, mut v) }
     draw_tray(u, mut v)
     draw_guide(u, mut v)
+    draw_keyhint(u, mut v)
     if u.card is .Some(c) { draw_card(u, mut v, c) }
 }
 

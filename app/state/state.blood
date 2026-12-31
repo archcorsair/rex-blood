@@ -263,6 +263,16 @@ pub struct Ui {
     pub answered: Option<(str, Vec<str>)> = .None
     /// The password or code being typed. It leaves here only for `ssh`, and is overwritten then.
     pub secret: Vec<u8> = []
+    /// What the servers' init.lua files bind, for each host, and the key sequence that has begun.
+    pub keymaps: Vec<HostKeys> = []
+    pub seq: KeySeq = KeySeq {}
+    /// The key modes that are on, the latest last, and whether each ends with its first shortcut.
+    pub modes: Vec<(str, bool)> = []
+    /// The host and pane these belong to.
+    pub keys_host: str = ""
+    pub keys_block: str = ""
+    /// The key that did something from there and may still be held down.
+    pub again: Option<HeldKey> = .None
     /// The window should close.
     pub closing: bool = false
     /// The last pointer move went to the drawn controls.

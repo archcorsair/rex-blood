@@ -248,6 +248,26 @@ To change a shortcut, click it in Settings under Shortcuts and press other keys.
 keys of a shortcut. To give them back, press `Backspace` there instead, or set it to nothing under `[keys]` in the config file:
 `split_right = ""`
 
+### Shortcuts from your server
+
+Shortcuts, key sequences, key modes and actions from a server's `init.lua` work while a pane of that server is on screen, and
+change when you reload that file:
+
+```lua
+rex.bind("ctrl+a>c", "client.tab.new")
+rex.bind("ctrl+a>t", "run_checks")
+rex.action{ name="run_checks", title="Run Checks", category="Harbor", run=function() return "All good" end }
+```
+
+- Shortcuts you set in Settings win over those in `init.lua`, and those win over the defaults of this app.
+  `rex.unbind` takes a default away. The keys for Settings, the command palette and sending keys to the program can only be
+  changed in Settings
+- After the first keys of a sequence, a box shows what can come next. `Escape` or a click cancels it, and so does a key that
+  doesn't fit. None of these keys reach the program
+- Your actions are in the command palette, and a short notice shows their result or error. Those that need arguments only work
+  from a shortcut that gives them
+- `client.window.close` always asks first, and an action can't paste your clipboard or install an update
+
 # Copy mode
 
 `Ctrl+Shift+M` starts a cursor that moves through the terminal's text with the keyboard. This matches the vi keys of tmux
@@ -327,6 +347,7 @@ Changes to the file apply when you save
 - On X11 there are no input methods or round corners, and a shadow only where the desktop draws one
 - Slanted text needs a font with a real italic, and emoji fonts in the COLRv1 and SVG formats are skipped
 - Arabic letters in a terminal are not joined
+- Shortcuts from `init.lua` don't work in copy mode, and `rex.client.perform` can't reach this app
 - A change to Plasma's title bar buttons shows after you restart the app
 - Notifications make no sound on Plasma before 6.4
 - Output can be missing or repeated right after a busy pane opens or reconnects. Open the pane again when it is quiet

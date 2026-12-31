@@ -16,6 +16,7 @@ priv fn load_state(mut u: Ui, move m: model.State, now: u64) {
             u.panes.push(Pane { host: h.id.clone(), block: id.clone(), term: move term, tracker: ui.terminal.InputTracker.new() })
         }
     }
+    u.took_keymap("1", DEMO_KEYMAP)
     u.repaint()
     fit_panes(mut u, now)
     let (dark, theme) = (u.dark(), demo_theme(u))
@@ -133,6 +134,15 @@ fn demo_ask(mut u: Ui, action: str, prompt: str) {
     u.tick_asks(u.now_ns)
 }
 
+/// What the scripts of the first host do.
+fn demo_script(mut u: Ui, name: str) {
+    match name {
+        "new_branch" => demo_ask(mut u, "new_branch", r#"{"kind":"input","title":"New branch","placeholder":"feature/x","value":"feature/","confirm":"Create branch"}"#)
+        "deploy" => demo_ask(mut u, "deploy", r#"{"kind":"pick","title":"Deploy which service?","placeholder":"Search services","items":[{"id":"a","title":"api","subtitle":"Handles sign in and orders","icon":"server","detail":"3 hours ago"},{"id":"w","title":"web","subtitle":"The shop","icon":"globe","detail":"Yesterday"},{"id":"d","title":"migrations","icon":"database","detail":"Last week"},{"id":"k","title":"worker","subtitle":"Sends mail","icon":"gear"},{"id":"t","title":"v2.4.0","subtitle":"The last release","icon":"tag"},{"id":"n","title":"nightly","icon":"clock"},{"id":"m","title":"Mira","subtitle":"On call","icon":"person"},{"id":"c","title":"scripts/deploy.lua","icon":"code"}]}"#)
+        _ => u.took_action("1", name, .Ok("{\"result\":\"All 214 checks passed\"}"))
+    }
+}
+
 /// Scenes that open something over the demo.
 fn open_scene(mut u: Ui, name: str) {
     u.now_ns = 1_000_000_000
@@ -161,8 +171,8 @@ fn open_scene(mut u: Ui, name: str) {
         "rename" => u.apply(.Do(.RenameTab))
         "confirm" => u.apply(.Do(.CloseTab))
         "paste" => u.paste(FocusAt { host: "1", session: "harbor", block: "a3" }, "cd /srv/harbor\nsudo systemctl restart harbor\nrm -rf ./cache\n")
-        "ask" => demo_ask(mut u, "new_branch", r#"{"kind":"input","title":"New branch","placeholder":"feature/x","value":"feature/","confirm":"Create branch"}"#)
-        "ask-pick" => demo_ask(mut u, "deploy", r#"{"kind":"pick","title":"Deploy which service?","placeholder":"Search services","items":[{"id":"a","title":"api","subtitle":"Handles sign in and orders","icon":"server","detail":"3 hours ago"},{"id":"w","title":"web","subtitle":"The shop","icon":"globe","detail":"Yesterday"},{"id":"d","title":"migrations","icon":"database","detail":"Last week"},{"id":"k","title":"worker","subtitle":"Sends mail","icon":"gear"},{"id":"t","title":"v2.4.0","subtitle":"The last release","icon":"tag"},{"id":"n","title":"nightly","icon":"clock"},{"id":"m","title":"Mira","subtitle":"On call","icon":"person"},{"id":"c","title":"scripts/deploy.lua","icon":"code"}]}"#)
+        "ask" => demo_script(mut u, "new_branch")
+        "ask-pick" => demo_script(mut u, "deploy")
         "ask-other" => { demo_ask(mut u, "review", r#"{"kind":"pick","title":"Who reviews it?","placeholder":"Search people","allow_other":true,"items":[{"id":"m","title":"Mira","subtitle":"On call","icon":"person"},{"id":"t","title":"Tomas","subtitle":"Away until Monday","icon":"person"}]}"#); u.set_query("m") }
         "ask-many" => demo_ask(mut u, "check", r#"{"kind":"pick","title":"Run which checks?","placeholder":"Search checks","multiple":true,"confirm":"Run checks","items":[{"id":"l","title":"Lint","detail":"4 s","selected":true},{"id":"u","title":"Unit tests","subtitle":"The whole workspace","detail":"50 s","selected":true},{"id":"e","title":"Browser tests","detail":"6 min"},{"id":"d","title":"Links in the docs","detail":"20 s"}]}"#)
         "login" => demo_login(mut u, .Password, "mira@build-1's password: ")
@@ -184,6 +194,9 @@ fn open_scene(mut u: Ui, name: str) {
         "sized" => {
             for p in mut u.panes { if p.block == "a1" || p.block == "a3" { p.owner = "c2"; p.sent = .Some(vt.GridSize { cols: 60, rows: 20 }) } }
         }
+        "commands-scripts" => u.apply(.Open(.Commands { query: "harbor", sel: 0 }))
+        "key-sequence" => { u.on_event(ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1, a: 'b' | 0i32, b: 0, t_ns: u.now_ns }, ""); u.seq.seen = true }
+        "key-mode" => { u.do_named("client.mode.enter", "{\"name\":\"resize\"}", "key") }
         "tab-numbers" => { u.held = settings.Chord { alt: true }; u.numbers = true }
         "card" => {
             let more = [("", model.Activity.Working, "", "Adding the unsubscribe link"), ("a", .Working, "Find every place that sends a push message", ""), ("b", .Working, "Run the alert tests", "")]

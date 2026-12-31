@@ -165,6 +165,27 @@ const PROMPT: str = "\x1b[1;36m~/code/harbor\x1b[0m \x1b[35mfeat/tide-alerts\x1b
 
 priv fn prompt_in(cwd: str) -> str { if cwd == "/home/mira/code/harbor" { PROMPT } else { "\x1b[1;36m${cwd.replace("/home/mira", "~")}\x1b[0m \x1b[32m❯\x1b[0m " } }
 
+/// What the first host's init.lua has: a few keys of tmux, a mode for resizing, and scripts.
+const DEMO_KEYMAP: str = r#"{"config":{"path":"~/.config/rex/init.lua","exists":true,"generation":1,"instance_id":"1","hash":"1"},"diagnostics":[],
+"actions":[
+{"name":"run_checks","kind":"lua","title":"Run Checks","category":"Harbor","keywords":"test lint","description":"Runs the checks that a pull request needs"},
+{"name":"deploy","kind":"lua","title":"Deploy a Service","category":"Harbor","keywords":"release ship"},
+{"name":"new_branch","kind":"lua","title":"New Branch","category":"Git"},
+{"name":"open_log","kind":"lua","title":"Open Log","args":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"]}}],
+"modes":[{"name":"resize","exclusive":true}],
+"bindings":[
+{"keys":["down"],"mode":"resize","action":"pane.resize","args":{"direction":"down"}},
+{"keys":["up"],"mode":"resize","action":"pane.resize","args":{"direction":"up"}},
+{"keys":["right"],"mode":"resize","action":"pane.resize","args":{"direction":"right"}},
+{"keys":["left"],"mode":"resize","action":"pane.resize","args":{"direction":"left"}},
+{"keys":["ctrl+b","ctrl+b"],"action":"pane.send_key","args":{"key":"ctrl+b"}},
+{"keys":["ctrl+b","r"],"action":"client.mode.enter","args":{"name":"resize"}},
+{"keys":["ctrl+b","t"],"action":"run_checks"},
+{"keys":["ctrl+b","z"],"action":"pane.zoom"},
+{"keys":["ctrl+b","shift+'"],"action":"pane.split","args":{"direction":"down"}},
+{"keys":["ctrl+b","shift+5"],"action":"pane.split","args":{"direction":"right"}},
+{"keys":["ctrl+b","c"],"action":"client.tab.new"}]}"#
+
 fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
     let .Some(h) = u.m.host_ix(host) else { return }
     let sid = text_field(payload, "session_id")
@@ -283,6 +304,7 @@ fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
             let _ = u.m.apply_event(host, .SessionMoved(rexapi.SessionMoved { session_id: sid, before_session_id: some_id(before) }))
         }
         "client.reply" => d.replies.push(payload.clone())
+        "client.action" => demo_script(mut u, text_field(payload, "action"))
         "client.undo_close" => if std.mem.replace(mut d.closed, .None) is .Some(m) { u.m = m }
         _ => {}
     }

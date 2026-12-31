@@ -4,7 +4,8 @@ namespace app
 /// What a pane gets from the keyboard, the clipboard or the pointer.
 @derive(Eq, Show)
 pub enum Typed {
-    Key { pub key: str, pub mods: str, pub used: str, pub text: str, pub unshifted: u32, pub repeat: bool }
+    /// `prefix` has the keys before it when it ends a sequence from init.lua, as the server spells them.
+    Key { pub key: str, pub mods: str, pub used: str, pub text: str, pub unshifted: u32, pub repeat: bool, pub prefix: Vec<str> = [] }
     Text(str)
     Paste(str)
     Mouse { pub act: MouseAct, pub button: str, pub x: u64, pub y: u64, pub mods: str }
@@ -156,6 +157,7 @@ pub fn Ui.pump(mut u: Ui) {
     }
     u.sync_focus()
     u.note_visit()
+    u.follow_keys()
 }
 
 pub fn Ui.apply(mut u: Ui, move msg: Msg) {
@@ -304,6 +306,7 @@ pub fn Ui.open(mut u: Ui, move o: Overlay) {
         other => other
     }
     u.on_button = false
+    u.end_seq()
     u.reveal = !back
     u.menu_link = .None
     u.tip = .None
@@ -396,7 +399,7 @@ fn Ui.accept(mut u: Ui) {
             if sel < rows.len() {
                 let row = rows[sel].clone()
                 u.close_overlay()
-                match row { .Act(act) => u.run(act, ""), .Setting(r) => u.show_setting(r.key) }
+                match row { .Act(act) => u.run(act, ""), .Script { act, .. } => u.do_named(act.name, "", "palette"), .Setting(r) => u.show_setting(r.key) }
             }
         }
         .Switcher { query, sel, list } => u.accept_pick(list, query, sel)
@@ -993,10 +996,10 @@ fn Ui.move_pane(mut u: Ui, block: str, d: model.Direction) {
 }
 
 /// Moves the nearest border that way. The right and lower edge of a floating pane that has none.
-fn Ui.resize_pane(mut u: Ui, block: str, d: model.Direction) {
+fn Ui.resize_pane(mut u: Ui, block: str, d: model.Direction, by: f32 = KEY_STEP) {
     u.close_overlay()
     let .Some(l) = u.layer_of(block) else { return }
-    let (dx, dy) = step_of(d)
+    let (dx, dy) = step_of(d, by)
     if l.border_of(block, if d is .Left | .Right { .Horizontal } else { .Vertical }) is .Some(b) {
         for v in u.placement().dividers {
             if v.split != b.split { continue }
@@ -1010,8 +1013,8 @@ fn Ui.resize_pane(mut u: Ui, block: str, d: model.Direction) {
     u.place_layer(l.id, model.Rect { w: std.f32.min(1.0 - b.x, std.f32.max(FLOAT_MIN, b.w + dx)), h: std.f32.min(1.0 - b.y, std.f32.max(FLOAT_MIN, b.h + dy)), ..b })
 }
 
-fn step_of(d: model.Direction) -> (f32, f32) {
-    match d { .Left => (-KEY_STEP, 0.0), .Right => (KEY_STEP, 0.0), .Up => (0.0, -KEY_STEP), .Down => (0.0, KEY_STEP) }
+fn step_of(d: model.Direction, by: f32 = KEY_STEP) -> (f32, f32) {
+    match d { .Left => (-by, 0.0), .Right => (by, 0.0), .Up => (0.0, -by), .Down => (0.0, by) }
 }
 
 fn Ui.set_border(mut u: Ui, b: model.Border, ratio: f32) {
@@ -1287,11 +1290,11 @@ pub fn Ui.next_work(mut u: Ui, move rest: std.VecDeque<Out>) -> std.VecDeque<Out
     out
 }
 
-/// A line of the command palette.
-pub enum CommandRow { Act(settings.Action), Setting(SettingRow) }
+/// A line of the command palette. A script is an action from the server's init.lua.
+pub enum CommandRow { Act(settings.Action), Script { act: Script, keys: str }, Setting(SettingRow) }
 
-/// Actions whose title has every word of `q`, best first: titles that start with it, then the rest. A search finds
-/// settings too, after them.
+/// Actions whose title has every word of `q`, best first: titles that start with it, then the rest, and then those from init.lua. A
+/// search finds settings too, after them.
 pub fn Ui.command_rows(u: Ui, q: str) -> Vec<CommandRow> {
     let want = std.text.ascii_lower_str(q.trim())
     let first: Vec<CommandRow> = []
@@ -1304,6 +1307,7 @@ pub fn Ui.command_rows(u: Ui, q: str) -> Vec<CommandRow> {
         if t.starts_with(want) { first.push(.Act(a.act)) } else { rest.push(.Act(a.act)) }
     }
     first.append_move(move rest)
+    first.append_move(u.script_rows(want))
     if !want.is_empty() { for r in SETTING_ROWS { if u.has_row(r, want, false) { first.push(.Setting(r.clone())) } } }
     first
 }
