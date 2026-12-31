@@ -312,7 +312,9 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .CopyText(s) => u.out.push(.Copy(s))
         .QuickKeys => u.out.push(.QuickKeys)
         .CancelUpload(call) => u.cancel_upload(call)
-        .CloseForward(id) => { u.close_overlay(); u.close_forward(id) }
+        .ForwardPort(host) => u.ask_port(host)
+        .PortHere(s) => if u.overlay.clone() is .ForwardPort { host, port, form, .. } { u.overlay = .ForwardPort { host, port, here: s, form } }
+        .CloseForward(id) => { if !(u.overlay is .EditHost { .. }) { u.close_overlay() }; u.close_forward(id) }
         .CloseForwards(host) => { u.close_overlay(); u.close_forwards(host) }
         .CopyForward => { if u.toast_link is .Some(l) { u.out.push(.Copy(l.1.clone())) }; u.apply(.CloseToast) }
         .ClearUploads(block) => u.clear_uploads(block)
@@ -331,7 +333,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
 
 pub fn Ui.open(mut u: Ui, move o: Overlay) {
     if o is .Commands { .. } { u.learned(.Commands) } else if o is .Switcher { list: .Activity, .. } { u.learned(.Activity) } else if o is .Pair { u.learned(.Phone) }
-    let field = o is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Rename { .. } | .AddHost { .. } | .EditHost { .. } | .EditTheme | .Ask | .Menu { of: .Main, .. } || (o is .Menu { of, .. } && u.has_long(of))
+    let field = o is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Rename { .. } | .AddHost { .. } | .EditHost { .. } | .EditTheme | .ForwardPort { .. } | .Ask | .Menu { of: .Main, .. } || (o is .Menu { of, .. } && u.has_long(of))
     let was_there = u.overlay is .Settings || u.on_settings
     if o is .Settings && !was_there {
         u.settings_query = ""
@@ -340,7 +342,7 @@ pub fn Ui.open(mut u: Ui, move o: Overlay) {
         u.out.push(.CheckServer)
     }
     let back = o is .Settings && was_there
-    u.on_settings = o is .EditHost { .. } | .EditTheme || (was_there && o is .Confirm { .. } | .Rename { .. } | .TrustKey { .. } | .Login | .Pair | .Notes | .Menu { of: .Choice(_) | .Theme { .. }, .. })
+    u.on_settings = o is .EditHost { .. } | .EditTheme || (was_there && o is .Confirm { .. } | .Rename { .. } | .ForwardPort { .. } | .TrustKey { .. } | .Login | .Pair | .Notes | .Menu { of: .Choice(_) | .Theme { .. }, .. })
     u.leave_theme()
     if o is .AddHost { .. } { u.out.push(.Rescan) } else { u.leave_add() }
     if u.overlay is .Pair { u.drop_link() }
@@ -369,7 +371,11 @@ fn Ui.leave_add(mut u: Ui) {
 }
 
 /// Closes what is open, but not Settings under it.
-fn Ui.step_back(mut u: Ui) { if u.overlay is .Ask { u.answer("{\"cancelled\":true}") } else if u.overlay is .Login { u.cancel_login() } else if u.overlay is .Clip { u.decide_clip(false) } else if u.on_settings { u.open(.Settings) } else { u.close_overlay() } }
+fn Ui.step_back(mut u: Ui) {
+    // The host's form comes back as it was.
+    if u.overlay.clone() is .ForwardPort { host, form: .Some(to), .. } && u.m.host_ix(host) is .Some(_) { u.open(.EditHost { host, to }); return }
+    if u.overlay is .Ask { u.answer("{\"cancelled\":true}") } else if u.overlay is .Login { u.cancel_login() } else if u.overlay is .Clip { u.decide_clip(false) } else if u.on_settings { u.open(.Settings) } else { u.close_overlay() }
+}
 
 pub fn Ui.close_overlay(mut u: Ui) {
     u.leave_add()
@@ -390,6 +396,7 @@ fn Ui.set_query(mut u: Ui, q: str) {
         .Menu { of, x, y, .. } => { u.reveal = true; .Menu { of: of.clone(), x, y, sel: if q.trim().is_empty() { -1 } else { 0 }, query: q.clone() } }
         .Rename { what, .. } => .Rename { what: what.clone(), text: q.clone() }
         .AddHost { .. } => .AddHost { url: q.clone(), problem: "" }
+        .ForwardPort { host, here, form, .. } => .ForwardPort { host: host.clone(), port: q.clone(), here: here.clone(), form: form.clone() }
         .Ask => { u.reveal = true; if !u.asks.is_empty() { u.asks[0].text = q.clone(); u.asks[0].sel = 0 }; .Ask }
         o => o.clone()
     }
@@ -456,7 +463,7 @@ fn Ui.accept(mut u: Ui) {
         .Ask => u.accept_ask()
         .Menu { sel, path, .. } => if sel >= 0 && !u.step_menu(true) { u.pick_line(path.len(), sel.to_u64()) }
         .AddHost { url, .. } => if !url.trim().is_empty() { u.connect(url.trim(), "") }
-        .Rename { .. } | .EditHost { .. } | .EditTheme | .Confirm { .. } | .Paste { .. } => u.confirm()
+        .Rename { .. } | .EditHost { .. } | .EditTheme | .ForwardPort { .. } | .Confirm { .. } | .Paste { .. } => u.confirm()
         // This question comes up by itself, maybe while the person types. Enter must not answer it.
         .TrustKey { .. } | .Clip => {}
         .Login => if u.types_login() { u.answer_login() }
@@ -474,6 +481,7 @@ fn Ui.confirm(mut u: Ui) {
     // The form stays until the host is saved, since its address may be refused.
     if o is .EditHost { host, to, .. } { u.out.push(.SaveHost { host: host.clone(), to: hosts.Details { label: model.clean_line(to.label), ..to.clone() } }); return }
     if o is .EditTheme && u.theme_edit is .Some(e) && e.text != e.was { if e.typed_well() { u.out.push(.SaveTheme) }; return }
+    if o is .ForwardPort { .. } { u.forward_typed(); return }
     if o is .Ask { u.finish_ask(); return }
     if o is .Login { u.answer_login(); return }
     if o is .Clip { u.decide_clip(true); return }
@@ -892,6 +900,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .AddHost => u.toggle(.AddHost { url: "", problem: "" })
         .PairDevice => if u.overlay is .Pair { u.step_back() } else { u.close_overlay(); u.open_pair() }
         .Reconnect => { u.close_overlay(); if !host.is_empty() { u.reconnect(host) } }
+        .ForwardPort => u.ask_port(host)
         .ClosePortForward => u.toggle(u.pick(.Forwards, ""))
         .Disconnect => { u.close_overlay(); if can_leave(host) { u.out.push(.Disconnect(host)) } else { u.toast = "The server on this computer can't be disconnected." } }
         .Commands => u.toggle(.Commands { query: "", sel: 0 })

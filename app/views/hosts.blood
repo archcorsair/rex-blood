@@ -158,7 +158,8 @@ fn draw_edit_host(u: Ui, mut v: ui.View<Msg>, host: str, to: hosts.Details, prob
     let .Some(k) = u.m.host_ix(host) else { return }
     let w = std.f32.min(FORM_W, u.w - 24.0)
     // In a low window the fields scroll and the buttons stay.
-    let body: f32 = 211.0
+    let forwards = u.can_forward(host)
+    let body: f32 = if forwards { 212.0 + FORWARDS_H } else { 211.0 }
     let h = std.f32.min(74.0 + body + 67.0, u.h - 24.0)
     let (x, y) = dialog_place(u, w, h)
     let word = icon_word(if bad_address(to.endpoint).is_empty() { kind_at(typed_address(to.endpoint)) } else { u.m.hosts[k].kind }, to.icon)
@@ -188,6 +189,10 @@ fn draw_edit_host(u: Ui, mut v: ui.View<Msg>, host: str, to: hosts.Details, prob
                 at(mut v, "icons", fx, 134.0, fw, 58.0, ui.StyleId.none()) { mut v =>
                     v.row("r", ui.Box { w: .Fill, h: .Fill }) { mut v => for x in HOST_ICONS { icon_choice(mut v, x.0, x.1, x.2, x.0 == word, each, widest <= each, p) } }
                 }
+                if forwards {
+                    form_label(mut v, "fl", 200.0, "Forwards", p)
+                    draw_forwards(u, mut v, host, fx, 203.0, fw, p)
+                }
             } }
         }
         hline(mut v, "hl2", 0.0, h - 67.0, w - 2.0, p.line)
@@ -197,7 +202,7 @@ fn draw_edit_host(u: Ui, mut v: ui.View<Msg>, host: str, to: hosts.Details, prob
     }
 }
 
-priv fn form_label(mut v: ui.View<Msg>, key: str, y: f32, name: str, p: Palette) {
+fn form_label(mut v: ui.View<Msg>, key: str, y: f32, name: str, p: Palette) {
     at(mut v, key, 20.0, y + 7.0, FORM_LABEL - 10.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, "", FORM_LABEL - 10.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.sheet) }
 }
 

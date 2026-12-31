@@ -1,0 +1,55 @@
+/// The form to forward a port of a host, and the list of its forwards in the host's own form.
+namespace app
+
+fn draw_forward_port(u: Ui, mut v: ui.View<Msg>) {
+    let .ForwardPort { host, port, here, bad, bad_here, .. } = u.overlay else { return }
+    let p = on_sheet(u.pal)
+    let w = std.f32.min(DIALOG_W, u.w - 24.0)
+    let h: f32 = 226.0
+    let (x, y) = dialog_place(u, w, h)
+    let (fx, fw) = (20.0 + FORM_LABEL, w - 42.0 - FORM_LABEL)
+    let name = u.host_label(host)
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 12.0) { mut v =>
+        at(mut v, "title", 20.0, 18.0, w - 42.0, 22.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Forward Port", name, w - 42.0, 14.5, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
+        form_label(mut v, "pl", 52.0, "Port there", p)
+        field_box(u, mut v, fx, 52.0, fw, 34.0, "3000", port, TEXT_PT, true)
+        port_note(mut v, "pn", fx, 89.0, fw, "Where a program on $name listens", bad, p)
+        form_label(mut v, "hl", 112.0, "Port here", p)
+        entry(u, mut v, "here", fx, 112.0, fw, 34.0, if port.trim().is_empty() { "3000" } else { port.trim().clone() }, here, TEXT_PT, true) { move s => .PortHere(s) }
+        port_note(mut v, "hn", fx, 149.0, fw, "Leave it empty for the same port", bad_here, p)
+        dialog_buttons(u, mut v, w, h, "Forward", false)
+    }
+}
+
+/// What a field is for, or what is wrong with what is in it.
+priv fn port_note(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, usual: str, bad: str, p: Palette) {
+    let (line, ink) = if bad.is_empty() { (usual.clone(), p.text_3) } else { (bad.clone(), p.danger) }
+    at(mut v, key, x, y, w, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", line, "", w, SMALL_PT, ui.FACE_REGULAR, ink, ink, p.sheet) }
+}
+
+const FORWARD_ROW: f32 = 32.0
+/// The room for the list, whatever is in it, so that nothing moves when a forward comes or ends. Half a row says that there are more.
+const FORWARDS_H: f32 = CONTROL_H + 8.0 + FORWARD_ROW * 2.5
+
+/// The forwards of a host, under the button for another one.
+fn draw_forwards(u: Ui, mut v: ui.View<Msg>, host: str, x: f32, y: f32, w: f32, p: Palette) {
+    at(mut v, "forward", x, y, w, CONTROL_H, ui.StyleId.none()) { mut v => row_button(mut v, "b", "Forward Port", p, false, .ForwardPort(host.clone())) }
+    at(mut v, "forwards", x, y + CONTROL_H + 8.0, w, FORWARD_ROW * 2.5, ui.StyleId.none()) { mut v =>
+        if !u.forwards.any({ f => f.host == host }) { at(mut v, "none", 0.0, 0.0, w, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "t", "No port is forwarded", SMALL_PT, ui.FACE_REGULAR, p.text_3) }; return }
+        v.scroll("list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            for f in u.forwards { if f.host == host { forward_row(mut v, f, w, p) } }
+        }
+    }
+}
+
+/// The port there, the address here, and what can be done with it.
+priv fn forward_row(mut v: ui.View<Msg>, f: Forward, w: f32, p: Palette) {
+    v.stack("f:${f.id}", ui.Box.fixed(w, FORWARD_ROW)) { mut v =>
+        let bw = row_button_w(mut v, "Copy Link")
+        let room = w - ICON_BTN - 8.0 - bw - 10.0
+        at(mut v, "t", 0.0, 6.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", "Port ${f.port}", if f.here == 0 { "Starting" } else { f.address() }, room, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.sheet) }
+        if f.here > 0 { at(mut v, "copy", w - ICON_BTN - 8.0 - bw, (FORWARD_ROW - CONTROL_H) / 2.0, bw, CONTROL_H, ui.StyleId.none()) { mut v => row_button(mut v, "b", "Copy Link", p, false, .CopyText(f.address())) } }
+        at(mut v, "close", w - ICON_BTN, (FORWARD_ROW - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Close, "Close Port Forward", quiet(p), .CloseForward(f.id)) }
+    }
+}

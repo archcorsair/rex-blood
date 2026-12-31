@@ -85,6 +85,9 @@ pub enum Overlay {
     AddHost { pub url: str, pub problem: str }
     /// What is in the form for a saved host. Its icon is a word of `HOST_ICONS`, or nothing for the usual one.
     EditHost { pub host: str, pub to: hosts.Details, pub problem: str = "" }
+    /// What is typed to forward a port of a host: the one there, the one here, and what is wrong with each. `form` has what was in the
+    /// host's form if it was opened from there.
+    ForwardPort { pub host: str, pub port: str, pub here: str, pub form: Option<hosts.Details> = .None, pub bad: str = "", pub bad_here: str = "" }
     Settings
     /// The colors of a theme, which are in `Ui.theme_edit`.
     EditTheme
@@ -342,8 +345,8 @@ pub struct Ui {
     pub away: Away = .None
     pub way_back: Option<WayBack> = .None
     pub toast: str = ""
-    /// The link to copy that belongs to the toast with this text.
-    pub toast_link: Option<(str, str)> = .None
+    /// The link to copy that belongs to the toast with this text, and its second line.
+    pub toast_link: Option<(str, str, str)> = .None
     /// Ports of other hosts that lead here, and how many there ever were, which numbers them.
     pub forwards: Vec<Forward> = []
     pub forwarded: u64 = 0
@@ -537,6 +540,9 @@ pub enum Msg {
     CancelUpload(u64)
     ClearUploads(str)
     CancelDownload(u64)
+    /// Ask for a port of this host to forward, and what was typed as the port here.
+    ForwardPort(str)
+    PortHere(str)
     CloseForward(u64)
     /// All of a host, or of every host.
     CloseForwards(str)

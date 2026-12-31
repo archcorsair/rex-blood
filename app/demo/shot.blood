@@ -164,13 +164,8 @@ fn open_scene(mut u: Ui, name: str) {
         "main-menu" => u.apply(.Open(.Menu { of: .Main, x: 0.0, y: 0.0 }))
         "tab-menu" => { u.muted = [("1", "t2")]; u.apply(.Open(.Menu { of: .Tab("t2"), x: 380.0, y: 44.0 })) }
         "host-menu" => u.apply(.Open(.Menu { of: .Host("2"), x: 120.0, y: 300.0 }))
-        "forwards" => {
-            for (port, here) in [(5173u16, 5173u16), (8080u16, 41873u16)] {
-                u.forwarded += 1
-                u.forwards.push(Forward { id: u.forwarded, host: "2", session: u.m.session.clone(), to: "localhost", port, here })
-            }
-            u.apply(.Do(.ClosePortForward))
-        }
+        "forwards" => { demo_forwards(mut u, "2"); u.apply(.Do(.ClosePortForward)) }
+        "forward-port" => { u.apply(.ForwardPort("2")); u.apply(.Query("3000")); u.apply(.PortHere("80800")); u.apply(.Go) }
         "forwarded" => {
             let _ = u.open_forwarded("2", "http://localhost:5173/")
             u.forward_ready("2", u.forwarded, 5173, "f1")
@@ -344,12 +339,19 @@ fn open_scene(mut u: Ui, name: str) {
             u.took_agent(demo_agent(DEMO_AGENT))
             u.settings_page = .Hosts
             u.m.hosts[1].conn = .Failed { why: "It does not let this user in." }
-            if name == "edit-host" { u.apply(.EditHost("3")) }
+            if name == "edit-host" { demo_forwards(mut u, "3"); u.apply(.EditHost("3")) }
         }
         "no-hosts" => u.m = model.State {}
         "codex" => u.apply(.ShowTab { host: "1", session: "harbor", tab: "t2" })
         "nvim" => u.apply(.ShowTab { host: "1", session: "harbor", tab: "t4" })
         _ => {}
+    }
+}
+
+priv fn demo_forwards(mut u: Ui, host: str) {
+    for (port, here) in [(5173u16, 5173u16), (8080u16, 41873u16)] {
+        u.forwarded += 1
+        u.forwards.push(Forward { id: u.forwarded, host: host.clone(), session: u.m.session.clone(), to: "localhost", port, here })
     }
 }
 

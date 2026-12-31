@@ -29,6 +29,7 @@ priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
         .Notes => draw_notes(u, mut v)
         .Confirm { what, running, name } => draw_confirm(u, mut v, what, running, name)
         .EditHost { host, to, problem } => draw_edit_host(u, mut v, host, to, problem)
+        .ForwardPort { .. } => draw_forward_port(u, mut v)
         .AddHost { url, problem } => draw_add_host(u, mut v, url, problem)
         .Paste { text, lines, odd, .. } => draw_paste(u, mut v, text, lines, odd)
         .Ask => draw_ask(u, mut v)

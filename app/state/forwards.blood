@@ -1,4 +1,5 @@
-/// Ports of other hosts that lead here, so that a link to `localhost` in their terminals opens in this computer's browser.
+/// Ports of other hosts that lead here: one the person asked for, or one that a link to `localhost` in their terminals needs to open in
+/// this computer's browser.
 namespace app
 
 /// A port of a host's machine, and the one here that leads to it.
@@ -6,6 +7,10 @@ pub struct Forward {
     pub id: u64, pub host: str, pub session: str
     /// Where it leads, as the host's machine sees it.
     pub to: str, pub port: u16
+    /// The port the person wants here. 0 if a link began it, which wants the same as there.
+    pub wish: u16 = 0
+    /// `https` if a link said so.
+    pub scheme: str = "http"
     /// 0 until something listens here.
     pub here: u16 = 0
     /// What stands for it on the server.
@@ -24,6 +29,15 @@ fn own_port(url: str) -> Option<(str, u16)> {
     let port = v.port ?? usual
     if port == 0 { .None } else { .Some((to, port)) }
 }
+
+/// A port as somebody types it: its number, or a link or address with it, such as `localhost:3000`.
+priv fn typed_port(s: str) -> Option<(str, u16)> {
+    let t = s.trim()
+    if t.contains("://") { return own_port(t) }
+    if t.is_empty() || t.ends_with(":") { .None } else { own_port(if t.contains(":") { "http://$t" } else { "http://localhost:$t" }) }
+}
+
+fn is_https(url: str) -> bool { std.text.lower(url.trim()).starts_with("https://") }
 
 /// The same link on this computer. A page may care whether it is called `localhost`.
 fn link_here(url: str, port: u16) -> str {
@@ -54,7 +68,9 @@ fn Ui.open_through(mut u: Ui, host: str, session: str, to: str, port: u16, url: 
         return
     }
     u.forwarded += 1
-    u.forwards.push(Forward { id: u.forwarded, host: host.clone(), session: session.clone(), to: to.clone(), port, links: [(url.clone(), call_id.clone())] })
+    // A sign-in's own address is not on the host, so what listens there may well not speak TLS.
+    let scheme = if is_https(url) && own_port(url) is .Some(_) { "https" } else { "http" }
+    u.forwards.push(Forward { id: u.forwarded, host: host.clone(), session: session.clone(), to: to.clone(), port, scheme, links: [(url.clone(), call_id.clone())] })
     u.out.push(.Forward(u.forwarded))
 }
 
@@ -66,20 +82,64 @@ priv fn Ui.open_here(mut u: Ui, host: str, port: u16, here: u16, url: str, call_
     u.performed(host, call_id, if lost { .No { code: "refused", why: "Port $port is in use on this computer, so the sign-in can't return to it." } } else { .Yes })
 }
 
+/// Whether a host has ports to forward. Those of this computer are here already.
+fn Ui.can_forward(u: Ui, host: str) -> bool { u.m.host_ix(host) is .Some(h) && !(u.m.hosts[h].kind is .Local) }
+
+/// Opens the form to forward a port of this host. On this computer it is for the only other one, if there is just one.
+fn Ui.ask_port(mut u: Ui, host: str) {
+    let others = u.m.hosts.filter({ h => !(h.kind is .Local) && h.conn is .Online }).map({ h => h.id.clone() })
+    if !u.can_forward(host) && others.len() != 1 {
+        u.close_overlay()
+        u.toast = if others.is_empty() { "No other host is connected." } else { "Go to another host first, then forward its port." }
+        u.dirty = true
+        return
+    }
+    let form: Option<hosts.Details> = if u.overlay is .EditHost { to, .. } { .Some(to.clone()) } else { .None }
+    u.open(.ForwardPort { host: if u.can_forward(host) { host.clone() } else { others[0].clone() }, port: "", here: "", form })
+}
+
+/// Forwards what is in the form, or says there what is wrong with it.
+fn Ui.forward_typed(mut u: Ui) {
+    let .ForwardPort { host, port, here, form, .. } = u.overlay.clone() else { return }
+    let .Some(h) = u.m.host_ix(host) else { u.step_back(); return }
+    let name = u.host_label(host)
+    let there = typed_port(port)
+    let wish: Option<(str, u16)> = if here.trim().is_empty() { .Some(("", 0)) } else { typed_port(here) }
+    let had: Option<u64> = if there is .Some((to, n)) { u.forwards.find_index({ f => f.host == host && f.to == to && f.port == n }) } else { .None }
+    let session: str = if host == u.m.host && !u.m.session.is_empty() { u.m.session.clone() } else if !u.m.hosts[h].sessions.is_empty() { u.m.hosts[h].sessions[0].id.clone() } else { "" }
+    let bad: str = if there is .None { PORT_RANGE } else if !(u.m.hosts[h].conn is .Online) { "$name is not connected" } else if session.is_empty() { "Create a session on $name first" } else if had is .Some(i) {
+        if u.forwards[i].here == 0 { "It is being forwarded already" } else { "It is forwarded to port ${u.forwards[i].here} here already" }
+    } else { "" }
+    u.dirty = true
+    if !bad.is_empty() || wish is .None {
+        u.overlay = .ForwardPort { host, port, here, form, bad, bad_here: if wish is .None { PORT_RANGE } else { "" } }
+        return
+    }
+    let (to, n) = there ?? { return }
+    u.forwarded += 1
+    u.forwards.push(Forward { id: u.forwarded, host, session, to, port: n, wish: if wish is .Some((_, m)) && m > 0 { m } else { n }, scheme: if is_https(port) { "https" } else { "http" } })
+    u.out.push(.Forward(u.forwarded))
+    u.step_back()
+}
+
+priv const PORT_RANGE: str = "Type a port from 1 to 65535"
+
 /// Something listens here now, or again after the host was gone.
 pub fn Ui.forward_ready(mut u: Ui, host: str, id: u64, here: u16, block: str) {
     let .Some(i) = u.forwards.find_index({ f => f.id == id && f.host == host }) else { return }
     let first = u.forwards[i].here == 0
+    let asked = u.forwards[i].wants()
     u.forwards[i].here = here
     u.forwards[i].block = block.clone()
     let links = std.mem.replace(mut u.forwards[i].links, [])
     let port = u.forwards[i].port
     for x in links { u.open_here(host, port, here, x.0, x.1) }
     u.dirty = true
-    if !first || links.is_empty() { return }
-    if here != port && !links.any({ x => own_port(x.0) is .Some(_) }) { u.close_forward(id); return }
+    if !first { return }
+    let f = u.forwards[i].clone()
+    if f.wish == 0 && here != port && !links.any({ x => own_port(x.0) is .Some(_) }) { u.close_forward(id); return }
     u.toast = "Forwarding port $port from ${u.host_label(host)}${if here == port { "" } else { " to port $here here" }}."
-    u.toast_link = .Some((u.toast.clone(), link_here(links[0].0, here)))
+    u.toast_link = .Some((u.toast.clone(), if links.is_empty() { f.address() } else { link_here(links[0].0, here) }, if here == asked { "" } else { "Port $asked is not free here" }))
 }
 
 /// A forward ended without the person's doing, or never began.
@@ -114,6 +174,12 @@ fn Ui.close_forwards(mut u: Ui, host: str) {
 fn Ui.is_forward(u: Ui, host: str, block: str) -> bool { u.forwards.any({ f => f.host == host && f.block == block }) }
 
 fn Forward.title(f: Forward) -> str { if f.to.contains(":") { "[${f.to}]:${f.port}" } else { "${f.to}:${f.port}" } }
+
+/// The port to listen on here, if it is free.
+fn Forward.wants(f: Forward) -> u16 { if f.here > 0 { f.here } else if f.wish > 0 { f.wish } else { f.port } }
+
+/// What reaches it from this computer.
+fn Forward.address(f: Forward) -> str { "${f.scheme}://${if f.to == "localhost" { "localhost" } else { "127.0.0.1" }}:${f.here}" }
 
 fn Forward.note(f: Forward) -> str { if f.here == 0 || f.here == f.port { "" } else { "port ${f.here} here" } }
 

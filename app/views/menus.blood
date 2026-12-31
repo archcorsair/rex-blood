@@ -126,6 +126,7 @@ fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
             if !off { out.push(Item { title: "New Session", msg: .NewSessionOn(id.clone()) }) }
             out.push(Item { title: if u.m.host_ix(id) is .Some(h) && off { connect_word(u.m.hosts[h]) } else { "Reconnect" }, msg: .Retry(id.clone()) })
             if !off && can_leave(id) { out.push(Item { title: "Disconnect", msg: .Disconnect(id.clone()) }) }
+            if !off && u.can_forward(id) { out.push(Item { title: "Forward Port", msg: .ForwardPort(id.clone()) }) }
             let forwards = forward_items(u, id)
             if !forwards.is_empty() { out.push(sub("Close Port Forward", move forwards)) }
             if is_saved(id) {
@@ -214,6 +215,7 @@ fn main_menu(u: Ui) -> Vec<Item> {
     out.push(sub("Favorites", favorite_items(u)))
     let host = act_lines(u, [.Some(.AddHost), .Some(.Reconnect)])
     if can_leave(u.m.host) { host.push(act_item(u, .Disconnect, "")) }
+    if u.can_forward(u.m.host) { host.push(act_item(u, .ForwardPort, "")) }
     if !u.forwards.is_empty() { host.push(act_item(u, .ClosePortForward, "")) }
     out.push(sub("Host", move host))
     out.append_move(act_lines(u, [.None, .Some(.Settings), .Some(.Commands), .Some(.CheckForUpdates), .Some(.WhatsNew), .Some(.GettingStarted), .Some(.About), .None, .Some(.CloseWindow)]))

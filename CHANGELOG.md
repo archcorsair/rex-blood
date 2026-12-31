@@ -20,6 +20,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Go back and forward between panes:** `Navigate Back` returns to the pane you were in before, in any tab, session or host. Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or the side buttons of your mouse
 - **More settings:** Sidebar text size, cursor thickness, bright colors for bold text, and opening Rex Blood at login
 - **Port forwarding:** `Ctrl+click` a `localhost` link on another host and it opens in your browser here. `Close Port Forward` lists the open ones. Rex 1.0.0 or higher required
+- **Forward any port:** Pick `Forward Port` in the command palette or a host's menu and type its number, no link needed. `Edit Host` lists the open ones, with links to copy
 - **Open files from other hosts:** `Ctrl+click` a file path or `file://` link in a pane on another computer. You get a copy in `Downloads/Rex`, and it opens right away
 - **Count on the app icon:** See in your taskbar or dock how many tabs need you
 - **Waiting tabs first:** Switching to a session opens the tab that waits for you

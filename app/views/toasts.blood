@@ -33,7 +33,8 @@ priv fn Pop.next(p: Pop, want: Option<ToastFace>, now: u64, still: bool) -> Pop 
 fn Ui.said(u: Ui) -> Option<ToastFace> {
     if !u.toast.is_empty() {
         if u.toast == u.shell_fault { return .Some(ToastFace { tone: .Fault, text: u.toast.clone(), note: "Opened your default shell instead", button: "Settings" }) }
-        return .Some(ToastFace { text: u.toast.clone(), button: if u.toast_link is .Some(l) && l.0 == u.toast { "Copy Link" } else { "" } })
+        if u.toast_link is .Some(l) && l.0 == u.toast { return .Some(ToastFace { text: u.toast.clone(), note: l.2.clone(), button: "Copy Link" }) }
+        return .Some(ToastFace { text: u.toast.clone() })
     }
     if u.slow_download() is .Some(i) { .Some(u.download_face(u.downloads[i])) } else { .None }
 }

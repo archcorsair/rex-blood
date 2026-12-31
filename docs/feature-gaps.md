@@ -33,7 +33,7 @@ Something looks as if it should work, or another client did something this app c
 - Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, buttons for back and forward, a filter by host
 - Terminal: selection colors, cursor effects, touch screens, pinch and swipe
 - Windows and desktop: transparent background, tray icon
-- Hosts: forwarding any port without a link, proxies, web hosts that need a login, hosts shared with the `rex` command
+- Hosts: forwarding ports of other machines a host reaches, proxies, web hosts that need a login, hosts shared with the `rex` command
 - Other: a box to write long messages in, links for other apps after a question, network and graphics diagnostics, setup of agents,
   microphone and speaker for another device
 

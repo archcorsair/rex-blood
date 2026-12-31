@@ -156,7 +156,7 @@ fn Win.handle(mut w: Win, mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool 
     // Only Tab moves the keyboard to a button. A clicked one behind the overlay may keep focus.
     if ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_TAB {
         let at = w.scene.focused()
-        u.on_button = !(u.overlay is .None) && at != ui.Id.none() && at != field_id(u) && at != color_field() && at != host_field("url") && at != host_field("name")
+        u.on_button = !(u.overlay is .None) && at != ui.Id.none() && at != field_id(u) && at != port_field(u) && at != color_field() && at != host_field("url") && at != host_field("name")
     }
     true
 }

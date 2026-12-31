@@ -61,7 +61,7 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                 }
                 .DropHost(id) => u.m.drop_host(id)
                 .Disconnect(id) => { u.forwards.retain({ f => f.host != id }); u.m.switch_off(id) }
-                .Forward(id) => if u.forwards.find_index({ f => f.id == id }) is .Some(i) { let f = u.forwards[i].clone(); u.forward_ready(f.host, id, f.port, "f$id") }
+                .Forward(id) => if u.forwards.find_index({ f => f.id == id }) is .Some(i) { let f = u.forwards[i].clone(); u.forward_ready(f.host, id, f.wants(), "f$id") }
                 .CloseForward { .. } => {}
                 .PlaceHost { host, at } => {
                     let ids = u.m.hosts.map({ h => h.id.clone() })

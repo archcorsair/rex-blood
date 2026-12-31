@@ -100,7 +100,7 @@ fn Live.forward_again(mut l: Live, u: Ui, mut w: Wires, i: u64) {
 }
 
 fn Live.forward(mut l: Live, mut w: Wires, i: u64, f: Forward) {
-    let _ = w.client.send(.Forward { host: l.wires[i].num, forward: f.id, session: f.session.clone(), to: f.to.clone(), port: f.port, local: if f.here == 0 { f.port } else { f.here }, block: f.block.clone() })
+    let _ = w.client.send(.Forward { host: l.wires[i].num, forward: f.id, session: f.session.clone(), to: f.to.clone(), port: f.port, local: f.wants(), block: f.block.clone() })
 }
 
 fn Live.rescan(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
@@ -272,7 +272,7 @@ fn Live.drop_host(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { std.sys
     u.forwards.retain({ f => f.host != id })
     u.m.drop_host(id)
     // Its form may be open here while another window removes it.
-    if u.overlay is .EditHost { host, .. } && host == id { u.step_back() }
+    if u.overlay is .EditHost { host, .. } | .ForwardPort { host, .. } && host == id { u.step_back() }
     u.dirty = true
 }
 

@@ -45,6 +45,8 @@ fn sized_btn(block: str) -> ui.Id { pane_box(block).child("sized").child("box").
 fn card_id() -> ui.Id { root_id().child("card").child("box") }
 /// The text field of an open sheet, and the list below it.
 pub fn field_id(u: Ui) -> ui.Id { menu_root(u).child("sheet").child("box").child("input").child("box").child("field") }
+/// The second field of the form to forward a port.
+pub fn port_field(u: Ui) -> ui.Id { menu_root(u).child("sheet").child("box").child("here").child("box").child("field") }
 fn pick_list_id() -> ui.Id { root_id().child("sheet").child("box").child("body").child("box").child("list") }
 
 /// The page of the open Settings, whose rows are in here.

@@ -10,7 +10,7 @@ pub enum Action {
     FocusLeft, FocusRight, FocusUp, FocusDown, NextPane, PreviousPane, NavigateBack, NavigateForward
     MovePaneLeft, MovePaneRight, MovePaneUp, MovePaneDown, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, BalanceSplits
     NewSession, RenameSession, CloseSession, NextSession, PreviousSession, SwitchSession
-    AddHost, Reconnect, Disconnect, ClosePortForward, PairDevice
+    AddHost, Reconnect, Disconnect, ForwardPort, ClosePortForward, PairDevice
     InsertPath, OpenFileBrowser, GoToFolder, GoToFavorite, ToggleFavorite
     Commands, Activity, ViewActivity, Find, FindNext, FindPrevious
     Copy, Paste, PastePrimary, SelectAll, CopyMode, ClearScrollback, ResetTerminal, SendNextKey, RawInput
@@ -39,7 +39,7 @@ pub struct ActionInfo { pub act: Action, pub key: str, pub title: str, pub chord
 
 // The shortcuts of the Windows app, except where Linux has another use for the keys: programs get plain Ctrl+C, Ctrl+V and
 // Alt+Enter, desktops open a terminal with Ctrl+Alt+T, Ctrl+PgUp and Ctrl+PgDn change tabs, and Shift+Ins pastes the selection.
-pub const ACTIONS: [ActionInfo; 117] = [
+pub const ACTIONS: [ActionInfo; 118] = [
     ActionInfo { act: .NewTab, key: "new_tab", title: "New Tab", chords: "ctrl+shift+t" }
     ActionInfo { act: .CloseTab, key: "close_tab", title: "Close Tab", chords: "ctrl+alt+w" }
     ActionInfo { act: .CloseOtherTabs, key: "close_other_tabs", title: "Close Other Tabs", chords: "" }
@@ -102,6 +102,7 @@ pub const ACTIONS: [ActionInfo; 117] = [
     ActionInfo { act: .AddHost, key: "add_host", title: "Add Host", chords: "" }
     ActionInfo { act: .Reconnect, key: "reconnect", title: "Reconnect Host", chords: "" }
     ActionInfo { act: .Disconnect, key: "disconnect", title: "Disconnect Host", chords: "" }
+    ActionInfo { act: .ForwardPort, key: "forward_port", title: "Forward Port", chords: "" }
     ActionInfo { act: .ClosePortForward, key: "close_port_forward", title: "Close Port Forward", chords: "" }
     ActionInfo { act: .PairDevice, key: "pair_device", title: "Pair Device with QR Code", chords: "" }
     ActionInfo { act: .Commands, key: "commands", title: "Command Palette", chords: "ctrl+shift+p" }

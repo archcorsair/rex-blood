@@ -165,9 +165,11 @@ Right click on a host in the sidebar to disconnect it. It then stays at the end 
 press Connect. Edit Host in the same menu changes its address, name and icon
 
 `Ctrl+click` a `localhost` or `127.0.0.1` link in a terminal of another host, and it opens in the browser on this computer. Rex
-Blood forwards the port, under the same number if it is free here, and only programs on this computer can reach it. `Close Port
-Forward` in the command palette or in the host's menu lists the forwards and closes them. They also end when you quit or
-disconnect the host. This needs Rex 1.0.0 or newer on the host
+Blood forwards the port, under the same number if it is free here, and only programs on this computer can reach it. For a port
+without a link there is `Forward Port` in the command palette and in the host's menu, where you can also pick the port here.
+`Close Port Forward` in the same places lists the forwards and closes them, and so does Edit Host, which has their links to copy.
+They also end when you quit or disconnect the host, and with the session they were made in. This needs Rex 1.0.0 or newer on the
+host
 
 `Settings > Hosts` lists every host. Drag one by the dots at its left to change the order. For hosts over SSH, choose there which
 agent has your keys: the desktop's own, 1Password, Bitwarden, GNOME Keyring or GnuPG
@@ -412,8 +414,8 @@ copy is yours to edit. Saving in the editor changes nothing in the file but the 
 - When the Rex server restarts, terminals with a startup command that has arguments come back with your default shell
 - A change to Plasma's title bar buttons shows after you restart the app
 - Notifications make no sound on Plasma before 6.4
-- A port is forwarded only for a link that you click or that `rex open` opens, and links to names such as `app.localhost` open
-  without a forward
+- Only ports of the host itself can be forwarded, not those of other machines it reaches, and links to names such as
+  `app.localhost` open without a forward
 - Apps in a sandbox, such as Flatpaks, may not be able to read a file you drag to them
 - Output can be missing or repeated right after a busy pane opens or reconnects. Open the pane again when it is quiet
 
