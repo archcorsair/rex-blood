@@ -66,7 +66,7 @@ pub struct Carry {
     pub float: Option<(str, model.Rect)> = .None
     /// Ctrl is held: a floating pane goes back into the layout.
     pub dock: bool = false
-    /// The desktop got this window's own tab to carry it to another window, or couldn't take it.
+    /// The desktop got the tab or pane to carry it to other windows, or couldn't take it.
     pub handed: Option<bool> = .None
     /// The word of a drag that another window began.
     pub guest: str = ""
@@ -115,7 +115,8 @@ fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
             if !(c.load is .Pane(_)) { u.lift_row(scene, c) }
             if c.load is .Tab { u.show_tab(c.host, c.session, c.tab); c.back = .None }
         }
-        u.carry = .Some(Carry { dock: ui.terminal.mods_from_host_for(ev.mods, .Other).ctrl, ..c })
+        // The desktop does not say what is held.
+        u.carry = .Some(Carry { dock: if c.handed == .Some(true) { c.dock } else { ui.terminal.mods_from_host_for(ev.mods, .Other).ctrl }, ..c })
         u.aim(scene, x, y)
         u.dirty = true
         return true
@@ -129,7 +130,7 @@ fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
 fn Ui.stop_carry(mut u: Ui) {
     let .Some(c) = std.mem.replace(mut u.carry, .None) else { return }
     if c.load is .Files(d) { u.end_out(d, false) }
-    if c.handed == .Some(true) { u.out.push(.EndDrag); if u.outside() { u.lift = .None } }
+    if c.handed == .Some(true) { u.sent = .None; u.out.push(.EndDrag); if u.outside() { u.lift = .None } }
     if c.on { u.land_row(false); u.go_back(c) }
     u.dirty = true
 }
@@ -190,11 +191,14 @@ fn Ui.float_to(u: Ui, c: Carry, x: f32, y: f32) -> Option<model.Rect> {
     .Some(to)
 }
 
-/// Whether a load let go here gets a window of its own. While a button is down, the desktop tells where the pointer is outside too.
-fn Ui.leaves(u: Ui, c: Carry, x: f32, y: f32) -> bool {
-    if !(c.load is .Tab | .Pane(_)) || (x > -OUTSIDE && y > -OUTSIDE && x < u.w + OUTSIDE && y < u.h + OUTSIDE) || u.goes_home(c) { return false }
-    (c.load is .Pane(_) && u.panes_of(c) > 1) || u.can_leave_tab(c.host, c.session, c.tab)
-}
+/// Whether a load let go here gets a window of its own. While a button is down, the desktop tells where the pointer is outside
+/// too, but not for a drag that it has.
+fn Ui.leaves(u: Ui, c: Carry, x: f32, y: f32) -> bool { (if c.handed == .Some(true) { u.gone_out() } else { u.far_out(x, y) }) && u.can_go(c) }
+
+fn Ui.far_out(u: Ui, x: f32, y: f32) -> bool { x <= -OUTSIDE || y <= -OUTSIDE || x >= u.w + OUTSIDE || y >= u.h + OUTSIDE }
+
+/// Whether it can have a window of its own.
+fn Ui.can_go(u: Ui, c: Carry) -> bool { !u.goes_home(c) && ((c.load is .Pane(_) && u.panes_of(c) > 1) || (c.load is .Tab | .Pane(_) && u.can_leave_tab(c.host, c.session, c.tab))) }
 
 const NO_DROP: (Drop, model.Rect) = (.Nowhere, model.Rect {})
 
@@ -273,8 +277,16 @@ fn step<T: rexapi.Method + std.Json>(req: T) -> (str, str) { (rexapi.Method.meth
 /// Moves the load to where it was let go.
 fn Ui.let_go(mut u: Ui, c: Carry) {
     if c.load is .Files(d) { u.let_files_go(c, d); return }
-    // Where the desktop had it, only another window can take it, and that one asks for the tab.
-    if c.handed == .Some(true) && u.outside() { u.lift = .None; u.go_back(c); return }
+    if c.handed == .Some(true) {
+        if u.outside() {
+            // Another window may have taken it, and says so in a moment.
+            if u.sent.clone() is .Some(a) { u.sent = .Some(Sent { load: .Some(c.clone()), whole: u.all_of_own(c), until_ns: u.now_ns + TAKEN_NS, ..a }) }
+            u.lift = .None
+            u.go_back(c)
+            return
+        }
+        u.sent = .None
+    }
     let (host, from) = (c.host.clone(), c.session.clone())
     u.land_row(c.drop is .Slot { .. } | .Order(_))
     if c.drop is .Float(to) { if c.float is .Some((layer, _)) { u.place_layer(layer, to) }; return }
@@ -298,7 +310,7 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
         let swap = step(rexapi.SessionSwapBlocksRequest { session_id: from.clone(), block_id: .Some(own.clone()), other_block_id: .Some(other.clone()) })
         let calls: Vec<(str, str)> = [swap, step(rexapi.SessionFocusBlockRequest { session_id: from.clone(), block_id: .Some(own.clone()) })]
         calls.append_move(u.give_back(host, from))
-        u.m.turn_to(own)
+        u.m.await_pane(own)
         u.out.push(.Calls { host, calls })
         return
     }
@@ -333,6 +345,10 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
         }
     }
     let back = u.give_back(host, from)
+    // The other windows show a tab that ends here, so they get the one beside it.
+    if whole && !near.is_empty() && u.m.apart is .Some(a) && a.front == c.tab && !back.is_empty() {
+        back = if u.beside_tab(host, from, c.tab) is .Some(next) && next.1 == from { [focus_step(from, next.2)] } else { [] }
+    }
     if c.drop is .Window {
         u.go_back(c)
         // A pane with the focus takes this window along to its new tab, so another one gets the focus first.
@@ -412,6 +428,7 @@ fn Ui.rests_on(u: Ui) -> Option<(str, str, str)> {
 
 /// Moves a drag that rests: it scrolls the sidebar at its ends, and shows the tab a pane or files are held over.
 fn carry_tick(mut u: Ui, mut scene: ui.Scene<Msg>, now: u64) {
+    u.settle_sent(now)
     // Files start to move without the pointer, and what is under it may be new.
     if u.carry is .Some(c) && c.on && c.load is .Files(_) { let (x, y) = (u.px, u.py); u.aim(scene, x, y) }
     u.hand_out()
@@ -428,6 +445,7 @@ fn carry_tick(mut u: Ui, mut scene: ui.Scene<Msg>, now: u64) {
 
 /// When a drag that rests has something to do.
 fn Ui.carry_wake(u: Ui) -> Option<u64> {
+    if u.sent is .Some(a) && !(a.load is .None) { return .Some(a.until_ns) }
     let c = u.carry.clone()?
     if u.drag_scroll() != 0.0 { return .Some(c.scroll_ns) }
     if u.rests_on() is .Some(_) { .Some(c.since_ns + HOLD_NS) } else { .None }

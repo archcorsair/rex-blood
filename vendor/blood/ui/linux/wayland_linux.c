@@ -90,6 +90,7 @@ typedef struct WlDragOut {
     bool                   held;   // the button is down, as far as the app knows
     bool                   over;   // it is over the app's own surface, which may have a shadow
     bool                   inside; // and inside its window
+    int32_t                off_x, off_y; // where the card is from the pointer
 } WlDragOut;
 
 typedef struct WlClipState {
@@ -117,6 +118,7 @@ typedef struct WlClipState {
     struct wl_shm                 *shm;
     WlDragOut                      out;
     char                           own_type[DRAG_OWN_CAP];
+    bool                           tells_end; // see wayland_tells_end
     // A card at a place outside the window too, for a drag that stays the app's.
     WlCard                         chip;
     struct wl_subsurface          *chip_sub;
@@ -278,6 +280,8 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
         if (strcmp(mime, WL_CLIP_FILES) == 0) cs->sel_files = true;
     }
 }
+// Other programs only ever get a copy: after a move, one could delete its files.
+static uint32_t wl_drag_action(bool own) { return own ? WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE : WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY; }
 static void wl_clip_offer_src_actions(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
 static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) {
     WlClipState *cs = (WlClipState *)d;
@@ -1532,6 +1536,9 @@ static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const ch
     LinuxShell *s = state->shell;
     WlClipState *drags = strcmp(iface, wl_shm_interface.name) == 0 ? wl_clip_find(s) : NULL;
     if (drags && !drags->shm) drags->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
+    // Only KWin has it.
+    WlClipState *kwin = strcmp(iface, "org_kde_plasma_shell") == 0 ? wl_clip_find(s) : NULL;
+    if (kwin) kwin->tells_end = true;
     if (s->is_panel && !state->manager && strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
         state->manager = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, ver < 4u ? ver : 4u);
     } else if (strcmp(iface, wl_compositor_interface.name) == 0 && !s->wl_comp) {
@@ -2376,8 +2383,7 @@ UI_LINUX_INTERNAL void wayland_drag_answer(LinuxShell *s, uint32_t answer) {
     cs->drag_ok = yes;
     const char *mime = cs->drag.own ? cs->own_type : cs->drag.files ? WL_CLIP_FILES : cs->drag.image != 0 ? wl_clip_images[cs->drag.image - 1] : cs->drag.mime;
     wl_data_offer_accept(cs->drag.offer, cs->drag_serial, yes ? mime : NULL);
-    // Only ever a copy: after a move, the other program would delete its files.
-    uint32_t act = yes ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY : WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
+    uint32_t act = yes ? wl_drag_action(cs->drag.own) : WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
     if (cs->mgr_ver >= 3u) wl_data_offer_set_actions(cs->drag.offer, act, act);
 }
 

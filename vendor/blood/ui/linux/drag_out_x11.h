@@ -52,7 +52,9 @@ static void x11_out_moved(LinuxShell *s, X11ClipState *cs) {
     bool home = over == s->xwin;
     if (o->card) {
         float k = effective_scale(s);
-        int32_t at[2] = { o->root_x + (int32_t)lroundf(DRAG_CARD_X * k), o->root_y + (int32_t)lroundf(DRAG_CARD_Y * k) };
+        // As in wl_out_icon.
+        bool mid = o->data && o->data->own;
+        int32_t at[2] = { o->root_x + (mid ? -o->card_w / 2 : (int32_t)lroundf(DRAG_CARD_X * k)), o->root_y + (mid ? -o->card_h / 2 : (int32_t)lroundf(DRAG_CARD_Y * k)) };
         xcb_configure_window(s->xcb, o->card, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, at);
         // The app shows its own over its window.
         if (home) xcb_unmap_window(s->xcb, o->card);
@@ -114,6 +116,19 @@ static bool x11_out_message(LinuxShell *s, X11ClipState *cs, const xcb_client_me
     return true;
 }
 
+// Lets the pointer through a window, so that x11_out_under finds what is beneath the card.
+static void x11_see_past(LinuxShell *s, xcb_window_t win) {
+    static xcb_extension_t shape = { "SHAPE", 0 };
+    const xcb_query_extension_reply_t *q = xcb_get_extension_data(s->xcb, &shape);
+    if (!q || !q->present) return;
+    // ShapeRectangles: Set, of the input kind, to no rectangles.
+    struct { uint8_t major, minor; uint16_t len; uint8_t op, kind, order, pad; uint32_t win; int16_t x, y; } req = { q->major_opcode, 1u, 4u, 0u, 2u, 0u, 0u, win, 0, 0 };
+    _Static_assert(sizeof(req) == 16u, "ShapeRectangles size");
+    const xcb_protocol_request_t what = { .count = 1u, .ext = &shape, .opcode = 1u, .isvoid = 1u };
+    struct iovec part[3] = { { 0 }, { 0 }, { &req, sizeof(req) } };
+    xcb_discard_reply(s->xcb, xcb_send_request(s->xcb, XCB_REQUEST_CHECKED, &part[2], &what));
+}
+
 // The card in a window of its own, which isn't shown yet. Square, as not every desktop lets a window be see-through.
 static xcb_window_t x11_card_make(LinuxShell *s, const DragOffer *look, uint16_t *w, uint16_t *h) {
     const xcb_screen_t *scr = xcb_setup_roots_iterator(xcb_get_setup(s->xcb)).data;
@@ -131,6 +146,7 @@ static xcb_window_t x11_card_make(LinuxShell *s, const DragOffer *look, uint16_t
     xcb_window_t win = xcb_generate_id(s->xcb);
     xcb_create_window(s->xcb, XCB_COPY_FROM_PARENT, win, s->xroot, 0, 0, *w, *h, 0u,
                       XCB_WINDOW_CLASS_INPUT_OUTPUT, scr->root_visual, XCB_CW_BACK_PIXMAP | XCB_CW_OVERRIDE_REDIRECT, (uint32_t[2]){ pix, 1u });
+    x11_see_past(s, win);
     xcb_free_gc(s->xcb, gc);
     xcb_free_pixmap(s->xcb, pix);
     free(card.px);
@@ -141,6 +157,15 @@ static xcb_window_t x11_card_make(LinuxShell *s, const DragOffer *look, uint16_t
 UI_LINUX_INTERNAL uint64_t x11_card_show(LinuxShell *s, const DragOffer *look) {
     X11ClipState *cs = x11_clip_find(s);
     if (!cs || !s->xcb) return 0u;
+    if (cs->out.held && cs->out.data && cs->out.data->own) {
+        xcb_window_t was = cs->out.card, next = look->label_len > 0u ? x11_card_make(s, look, &cs->out.card_w, &cs->out.card_h) : XCB_WINDOW_NONE;
+        if (!next) return 0u;
+        cs->out.card = next;
+        x11_out_moved(s, cs);
+        if (was) xcb_destroy_window(s->xcb, was);
+        xcb_flush(s->xcb);
+        return 1u;
+    }
     if (cs->chip.win) xcb_destroy_window(s->xcb, cs->chip.win);
     cs->chip = (X11Chip){0};
     if (look->label_len > 0u) cs->chip.win = x11_card_make(s, look, &cs->chip.w, &cs->chip.h);
@@ -178,7 +203,7 @@ UI_LINUX_INTERNAL uint64_t x11_drag_start(LinuxShell *s, const DragOffer *offer)
     }
     xcb_atom_t types[4] = { offer->own ? cs->own_type : cs->atoms[X11_FILES], cs->atom_text_plain_utf8, cs->atom_utf8, cs->atom_text_plain };
     xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, cs->drag_atoms[X11_TYPES], XCB_ATOM_ATOM, 32u, offer->own ? 1u : 4u, types);
-    cs->out.card = x11_card_make(s, offer, &(uint16_t){0}, &(uint16_t){0});
+    cs->out.card = x11_card_make(s, offer, &cs->out.card_w, &cs->out.card_h);
     xcb_query_pointer_reply_t *at = xcb_query_pointer_reply(s->xcb, xcb_query_pointer(s->xcb, s->xroot), NULL);
     if (at) x11_out_at(cs, at->root_x, at->root_y, XCB_CURRENT_TIME);
     free(at);

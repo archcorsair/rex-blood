@@ -757,7 +757,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         }
         .Win(.Close) => u.closing = true
         // Done by the time it gets here. A new `Out` is an error until it is in one of the four.
-        .Copy(_) | .Select(_) | .AskPaste { .. } | .AskSecret | .ReadClip(_) | .FocusField | .FullScreen | .Raise(_) | .Win(_) | .HandOut { .. } | .EndDrag | .HandTab { .. } | .TellTab { .. } => {}
+        .Copy(_) | .Select(_) | .AskPaste { .. } | .AskSecret | .ReadClip(_) | .FocusField | .FullScreen | .Raise(_) | .Win(_) | .HandOut { .. } | .EndDrag | .HandTab { .. } | .TellTab { .. } | .TellGuest { .. } => {}
         .GiveFiles { .. } | .TakeDrop { .. } | .AskImage { .. } => {}
         .AskDrag { at, cell } => { let (method, payload) = drag_call(at, cell); l.call(mut w, at.host, method, payload, .Dragging { block: at.block.clone(), cell }) }
         .HandFiles { from, to, cell, items } => l.hand_files(mut u, mut w, from, to, cell, items)

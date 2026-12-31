@@ -68,6 +68,7 @@ fn Win.set_up(mut w: Win, mut u: Ui) needs { ui.WindowHost, ui.LinuxHost } {
     w.look.title_bar = u.cfg.desktop_title_bar
     w.follow(mut u)
     w.read_state(mut u)
+    u.tells_end = w.sh.tells_drag_end()
 }
 
 /// The state for a window that is open, on a screen or off it.
@@ -181,11 +182,11 @@ fn Win.on_drag(w: Win, mut u: Ui, d: ui.DragOver) needs { ui.LinuxHost } {
     u.out.push(.TakeDrop { host: u.m.host.clone(), session: u.m.session.clone(), block: to, cell })
 }
 
-/// Another window of the app drags its tab over this one, or drops it.
+/// Another window of the app drags a tab or pane over this one, or drops it.
 fn Win.on_guest(mut w: Win, mut u: Ui, d: ui.DragOver) needs { ui.LinuxHost } {
     match d.step {
-        .Over => { let takes = u.guest_over(mut w.scene, d.x, d.y); w.sh.take_drag(takes) }
-        .Left => u.guest_left()
+        .Over => { let takes = u.guest_over(mut w.scene, d.x, d.y); w.sh.take_drag(takes); u.greet_guest(takes) }
+        .Left => { u.guest_left(); u.greet_guest(false) }
         .Dropped => {
             let token = w.sh.dropped_own() ?? ""
             w.sh.drag_done()

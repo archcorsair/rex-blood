@@ -143,7 +143,7 @@ test "a tab dragged out of its own window is the desktop's to carry, and only th
     defer r.close()
     let was = r.layout("harbor")
     r.u.m.apart = .Some(model.Apart { host: "1", session: "harbor", own: "t1", want: "t1" })
-    r.u.main_there = true
+    r.u.others_there = true
     r.settle()
     r.pull(r.row("t:1:t1", 0.5), (-60.0, 300.0))
     carry_tick(mut r.u, mut r.scene, r.t)
@@ -161,7 +161,8 @@ test "a tab dragged out of its own window is the desktop's to carry, and only th
     let to = q.row("t:1:t3", 0.9)
     assert !q.u.guest_over(mut q.scene, to.0, to.1)
     q.u.coming = .Some(Coming { host: "1", session: "harbor", tab: "t1", token: "word" })
-    assert !q.u.guest_over(mut q.scene, 700.0, 400.0) && q.u.guest_over(mut q.scene, to.0, to.1)
+    // A tab of several panes is known over the panes too, but has no place there.
+    assert q.u.guest_over(mut q.scene, 700.0, 400.0) && !q.u.dragging() && q.u.guest_over(mut q.scene, to.0, to.1)
     q.u.guest_dropped("another")
     q.settle()
     assert !q.u.dragging() && q.left.is_empty() && q.layout("harbor") == was && q.u.m.is_elsewhere("1", "t1")
@@ -170,7 +171,103 @@ test "a tab dragged out of its own window is the desktop's to carry, and only th
     assert q.u.guest_over(mut q.scene, to.0, to.1)
     q.u.guest_dropped("word")
     q.settle()
-    assert q.left == [Out.TakeTab { host: "1", tab: "t1" }] && q.layout("harbor") == "a4 a5, a6, a1 a2 a3, a7" && q.u.here() == .Some(("1", "harbor", "t1"))
+    assert q.left == [Out.TellGuest { token: "word", what: DRAG_MOVED }, Out.TakeTab { host: "1", tab: "t1" }] && q.layout("harbor") == "a4 a5, a6, a1 a2 a3, a7" && q.u.here() == .Some(("1", "harbor", "t1"))
+}
+
+test "a pane dragged into another window goes beside a pane there, and the window it came from waits to hear of it" {
+    let r = Rig.open(true)
+    defer r.close()
+    let was = r.layout("harbor")
+    r.u.others_there = true
+    // Where the desktop can't tell a release from Escape, the drag stays the window's own.
+    r.pull(r.header("a1"), (-60.0, 300.0))
+    carry_tick(mut r.u, mut r.scene, r.t)
+    r.settle()
+    assert r.left.is_empty() && r.u.dragging() && !r.u.given_out()
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    r.release(-60.0, 300.0)
+    r.u.tells_end = true
+    // Another window takes it, one leaves it as it was, and nobody has it.
+    for what in [DRAG_MOVED, DRAG_KEPT, ""] {
+        r.left = []
+        r.pull(r.header("a1"), (-60.0, 300.0))
+        carry_tick(mut r.u, mut r.scene, r.t)
+        r.settle()
+        assert r.left.len() == 1 && r.left[0] is .HandTab { host: "1", tab: "t1", block: "a1", .. } && r.u.gone_out()
+        r.u.sent = .Some(Sent { token: "word" })
+        r.u.heard_of_drag("another", DRAG_MOVED)
+        r.u.heard_of_drag("word", what)
+        r.left = []
+        r.u.now_ns = r.t
+        r.release(-1.0, -1.0)
+        assert !r.u.dragging() && r.left.is_empty() && r.layout("harbor") == was
+        r.u.settle_sent(r.t + TAKEN_NS * 2)
+        r.settle()
+        assert !r.u.closing && r.u.sent is .None && r.left.is_empty() == !what.is_empty()
+    }
+    assert r.layout("harbor") == "a2 a3, a4 a5, a6, a7, a1" && r.left[0] is .TabWindow { .. }
+    // The other window's side: it shows another tab, and the pane is one of several of its own.
+    let q = Rig.open(true)
+    defer q.close()
+    q.u.apply(.ShowTab { host: "1", session: "harbor", tab: "t2" })
+    q.settle()
+    let low = q.rect("a5")
+    let (x, y) = (low.x + low.w / 2.0, low.y + low.h - 20.0)
+    q.u.coming = .Some(Coming { host: "1", session: "harbor", tab: "t1", block: "a1", token: "word" })
+    assert q.u.guest_over(mut q.scene, x, y) && q.u.carry is .Some(c) && c.drop is .Beside { block: "a5", axis: .Vertical, after: true } && c.mark.h > 0.0
+    q.u.greet_guest(true)
+    q.u.greet_guest(true)
+    q.u.guest_dropped("word")
+    q.settle()
+    assert q.left == [Out.TellGuest { token: "word", what: DRAG_OVER }, Out.TellGuest { token: "word", what: DRAG_MOVED }]
+    assert q.layout("harbor") == "a2 a3, a4 a5 a1, a6, a7" && q.rect("a1").y > q.rect("a5").y
+    // The only pane of a tab goes beside one too when its tab is dragged, and the window it had closes.
+    q.left = []
+    q.u.coming = .Some(Coming { host: "1", session: "harbor", tab: "t3", token: "next" })
+    let first = q.rect("a4")
+    assert q.u.guest_over(mut q.scene, first.x + 10.0, first.y + first.h / 2.0) && q.u.carry is .Some(c) && c.load == .Pane("a6")
+    q.u.guest_dropped("next")
+    q.settle()
+    assert q.layout("harbor") == "a2 a3, a6 a4 a5 a1, a7" && q.left == [Out.TellGuest { token: "next", what: DRAG_MOVED }]
+    // A tab's own window stays that when it takes the last pane of the tab in front, and gives the others the next tab.
+    let z = Rig.open(true)
+    defer z.close()
+    z.u.apply(.ShowTab { host: "1", session: "harbor", tab: "t2" })
+    z.settle()
+    z.u.m.apart = .Some(model.Apart { host: "1", session: "harbor", own: "t2", want: "", front: "t3" })
+    z.u.coming = .Some(Coming { host: "1", session: "harbor", tab: "t3", token: "last" })
+    let own = z.rect("a5")
+    assert z.u.guest_over(mut z.scene, own.x + own.w / 2.0, own.y + own.h - 20.0)
+    z.u.guest_dropped("last")
+    z.settle()
+    assert z.layout("harbor") == "a1 a2 a3, a4 a5 a6, a7" && z.u.is_own("1", "t2") && z.u.m.hosts[0].sessions[0].active_tab == "t4" && z.u.toast.is_empty()
+    r.u.m.apart = .Some(model.Apart { host: "1", session: "harbor", own: "t3", want: "t3" })
+    let whole = Carry { load: .Tab, host: "1", session: "harbor", tab: "t3", x: 0.0, y: 0.0, on: true, handed: .Some(true) }
+    r.u.sent = .Some(Sent { token: "next", load: .Some(whole.clone()), whole: r.u.all_of_own(whole), moved: .Some(true) })
+    r.u.settle_sent(0)
+    assert r.u.closing
+}
+
+test "a press on a button at the top of a tab's own window doesn't move the window" {
+    for (side, open) in [(true, true), (true, false), (false, true)] {
+        let r = Rig.open(side)
+        defer r.close()
+        r.u.m.apart = .Some(model.Apart { host: "1", session: "harbor", own: "t1", want: "" })
+        r.u.main_there = true
+        r.u.sidebar_open = open
+        r.settle()
+        let seen: Vec<str> = []
+        let moves: Vec<str> = []
+        for i in 0..(r.u.w / 8.0).to_u64() {
+            let x = i.to_f32() * 8.0
+            r.scene.input_with(mut r.u, .Move { x, y: 20.0 }, draw, on_msg)
+            let .Some(b) = r.scene.unseen_button(r.scene.hovered()) else { continue }
+            if r.u.on_empty_bar(r.scene, x, 20.0) { moves.push(b.0.clone()) }
+            if !seen.contains(b.0) { seen.push(b.0.clone()) }
+        }
+        assert moves == []
+        assert seen.contains("Restore to Main Window") && seen.len() > 8
+    }
 }
 
 test "a tab that is open in another window takes no keys here, and can be brought back" {

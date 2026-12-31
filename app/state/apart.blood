@@ -22,7 +22,8 @@ fn Ui.beside_tab(u: Ui, host: str, session: str, tab: str) -> Option<(str, str, 
         // One that has a window too has nothing to show here.
         for j in 0..n - 1 {
             let at = if i + 1 + j < n { i + 1 + j } else { n - 2 - j }
-            if !u.m.is_elsewhere(host, u.m.hosts[h].sessions[s].tabs[at].id) { k = at; break }
+            let id = u.m.hosts[h].sessions[s].tabs[at].id.clone()
+            if !u.m.is_elsewhere(host, id) && !u.is_own(host, id) { k = at; break }
         }
         return .Some((host.clone(), session.clone(), u.m.hosts[h].sessions[s].tabs[k].id.clone()))
     }

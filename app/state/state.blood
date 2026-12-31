@@ -363,8 +363,12 @@ pub struct Ui {
     pub quick_info: QuickInfo = QuickInfo {}
     /// There is a window that isn't for one tab only, so a tab in a window of its own can go back there.
     pub main_there: bool = false
-    /// The tab that another window lets the desktop drag, and whether a card outside this one shows what is dragged here.
+    /// There is another window of any kind, and the desktop tells how a drag that it has ends.
+    pub others_there: bool = false
+    pub tells_end: bool = false
+    /// What another window lets the desktop drag, what this one does, and whether a card outside it shows what is dragged here.
     pub coming: Option<Coming> = .None
+    pub sent: Option<Sent> = .None
     pub carded: bool = false
     /// What the desktop does for a see-through window. Known once the window asked to be one.
     pub sees: ui.SeeThrough = ui.SeeThrough {}

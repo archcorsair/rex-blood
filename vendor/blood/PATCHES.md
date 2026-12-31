@@ -172,7 +172,11 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   drag that no other program hears of: a subsurface without input on Wayland (`drag_out_wayland.h`), an override-redirect window on X11
   (`drag_out_x11.h`). `DragOut.own` gives the desktop a drag that offers only `application/x-APP_ID.drag`, and `DragOver.own` and
   `Window.dropped_own` take it in another window of the same app ID (`UI_DRAG_OWN`, `UI_TAKE_DROPPED_OWN`). `drag_card_draw` takes the
-  card's shape and a note after its name.
+  card's shape and a note after its name. Such a drag has the move action and the card with its middle at the pointer, which
+  `set_card` changes while the desktop has the drag. `Window.tells_drag_end` (`UI_CONTROL_TELLS_END`) says whether the app can tell a
+  release that nobody took from Escape, which it then gets as a key: on X11, and on KWin, known by its `org_kde_plasma_shell`. The
+  window accepts its own drag also beside itself, as KWin else shows a cursor that forbids the drop on the empty desktop. On X11 the
+  card has an empty input shape (`x11_see_past`, the SHAPE extension without its library), so that the window beneath it is found.
 - **The shadow while a button is down.** KWin moves the pointer from the window to the subsurfaces of its shadow also with a button down,
   so the app missed moves and the release on the strip that resizes the window. Such a pointer still counts as the window's
   (`UiFrame.held` in `frame_linux.h`, `ptr_enter`, `ptr_leave` and `ptr_button` in `wayland_linux.c`).

@@ -83,6 +83,7 @@ priv const CONTROL_ZOOM: u32 = 8
 priv const CONTROL_SEE_THROUGH: u32 = 9
 priv const CONTROL_SHAPE: u32 = 10
 priv const CONTROL_CARD: u32 = 11
+priv const CONTROL_TELLS_END: u32 = 12
 
 /// `edge` as `xdg_toplevel.resize_edge` numbers it.
 priv fn window_edge_code(edge: ui.WindowEdge) -> i32 {
@@ -381,8 +382,9 @@ pub fn Window.begin_drag(sh: ui.Window, d: ui.DragOut) -> bool needs { ui.LinuxH
 @derive(Eq)
 pub struct DragCard { pub label: str, pub note: str = "", pub face: u8, pub paper: ui.Color, pub edge: ui.Color, pub ink: ui.Color, pub faint: ui.Color }
 
-/// Makes the card in place of the one there was, or takes it away. It shows once it has a place. `false` when there is none
-/// now, also because the desktop can't.
+/// Makes the card in place of the one there was, or takes it away. It shows once it has a place. While the desktop has a drag
+/// with `DragOut.own`, it is that drag's card, and the desktop moves it. `false` when there is none now, also because the
+/// desktop can't.
 pub fn Window.set_card(sh: ui.Window, c: Option<ui.DragCard>) -> bool needs { ui.LinuxHost } {
     let handle = sh.core.host_handle()
     if handle == 0 { return false }
@@ -394,6 +396,10 @@ pub fn Window.set_card(sh: ui.Window, c: Option<ui.DragCard>) -> bool needs { ui
 /// Puts the card's middle at a point, which may be outside the window: while a button is down, the desktop tells where the
 /// pointer is there too.
 pub fn Window.place_card(sh: ui.Window, x: f32, y: f32) needs { ui.LinuxHost } { let _ = window_control(sh, CONTROL_CARD, (x * 16.0).round().to_i32(), (y * 16.0).round().to_i32()) }
+
+/// Whether the app can tell how a drag that the desktop has ended where nobody took it: let go, or with Escape, which it then
+/// gets as a key. Elsewhere on Wayland it hears of a release either way.
+pub fn Window.tells_drag_end(sh: ui.Window) -> bool needs { ui.LinuxHost } { window_control(sh, CONTROL_TELLS_END, 0, 0) }
 
 priv fn rgb_of(c: ui.Color) -> u32 { (ui.linear_to_srgb_u8(c.r).to_u32() << 16) | (ui.linear_to_srgb_u8(c.g).to_u32() << 8) | ui.linear_to_srgb_u8(c.b).to_u32() }
 

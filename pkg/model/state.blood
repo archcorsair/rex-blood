@@ -160,6 +160,8 @@ pub struct Apart {
     pub blocks: Vec<str> = []
     /// A tab or pane to show as soon as it is there.
     pub want: str
+    /// Whether that pane is on its way into the tab on screen, and shows once it is in there.
+    pub landing: bool = false
     /// What the server says about the others: the active tab, and the pane with the focus in every tab.
     pub front: str = ""
     pub held: Vec<str> = []

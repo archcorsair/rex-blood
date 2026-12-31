@@ -118,6 +118,7 @@ typedef struct DragOffer {
 #define UI_CONTROL_SEE_THROUGH 9u
 #define UI_CONTROL_SHAPE 10u
 #define UI_CONTROL_CARD 11u
+#define UI_CONTROL_TELLS_END 12u
 // What it answers.
 #define UI_SEE_THROUGH_WINDOW  1u
 #define UI_SEE_THROUGH_BLUR    2u
@@ -413,6 +414,7 @@ UI_LINUX_INTERNAL uint64_t wayland_drag_start(LinuxShell *s, const DragOffer *of
 UI_LINUX_INTERNAL void     wayland_drag_end(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_card_show(LinuxShell *s, const DragOffer *look);
 UI_LINUX_INTERNAL void     wayland_card_place(LinuxShell *s, float x, float y);
+UI_LINUX_INTERNAL uint64_t wayland_tells_end(LinuxShell *s);
 UI_LINUX_INTERNAL uint64_t wayland_primary_write(LinuxShell *s, const uint8_t *text, size_t len);
 UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const uint8_t *token, size_t len);
 UI_LINUX_INTERNAL uint64_t wayland_activation_token(LinuxShell *s, uint8_t *out, uint64_t cap);

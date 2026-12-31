@@ -1006,6 +1006,7 @@ uint64_t blood_linux_window_control(uint64_t host, uint32_t op, int32_t a, int32
         else if (s->kind == UI_SURFACE_WAYLAND) wayland_card_place(s, (float)a / 16.0f, (float)b / 16.0f);
         return 1u;
     }
+    if (op == UI_CONTROL_TELLS_END) return s->kind == UI_SURFACE_XCB || (s->kind == UI_SURFACE_WAYLAND && wayland_tells_end(s));
     if (s->kind == UI_SURFACE_XCB) return x11_window_control(s, op, a, b);
     return s->kind == UI_SURFACE_WAYLAND ? wayland_window_control(s, op, a, b) : 0u;
 }

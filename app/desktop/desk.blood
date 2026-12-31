@@ -42,6 +42,8 @@ pub linear struct Desktop {
     given: str = ""
     windows: Vec<str> = []
     own: str = ""
+    /// The name that is this window's alone, by which the others know that there is one.
+    alone: str = ""
     /// The answer of the window that got our errand.
     handed: Option<bool> = .None
     /// The shortcut of the quick terminal, in its own process only.
@@ -128,7 +130,7 @@ const APP_PATH: str = "/io/github/archcorsair/RexBlood"
 /// How long a window that already runs has to answer before we open one of our own.
 const HAND_OVER_NS: u64 = 3_000_000_000
 
-pub fn Desktop.open(uid: u32, quick: bool = false, given: str = "") -> Desktop needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.os.Libc } {
+pub fn Desktop.open(uid: u32, quick: bool = false, given: str = "") -> Desktop needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Net, std.os.Libc } {
     let path = dbus.socket_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
     let fd: Option<std.os.Fd> = if path.is_empty() { .None } else { try std.os.unix_connect_nonblocking(path) }
     let gnome = (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").split(":").contains("GNOME")
@@ -264,6 +266,7 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
             // Only the bus itself says who is there.
             if m.member == "NameOwnerChanged" && m.sender == DBUS && m.body.len() == 3 && m.body[0] is .Text(name) { d.note_window(name, m.body[2] != dbus.Value.Text("")); return }
             if m.iface == APP_ID && m.member == TAB_DRAGGED { d.note_drag(mut u, m); return }
+            if m.iface == APP_ID && m.member == DRAG_HEARD { if m.body.len() == 2 && m.body[0] is .Text(token) && m.body[1] is .Text(what) { u.heard_of_drag(token, what) }; return }
             if m.iface == REQUEST && m.member == "Response" {
                 let .Some(i) = d.choosers.find_index({ c => c == m.path }) else { return }
                 drop_at(mut d.choosers, i)
@@ -483,7 +486,7 @@ fn chosen_file(body: Vec<dbus.Value>) -> Option<str> {
 }
 
 pub fn Desktop.close(move d: Desktop) needs { std.sys.Net } {
-    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, sound: _, sounds: _, icon: _, named: _, given: _, windows: _, own: _, handed: _, keys: _ } = move d
+    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, sound: _, sounds: _, icon: _, named: _, given: _, windows: _, own: _, alone: _, handed: _, keys: _ } = move d
     if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
 }
 
@@ -549,7 +552,8 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
         }
         .GoToWindow { host, tab, token } => d.ask_window((host, tab), GO_TO_WINDOW, token)
         .TakeTab { host, tab } => d.ask_window((host, tab), RESTORE_TAB, "")
-        .TellTab { host, tab, token } => d.tell_drag(host, tab, token)
+        .TellTab { host, tab, block, token } => d.tell(TAB_DRAGGED, [d.sign_of(host, tab), token, if block.is_empty() { "" } else { d.sign_of(host, block) }])
+        .TellGuest { token, what } => d.tell(DRAG_HEARD, [token, what])
         .GiveTab(token) => if u.m.apart is .Some(a) { d.ask_window((a.host.clone(), a.own.clone()), SHOW_TAB, token) }
         // It has one already.
         .TabWindow { host, tab, token, .. } if u.m.is_elsewhere(host, tab) => d.ask_window((host, tab), GO_TO_WINDOW, token)

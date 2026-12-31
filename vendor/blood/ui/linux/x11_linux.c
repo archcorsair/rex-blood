@@ -196,6 +196,7 @@ typedef struct X11DragOut {
     bool            again;    // the pointer has moved on meanwhile
     bool            released; // the button is up, and its next answer decides
     xcb_window_t    card;
+    uint16_t        card_w, card_h;
 } X11DragOut;
 
 // A card at a place outside the window too, for a drag that stays the app's.

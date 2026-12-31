@@ -455,6 +455,13 @@ test "a window apart stays on its tab whatever the session's other windows show"
     let _ = s.apply_event("h", there)
     let _ = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>(doc)?)
     assert s.focused_block() == "b2" && s.apart is .Some(a) && a.own == "w2" && a.blocks == ["b2"]
+    // A pane on its way here has the focus once it is in the tab, and the window stays the tab's.
+    s.await_pane("b3")
+    assert s.focused_block() == "b2"
+    let both = "{\"window_id\":\"w2\",\"focused_block_id\":\"b2\",\"layers\":[{\"layer_id\":\"l\",\"kind\":\"tiled\",\"bounds\":[0,0,1,1],\"layout\":{\"rect\":[0,0,1,1],\"split\":{\"split_id\":\"p\",\"direction\":\"horizontal\",\"ratio\":0.5,\"before\":{\"rect\":[0,0,0.5,1],\"block_id\":\"b2\"},\"after\":{\"rect\":[0.5,0,0.5,1],\"block_id\":\"b3\"}}}}]}"
+    let _ = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>("{\"revision\":1,\"session_id\":\"s\",\"active_window_id\":\"w1\",\"windows\":[${one_pane("w1", "b1")},$both]}")?)
+    assert s.focused_block() == "b3" && s.apart is .Some(a) && a.own == "w2"
+    let _ = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>(doc)?)
     // What is made here shows once it is there.
     s.turn_to("b4")
     let _ = s.apply_view("h", std.json.decode<rexapi.SessionViewResponse>(doc.replace("${one_pane("w3", "b3")}", "${one_pane("w3", "b3")},${one_pane("w4", "b4")}"))?)

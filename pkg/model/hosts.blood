@@ -59,9 +59,14 @@ pub fn State.show(mut s: State, host: str, session: str) {
 pub fn State.is_apart(s: State, host: str, session: str) -> bool { s.apart is .Some(a) && a.host == host && a.session == session }
 
 /// Shows a tab or a pane that was made here, now or when it arrives, in a window that keeps its place to itself.
-pub fn State.turn_to(mut s: State, id: str) {
+pub fn State.turn_to(mut s: State, id: str) { s.want_apart(id, false) }
+
+/// The same for a pane that moves into the tab on screen. It is still in another tab for a moment.
+pub fn State.await_pane(mut s: State, id: str) { s.want_apart(id, true) }
+
+fn State.want_apart(mut s: State, id: str, landing: bool) {
     let .Some(a) = s.apart.clone() else { return }
-    s.apart = .Some(Apart { want: id.clone(), ..a.clone() })
+    s.apart = .Some(Apart { want: id.clone(), landing, ..a.clone() })
     let .Some(h) = s.host_ix(a.host) else { return }
     if s.hosts[h].session_ix(a.session) is .Some(x) { s.settle_apart(h, x) }
 }
@@ -73,6 +78,7 @@ fn State.settle_apart(mut s: State, h: u64, x: u64) {
         for t in mut s.hosts[h].sessions[x].tabs {
             let pane = t.blocks().contains(a.want)
             if !pane && t.id != a.want { continue }
+            if a.landing && t.id != s.hosts[h].sessions[x].active_tab { continue }
             if pane { t.focused = a.want.clone() }
             if t.id != a.own { a.own = "" }
             s.hosts[h].sessions[x].active_tab = t.id.clone()

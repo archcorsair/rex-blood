@@ -27,14 +27,11 @@ fn Ui.outside(u: Ui) -> bool { u.px < 0.0 || u.py < 0.0 || u.px >= u.w || u.py >
 fn Ui.gone_out(u: Ui) -> bool { u.given_out() && u.outside() }
 fn Ui.given_out(u: Ui) -> bool { u.carry is .Some(c) && (c.handed == .Some(true) || (c.load is .Files(d) && d.out is .Given(_))) }
 
-/// Offers dragged files to other programs, and this window's own tab to the main one, once the pointer has left the window.
+/// Offers dragged files to other programs, and a tab or pane to other windows of the app, once the pointer has left the window.
 fn Ui.hand_out(mut u: Ui) {
     let .Some(c) = u.carry.clone() else { return }
     if !c.on || !u.outside() { return }
-    let .Files(d) = c.load else {
-        if c.handed is .None && u.goes_home(c) { u.set_handed(true); u.out.push(.HandTab { host: c.host.clone(), tab: c.tab.clone(), label: u.load_name(Carry { load: .Tab, ..c }).0 }) }
-        return
-    }
+    let .Files(d) = c.load else { u.hand_load(c); return }
     let from = FocusAt { host: c.host.clone(), session: c.session.clone(), block: d.block.clone() }
     let out: Leaving = match d.out {
         .No => if u.files_here(from) && d.items.all({ x => x.path.starts_with("/") }) {

@@ -6,15 +6,19 @@ namespace app
 
 const TAB_NAME: str = "${APP_ID}.Tab.t"
 const MAIN_NAME: str = "${APP_ID}.Window"
+/// Every window has one name of this kind, whatever it is for.
+const ANY_NAME: str = "${APP_ID}.Any"
 /// Names of windows beyond this many are left aside.
-const WINDOWS_MAX: u64 = 64
+const WINDOWS_MAX: u64 = 128
 
 // What one window asks another, always with the sign of a tab.
 const GO_TO_WINDOW: str = "go-to-window"
 const RESTORE_TAB: str = "restore-tab"
 const SHOW_TAB: str = "show-tab"
-/// What a window tells all others: the sign of its tab, and the word that a drag with it holds.
+/// What a window tells all others: the sign of a tab, the word that a drag with it holds, and the sign of the pane if it is only
+/// one of the tab. Then the word again, and what the window under the drag says about it.
 const TAB_DRAGGED: str = "TabDragged"
+const DRAG_HEARD: str = "DragHeard"
 
 priv fn digest(s: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s)))[..32].clone() }
 
@@ -32,16 +36,23 @@ fn Desktop.ask_name(mut d: Desktop, member: str, name: str, flags: Option<u32>) 
     d.call(.Quiet, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: member.clone(), sig: if flags is .Some(_) { "su" } else { "s" } }, w)
 }
 
+fn Desktop.any_name(d: Desktop) -> str { "${ANY_NAME}.h${digest(d.given)}" }
+
 /// Asks which windows there are, and to hear when one comes or goes.
-fn Desktop.watch_windows(mut d: Desktop) {
+fn Desktop.watch_windows(mut d: Desktop) needs { std.sys.Random } {
     d.ask_name("AddMatch", "type='signal',sender='$DBUS',interface='$DBUS',member='NameOwnerChanged',arg0namespace='$APP_ID'", .None)
     d.ask_name("AddMatch", "type='signal',interface='$APP_ID',member='$TAB_DRAGGED'", .None)
+    d.ask_name("AddMatch", "type='signal',interface='$APP_ID',member='$DRAG_HEARD'", .None)
+    if (try std.Uuid.v4()) is .Ok(id) {
+        d.alone = "${d.any_name()}.w${digest("$id")}"
+        d.ask_name("RequestName", d.alone.clone(), .Some(4))
+    }
     d.call(.Names, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "ListNames" }, dbus.Writer.new())
 }
 
 fn Desktop.note_window(mut d: Desktop, name: str, there: bool) {
     if name == QUICK_ID { d.note_quick(there); return }
-    if !name.starts_with(TAB_NAME) && !name.starts_with(MAIN_NAME) { return }
+    if !name.starts_with(TAB_NAME) && !name.starts_with(MAIN_NAME) && !name.starts_with(ANY_NAME) { return }
     d.windows.retain({ w => w != name })
     if there && d.windows.len() < WINDOWS_MAX { d.windows.push(name.clone()) }
 }
@@ -64,7 +75,9 @@ fn Desktop.follow_windows(mut d: Desktop, mut u: Ui) needs { std.sys.Net } {
         } } }
     }
     let main = d.windows.contains(d.main_name())
-    if u.m.elsewhere == all && u.main_there == main { return }
+    let others = d.windows.any({ w => w.starts_with(d.any_name()) && w != d.alone })
+    if u.m.elsewhere == all && u.main_there == main && u.others_there == others { return }
+    u.others_there = others
     u.m.elsewhere = all
     u.main_there = main
     u.dirty = true
@@ -95,24 +108,32 @@ fn Desktop.tab_signed(d: Desktop, u: Ui, sign: str) -> Option<(str, str, str)> {
     .None
 }
 
-fn Desktop.tell_drag(mut d: Desktop, host: str, tab: str, token: str) needs { std.sys.Net } {
+/// Tells all windows something about a drag.
+fn Desktop.tell(mut d: Desktop, member: str, words: Vec<str>) needs { std.sys.Net } {
     if !d.ready { return }
     let w = dbus.Writer.new()
-    w.text(d.sign_of(host, tab))
-    w.text(token)
+    let sig: str = ""
+    for x in words { w.text(x); sig.push("s") }
     d.serial += 1
-    d.outbox.push_bytes(dbus.signal(d.serial, dbus.Target { dest: "", path: APP_PATH, iface: APP_ID, member: TAB_DRAGGED, sig: "ss" }, w).view_of())
+    d.outbox.push_bytes(dbus.signal(d.serial, dbus.Target { dest: "", path: APP_PATH, iface: APP_ID, member: member.clone(), sig }, w).view_of())
     d.send()
 }
 
-/// Another window drags its tab. Whoever says so, it takes the person to let go of it here before anything comes of it.
+/// Another window drags a tab or pane. Whoever says so, it takes the person to let go of it here before anything comes of it.
 fn Desktop.note_drag(d: Desktop, mut u: Ui, m: dbus.Message) {
+    if m.body.len() != 3 { return }
+    let (.Text(sign), .Text(token), .Text(part)) = (m.body[0].clone(), m.body[1].clone(), m.body[2].clone()) else { return }
+    // The bus tells this window what it said itself, too.
+    if token.is_empty() || token.len() > 64 || (u.sent is .Some(a) && a.token == token) { return }
     u.guest_left()
     u.coming = .None
-    if u.m.apart is .Some(_) || m.body.len() != 2 { return }
-    let (.Text(sign), .Text(token)) = (m.body[0].clone(), m.body[1].clone()) else { return }
-    if token.is_empty() || token.len() > 64 { return }
-    if d.tab_signed(u, sign) is .Some((host, session, tab)) { u.coming = .Some(Coming { host, session, tab, token }) }
+    let .Some((host, session, tab)) = d.tab_signed(u, sign) else { return }
+    let block: str = ""
+    if !part.is_empty() {
+        if u.tab_of(host, session, tab) is .Some(t) { for b in t.blocks() { if d.sign_of(host, b) == part { block = b.clone() } } }
+        if block.is_empty() { return }
+    }
+    u.coming = .Some(Coming { host, session, tab, block, token })
 }
 
 /// What another window asks of this one. False when it is nothing we know, or about a tab that isn't ours to show or to give.
