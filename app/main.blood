@@ -13,8 +13,9 @@ A FOLDER opens in a new tab, in the window that is already there if there is one
   --demo               Show made-up content. No server is contacted.
   --theme light|dark   Use this appearance instead of the desktop's
   --size WxH           The window's size
-  --update [--tip]     Install the newest version, or with --tip the build of the last
-                       change. Needs root: sudo rex-blood --update
+  --update [--tip]     Install the newest version from the update channel in Settings, or
+                       with --tip the build of the last change. Needs root:
+                       sudo rex-blood --update
   --version            Print the version
 "
 

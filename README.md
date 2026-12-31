@@ -137,7 +137,7 @@ only releases
 #### Updates without opening Rex Blood
 
 ```sh
-sudo rex-blood --update        # add --tip for the build of the last change
+sudo rex-blood --update        # follows your update channel, add --tip for the build of the last change
 ```
 
 If you get the app from the pacman repository or with Nix, it only tells you the command for the update. A package that somebody

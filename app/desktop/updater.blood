@@ -97,12 +97,31 @@ fn Updater.close(move up: Updater) needs { std.sys.Net } {
     worker.close()
 }
 
-/// `rex-blood --update`, which the button Install runs as root.
-fn update_here(tip: bool) -> u8 needs { std.sys.Stdio, updates.Io } {
+/// `rex-blood --update`, which the button Install runs as root. `told` is whether it came with `--tip`.
+fn update_here(told: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, updates.Io } {
     let program = std.sys.Fs.resolve("/proc/self/exe") ?? ""
+    let tip = told || chose_tip()
     match updates.update(program, VERSION, tip) {
         .Ok(.Some(v)) => { say("Rex Blood $v is installed.\n"); 0 }
-        .Ok(.None) => { say("Rex Blood $VERSION is the newest version.\n"); 0 }
+        .Ok(.None) => { say(if tip { "Rex Blood $VERSION is the newest version on Tip.\n" } else { "Rex Blood $VERSION is the newest release. Add --tip for the build of the last change.\n" }); 0 }
         .Err(e) => { std.sys.Stdio.eprintln("rex-blood: ${e.why}"); 1 }
     }
+}
+
+/// Whether the settings of the person say Tip. Under `sudo` and `doas` those are not root's.
+fn chose_tip() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    // Install says the channel itself.
+    if std.sys.Env.var("PKEXEC_UID") is .Some(_) { return false }
+    let who = std.sys.Env.var("SUDO_USER") ?? std.sys.Env.var("DOAS_USER") ?? ""
+    let dir = if who.is_empty() { hosts.Context.from_env().config_dir } else { std.path.join(home_of(who), ".config/rex-blood") }
+    settings.Config.parse(read_file(std.path.join(dir, "config.toml"))).config.update_channel is .Tip
+}
+
+/// The home folder of somebody on this computer, or nothing.
+priv fn home_of(who: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("getent")
+    cmd.args = ["passwd", "--", who.clone()]
+    cmd.timeout_ns = 10_000_000_000
+    let parts = (match try std.sys.Process.run_status(cmd) { .Ok(out) => out.stdout.trim().clone(), .Err(_) => "" }).split(":")
+    if parts.len() == 7 { parts[5].clone() } else { "" }
 }
