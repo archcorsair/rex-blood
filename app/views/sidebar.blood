@@ -223,7 +223,7 @@ fn tip_for(scene: ui.Scene<Msg>, u: Ui, id: ui.Id) -> Option<Tip> {
     let (text, msg) = scene.unseen_button(id)?
     let toast = msg is .CloseUpdate | .CloseToast
     let act: Option<settings.Action> = match msg { .Do(a) => .Some(a), .On { act, .. } => .Some(act), _ => if toast { .Some(.DismissNotice) } else { .None } }
-    .Some(Tip { text, hint: if act is .Some(a) { u.keys.hint(a) } else { "" }, at: scene.rect_of(id)?, above: toast })
+    .Some(Tip { text, hint: if act is .Some(a) { u.keys.hint(a) } else { "" }, at: scene.rect_of(id)?, above: toast || msg is .BringBack(_) })
 }
 
 /// A shortcut on its key in a label.

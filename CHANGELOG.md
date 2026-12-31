@@ -7,6 +7,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### New
 
+- **Minimize floating panes:** Click the minus in the header or press `Ctrl+Alt+M`, and the pane waits in the lower right corner until you click it. The ones you minimized in Rex on another device show up there too
 - **Answer questions from scripts:** When a Rex script asks for text or a choice with `rex.ui.input` or `rex.ui.pick`, you can answer it right in the app
 - **Go back and forward between panes:** `Navigate Back` returns to the pane you were in before, in any tab, session or host. Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or the side buttons of your mouse
 - **More settings:** Sidebar text size, cursor thickness, bright colors for bold text, and opening Rex Blood at login

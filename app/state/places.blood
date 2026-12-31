@@ -30,9 +30,12 @@ fn away_btn() -> ui.Id { side_in().child("away").child("box").child("hit") }
 fn pane_box(block: str) -> ui.Id { root_id().child("pane:$block").child("box") }
 /// What is at the left of a pane's header, by which it is dragged.
 fn title_id(block: str) -> ui.Id { pane_box(block).child("head").child("box").child("title").child("box") }
-/// The buttons in a pane's header, and one of them: sr, sd, fl, zm or cl.
+/// The buttons in a pane's header, and one of them: sr, sd, fl, mn, zm or cl.
 fn head_acts(block: str) -> ui.Id { pane_box(block).child("acts").child("box") }
 fn head_btn(block: str, key: str) -> ui.Id { head_acts(block).child("r").child(key) }
+
+/// What a minimized floating window leaves on screen.
+fn capsule_id(layer: str) -> ui.Id { root_id().child("tray:$layer").child("box") }
 
 /// The terminal's field for searching it.
 fn find_field(block: str) -> ui.Id { pane_box(block).child("body").child("box").child("find").child("box").child("q").child("box") }

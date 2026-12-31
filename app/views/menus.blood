@@ -118,10 +118,13 @@ fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
             }
             let rest = [
                 act_item(u, .Copy, b), act_item(u, .Paste, b), act_item(u, .SelectAll, b), act_item(u, .Find, b), act_item(u, .ClearScrollback, b), gap()
-                act_item(u, .SplitRight, b), act_item(u, .SplitDown, b), act_item(u, .OpenFileBrowser, b), act_item(u, .ZoomPane, b), act_item(u, .FloatPane, b), gap()
-                act_item(u, .RenamePane, b), act_item(u, .ClosePane, b)
+                act_item(u, .SplitRight, b), act_item(u, .SplitDown, b), act_item(u, .OpenFileBrowser, b), act_item(u, .ZoomPane, b), act_item(u, .FloatPane, b)
             ]
             for it in move rest { out.push(move it) }
+            if u.layer_of(b) is .Some(l) && l.floating { out.push(act_item(u, .MinimizePane, b)) }
+            out.push(gap())
+            out.push(act_item(u, .RenamePane, b))
+            out.push(act_item(u, .ClosePane, b))
             if !u.others(.OtherPanes { host: u.m.host.clone(), session: u.m.session.clone(), block: b.clone() }).is_empty() { out.push(act_item(u, .CloseOtherPanes, b)) }
             out
         }
@@ -134,7 +137,7 @@ fn action_icon(a: settings.Action) -> Option<Icon> {
     .Some(match a {
         .NewTab => .Plus, .NewSession => .AddSession, .SwitchSession => .Sessions, .GoToTab => .Filter, .AddHost => .AddHost, .Reconnect => .Retry
         .RenameTab | .RenamePane | .RenameSession => .Pencil, .CloseTab | .ClosePane | .CloseSession | .CloseWindow => .Close
-        .SplitRight => .SplitRight, .SplitDown => .SplitDown, .ZoomPane => .Zoom, .FloatPane => .Float, .Find => .Search, .OpenFileBrowser => .Folder
+        .SplitRight => .SplitRight, .SplitDown => .SplitDown, .ZoomPane => .Zoom, .FloatPane => .Float, .MinimizePane => .Minus, .Find => .Search, .OpenFileBrowser => .Folder
         .Settings => .Gear, .Commands => .Command, .Activity => .Activity, .ToggleSidebar => .Sidebar, _ => return .None
     })
 }
@@ -150,7 +153,7 @@ fn main_menu(u: Ui) -> Vec<Item> {
     let out = act_lines(u, [.Some(.NewTab), .Some(.NewSession), .Some(.NewWindow), .None])
     out.push(sub("Tab", tab_lines(u)))
     let pane = act_lines(u, [
-        .Some(.SplitRight), .Some(.SplitDown), .Some(.SplitBest), .Some(.OpenFileBrowser), .None, .Some(.ZoomPane), .Some(.FloatPane), .None
+        .Some(.SplitRight), .Some(.SplitDown), .Some(.SplitBest), .Some(.OpenFileBrowser), .None, .Some(.ZoomPane), .Some(.FloatPane), .Some(.MinimizePane), .None
         .Some(.NextPane), .Some(.PreviousPane), .Some(.NavigateBack), .Some(.NavigateForward)
     ])
     pane.push(sub("Focus Pane", act_lines(u, [.Some(.FocusLeft), .Some(.FocusRight), .Some(.FocusUp), .Some(.FocusDown)])))

@@ -4,10 +4,7 @@ namespace app
 fn draw_panes(u: Ui, mut v: ui.View<Msg>) {
     let .Some((h, _, _)) = u.m.current_tab() else { draw_empty(u, mut v); return }
     let focus = u.m.focused_block()
-    for g in u.motion.gone {
-        let r = g.spring.at
-        if u.m.hosts[h].blocks.get_view(g.block) is .Some(b) { draw_pane(u, mut v, b, model.PaneRect { block: g.block.clone(), rect: r }, false) } else { draw_gone(u, mut v, g) }
-    }
+    draw_all_gone(u, mut v, h, false)
     // Panes at rest are behind those that move, and those behind new ones. Floating ones are in front.
     let place = u.placement()
     for layer in 0u64..4 {
@@ -22,6 +19,15 @@ fn draw_panes(u: Ui, mut v: ui.View<Msg>) {
             if over != layer { continue }
             if u.m.hosts[h].blocks.get_view(pr.block) is .Some(b) { draw_pane(u, mut v, b, model.PaneRect { rect: r, ..pr.clone() }, pr.block == focus) }
         }
+    }
+    draw_all_gone(u, mut v, h, true)
+}
+
+/// The panes that just went: closed ones behind the others, and those on their way to the tray in front.
+priv fn draw_all_gone(u: Ui, mut v: ui.View<Msg>, h: u64, tucked: bool) {
+    for g in u.motion.gone {
+        if g.tucked != tucked { continue }
+        if u.m.hosts[h].blocks.get_view(g.block) is .Some(b) { draw_pane(u, mut v, b, model.PaneRect { block: g.block.clone(), rect: g.spring.at, floating: tucked }, false) } else { draw_gone(u, mut v, g) }
     }
 }
 
@@ -152,7 +158,8 @@ fn Ui.head_plan(u: Ui, block: str, r: model.Rect) -> HeadPlan {
     let room = r.w - 2.0 - u.header_cut(r) - lead
     let (gap, edge): (f32, f32) = if room < 188.0 { (1.5, 5.0) } else { (3.0, 8.0) }
     let acts: Vec<settings.Action> = []
-    for a in settings.PANE_BUTTONS { if u.cfg.has_button(a) { acts.push(a) } }
+    let floats = u.layer_of(block) is .Some(l) && l.floating
+    for a in settings.PANE_BUTTONS { if u.cfg.has_button(a) && (floats || a != .MinimizePane) { acts.push(a) } }
     let uploads = u.has_uploads(block)
     let w = head_w(acts.len(), uploads, gap)
     let title = HEAD_ICON + w + edge <= room
@@ -239,6 +246,7 @@ fn head_act(a: settings.Action, floating: bool, zoomed: bool) -> (str, Icon, str
         .SplitRight => ("sr", .SplitRight, "Split Pane Right")
         .SplitDown => ("sd", .SplitDown, "Split Pane Down")
         .FloatPane => ("fl", .Float, if floating { "Dock Pane" } else { "Float Pane" })
+        .MinimizePane => ("mn", .Minus, "Minimize Pane")
         .ZoomPane => ("zm", if zoomed { .Unzoom } else { .Zoom }, if zoomed { "Restore Layout" } else { "Zoom Pane" })
         _ => ("cl", .Close, "Close Pane")
     }

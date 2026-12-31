@@ -234,6 +234,8 @@ pub struct Ui {
     /// A pane, tab or session being dragged, or pressed and not yet moved.
     pub carry: Option<Carry> = .None
     pub motion: Moves = Moves {}
+    /// The floating window minimized last here, which the same shortcut brings back.
+    pub tucked: str = ""
     /// The pane that would take what another program drags over the window, or empty.
     pub drop_on: str = ""
     /// What a right press landed on outside the panes.
@@ -384,6 +386,8 @@ pub enum Msg {
     PlaceHost { host: str, at: str }
     Disconnect(str)
     ShowPane { host: str, block: str }
+    /// Bring back a minimized floating window, by its layer.
+    BringBack(str)
     /// Scroll the sidebar to the tab on screen.
     ToHere
     /// A new tab in this folder of the machine on screen.

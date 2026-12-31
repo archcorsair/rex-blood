@@ -23,6 +23,8 @@ pub enum Feature {
     UndoClose
     /// `session.transfer_window`.
     TransferWindow
+    /// `session.set_layer_state`. Rex 1.0.0 has it, and its revision is 30 or later.
+    LayerState
     /// `idempotency_key` on requests that create something.
     IdempotentCreate
     /// `undoable_for_secs` replaces `undoable`.
@@ -46,6 +48,7 @@ pub fn Feature.since(f: Feature) -> u32 {
         .UndoClose => 20,
         .TransferWindow => 22,
         .IdempotentCreate => 26,
+        .LayerState => 30,
         .UndoCloseSecs => 33,
         .TerminalInput => 35,
         .BlockAvailability => 64,

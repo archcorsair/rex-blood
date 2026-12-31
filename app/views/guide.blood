@@ -224,7 +224,7 @@ priv fn welcome_choice(u: Ui, mut v: ui.View<Msg>, name: str, key: str, val: str
 
 /// How high the list is, and how many of its rows fit. In a low window it has the ones that are left to try.
 priv fn guide_plan(u: Ui) -> (f32, u64) {
-    let room = u.geo().panes.h - TOAST_GAP * 2.0 - GUIDE_TOP
+    let room = u.geo().panes.h - u.tray_up() - TOAST_GAP * 2.0 - GUIDE_TOP
     let all = LESSONS.len()
     if room >= all.to_f32() * GUIDE_ROW + GUIDE_FOOT { return (GUIDE_TOP + all.to_f32() * GUIDE_ROW + GUIDE_FOOT, all) }
     let n = std.num.min<u64>(all, (std.f32.max(0.0, room - 8.0) / GUIDE_ROW).to_u64())
@@ -248,7 +248,7 @@ fn draw_guide(u: Ui, mut v: ui.View<Msg>) {
         overlay: true, blocks_input: u.guide.list, bg: .Some(p.sheet), radius: 12.0, border: .Some(p.sheet_edge), border_w: 1.0
         shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: if p.dark { 0.4 } else { 0.14 }, opacity: k, group_opacity: k < 1.0
     })
-    at(mut v, "guide", std.f32.round(g.x + g.w - TOAST_GAP - w), g.y + g.h - TOAST_GAP - h + (1.0 - k) * 18.0, w, h, st) { mut v =>
+    at(mut v, "guide", std.f32.round(g.x + g.w - TOAST_GAP - w), g.y + g.h - u.tray_up() - TOAST_GAP - h + (1.0 - k) * 18.0, w, h, st) { mut v =>
         v.on_click(.Nothing)
         at(mut v, "title", 16.0, 14.0, w - 60.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Getting Started", "", w - 60.0, 14.0, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
         at(mut v, "close", w - 36.0, 11.0, 26.0, 26.0, ui.StyleId.none()) { mut v => icon_button(mut v, "b", .Close, "Close Getting Started", IconLook { size: 14.0, box: 26.0, ..quiet(p) }, .Do(.GettingStarted)) }

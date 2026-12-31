@@ -113,6 +113,31 @@ test "every shortcut a person may hit leaves a state that draws" {
     }
 }
 
+fn Rig.tuck(mut r: Rig) {
+    r.char('m', CTRL | ALT)
+    assert r.rect("a2").w == 0.0 && r.rect(r.u.m.focused_block()).w > 0.0
+}
+
+test "a minimized pane gives the keyboard away and comes back by its capsule, by going to it, and when nothing else is left" {
+    for side in [false, true] {
+        let r = Rig.open(side)
+        defer r.close()
+        r.u.focus_pane("a2")
+        r.u.run(.FloatPane, "")
+        r.settle()
+        r.tuck()
+        assert r.click_id(capsule_id("f-a2"))
+        assert r.u.m.focused_block() == "a2" && r.rect("a2").w > 0.0
+        r.tuck()
+        r.u.go_to("1", "a2")
+        r.settle()
+        assert r.u.m.focused_block() == "a2" && r.rect("a2").w > 0.0
+        r.tuck()
+        for b in ["a1", "a3"] { r.u.close_now(.Pane { host: "1", session: "harbor", block: b.clone() }); r.settle() }
+        assert r.u.m.focused_block() == "a2" && r.rect("a2").w > 0.0
+    }
+}
+
 test "clicking a tab shows it" {
     let r = Rig.open(false)
     defer r.close()

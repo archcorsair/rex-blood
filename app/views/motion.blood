@@ -41,8 +41,14 @@ fn shrunk(r: model.Rect, by: f32) -> model.Rect { model.Rect.new(r.x + r.w * (1.
 /// A pane on screen. One that is `new` is still popping in.
 struct Moving { block: str, spring: Spring, new: bool = false }
 
-/// A pane that was on screen a moment ago: closed, or behind a zoomed one.
-struct Gone { block: str, spring: Spring, end_ns: u64 }
+/// A pane that was on screen a moment ago: closed, behind a zoomed one, or `tucked` away in the tray.
+struct Gone { block: str, spring: Spring, end_ns: u64, tucked: bool = false }
+
+/// A capsule in the tray, of which `part` shows while the window it stands for shrinks into it.
+struct Tucked { layer: str, blocks: Vec<str>, spring: Spring, part: f32 = 1.0 }
+
+/// How long a capsule takes to show, in seconds.
+const TUCK_SECS: f32 = 0.2
 
 /// Where everything that moves is now.
 pub struct Moves {
@@ -51,6 +57,9 @@ pub struct Moves {
     known: Vec<str> = []
     panes: Vec<Moving> = []
     gone: Vec<Gone> = []
+    tray: Vec<Tucked> = []
+    /// How far up the tray moves what else is in its corner, as `at.x`.
+    up: Spring = Spring.still(model.Rect {})
     /// The panes' left edge, up to which the sidebar shows while it is on its way in or out.
     side: Spring = Spring.still(model.Rect {})
     /// The middle of what is dragged, a little behind the pointer.
@@ -73,12 +82,26 @@ fn Ui.tick_motion(mut u: Ui, now: u64) {
     // A window, divider or sidebar being resized, or a floating pane in hand, is followed closely, and another tab is just there.
     let jump = still || next.tab != old.tab || old.w != u.w || old.h != u.h || u.grab is .Divider | .SideEdge | .FloatEdge || (u.carry is .Some(c) && c.on && c.drop is .Float(_))
     let secs = if old.on { std.num.min(now - std.num.min(now, old.last_ns), STEP_MAX_NS).to_f32() / 1_000_000_000.0 } else { 0.0 }
+    for c in u.tray() {
+        let x = Tucked { layer: c.layer.clone(), blocks: c.blocks.clone(), spring: Spring.still(c.rect) }
+        if !jump {
+            x.part = 0.0
+            if old.tray.find_index({ o => o.layer == c.layer }) is .Some(i) {
+                x.spring = (Spring { to: c.rect, ..old.tray[i].spring }).step(secs)
+                x.part = std.f32.min(1.0, old.tray[i].part + secs / TUCK_SECS)
+            }
+            if !x.spring.rests() || x.part < 1.0 { next.on = true }
+        }
+        next.tray.push(x)
+    }
     for pr in u.placement().panes {
         let x = Moving { block: pr.block.clone(), spring: Spring.still(pr.rect) }
         if !jump {
             if old.panes.find_index({ o => o.block == pr.block }) is .Some(i) {
                 x.spring = Spring { to: pr.rect, ..old.panes[i].spring }
                 x.new = old.panes[i].new
+            } else if old.tray.find_index({ o => o.blocks.contains(pr.block) }) is .Some(i) {
+                x.spring.at = if old.gone.find_index({ g => g.tucked && g.block == pr.block }) is .Some(k) { old.gone[k].spring.at } else { old.tray[i].spring.at }
             } else if !old.known.contains(pr.block) {
                 x.spring.at = shrunk(pr.rect, 0.9)
                 x.new = true
@@ -92,11 +115,14 @@ fn Ui.tick_motion(mut u: Ui, now: u64) {
         for o in old.panes {
             if next.panes.any({ x => x.block == o.block }) { continue }
             let at = o.spring.at
-            next.gone.push(Gone { block: o.block.clone(), spring: Spring { at, to: if next.known.contains(o.block) { at } else { shrunk(at, 0.9) } }, end_ns: now + GONE_NS })
+            let to = if next.known.contains(o.block) { at } else { shrunk(at, 0.9) }
+            let tucked = next.tray.find_index({ x => x.blocks.contains(o.block) })
+            if tucked is .Some(i) { to = next.tray[i].spring.to }
+            next.gone.push(Gone { block: o.block.clone(), spring: Spring { at, to }, end_ns: now + GONE_NS, tucked: tucked is .Some(_) })
         }
         for g in old.gone {
             if now >= g.end_ns || next.panes.any({ x => x.block == g.block }) { continue }
-            next.gone.push(Gone { block: g.block.clone(), spring: g.spring.step(secs), end_ns: g.end_ns })
+            next.gone.push(Gone { spring: g.spring.step(secs), ..g.clone() })
         }
         if !next.gone.is_empty() { next.on = true }
     }
@@ -104,6 +130,10 @@ fn Ui.tick_motion(mut u: Ui, now: u64) {
     next.side = Spring.still(edge)
     if !jump { next.side = (Spring { to: edge, ..old.side }).step(secs) }
     if !next.side.rests() { next.on = true }
+    let up = model.Rect { x: u.tray_room() }
+    next.up = Spring.still(up)
+    if !jump { next.up = (Spring { to: up, ..old.up }).step(secs) }
+    if !next.up.rests() { next.on = true }
     if u.dragging() {
         let to = (u.px, u.py)
         next.chip = .Some(to)

@@ -536,12 +536,13 @@ pub fn State.focus_tab(mut s: State, tab: str) -> bool {
     true
 }
 
-/// Moves focus before the server confirms it. Leaving a zoomed tiled pane ends its zoom.
+/// Moves focus before the server confirms it. Leaving a zoomed tiled pane ends its zoom, and a minimized pane comes back.
 pub fn State.focus_block(mut s: State, block: str) -> bool {
     let .Some((h, x, t)) = s.current_tab() else { return false }
     let tab = s.hosts[h].sessions[x].tabs[t].clone()
     if tab.focused == block || !tab.blocks().contains(block) { return false }
     tab.focused = block.clone()
+    for l in mut tab.layers { if l.minimized && l.blocks().contains(block) { l.minimized = false } }
     let tiled = tab.layers.any({ l => !l.floating && l.blocks().contains(block) })
     if tiled && tab.tiled_zoomed != block { tab.tiled_zoomed = "" }
     tab.zoomed = if tab.tiled_zoomed == block { block.clone() } else { "" }

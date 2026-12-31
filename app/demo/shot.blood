@@ -119,7 +119,7 @@ fn set_scene(mut u: Ui, name: str) {
     // `theme:Nord`, for the website.
     if name.starts_with("theme:") { u.cfg.dark_theme = name.replace("theme:", ""); u.cfg.light_theme = u.cfg.dark_theme.clone() }
     match name {
-        "sidebar" | "card" | "marks" | "disconnected" | "host-menu" => u.cfg.tabs = .Side
+        "sidebar" | "card" | "marks" | "disconnected" | "host-menu" | "minimized-side" => u.cfg.tabs = .Side
         "buttons-left" => { u.chrome.left = [.Close, .Minimize, .Maximize]; u.chrome.right = [] }
         "desktop-title-bar" => u.chrome.client = false
         _ => {}
@@ -186,6 +186,10 @@ fn open_scene(mut u: Ui, name: str) {
             u.apply(.Open(.Uploads(at)))
         }
         "zoom" => { u.m.hosts[0].sessions[0].tabs[0].tiled_zoomed = "a1"; u.m.hosts[0].sessions[0].tabs[0].zoomed = "a1" }
+        "minimized" | "minimized-side" => {
+            let d = Demo {}
+            for b in ["a2", "a3"] { for act in [settings.Action.FloatPane, .MinimizePane] { u.apply(.On { block: b.clone(), act }); let _ = d.answer(mut u) } }
+        }
         "find" => {
             u.apply(.Do(.Find))
             if u.pane_ix("1", "a1") is .Some(i) { u.panes[i].term.set_find_query("alerts") }

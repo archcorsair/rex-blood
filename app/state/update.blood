@@ -146,7 +146,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .On { block, act } => {
             // The session on screen may have changed under an open menu.
             if u.block(block) is .None { return }
-            if act != .ZoomPane && act != .ClosePane && act != .FloatPane { u.focus_pane(block) }
+            if act != .ZoomPane && act != .ClosePane && act != .FloatPane && act != .MinimizePane { u.focus_pane(block) }
             u.run(act, block)
         }
         .ShowTab { host, session, tab } => {
@@ -176,6 +176,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .PlaceHost { host, at } => u.out.push(.PlaceHost { host, at })
         .Disconnect(h) => { if !(u.overlay is .Settings) { u.close_overlay() }; u.out.push(.Disconnect(h)) }
         .ShowPane { host, block } => { u.card = .None; u.go_to(host, block) }
+        .BringBack(layer) => u.bring_back(layer)
         .Open(o) => u.open(move o)
         .Dismiss => u.step_back()
         .OpenFolder(dir) => u.open_folder(dir)
@@ -768,6 +769,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
             if !block.is_empty() { call<rexapi.SessionZoomBlockRequest>(mut u, host, rexapi.SessionZoomBlockRequest { session_id: session, block_id: .Some(block) }) }
         }
         .FloatPane => { u.close_overlay(); u.float(block) }
+        .MinimizePane => { u.close_overlay(); u.minimize(block) }
         .RenamePane => if !block.is_empty() { u.ask_rename(.Pane { host, session, block }) }
         .FocusLeft => u.focus_toward(.Left), .FocusRight => u.focus_toward(.Right), .FocusUp => u.focus_toward(.Up), .FocusDown => u.focus_toward(.Down)
         .NextPane | .PreviousPane => { u.close_overlay(); u.step_pane(act == .NextPane) }
@@ -1052,6 +1054,33 @@ fn Ui.host_beside(u: Ui, id: str, up: bool) -> str {
 
 /// Whether a host can be disconnected. The server on this computer has no other way back.
 fn can_leave(host: str) -> bool { !host.is_empty() && host != LOCAL_HOST }
+
+/// Minimizes the floating window a pane is in. From a tiled pane, brings back the one that went last.
+fn Ui.minimize(mut u: Ui, block: str) {
+    let .Some((h, s, t)) = u.m.current_tab() else { return }
+    let all = u.m.hosts[h].sessions[s].tabs[t].layers.clone()
+    u.dirty = true
+    if u.layer_of(block) is .Some(l) && l.floating && !l.minimized {
+        if u.m.hosts[h].api_revision < wire.Feature.LayerState.since().to_u64() { u.toast = "Minimizing needs Rex 1.0.0 or newer."; return }
+        // The server would refuse it too, in words of its own.
+        if !all.any({ x => x.id != l.id && !x.minimized && x.root is .Some(_) }) { u.toast = "The last pane on screen can't be minimized."; return }
+        u.tucked = l.id.clone()
+        let (host, session) = (u.m.host.clone(), u.m.session.clone())
+        call<rexapi.SessionSetLayerStateRequest>(mut u, host, rexapi.SessionSetLayerStateRequest { session_id: session, layer_id: .Some(l.id.clone()), state: "minimized" })
+        return
+    }
+    all.retain({ x => x.minimized })
+    if all.is_empty() { u.toast = "There is no floating pane to minimize."; return }
+    u.bring_back(all[all.find_index({ x => x.id == u.tucked }) ?? all.len() - 1].id.clone())
+}
+
+/// Puts a minimized window back in front of the others, with the keyboard in it.
+fn Ui.bring_back(mut u: Ui, layer: str) {
+    u.moves += 1
+    u.touches += 1
+    let (host, session) = (u.m.host.clone(), u.m.session.clone())
+    call<rexapi.SessionSetLayerStateRequest>(mut u, host, rexapi.SessionSetLayerStateRequest { session_id: session, layer_id: .Some(layer.clone()), state: "normal", focus: .Some(true) })
+}
 
 /// Floats a tiled pane over the others, or puts a floating one back beside the focused tiled pane.
 fn Ui.float(mut u: Ui, block: str) {

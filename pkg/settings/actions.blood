@@ -6,7 +6,7 @@ pub enum Action {
     NewTab, CloseTab, CloseOtherTabs, NextTab, PreviousTab, MoveTabLeft, MoveTabRight, RenameTab
     MoveTabToSession, MoveTabToNextSession, MoveTabToPreviousSession, MarkUnread, MuteTab
     GoToTab, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, LastTab
-    SplitRight, SplitDown, SplitBest, ClosePane, CloseOtherPanes, ZoomPane, FloatPane, RenamePane
+    SplitRight, SplitDown, SplitBest, ClosePane, CloseOtherPanes, ZoomPane, FloatPane, MinimizePane, RenamePane
     FocusLeft, FocusRight, FocusUp, FocusDown, NextPane, PreviousPane, NavigateBack, NavigateForward
     MovePaneLeft, MovePaneRight, MovePaneUp, MovePaneDown, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, BalanceSplits
     NewSession, RenameSession, CloseSession, NextSession, PreviousSession, SwitchSession
@@ -22,7 +22,8 @@ pub enum Action {
 
 /// The buttons a person can hide, in the toolbar and in a pane's header.
 pub const BAR_BUTTONS: [Action; 4] = [.Activity, .Commands, .SwitchSession, .NewTab]
-pub const PANE_BUTTONS: [Action; 5] = [.SplitRight, .SplitDown, .FloatPane, .ZoomPane, .ClosePane]
+/// `.MinimizePane` is only on a floating one.
+pub const PANE_BUTTONS: [Action; 6] = [.SplitRight, .SplitDown, .FloatPane, .MinimizePane, .ZoomPane, .ClosePane]
 
 /// What the config file calls it.
 pub fn action_key(a: Action) -> str {
@@ -38,7 +39,7 @@ pub struct ActionInfo { pub act: Action, pub key: str, pub title: str, pub chord
 
 // The shortcuts of the Windows app, except where Linux has another use for the keys: programs get plain Ctrl+C, Ctrl+V and
 // Alt+Enter, desktops open a terminal with Ctrl+Alt+T, Ctrl+PgUp and Ctrl+PgDn change tabs, and Shift+Ins pastes the selection.
-pub const ACTIONS: [ActionInfo; 104] = [
+pub const ACTIONS: [ActionInfo; 105] = [
     ActionInfo { act: .NewTab, key: "new_tab", title: "New Tab", chords: "ctrl+shift+t" }
     ActionInfo { act: .CloseTab, key: "close_tab", title: "Close Tab", chords: "ctrl+alt+w" }
     ActionInfo { act: .CloseOtherTabs, key: "close_other_tabs", title: "Close Other Tabs", chords: "" }
@@ -70,6 +71,7 @@ pub const ACTIONS: [ActionInfo; 104] = [
     ActionInfo { act: .UndoClose, key: "undo_close", title: "Undo Close", chords: "ctrl+shift+r" }
     ActionInfo { act: .ZoomPane, key: "zoom_pane", title: "Zoom Pane", chords: "ctrl+shift+enter" }
     ActionInfo { act: .FloatPane, key: "float_pane", title: "Float Pane", chords: "ctrl+alt+enter" }
+    ActionInfo { act: .MinimizePane, key: "minimize_pane", title: "Minimize Floating Window", chords: "ctrl+alt+m" }
     ActionInfo { act: .RenamePane, key: "rename_pane", title: "Rename Pane", chords: "" }
     ActionInfo { act: .FocusLeft, key: "focus_left", title: "Focus Pane Left", chords: "alt+left" }
     ActionInfo { act: .FocusRight, key: "focus_right", title: "Focus Pane Right", chords: "alt+right" }

@@ -1,0 +1,76 @@
+/// The tray: a capsule for each minimized floating window of the tab, in the lower right corner of the panes. A click brings it back.
+namespace app
+
+struct Capsule { layer: str, blocks: Vec<str>, rect: model.Rect }
+
+const CAPSULE_H: f32 = 34.0
+/// All are the same width, so a program that changes its title moves none of them. Many share the row, down to their icons,
+/// and then start another one above it.
+const CAPSULE_W: f32 = 188.0
+const CAPSULE_LEAST: f32 = 41.0
+const CAPSULE_GAP: f32 = 6.0
+
+/// Where the capsules belong, from the right. A tab too small for all of them shows the first ones.
+fn Ui.tray(u: Ui) -> Vec<Capsule> {
+    let out: Vec<Capsule> = []
+    let .Some((h, s, t)) = u.m.current_tab() else { return out }
+    let g = u.geo().panes
+    let (left, right) = (g.x + TOAST_GAP, g.x + g.w - TOAST_GAP)
+    let n: u64 = 0
+    for l in u.m.hosts[h].sessions[s].tabs[t].layers { if l.minimized { n += 1 } }
+    if n == 0 || right - left < CAPSULE_LEAST { return out }
+    let w = std.f32.floor(std.f32.clamp((right - left + CAPSULE_GAP) / n.to_f32() - CAPSULE_GAP, CAPSULE_LEAST, CAPSULE_W))
+    let (x, y) = (right, g.y + g.h - TOAST_GAP - CAPSULE_H)
+    for l in u.m.hosts[h].sessions[s].tabs[t].layers {
+        if !l.minimized { continue }
+        if x - w < left { x = right; y -= CAPSULE_H + CAPSULE_GAP }
+        if y < g.y + TOAST_GAP { break }
+        out.push(Capsule { layer: l.id.clone(), blocks: l.blocks(), rect: model.Rect.new(x - w, y, w, CAPSULE_H) })
+        x -= w + CAPSULE_GAP
+    }
+    out
+}
+
+/// How much of the corner the tray takes from what else is there.
+fn Ui.tray_room(u: Ui) -> f32 {
+    let all = u.tray()
+    if all.is_empty() { return 0.0 }
+    let g = u.geo().panes
+    g.y + g.h - all[all.len() - 1].rect.y
+}
+
+/// The same while it moves. Before the first tick, nothing does.
+fn Ui.tray_up(u: Ui) -> f32 { if u.motion.w == 0.0 { u.tray_room() } else { u.motion.up.at.x } }
+
+fn draw_tray(u: Ui, mut v: ui.View<Msg>) {
+    let .Some((h, s, t)) = u.m.current_tab() else { return }
+    let p = on_sheet(u.pal)
+    for c in u.tray() {
+        let (r, part): (model.Rect, f32) = if u.motion.tray.find_index({ x => x.layer == c.layer }) is .Some(i) { (u.motion.tray[i].spring.at, u.motion.tray[i].part) } else { (c.rect, 1.0) }
+        // What it says is what a tab with only these panes would.
+        let tab = u.m.hosts[h].sessions[s].tabs[t].clone()
+        tab.label = ""
+        tab.focused = if c.blocks.is_empty() { "" } else { c.blocks[0].clone() }
+        tab.layers.retain({ l => l.id == c.layer })
+        let title = u.m.hosts[h].tab_title(tab)
+        let programs = tab_programs(u.m.hosts[h], tab)
+        let st = v.style(ui.Style {
+            overlay: true, blocks_input: true, bg: .Some(p.sheet), corners: .Capsule, border: .Some(p.sheet_edge), border_w: 1.0
+            shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: if p.dark { 0.35 } else { 0.12 }, opacity: part, group_opacity: part < 1.0
+        })
+        at(mut v, "tray:${c.layer}", r.x, r.y, r.w, r.h, st) { mut v =>
+            let id = v.scope_id().child("hit")
+            let ground = if v.is_hovered(id) { p.hover } else { p.sheet }
+            v.button_box("hit", "Bring Back ${title.text()}", .Fill, .Fill, v.style(ui.Style {
+                font: ui.Font.sized(0.0, 0), bg: .Some(p.hover.with_alpha(0.0)), hover_bg: .Some(p.hover), pressed_bg: .Some(p.press), corners: .Capsule, pad: ui.Insets.zero(), focus_for: id
+            }), .BringBack(c.layer.clone()))
+            // Without room for a word, one tile stands for all.
+            let from = 9.0 + tiles_width(programs.len() - 1) + 7.0
+            let room = r.w - 2.0 - from - 13.0
+            let named = room >= 24.0
+            if !named { programs.truncate(1) }
+            at(mut v, "tiles", if named { 9.0 } else { (r.w - 2.0 - TILE_W) / 2.0 }, 2.5, r.w, 27.0, ui.StyleId.none()) { mut v => tiles(mut v, "t", programs, u.m.hosts[h].tab_activity(tab), p, ground) }
+            if named { at(mut v, "name", from, 6.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", title.main, title.sub, room, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, ground) } }
+        }
+    }
+}

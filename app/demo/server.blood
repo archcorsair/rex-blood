@@ -226,6 +226,10 @@ fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
             t.layers.push(model.Layer { id: "f-$bid", floating: true, bounds: model.Rect.new(0.2, 0.15, 0.6, 0.7), nodes: [leaf(bid)], root: .Some(0) })
             t.focused = bid.clone()
         }
+        "session.set_layer_state" => {
+            let layer = text_field(payload, "layer_id")
+            for t in mut u.m.hosts[h].sessions[s].tabs { set_layer(mut t, layer, text_field(payload, "state") == "minimized", payload.contains("\"focus\":true")) }
+        }
         "session.move_block" => {
             let near = text_field(payload, "anchor_block_id")
             let axis: model.Axis = if text_field(payload, "direction") == "vertical" { .Vertical } else { .Horizontal }
@@ -332,8 +336,30 @@ fn take_out(mut t: model.Tab, block: str) {
     t.layers = move left_layers
     if t.zoomed == block { t.zoomed = "" }
     if t.tiled_zoomed == block { t.tiled_zoomed = "" }
-    let left = t.blocks()
+    // Something stays on screen.
+    let n = t.layers.len()
+    if n > 0 && t.layers.all({ l => l.minimized }) { t.layers[n - 1].minimized = false }
+    refocus(mut t)
+}
+
+/// Gives the keyboard to the first pane on screen when the one that had it is gone.
+priv fn refocus(mut t: model.Tab) {
+    let left: Vec<str> = []
+    for l in t.layers { if !l.minimized { left.append_move(l.blocks()) } }
     if !left.contains(t.focused) { t.focused = if left.is_empty() { "" } else { left[0].clone() } }
+}
+
+/// Minimizes a floating window, unless nothing else is on screen, or brings it back in front of the others.
+priv fn set_layer(mut t: model.Tab, id: str, down: bool, focus: bool) {
+    let i = t.layers.find_index({ l => l.id == id && l.floating }) ?? return
+    if down && !t.layers.any({ l => l.id != id && !l.minimized }) { return }
+    let l = t.layers[i].clone()
+    l.minimized = down
+    let all = l.blocks()
+    if down { t.layers[i] = l } else { drop_at(mut t.layers, i); t.layers.push(l) }
+    if all.contains(t.zoomed) { t.zoomed = "" }
+    if focus && !all.is_empty() { t.focused = all[0].clone() }
+    refocus(mut t)
 }
 
 /// A shell of sorts: it shows what is typed and answers every line with a new prompt.

@@ -14,7 +14,6 @@ Something looks as if it should work, or another client did something this app c
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
 | Drop a folder on a shell prompt of another host, or files into that shell's current folder | mac/1.0.1-preview.3 | M | Dropped and pasted files go to the server's upload folder (`app/servers/uploads.blood`), as `terminal.upload_begin` puts them there. Folders are refused |
-| Minimize a floating pane, and bring back one that was minimized in another client | mac/0.1.0-preview.25 | M | `session.set_layer_state` and a place to list them. `Tab.place` in `pkg/model/state.blood` skips minimized panes, so they are invisible here |
 | Drag files out of a file browser, into one, and between machines | mac/1.0.2 | L | Drag and drop, then `fs.drag`, `fs.drop` and `fs.download_begin`. The file browser itself works |
 | Open a file path or `file://` link of a remote host | mac/0.1.0-preview.29 | M | `terminal.download_begin` and a place for the files. Files on this computer open |
 | Open a `localhost` link of a remote host through a forwarded port | mac/0.1.0-preview.31 | L | Local listeners and `com.superlogical.tunnel`. The link opens on this computer today, where nothing listens |

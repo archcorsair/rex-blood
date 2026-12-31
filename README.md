@@ -194,6 +194,7 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Alt+Shift+arrow, Ctrl+Alt+Shift+arrow | Swap the pane with its neighbor, move its border |
 | Ctrl+Shift+W, Ctrl+Shift+R | Close pane, undo close |
 | Ctrl+Shift+Enter, Ctrl+Alt+Enter | Zoom the pane, float it |
+| Ctrl+Alt+M | Minimize a floating pane, or bring back the last one |
 | Alt+N | New window |
 | Ctrl+Shift+N, Alt+K | New session, change session. A name typed into the list can become a new session |
 | Alt+/, Alt+. | Toggle the sidebar, show what programs do in it |
@@ -222,6 +223,9 @@ Panes, tabs and sessions move when you drag them, a pane by its header. Dropped 
 that one, and in the middle the two change places. A floating pane goes where you drop it. Hold `Ctrl` to put it back beside
 another pane. The gaps between panes, the edges of a floating pane and the sidebar's edge can be dragged too. Where gaps meet, a
 drag resizes in both directions. With the sidebar hidden, the empty part of the headers along the top moves the window
+
+Minimized floating panes wait in the lower right corner of their tab, also those you minimized in another client. Click one to
+bring it back
 
 To change a shortcut, click it in Settings under Shortcuts and press other keys. A program in the terminal doesn't get the
 keys of a shortcut. To give them back, press `Backspace` there instead, or set it to nothing under `[keys]` in the config file:
@@ -274,7 +278,7 @@ undo_close = "30s"          # how long something closed can come back: up to "10
 favorites = ["~/code"]      # the folders Go to Favorite lists
 animation = true            # panes move to their place, and pop in and out
 hide_buttons = ["new_tab"]  # or "activity", "commands", "switch_session", "split_right", "split_down",
-                            # "float_pane", "zoom_pane", "close_pane"
+                            # "float_pane", "minimize_pane", "zoom_pane", "close_pane"
 copy_on_select = false      # a middle click pastes the selection either way
 open_at_login = false       # true: starts with the desktop
 focus_follows_mouse = false # true: the pane the pointer moves onto gets the keyboard, without a click

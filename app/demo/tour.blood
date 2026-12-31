@@ -56,7 +56,7 @@ pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, std.sys.Fs } {
             // What is behind a floating pane shows while that one moves.
             if u.placement().panes.any({ p => p.floating }) {
                 let (bare, _) = replay(mut sh, o, icons, dark, by)
-                for l in mut bare.m.hosts[h].sessions[s].tabs[t].layers { if l.floating { l.minimized = true } }
+                bare.m.hosts[h].sessions[s].tabs[t].layers.retain({ l => !l.floating || l.minimized })
                 let back: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, o.w, o.h)
                 defer back.close()
                 if !shoot(mut sh, mut back, mut bare, draw, "${o.dir}/$at-back.png") { return 1 }
@@ -170,7 +170,7 @@ priv fn tab_ids(m: model.State) -> str {
 /// How a tab's panes are laid out, in words.
 priv fn shape(t: model.Tab) -> str {
     let out = "${t.focused} ${t.zoomed}"
-    for l in t.layers { if l.root is .Some(r) { out = "$out ${l.floating} ${branch(l, r)}" } }
+    for l in t.layers { if l.root is .Some(r) { out = "$out ${l.floating}${if l.minimized { " minimized" } else { "" }} ${branch(l, r)}" } }
     out
 }
 

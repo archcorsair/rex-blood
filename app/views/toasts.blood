@@ -60,9 +60,10 @@ fn see_covers(mut u: Ui, scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) {
     if ev.kind != ui.engine.EV_MOVE && ev.kind != ui.engine.EV_DOWN { return }
     let (x, y) = point_of(ev)
     u.cover = if hit(scene, toast_id("update"), x, y) is .Some(_) { "update" } else if hit(scene, toast_id("toast"), x, y) is .Some(_) { "toast" } else if hit(scene, toast_id("offline"), x, y) is .Some(_) { "offline" } else if hit(scene, guide_box(), x, y) is .Some(_) || hit(scene, lesson_box(), x, y) is .Some(_) { "guide" } else { "" }
+    if u.cover.is_empty() { for c in u.tray() { if hit(scene, capsule_id(c.layer), x, y) is .Some(_) { u.cover = c.layer.clone() } } }
 }
 
-fn Ui.on_cover(u: Ui) -> bool { (u.cover == "update" && u.pop_news.stays()) || (u.cover == "toast" && u.pop_said.stays()) || (u.cover == "offline" && u.away_host() is .Some(_)) || (u.cover == "guide" && u.guide.list) }
+fn Ui.on_cover(u: Ui) -> bool { (u.cover == "update" && u.pop_news.stays()) || (u.cover == "toast" && u.pop_said.stays()) || (u.cover == "offline" && u.away_host() is .Some(_)) || (u.cover == "guide" && u.guide.list) || (!u.cover.is_empty() && u.tray().any({ c => c.layer == u.cover })) }
 
 /// One with a second line is higher. It gets no wider than this, however much it has to say.
 const TOAST_H: f32 = 40.0
@@ -87,7 +88,7 @@ fn ToastTone.tint(t: ToastTone, p: Palette) -> ui.Color {
 /// The toasts, the one about a new version in the corner and a message above it. They keep clear of the strip that says
 /// the host is away, which ends at `strip`.
 fn draw_toasts(u: Ui, mut v: ui.View<Msg>, strip: f32) {
-    let up = u.guide_up()
+    let up = u.tray_up() + u.guide_up()
     draw_pop(u, mut v, "update", u.pop_news, up, strip, .CloseUpdate)
     draw_pop(u, mut v, "toast", u.pop_said, up + u.pop_news.part() * (u.pop_news.face.height() + TOAST_GAP), strip, .CloseToast)
 }
