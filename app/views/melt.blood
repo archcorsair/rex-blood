@@ -95,9 +95,7 @@ fn Ui.take_apart(u: Ui, i: u64, pr: model.PaneRect, on: bool, n: u64) -> Melting
         for run in row.runs {
             if run.style.has_attr(vt.ATTR_HIDDEN) { continue }
             let ink = ui.terminal.srgb_to_ui(run_ink(t, run.style, base.0, base.1), 1.0)
-            let (bold, slant) = (run.style.has_attr(vt.ATTR_BOLD), run.style.has_attr(vt.ATTR_ITALIC))
-            let face = if bold && slant { t.bold_italic_face } else if bold { t.bold_face } else if slant { t.italic_face } else { t.mono_face }
-            let font = ui.Font { size_pt: t.font_size_pt, face, explicit_face: true }
+            let font = run_font(t, run.style)
             let (from, col, len) = (0u64, run.start_col, run.text.len())
             while from < len && col < cols {
                 let end = if run.pinned { std.num.max(from + 1, std.text.cluster_bounded(run.text, from, len).end) } else { from + 1 }
@@ -135,14 +133,19 @@ fn Ui.take_head(u: Ui, mut out: Melting, b: model.Block, pr: model.PaneRect, on:
     }
 }
 
-priv fn rgb_of(c: vt.Rgb) -> ui.terminal.Srgb { ui.terminal.Srgb { r: c.r, g: c.g, b: c.b } }
+fn rgb_of(c: vt.Rgb) -> ui.terminal.Srgb { ui.terminal.Srgb { r: c.r, g: c.g, b: c.b } }
 
 priv fn cell_rgb(t: ui.terminal.PaneState, c: vt.Color, none: ui.terminal.Srgb) -> ui.terminal.Srgb {
     match c { .Default => none, .Indexed(i) => rgb_of(t.snap_palette.get(.Palette(i))), .Rgb { r, g, b } => ui.terminal.Srgb { r, g, b } }
 }
 
+fn run_font(t: ui.terminal.PaneState, s: vt.Style) -> ui.Font {
+    let (bold, slant) = (s.has_attr(vt.ATTR_BOLD), s.has_attr(vt.ATTR_ITALIC))
+    ui.Font { size_pt: t.font_size_pt, face: if bold && slant { t.bold_italic_face } else if bold { t.bold_face } else if slant { t.italic_face } else { t.mono_face }, explicit_face: true }
+}
+
 /// The color of a run's text, as the terminal draws it.
-priv fn run_ink(t: ui.terminal.PaneState, s: vt.Style, fg: ui.terminal.Srgb, bg: ui.terminal.Srgb) -> ui.terminal.Srgb {
+fn run_ink(t: ui.terminal.PaneState, s: vt.Style, fg: ui.terminal.Srgb, bg: ui.terminal.Srgb) -> ui.terminal.Srgb {
     let (ink, under) = (cell_rgb(t, ui.terminal.text_color(s, t.bold_bright), fg), cell_rgb(t, s.bg(), bg))
     if s.has_attr(vt.ATTR_REVERSE) { std.mem.swap(mut ink, mut under) }
     if s.has_attr(vt.ATTR_DIM) { ink = ui.terminal.srgb_dim_toward(ink, under) }

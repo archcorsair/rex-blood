@@ -123,7 +123,7 @@ fn set_scene(mut u: Ui, name: str) {
     // `theme:Nord`, for the website.
     if name.starts_with("theme:") { u.cfg.dark_theme = name.replace("theme:", ""); u.cfg.light_theme = u.cfg.dark_theme.clone() }
     match name {
-        "sidebar" | "card" | "marks" | "disconnected" | "host-menu" | "minimized-side" | "login-needed" | "elsewhere-side" => u.cfg.tabs = .Side
+        "sidebar" | "card" | "card-picture" | "marks" | "disconnected" | "host-menu" | "minimized-side" | "login-needed" | "elsewhere-side" => u.cfg.tabs = .Side
         "buttons-left" => { u.chrome.left = [.Close, .Minimize, .Maximize]; u.chrome.right = [] }
         "desktop-title-bar" => u.chrome.client = false
         _ => {}
@@ -229,6 +229,9 @@ fn open_scene(mut u: Ui, name: str) {
                 u.m.hosts[0].blocks.insert("a1", b)
             }
             u.card = .Some(Card { host: "1", session: "harbor", tab: "t1", at: if u.cfg.tabs is .Side { model.Rect.new(8.0, 101.0, settings.SIDE_W - 16.0, SIDE_ROW) } else { model.Rect.new(162.0, 10.0, 208.0, 28.0) } })
+        }
+        "card-picture" => {
+            u.card = .Some(Card { host: "1", session: "harbor", tab: "t2", at: if u.cfg.tabs is .Side { model.Rect.new(8.0, 135.0, settings.SIDE_W - 16.0, SIDE_ROW) } else { model.Rect.new(372.0, 10.0, 208.0, 28.0) } })
         }
         "uploads" => {
             let at = u.m.focused_block()

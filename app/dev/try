@@ -18,7 +18,7 @@ usage() { sed -n '2,/^set/{/^set/d;s/^# \{0,1\}//;p;}' "$0"; exit 2; }
 [ $# -gt 0 ] || usage
 cd "$(dirname "$0")/../.."
 if [ -z "${APP:-}" ]; then blood build app -o /tmp/app; export APP=/tmp/app; fi
-SCENES="tabs sidebar buttons-left desktop-title-bar commands commands-search switcher switcher-blocks switcher-search activity activity-sidebar go-to-tab card tab-numbers
+SCENES="tabs sidebar buttons-left desktop-title-bar commands commands-search switcher switcher-blocks switcher-search activity activity-sidebar go-to-tab card card-picture tab-numbers
   commands-scripts key-sequence key-mode
   main-menu pane-menu tab-menu host-menu forwards forwarded marks disconnected rename confirm paste clipboard ask ask-pick ask-other ask-many login login-again login-key login-trust login-touch login-message login-needed add-host edit-host offline sized uploads download files-drag files-out zoom minimized minimized-side elsewhere elsewhere-side find no-hosts codex nvim
   welcome welcome-side welcome-stopped welcome-starting welcome-other welcome-none welcome-leaving guide guide-gap guide-commands guide-tabs guide-activity guide-files

@@ -1,0 +1,127 @@
+/// The picture of a tab in its card: its panes in their places, small, with what their terminals show. It is drawn from the
+/// terminals the app keeps, so a tab that was never opened here has none, and nothing is asked of a server for it.
+namespace app
+
+/// How large the picture can get.
+const TAB_PICTURE_W: f32 = CARD_W - 30.0
+const TAB_PICTURE_H: f32 = 216.0
+/// How often it follows what programs print.
+const TAB_PICTURE_NS: u64 = 250_000_000
+/// The text engine draws no font smaller than this.
+const LEAST_PT: f32 = 6.0
+
+/// The panes in the picture of a card's tab. None for the tab on screen, which is there to see in full, and none where the names
+/// of its panes would have to make room for it.
+fn Ui.pictured(u: Ui, c: Card) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !c.block.is_empty() || u.here() == .Some((c.host.clone(), c.session.clone(), c.tab.clone())) { return out }
+    let .Some(t) = u.tab_of(c.host, c.session, c.tab) else { return out }
+    if u.picture_size().1 + t.blocks().len().to_f32() * (32.0 + CARD_LINE) + 71.0 > u.h { return out }
+    for p in t.place(u.geo().panes, GAP).panes { if u.pane_ix(c.host, p.block) is .Some(i) && !u.panes[i].bare { out.push(i) } }
+    out
+}
+
+/// The size of a picture and its scale. They depend on the window alone, so nothing moves while programs print.
+fn Ui.picture_size(u: Ui) -> (f32, f32, f32) {
+    let a = u.geo().panes
+    let (w, h) = (a.w + GAP * 2.0, a.h + GAP * 2.0)
+    let k = std.f32.min(TAB_PICTURE_W / w, std.f32.min(TAB_PICTURE_H, u.h * 0.4) / h)
+    (std.f32.round(w * k), std.f32.round(h * k), k)
+}
+
+/// Takes in what the panes in the picture printed since the last look.
+fn Ui.look_again(mut u: Ui, mut c: Card, now: u64) {
+    if now < c.look_ns { return }
+    for i in u.pictured(c) {
+        if !u.panes[i].term.has_pending_snapshot() { continue }
+        u.panes[i].term.flush_snapshot()
+        c.look_ns = now + TAB_PICTURE_NS
+        u.dirty = true
+    }
+}
+
+/// When the next look is due, if there is anything new.
+fn Ui.picture_wake(u: Ui, c: Card) -> Option<u64> { if u.pictured(c).any({ i => u.panes[i].term.has_pending_snapshot() }) { .Some(c.look_ns) } else { .None } }
+
+fn draw_picture(u: Ui, mut v: ui.View<Msg>, c: Card, t: model.Tab, x: f32, y: f32) {
+    let p = u.pal
+    let area = u.geo().panes
+    let (w, h, k) = u.picture_size()
+    at(mut v, "picture", x, y, w, h, v.style(ui.Style { bg: .Some(p.ground), radius: 6.0, clip_children: true })) { mut v =>
+        let place = t.place(area, GAP)
+        for n in 0..place.panes.len() {
+            let r = place.panes[n].rect
+            let .Some(b) = u.block_on(c.host, place.panes[n].block) else { continue }
+            let st = v.style(ui.Style { bg: .Some(p.pane), radius: PANE_R * k, border: .Some(p.pane_edge), border_w: 1.0, clip_children: true })
+            at(mut v, "pane$n", (r.x - area.x + GAP) * k, (r.y - area.y + GAP) * k, r.w * k, r.h * k, st) { mut v =>
+                v.on_click(Msg.ShowPane { host: c.host.clone(), block: b.id.clone() })
+                v.describe_click_label(b.name())
+                // Text comes before anything that has a box.
+                let glyph = badge(b.program()).icon
+                let term = u.pane_ix(c.host, b.id)
+                if u.head_h() > 0.0 { small_text(mut v, b.name(), ui.Font.sized(TEXT_PT, ui.FACE_MEDIUM), k, (if glyph == .Letter { 12.0 } else { 31.0 }) * k, 7.0 * k, r.w * k, 20.0 * k, p.text, true) }
+                if term is .Some(i) && !u.panes[i].bare { paint_screen(u.panes[i].term, mut v, u.head_h(), r.w - 2.0, k); draw_images(u.panes[i].term, mut v, u.head_h(), k) }
+                if u.head_h() > 0.0 && glyph != .Letter { at(mut v, "ic", 11.0 * k, 9.5 * k, 15.0 * k, 15.0 * k, ui.StyleId.none()) { mut v => icon(mut v, "g", glyph, 15.0 * k, p.text, 1.35 * k) } }
+            }
+        }
+    }
+}
+
+/// Text of `font`, `k` times its size, in a line at `x` and `y`. Below `LEAST_PT` its finished letters are shrunk instead.
+priv fn small_text(mut v: ui.View<Msg>, text: str, font: ui.Font, k: f32, x: f32, y: f32, w: f32, h: f32, color: ui.Color, trim: bool = false) {
+    let pt = std.f32.max(LEAST_PT, font.size_pt * k)
+    let s = font.size_pt * k / pt
+    // It shrinks toward its middle.
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x + (w - w / s) / 2.0, y + (h - h / s) / 2.0, w / s, h / s), color, font: ui.Font { size_pt: pt, ..font }, scale: s, trim_cap: trim })
+}
+
+/// A terminal's screen, `k` times its size, in a pane `w` wide with its header above.
+priv fn paint_screen(t: ui.terminal.PaneState, mut v: ui.View<Msg>, head: f32, w: f32, k: f32) {
+    let m = t.metrics
+    let cols = t.snap.size.cols
+    let base = (rgb_of(t.snap_palette.get(.Foreground)), rgb_of(t.snap_palette.get(.Background)))
+    let (pad, cw, ch) = (m.pad_x * k, m.cell_w * k, m.cell_h * k)
+    for n in 0..t.snap.rows.len() {
+        let .Some(row) = t.snap.rows.get_view(n) else { continue }
+        let y = (head + m.pad_y + n.to_f32() * m.cell_h - t.lift()) * k
+        let grounds = row.bg_spans.map({ s => (s.start_col, s.end_col) })
+        for r in row.runs { if r.style.has_attr(vt.ATTR_REVERSE) && r.style.fg() is .Default { grounds.push((r.start_col, r.end_col)) } }
+        for (from, end) in grounds {
+            // At the edges it goes on through the padding, as in the pane.
+            let (x, to) = (if from == 0 { 0.0 } else { pad + from.to_f32() * cw }, if end >= cols { w * k } else { pad + end.to_f32() * cw })
+            if cell_ground(t, row, from) is .Some(c) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, to - x, ch), fill: c }) }
+        }
+        for run in row.runs {
+            if run.style.has_attr(vt.ATTR_HIDDEN) { continue }
+            let ink = ui.terminal.srgb_to_ui(run_ink(t, run.style, base.0, base.1), 1.0)
+            let font = run_font(t, run.style)
+            // Each word starts in its own column, because small letters are not exactly as wide as a small cell.
+            let (from, col, len) = (0u64, run.start_col, run.text.len())
+            while from < len && col < cols {
+                let (end, wide) = (from + 1, 1u64)
+                if run.pinned {
+                    end = std.num.max(end, std.text.cluster_bounded(run.text, from, len).end)
+                    wide = std.num.max(1u64, ui.tokens.cluster_width_with(run.text, from, end, t.snap_width_method))
+                } else if run.text[from..end] != " " {
+                    while end < len && run.text[end..end + 1] != " " { end += 1 }
+                    wide = end - from
+                }
+                if run.text[from..end] != " " { small_text(mut v, run.text[from..end], font, k, pad + col.to_f32() * cw, y, wide.to_f32() * cw * 1.5 + 4.0, ch, ink) }
+                col += wide
+                from = end
+            }
+        }
+    }
+}
+
+/// The images on that screen, as far as the pane has loaded them.
+priv fn draw_images(t: ui.terminal.PaneState, mut v: ui.View<Msg>, head: f32, k: f32) {
+    let m = t.metrics
+    for n in 0..t.media.draws.len() {
+        let d = t.media.draws[n]
+        if !(d.w_pt > 0.0 && d.h_pt > 0.0) { continue }
+        if t.media_cache.lookup(d.tex_key) is .Some(image) {
+            at(mut v, "image$n", (m.pad_x + d.x_pt) * k, (head + m.pad_y + d.y_pt - t.lift()) * k, d.w_pt * k, d.h_pt * k, ui.StyleId.none()) { mut v => v.image("im", ui.Size { w: d.w_pt * k, h: d.h_pt * k }, image) }
+        }
+    }
+}

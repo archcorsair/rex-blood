@@ -30,7 +30,7 @@ Something looks as if it should work, or another client did something this app c
 
 ## Smaller or rarer
 
-- Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, buttons for back and forward, a filter by host, preview pictures of tabs
+- Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, buttons for back and forward, a filter by host
 - Terminal: selection colors, cursor effects, touch screens, pinch and swipe
 - Windows and desktop: transparent background, tray icon
 - Hosts: forwarding any port without a link, proxies, web hosts that need a login, hosts shared with the `rex` command

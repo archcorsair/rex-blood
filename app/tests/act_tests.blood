@@ -1230,3 +1230,17 @@ test "the quick terminal makes its own session and never goes to another one" {
     assert !r.d.calls.contains("session.create")
     r.close()
 }
+
+// Somebody who rests on a tab and then goes to a pane has the tab's card in the way for a moment.
+test "a press just after the pointer came onto a tab's card is for the pane under it" {
+    let r = Rig.open(true)
+    let b = r.u.body_of((r.u.placement().panes.find({ p => p.block == "a1" }) ?? model.PaneRect { block: "", rect: model.Rect {} }).rect)
+    let (x, y) = (b.x + 60.0, b.y + 60.0)
+    let card = Card { host: "1", session: "harbor", tab: "t2", at: model.Rect {}, place: model.Rect.new(b.x, b.y, 200.0, 200.0), over_ns: .Some(1_000_000_000) }
+    r.u.card = .Some(card.clone())
+    assert r.u.pane_at(x, y) is .None && r.u.pass_card(true, x, y, 1_050_000_000)
+    assert r.u.card is .None && r.u.pane_at(x, y) is .Some(p) && p.block == "a1"
+    r.u.card = .Some(card)
+    assert !r.u.pass_card(true, x, y, 2_000_000_000) && r.u.card is .Some(_)
+    r.close()
+}

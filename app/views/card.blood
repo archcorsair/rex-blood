@@ -1,4 +1,5 @@
-/// The card beside a tab that the pointer rests on: the tab's panes, each with its folder and what its program says it does.
+/// The card beside a tab that the pointer rests on: a picture of the tab, and its panes, each with its folder and what its
+/// program says it does.
 /// A pane's title has a smaller one with the same about that pane.
 namespace app
 
@@ -12,11 +13,17 @@ pub struct Card {
     pub place: model.Rect = model.Rect {}
     /// When it goes away, after the pointer left the tab and the card.
     pub end_ns: u64 = 0
+    /// Since when the pointer is on the card.
+    pub over_ns: Option<u64> = .None
+    /// When its picture may change again.
+    pub look_ns: u64 = 0
 }
 
 const CARD_W: f32 = 304.0
 /// Long enough to cross the gap between a tab and its card.
 const CARD_STAY_NS: u64 = 200_000_000
+/// A press this soon after the pointer came onto the card was meant for the pane under it, which the pointer went to.
+const CARD_TAKE_NS: u64 = 200_000_000
 const CARD_LINES: u64 = 10
 const PANE_CARD_W: f32 = 280.0
 const PANE_CARD_LINES: u64 = 4
@@ -40,17 +47,30 @@ fn card_under(scene: ui.Scene<Msg>, u: Ui, hover: ui.Id) -> Option<Card> {
 /// Whether a point is on a tab's card, which is in front of the panes. A pane's has nothing to click.
 fn Ui.on_card(u: Ui, x: f32, y: f32) -> bool { u.card is .Some(c) && c.block.is_empty() && c.place.contains(x, y) }
 
+/// Closes the card for a press or a key that isn't for it. True if the press was at the card: the scene still has it there.
+fn Ui.pass_card(mut u: Ui, down: bool, x: f32, y: f32, now: u64) -> bool {
+    let .Some(c) = u.card.clone() else { return false }
+    let over = down && u.on_card(x, y)
+    if over && c.over_ns is .Some(from) && now >= from + CARD_TAKE_NS { return false }
+    u.card = .None
+    u.dirty = true
+    over
+}
+
 /// Moves an open card along: another tab shows its own at once, and leaving both closes it.
 fn card_tick(mut u: Ui, scene: ui.Scene<Msg>, hover: ui.Id, now: u64) {
     let .Some(c) = u.card.clone() else { return }
     let next = card_under(scene, u, hover)
     if scene.rect_of(card_id()) is .Some(r) { c.place = model.Rect.new(r.x, r.y, r.w, r.h) }
     if !(u.overlay is .None) || u.dragging() || !(u.tab_of(c.host, c.session, c.tab) is .Some(t) && (c.block.is_empty() || t.blocks().contains(c.block))) { u.card = .None; u.dirty = true; return }
-    if u.on_card(u.px, u.py) { c.end_ns = 0 } else if next is .Some(n) {
-        if n.host != c.host || n.tab != c.tab || n.block != c.block { u.card = .Some(n.clone()); u.dirty = true; return }
+    let over = u.on_card(u.px, u.py)
+    if !over { c.over_ns = .None } else if c.over_ns is .None { c.over_ns = .Some(now) }
+    if over { c.end_ns = 0 } else if next is .Some(n) {
+        if n.host != c.host || n.tab != c.tab || n.block != c.block { c = n.clone(); u.dirty = true }
         if n.at != c.at { c.at = n.at; u.dirty = true }
         c.end_ns = 0
     } else if c.end_ns == 0 { c.end_ns = now + CARD_STAY_NS } else if now >= c.end_ns { u.card = .None; u.dirty = true; return }
+    u.look_again(mut c, now)
     u.card = .Some(c)
 }
 
@@ -72,13 +92,16 @@ fn draw_card(u: Ui, mut v: ui.View<Msg>, c: Card) {
     let title = if t.label == "shell" { "" } else { t.label.clone() }
     let room = CARD_W - 50.0
     let y: f32 = 6.0
+    let pictured = !u.pictured(c).is_empty()
+    let picture_y: f32 = 14.0
     for id in ids {
         let b = u.block_on(c.host, id) ?? { continue }
         let name = b.name()
         if panes.is_empty() {
             if title.is_empty() && ids.len() > 1 { title = u.block_name(c.host, t.focused) }
             if ids.len() == 1 && title == name { title = "" }
-            if !title.is_empty() { y = 35.0 }
+            if !title.is_empty() { y = 35.0; picture_y = 37.0 }
+            if pictured { y = picture_y + u.picture_size().1 + 6.0 }
         }
         let x = CardPane { block: id.clone(), name: name.clone(), icon: badge(b.program()).icon, act: b.activity(), progress: .None, lines: [], folder: b.folder(), subs: [], more: 0, y, h: 0.0 }
         for r in b.records {
@@ -102,6 +125,7 @@ fn draw_card(u: Ui, mut v: ui.View<Msg>, c: Card) {
     let (x, top) = if u.side_shown() { (c.at.x + c.at.w + 6.0, c.at.y) } else { (c.at.x, c.at.y + c.at.h + 7.0) }
     raised(u, mut v, "card", std.f32.round(std.f32.max(8.0, std.f32.min(x, u.w - CARD_W - 8.0))), std.f32.round(std.f32.max(8.0, std.f32.min(top, u.h - h - 8.0))), CARD_W, h, 12.0) { mut v =>
         if !title.is_empty() { at(mut v, "title", 14.0, 10.0, CARD_W - 30.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", title, "", CARD_W - 30.0, TEXT_PT, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) } }
+        if pictured { draw_picture(u, mut v, c, t, 14.0, picture_y) }
         for i in 0..panes.len() { if panes.get_view(i) is .Some(x) { if x.y + x.h <= h { card_pane(u, mut v, p, c.host, i, x) } } }
     }
 }

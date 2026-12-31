@@ -136,15 +136,16 @@ fn point_of(ev: ui.engine.HostEvent) -> (f32, f32) { (ev.a.to_f32() / 16.0, ev.b
 fn Win.handle(mut w: Win, mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool needs { ui.WindowHost, ui.LinuxHost } {
     let (x, y) = point_of(ev)
     let down = ev.kind == ui.engine.EV_DOWN
+    let passed = false
     if down || ev.kind == ui.engine.EV_KEY || ev.kind == ui.engine.EV_TEXT {
         w.tip_ns = .None
         if u.tip is .Some(_) { u.tip = .None; u.dirty = true }
-        if u.card is .Some(_) && !(down && u.on_card(x, y)) { u.card = .None; u.dirty = true }
+        passed = u.pass_card(down, x, y, std.num.max(u.now_ns, ev.t_ns))
     }
     if down && ui.engine.button_from_mods(ev.mods) is .Right { u.right_on = menu_under(w.scene, u, x, y) }
     if down && w.press_chrome(mut u, ev) { return true }
     if ui.drag_of(ev) is .Some(d) { w.on_drag(mut u, d); return true }
-    if !carry_event(mut u, mut w.scene, ev) || !u.on_event(ev, ime) { return true }
+    if !carry_event(mut u, mut w.scene, ev) || !u.on_event(ev, ime) || passed { return true }
     let key_on: Option<ui.Rect> = if ev.kind == ui.engine.EV_KEY && u.overlay is .Settings { w.scene.rect_of(w.scene.focused()) } else { .None }
     if !w.sh.route_event_with(ev, mut w.scene, mut u, draw, on_msg) { return false }
     // A menu that the keyboard opens hangs from its button, not from the pointer.
@@ -434,7 +435,10 @@ fn Win.rest(w: Win, u: Ui, now: u64) -> u64 {
         for t in [u.panes[i].term.next_tick_deadline_ns(now), u.panes[i].term.next_animation_deadline_ns()] { if t is .Some(at) { until = std.num.min(until, at) } }
     }
     if w.scene.hovered() != w.hover { until = now } else if w.tip_ns is .Some(at) { until = std.num.min(until, at) }
-    if u.card is .Some(c) && c.end_ns > 0 { until = std.num.min(until, c.end_ns) }
+    if u.card is .Some(c) {
+        if c.end_ns > 0 { until = std.num.min(until, c.end_ns) }
+        if u.picture_wake(c) is .Some(at) { until = std.num.min(until, at) }
+    }
     if u.carry_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.lift_wake(now) is .Some(at) { until = std.num.min(until, at) }
     if u.blink_wake(now) is .Some(at) { until = std.num.min(until, at) }
