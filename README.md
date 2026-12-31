@@ -278,6 +278,24 @@ rex.action{ name="run_checks", title="Run Checks", category="Harbor", run=functi
   from a shortcut that gives them
 - `client.window.close` always asks first, and an action can't paste your clipboard or install an update
 
+### Commands from your hosts
+
+Turn on Remote Control in `Settings > Behavior`, and the `rex` command on any connected host can act in this app:
+
+```sh
+rex open https://example.com report.pdf
+rex do pane.split direction=right
+```
+
+- `rex open` opens links in the browser of this computer. A file from another computer is copied to `Downloads/Rex` and opens from
+  there, and one that could run as a program is only shown in the file manager
+- A `localhost` link from another computer opens through a forwarded port, as `Ctrl+click` does. So does a sign-in that returns to
+  `localhost`, if that port is free here and `rex` on the host is 1.1.0 or newer
+- `rex do` does what the action does from a shortcut, in the session on screen. `rex -C CLIENT actions` lists the actions, and
+  `rex client ls` the clients
+- It is off until you turn it on, because every program on those hosts can use it. At most 8 links, files and windows open in a
+  minute
+
 # Copy mode
 
 `Ctrl+Shift+M` starts a cursor that moves through the terminal's text with the keyboard. This matches the vi keys of tmux
@@ -337,6 +355,7 @@ startup_command = "fish --login"  # what new tabs, splits and sessions on this c
 session_folder = "~/code"   # where new sessions start; ~ works on this computer only
 confirm_close = "auto"      # asks when a program is running; or "always", "never"
 closing_last_tab = "close_session"  # or "keep_session", which leaves it with no tabs
+remote_control = false      # true: rex open and rex do on your hosts can act in the app
 check_updates = "daily"     # looks for a new version of the app; or "hourly", "weekly", "never"
 update_channel = "release"  # or "tip", a build of every change before it is released
 undo_close = "30s"          # how long something closed can come back: up to "10m", or "off"
@@ -379,11 +398,12 @@ Changes to the file apply when you save
 - On X11 there are no input methods or round corners, and a shadow only where the desktop draws one
 - Slanted text needs a font with a real italic, and emoji fonts in the COLRv1 and SVG formats are skipped
 - Arabic letters in a terminal are not joined
-- Shortcuts from `init.lua` don't work in copy mode, and `rex.client.perform` can't reach this app
+- Shortcuts from `init.lua` don't work in copy mode
 - When the Rex server restarts, terminals with a startup command that has arguments come back with your default shell
 - A change to Plasma's title bar buttons shows after you restart the app
 - Notifications make no sound on Plasma before 6.4
-- A port is forwarded only by a click on a link, and links to names such as `app.localhost` open without a forward
+- A port is forwarded only for a link that you click or that `rex open` opens, and links to names such as `app.localhost` open
+  without a forward
 - Files can't be dragged out of the window to other apps
 - Output can be missing or repeated right after a busy pane opens or reconnects. Open the pane again when it is quiet
 

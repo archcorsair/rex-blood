@@ -13,6 +13,8 @@ pub struct Download {
     pub host: str, pub call: u64, pub path: str, pub name: str, pub size: u64 = 0, pub done: u64 = 0, pub since_ns: u64 = 0, pub part: str = ""
     /// The person closed the toast.
     pub hidden: bool = false
+    /// The command that waits to hear whether the file comes.
+    pub call_id: str = ""
 }
 
 /// What came of a download, for `Live.save_downloads`.
@@ -25,13 +27,17 @@ fn path_there(l: ui.terminal.LinkTarget) -> str {
 }
 
 /// Asks for a file, unless it is on its way already.
-fn Live.download(mut l: Live, mut u: Ui, mut w: Wires, at: FocusAt, path: str) {
+fn Live.download(mut l: Live, mut u: Ui, mut w: Wires, at: FocusAt, path: str, call_id: str) {
     let .Some(i) = l.wire(at.host) else { return }
-    if u.downloads.find_index({ d => d.host == at.host && d.path == path }) is .Some(k) { u.downloads[k].hidden = false; return }
+    if u.downloads.find_index({ d => d.host == at.host && d.path == path }) is .Some(k) {
+        u.downloads[k].hidden = false
+        if !call_id.is_empty() { u.performed(at.host, call_id, .Yes) }
+        return
+    }
     let call = l.next_call
     l.next_call += 1
     l.waiting.push(Waiting { call, host: at.host.clone(), why: .Download })
-    u.downloads.push(Download { host: at.host.clone(), call, path: path.clone(), name: safe_name(split_path(path).1), since_ns: u.now_ns })
+    u.downloads.push(Download { host: at.host.clone(), call, path: path.clone(), name: safe_name(split_path(path).1), since_ns: u.now_ns, call_id: call_id.clone() })
     let _ = w.client.send(.Download { host: l.wires[i].num, session: at.session.clone(), block: at.block.clone(), call, path: path.clone() })
 }
 
@@ -44,7 +50,10 @@ fn Live.save_downloads(mut l: Live, mut u: Ui) needs { std.sys.Fs } {
                 u.downloads[i].size = size
                 if std.num.max(size, u.downloads[i].done + bytes.len()) > DOWNLOAD_MAX { u.download_failed(call, "It is over 1 GB."); continue }
                 let host = u.host_label(u.downloads[i].host)
-                if (try l.keep(mut u.downloads[i], host, bytes)) is .Err(_) { u.download_failed(call, "It can't be saved here.") }
+                if (try l.keep(mut u.downloads[i], host, bytes)) is .Err(_) { u.download_failed(call, "It can't be saved here."); continue }
+                // The rest can take longer than the command waits.
+                let (from, call_id) = (u.downloads[i].host.clone(), std.mem.replace(mut u.downloads[i].call_id, ""))
+                if !call_id.is_empty() { u.performed(from, call_id, .Yes) }
             }
             .End { call, result } => {
                 let .Some(i) = u.downloads.find_index({ d => d.call == call }) else { continue }
@@ -174,6 +183,8 @@ fn Ui.host_label(u: Ui, id: str) -> str { if u.m.host_ix(id) is .Some(h) { u.m.h
 
 fn Ui.download_failed(mut u: Ui, call: u64, why: str) {
     let .Some(i) = u.downloads.find_index({ d => d.call == call }) else { return }
+    let (host, call_id) = (u.downloads[i].host.clone(), std.mem.replace(mut u.downloads[i].call_id, ""))
+    if !call_id.is_empty() { u.performed(host, call_id, .No { code: "internal", why: why.clone() }) }
     u.toast = "${u.downloads[i].name} was not downloaded. $why"
     u.drop_download(call)
 }
@@ -182,6 +193,7 @@ fn Ui.download_failed(mut u: Ui, call: u64, why: str) {
 fn Ui.drop_download(mut u: Ui, call: u64) {
     let .Some(i) = u.downloads.find_index({ d => d.call == call }) else { return }
     let d = u.downloads[i].clone()
+    if !d.call_id.is_empty() { u.performed(d.host, d.call_id, .No { code: "refused", why: "The download was canceled." }) }
     u.out.push(.DropDownload { host: d.host, call, part: d.part })
     drop_at(mut u.downloads, i)
     u.dirty = true

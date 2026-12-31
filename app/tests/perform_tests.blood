@@ -1,0 +1,53 @@
+/// Commands from hosts, such as `rex open`: any program there can send them, so they get no further than the person allows.
+namespace app
+
+/// Sends an action for the host `host`, and gives back the answer, or what is left to do before there is one.
+fn Rig.commands(mut r: Rig, action: str, args: str = "{}", host: str = "1", block: str = "") -> str {
+    r.d.replies = []
+    r.left = []
+    let q = rexapi.PerformRequested { call_id: "7", action: action.clone(), args: args.clone(), block_id: some_id(block) }
+    r.u.take_perform(host, q, r.t)
+    r.settle()
+    for o in r.left { if o is .OpenUrl(url) { return "opens $url" }; if o is .OpenFor { .. } { return "opens a file" }; if o is .FetchFor { block: by, .. } { return "fetches by $by" } }
+    if r.d.replies == [r#"{"call_id":"7","result":null}"#] { return "done" }
+    for x in r.d.replies { for code in ["refused", "not_supported", "not_found"] { if x.contains("\"code\":\"$code\"") { return code.clone() } } }
+    ""
+}
+
+fn link_to(url: str) -> str { "{\"url\":${std.json.encode(url)}}" }
+
+test "commands act only with Remote Control on, on what is on screen, and never close, paste or answer for the person" {
+    let r = Rig.open(false)
+    defer r.close()
+    assert r.commands("pane.zoom") == "refused" && r.commands("client.url.open", link_to("https://example.com")) == "refused" && r.d.calls == ["client.reply", "client.reply"]
+    r.u.cfg.remote_control = true
+    r.d.calls = []
+    assert r.commands("pane.split", r#"{"direction":"right"}"#) == "done" && r.d.calls.contains("session.new_split")
+    assert r.commands("client.nope") == "not_supported" && r.commands("run_checks") == "not_supported" && r.commands("pane.split") == "not_supported"
+    assert r.commands("pane.paste") == "refused" && r.commands("pane.zoom", "{}", "2") == "refused" && r.commands("pane.zoom", "{}", "1", "nowhere") == "refused"
+    assert r.commands("client.window.close") == "done" && r.u.overlay is .Confirm { what: .Window, .. } && !r.left.any({ o => o is .Win(_) })
+    // The question stays until the person answers it.
+    assert r.commands("client.palette.toggle") == "refused" && r.u.overlay is .Confirm { .. }
+}
+
+test "commands open links as a click does, and not many at once" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.cfg.remote_control = true
+    for bad in ["javascript:alert(1)", "ssh://host", "-h", "", "https://a b"] { assert r.commands("client.url.open", link_to(bad)) == "refused" }
+    for h in mut r.u.m.hosts { h.kind = if h.id == "1" { .Local } else { .Ssh } }
+    // A link to localhost means the machine that sends it, and a sign-in returns there.
+    assert r.commands("client.url.open", link_to("http://0.0.0.0:80/x"), "2") == "opens http://127.0.0.1:80/x" && r.d.replies.len() == 1
+    let sign_in = "https://example.com/in?to=localhost:9191"
+    assert r.commands("client.url.open", "{\"url\":${std.json.encode(sign_in)},\"forward\":{\"port\":9191,\"host\":\"localhost\"}}", "2") == "opens $sign_in" && r.d.replies.len() == 1
+    let .Some(i) = r.u.forwards.find_index({ f => f.port == 9191 }) else { assert false; return }
+    r.u.forwards[i].here = 40000
+    assert r.commands("client.url.open", "{\"url\":${std.json.encode(sign_in)},\"forward\":{\"port\":9191}}", "2") == "refused"
+    assert r.commands("client.url.open", link_to("http://localhost:80/x")) == "opens http://localhost:80/x"
+    assert r.commands("client.url.open", link_to("file:///tmp/a.txt")) == "opens a file"
+    assert r.commands("client.url.open", link_to("file:///tmp/a.txt"), "2").starts_with("fetches by ")
+    for _ in 6..OPENS_MAX { assert r.commands("client.url.open", link_to("https://localhost.example.com"), "2") == "opens https://localhost.example.com" }
+    assert r.commands("client.url.open", link_to("https://example.com"), "2") == "refused" && r.commands("client.window.new") == "refused"
+    r.t += OPENS_NS
+    assert r.commands("client.url.open", link_to("https://example.com"), "2") == "opens https://example.com"
+}

@@ -82,9 +82,13 @@ pub enum Out {
     /// Look whether the file behind a link in a pane is there.
     FindFile { pub host: str, pub block: str, pub link: ui.terminal.HoverLink }
     OpenFile(ui.terminal.LinkTarget)
+    /// The same for a command, which waits for the answer to `call_id`.
+    OpenFor { pub host: str, pub call_id: str, pub link: ui.terminal.LinkTarget }
+    /// For a file of another machine, in a session that may never have been on screen. A `Download` follows.
+    FetchFor { pub host: str, pub call_id: str, pub session: str, pub block: str, pub link: ui.terminal.LinkTarget }
     /// The same two for a pane of another machine. The file comes here first.
     FindThere { pub host: str, pub session: str, pub block: str, pub link: ui.terminal.HoverLink }
-    Download { pub host: str, pub session: str, pub block: str, pub link: ui.terminal.LinkTarget }
+    Download { pub host: str, pub session: str, pub block: str, pub link: ui.terminal.LinkTarget, pub call_id: str = "" }
     /// Stop one, and remove what is here of it.
     DropDownload { pub host: str, pub call: u64, pub part: str }
     /// Open a file that came from another machine.

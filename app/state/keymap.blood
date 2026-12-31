@@ -159,14 +159,14 @@ priv fn our_defaults() -> Vec<settings.Binding> {
     out
 }
 
-/// The question for a server's keymap.
+/// The question for a server's keymap. It also tells what this app does for commands.
 fn keymap_request() -> str {
     let binds: Vec<rexapi.KeyBinding> = []
     for b in our_defaults() {
         let (action, args) = rex_name(b.act)
         binds.push(rexapi.KeyBinding { keys: .Some([rex_spelling(b.chord)]), action, args })
     }
-    std.json.encode(rexapi.ClientKeymapRequest { server_actions: .Some("configured"), defaults: .Some([rexapi.KeymapLayer { name: "default", bindings: .Some(binds) }]) })
+    std.json.encode(rexapi.ClientKeymapRequest { actions: .Some(our_actions()), server_actions: .Some("configured"), defaults: .Some([rexapi.KeymapLayer { name: "default", bindings: .Some(binds) }]) })
 }
 
 /// What an action of Rex's own apps is here, or nothing if this app can't do it.
@@ -419,15 +419,16 @@ fn Ui.do_named(mut u: Ui, name: str, args: str, origin: str) {
     call<rexapi.ClientActionRequest>(mut u, host, rexapi.ClientActionRequest { action: name.clone(), args: args.clone(), origin: .Some(origin.clone()), session_id: some_id(session), block_id: some_id(block) })
 }
 
-priv fn Ui.do_rex(mut u: Ui, d: RexDo) {
-    let block = u.m.focused_block()
+/// Does an action in the focused pane, or in `on` if that isn't empty.
+fn Ui.do_rex(mut u: Ui, d: RexDo, on: str = "") {
+    let block = if on.is_empty() { u.m.focused_block() } else { on.clone() }
     match d {
         // A server never closes the window without the person's yes.
         .Act(.CloseWindow) => u.open(.Confirm { what: .Window, running: 0, name: "" })
         // The same action installs an update and restarts the app. That takes our own keys or the toast's button.
         .Act(.CheckForUpdates) if u.update.step is .Newer | .Installed => u.show_update()
         .Act(.CopyMode) => if u.pane_ix(u.m.host, block) is .Some(i) && u.panes[i].copying is .None { u.run(.CopyMode, "") }
-        .Act(a) => u.run(a, "")
+        .Act(a) => if on.is_empty() { u.run(a, "") } else { u.apply(.On { block, act: a }) }
         .Tab(i) => if i > 0 { u.goto_tab(i.to_u64() - 1) } else { u.run(.LastTab, "") }
         .Size(to, by) => u.resize_pane(block, to, by)
         .Press(c) => {

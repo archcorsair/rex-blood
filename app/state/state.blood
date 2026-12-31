@@ -259,6 +259,8 @@ pub struct Ui {
     /// What scripts ask, the first one first, and the row at the top of its list.
     pub asks: Vec<Question> = []
     pub ask_top: u64 = 0
+    /// When commands opened something on this computer.
+    pub opens: Vec<u64> = []
     /// The program that asks to read the clipboard. After a no: its host and pane, and what `touches` was.
     pub clip_ask: Option<ClipAsk> = .None
     pub clip_no: Option<(str, str, u64)> = .None

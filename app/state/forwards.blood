@@ -10,8 +10,8 @@ pub struct Forward {
     pub here: u16 = 0
     /// What stands for it on the server.
     pub block: str = ""
-    /// Links to open once it is there.
-    pub links: Vec<str> = []
+    /// Links to open once it is there, each with the command that waits for it, or `""` after a click.
+    pub links: Vec<(str, str)> = []
 }
 
 /// Where a link leads that means the machine it was printed on, or nothing.
@@ -27,6 +27,7 @@ fn own_port(url: str) -> Option<(str, u16)> {
 
 /// The same link on this computer. A page may care whether it is called `localhost`.
 fn link_here(url: str, port: u16) -> str {
+    if own_port(url) is .None { return url.clone() }
     let v = std.url.parse_view(url) ?? return url.clone()
     let user = if v.userinfo.is_empty() { "" } else { "${v.userinfo}@" }
     let name: str = if std.text.lower(v.host) == "localhost" { "localhost" } else { "127.0.0.1" }
@@ -42,14 +43,27 @@ fn Ui.open_forwarded(mut u: Ui, host: str, url: str) -> bool {
     if u.m.hosts[h].kind is .Local { return false }
     u.dirty = true
     if !(u.m.hosts[h].conn is .Online) { u.toast = "${u.m.hosts[h].name} is not connected."; return true }
+    u.open_through(host, u.m.session.clone(), to, port, url, "")
+    true
+}
+
+/// Opens a link once a port of the host leads here, and answers the command `call_id` if there is one.
+fn Ui.open_through(mut u: Ui, host: str, session: str, to: str, port: u16, url: str, call_id: str) {
     if u.forwards.find_index({ f => f.host == host && f.to == to && f.port == port }) is .Some(i) {
-        if u.forwards[i].here > 0 { u.out.push(.OpenUrl(link_here(url, u.forwards[i].here))) } else if !u.forwards[i].links.contains(url) { u.forwards[i].links.push(url.clone()) }
-        return true
+        if u.forwards[i].here > 0 { u.open_here(host, port, u.forwards[i].here, url, call_id) } else if !u.forwards[i].links.any({ x => x.0 == url && x.1 == call_id }) { u.forwards[i].links.push((url.clone(), call_id.clone())) }
+        return
     }
     u.forwarded += 1
-    u.forwards.push(Forward { id: u.forwarded, host: host.clone(), session: u.m.session.clone(), to, port, links: [url.clone()] })
+    u.forwards.push(Forward { id: u.forwarded, host: host.clone(), session: session.clone(), to: to.clone(), port, links: [(url.clone(), call_id.clone())] })
     u.out.push(.Forward(u.forwarded))
-    true
+}
+
+/// Opens a link whose port `port` is `here` on this computer. A sign-in returns to the number that is in its link, so that has to be the same.
+priv fn Ui.open_here(mut u: Ui, host: str, port: u16, here: u16, url: str, call_id: str) {
+    let lost = here != port && own_port(url) is .None
+    if !lost { u.out.push(.OpenUrl(link_here(url, here))) }
+    if call_id.is_empty() { return }
+    u.performed(host, call_id, if lost { .No { code: "refused", why: "Port $port is in use on this computer, so the sign-in can't return to it." } } else { .Yes })
 }
 
 /// Something listens here now, or again after the host was gone.
@@ -59,12 +73,13 @@ pub fn Ui.forward_ready(mut u: Ui, host: str, id: u64, here: u16, block: str) {
     u.forwards[i].here = here
     u.forwards[i].block = block.clone()
     let links = std.mem.replace(mut u.forwards[i].links, [])
-    for url in links { u.out.push(.OpenUrl(link_here(url, here))) }
+    let port = u.forwards[i].port
+    for x in links { u.open_here(host, port, here, x.0, x.1) }
     u.dirty = true
     if !first || links.is_empty() { return }
-    let port = u.forwards[i].port
+    if here != port && !links.any({ x => own_port(x.0) is .Some(_) }) { u.close_forward(id); return }
     u.toast = "Forwarding port $port from ${u.host_label(host)}${if here == port { "" } else { " to port $here here" }}."
-    u.toast_link = .Some((u.toast.clone(), link_here(links[0], here)))
+    u.toast_link = .Some((u.toast.clone(), link_here(links[0].0, here)))
 }
 
 /// A forward ended without the person's doing, or never began.
@@ -77,11 +92,14 @@ pub fn Ui.forward_over(mut u: Ui, host: str, id: u64, fault: Option<link.CallErr
     // The server doesn't know what a forward is.
     let old = fault is .Some(.Api(e)) && e.code == "not_found"
     u.toast = if old { "Forwarding a port needs Rex 1.0.0 or newer on $name." } else if f.here == 0 { "Can't forward port ${f.port} from $name.$why" } else { "Port ${f.port} from $name is no longer forwarded.$why" }
+    for x in f.links { if !x.1.is_empty() { u.performed(host, x.1, .No { code: "internal", why: u.toast.clone() }) } }
     u.dirty = true
 }
 
 fn Ui.close_forward(mut u: Ui, id: u64) {
     let .Some(i) = u.forwards.find_index({ f => f.id == id }) else { return }
+    let f = u.forwards[i].clone()
+    for x in f.links { if !x.1.is_empty() { u.performed(f.host, x.1, .No { code: "refused", why: "The port forward was closed." }) } }
     u.out.push(.CloseForward { host: u.forwards[i].host.clone(), id })
     drop_at(mut u.forwards, i)
     u.dirty = true

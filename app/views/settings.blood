@@ -634,6 +634,7 @@ fn page_behavior(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     choice(u, mut v, "undo_close", w, p)
     on_off(u, mut v, "focus_follows_mouse", u.cfg.focus_follows_mouse, w, p)
     on_off(u, mut v, "open_at_login", u.cfg.open_at_login, w, p)
+    on_off(u, mut v, "remote_control", u.cfg.remote_control, w, p)
     quick_rows(u, mut v, w, p)
     let bw = row_button_w(mut v, "Open")
     setting_now(u, mut v, "config_file", u.config_path, w, p, bw) { mut v => row_button(mut v, "b", "Open", p, false, .OpenConfig) }

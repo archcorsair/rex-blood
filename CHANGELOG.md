@@ -33,6 +33,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Startup command:** Pick another shell or type a command of your own for new tabs, splits and sessions on this computer, in `Settings > Terminal`. If it can't start, you get your default shell instead
 - **Font size for each pane:** `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+wheel` only change the pane you're in or point at, and `Ctrl+0` puts it back. For every pane at once there's `Increase Font Size in All Panes`
 - **Shortcuts and actions from `init.lua`:** Key sequences like `Ctrl+A C`, key modes and your own actions work here too. The actions are in the command palette
+- **`rex open` and `rex do`:** Open links and files from any host on your computer, and control the app from a script. Turn on Remote Control in `Settings > Behavior` first
 
 ## 0.0.3 - 2026-12-31
 

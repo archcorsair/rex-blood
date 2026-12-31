@@ -53,6 +53,8 @@ enum Purpose {
     Dragging { block: str, cell: (u64, u64) }
     /// A file on its way here, to stay or to go on to another machine.
     Download
+    /// Being let into the session of a file that a command wants opened.
+    Fetch { session: str, block: str, link: ui.terminal.LinkTarget, call_id: str }
     /// Whether a file behind a link in this pane is there.
     Find { block: str, link: ui.terminal.HoverLink }
     /// What is in a folder, for the path lists.
@@ -234,6 +236,7 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
             // A bootstrap has no open questions in it, so these count whatever their number is.
             if event is .PromptRequested(q) { u.take_ask(id, q); u.dirty = true; return }
             if event is .PromptEnded(call) { u.drop_asks(id, call); return }
+            if event is .PerformRequested(r) { u.take_perform(id, r, now); return }
             if seq <= l.wires[i].seq { return }
             // The stream tells the owner only along with a new size.
             if event is .TailscaleStatusChanged && id == u.server.host { l.ask_server(u) }
@@ -541,6 +544,8 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     if why is .Dragging { block, cell } { u.took_drag(host, block, cell, dragged_items(result)); return }
     if why is .Download && l.parcel_of(call) is .Some((i, k)) { l.fetched(mut u, i, k, result); return }
     if why is .Download { l.landed.push(.End { call, result }); return }
+    // Without that the download fails, and its error says more.
+    if why is .Fetch { session, block, link, call_id } { u.out.push(.Download { host, session: session.clone(), block: block.clone(), link: link.clone(), call_id: call_id.clone() }); return }
     if why is .Find { block, link } {
         let name = split_path(path_there(link.target)).1
         if listing_of(result) is .Ok(d) && d.entries is .Some(all) && all.any({ e => e.name == name && (e.file ?? false) }) { u.found_file(host, block, link) }
@@ -591,7 +596,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     }
     u.dirty = true
     match why {
-        .Asked | .Own | .Upload | .Dropped(_) | .Placed { .. } | .Dragging { .. } | .Download | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Copied { .. } | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        .Asked | .Own | .Upload | .Dropped(_) | .Placed { .. } | .Dragging { .. } | .Download | .Fetch { .. } | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Copied { .. } | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
         // A new tab and a new split both name their panes.
         .Made => if (try std.json.decode<rexapi.SessionNewSplitResponse>(text)) is .Ok(r) && r.block_ids is .Some(all) && !all.is_empty() && all[0] is .Some(b) { u.m.turn_to(model.clean_line(b)) }
         .Show(since) => {
@@ -740,13 +745,16 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             let ask = rexapi.TerminalListDirRequest { path: some_id(dir), prefix: .Some(name), files: .Some(true) }
             l.call(mut w, host, rexapi.TerminalListDirRequest.METHOD, std.json.encode(rexapi.BlockCall { session_id: session, block_id: block.clone(), args: ask }), .Find { block, link })
         }
-        .Download { host, session, block, link } => l.download(mut u, mut w, FocusAt { host, session, block }, path_there(link))
+        .Download { host, session, block, link, call_id } => l.download(mut u, mut w, FocusAt { host, session, block }, path_there(link), call_id)
+        .FetchFor { host, call_id, session, block, link } => {
+            l.call(mut w, host, "session.attach", std.json.encode(rexapi.SessionAttachRequest { session_id: session.clone() }), .Fetch { session, block, link, call_id })
+        }
         .DropDownload { host, call, part } => {
             l.waiting.retain({ x => x.call != call })
             if l.wire(host) is .Some(i) { let _ = w.client.send(.CancelDownload { host: l.wires[i].num, call }) }
             if !part.is_empty() { std.sys.Fs.remove(part) ?? () }
         }
-        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenCopy(_) | .NewWindow | .TabWindow { .. } | .Quick(_) | .QuickLook | .QuickKeys | .TryDemo | .OpenConfig | .ImportTheme | .TakeTheme(_) | .OpenThemes | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindNotes(_) | .Restart => {}
+        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenFor { .. } | .OpenCopy(_) | .NewWindow | .TabWindow { .. } | .Quick(_) | .QuickLook | .QuickKeys | .TryDemo | .OpenConfig | .ImportTheme | .TakeTheme(_) | .OpenThemes | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindNotes(_) | .Restart => {}
     }
 }
 

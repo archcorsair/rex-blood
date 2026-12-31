@@ -1,0 +1,114 @@
+/// What commands ask of this app through a server: `rex open`, `rex do` with the name of one of our actions, and `rex.client.perform` in Lua.
+/// The server waits for an answer to each, and the command fails if it says so. Any program on a host can ask, so it takes the person's
+/// Remote Control in Settings, and then gets what init.lua gets from a key: only for the host on screen, and never over an open dialog.
+namespace app
+
+/// What to answer: that it is done, nothing yet, or why not, with a code that Rex knows.
+enum Performed { Yes, Later, No { code: str, why: str } }
+
+const OPEN_URL: str = "client.url.open"
+
+/// Its arguments. With `forward` it is a sign-in that returns to a port of `localhost`, on the machine that asks.
+@derive(std.Json)
+struct UrlArgs { url: str, forward: Option<UrlForward> = .None }
+@derive(Copy, std.Json)
+struct UrlForward { port: u16 }
+
+/// So many links, files and windows open here within this time. After that a command has to wait.
+const OPENS_MAX: u64 = 8
+const OPENS_NS: u64 = 60_000_000_000
+
+/// The arguments of the actions that need some, as JSON Schema. The names are those that `rex_do` reads.
+priv const ARG_ACTIONS: [(str, str, str); 12] = [
+    (OPEN_URL, "Open URL", r#"{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}"#)
+    ("client.tab.goto", "Go to Tab", r#"{"type":"object","properties":{"index":{"type":"integer"}},"required":["index"]}"#)
+    ("client.tab.move", "Move Tab", r#"{"type":"object","properties":{"direction":{"type":"string","enum":["backward","forward"]}},"required":["direction"]}"#)
+    ("pane.split", "Split Pane", r#"{"type":"object","properties":{"direction":{"type":"string","enum":["right","down","auto"]}},"required":["direction"]}"#)
+    ("pane.focus", "Focus Pane", r#"{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","up","down"]}},"required":["direction"]}"#)
+    ("pane.move", "Move Pane", r#"{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","up","down"]}},"required":["direction"]}"#)
+    ("pane.resize", "Resize Pane", r#"{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","up","down"]},"amount":{"type":"number"}},"required":["direction"]}"#)
+    ("client.scroll.pages", "Scroll Pages", r#"{"type":"object","properties":{"count":{"type":"number"}},"required":["count"]}"#)
+    ("pane.send_key", "Send Key", r#"{"type":"object","properties":{"key":{"type":"string"}},"required":["key"]}"#)
+    ("client.mode.enter", "Enter Key Mode", r#"{"type":"object","properties":{"name":{"type":"string"},"once":{"type":"boolean"}},"required":["name"]}"#)
+    ("client.mode.exit", "Leave Key Mode", ""), ("client.mode.exit_all", "Leave All Key Modes", "")
+]
+
+/// Everything this app does by a name of Rex's, for the server to tell others.
+fn our_actions() -> Vec<rexapi.ActionInfo> {
+    let out: Vec<rexapi.ActionInfo> = []
+    for x in REX_NAMES { out.push(rexapi.ActionInfo { name: x.0.clone(), kind: .Some("client"), title: .Some(settings.action_title(x.1)) }) }
+    for x in ARG_ACTIONS { out.push(rexapi.ActionInfo { name: x.0.clone(), kind: .Some("client"), title: .Some(x.1.clone()), args: x.2.clone() }) }
+    out
+}
+
+pub fn Ui.take_perform(mut u: Ui, host: str, r: rexapi.PerformRequested, now: u64) {
+    let how = u.perform(host, r, now)
+    u.performed(host, r.call_id, how)
+}
+
+/// Answers a command.
+fn Ui.performed(mut u: Ui, host: str, call_id: str, how: Performed) {
+    match how {
+        .Yes => call<rexapi.ClientReplyRequest>(mut u, host, rexapi.ClientReplyRequest { call_id: call_id.clone(), result: "null" })
+        .No { code, why } => call<rexapi.ClientReplyRequest>(mut u, host, rexapi.ClientReplyRequest { call_id: call_id.clone(), error: .Some(rexapi.ClientReplyRequestError { code: code.clone(), message: why.clone() }) })
+        .Later => {}
+    }
+}
+
+priv fn Ui.perform(mut u: Ui, host: str, r: rexapi.PerformRequested, now: u64) -> Performed {
+    if !u.cfg.remote_control { return .No { code: "refused", why: "Remote Control is off in Rex Blood. Turn it on in Settings > Behavior." } }
+    if r.args.len() > ARGS_MAX { return .No { code: "refused", why: "That is too long." } }
+    let (session, block) = (r.session_id.clone() ?? "", r.block_id.clone() ?? "")
+    if r.action == OPEN_URL { return u.open_for(host, r.call_id, std.json.decode<UrlArgs>(r.args) ?? UrlArgs { url: "" }, block, now) }
+    let .Some(d) = rex_do(r.action, r.args) else { return .No { code: "not_supported", why: "Rex Blood can't do ${cut(model.clean_line(r.action), 60)} with these arguments." } }
+    // What is on the clipboard goes to a server only when a person pastes it.
+    if d == .Act(.Paste) { return .No { code: "refused", why: "Rex Blood only pastes when you do it yourself." } }
+    let there = host == u.m.host && (session.is_empty() || session == u.m.session) && (block.is_empty() || u.placement().panes.any({ p => p.block == block }))
+    if !there { return .No { code: "refused", why: "That isn't on screen in Rex Blood." } }
+    if !(u.overlay is .None) || u.dragging() { return .No { code: "refused", why: "Rex Blood is waiting for you to finish something else." } }
+    if d is .Act(a) && u.leaves_out(a) { return .No { code: "refused", why: "Not available in the quick terminal." } }
+    if d == .Act(.NewWindow) && !u.may_open(now) { return too_many() }
+    u.do_rex(d, block)
+    .Yes
+}
+
+priv fn too_many() -> Performed { .No { code: "refused", why: "Rex Blood opened a lot in the last minute. Try again later." } }
+
+/// Counts one more thing that a command opens on this computer, unless there were too many.
+priv fn Ui.may_open(mut u: Ui, now: u64) -> bool {
+    u.opens.retain({ t => now < t + OPENS_NS })
+    if u.opens.len() >= OPENS_MAX { return false }
+    u.opens.push(now)
+    true
+}
+
+/// Opens a link for a command, with the checks of a click on one. Files and ports of another machine come here through a terminal first.
+priv fn Ui.open_for(mut u: Ui, host: str, call_id: str, a: UrlArgs, block: str, now: u64) -> Performed {
+    let url = a.url.clone()
+    let (file, here) = (is_file_url(url), u.is_here(host))
+    if !file && !safe_url(url) { return .No { code: "refused", why: "Rex Blood only opens web, mail and file links." } }
+    let port: Option<(str, u16)> = if here { .None } else if own_port(url) is .Some(p) { .Some(p) } else if a.forward is .Some(f) && f.port > 0 { .Some(("localhost", f.port)) } else { .None }
+    let way: Option<(str, str)> = if !here && (file || port is .Some(_)) { u.terminal_for(host, block) } else { .Some(("", "")) }
+    let .Some((session, by)) = way else { return .No { code: "not_found", why: "That takes a terminal of this host, and none is open." } }
+    if !u.may_open(now) { return too_many() }
+    if port is .Some((to, port)) { u.open_through(host, session, to, port, url, call_id); return .Later }
+    if !file { u.out.push(.OpenUrl(url)); return .Yes }
+    let link = ui.terminal.LinkTarget.Url(url)
+    u.out.push(if here { .OpenFor { host: host.clone(), call_id: call_id.clone(), link } } else { .FetchFor { host: host.clone(), call_id: call_id.clone(), session, block: by, link } })
+    .Later
+}
+
+/// The session and pane of a terminal that leads to the machine of a host: `block`, or any of the host. `rex` names none outside of a pane.
+priv fn Ui.terminal_for(u: Ui, host: str, block: str) -> Option<(str, str)> {
+    let any: Option<(str, str)> = .None
+    let .Some(h) = u.m.host_ix(host) else { return any }
+    for s in u.m.hosts[h].sessions {
+        for t in s.tabs {
+            for b in t.blocks() {
+                if !(u.m.hosts[h].blocks.get_view(b) is .Some(x) && x.creator == model.TERMINAL) { continue }
+                if any is .None || b == block { any = .Some((s.id.clone(), b.clone())) }
+            }
+        }
+    }
+    any
+}

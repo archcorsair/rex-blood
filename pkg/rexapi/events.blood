@@ -17,6 +17,8 @@ pub enum Event {
     PromptRequested(PromptRequested)
     /// The question with this `call_id` was answered elsewhere, or is over for another reason.
     PromptEnded(str)
+    /// Another client asks this one to do one of its actions. `client.reply` answers it.
+    PerformRequested(PerformRequested)
     /// Something changed in one session.
     Session { session_id: str, event: SessionEvent }
     /// An event this client has no type for, or whose payload isn't as documented.
@@ -95,6 +97,19 @@ pub struct PromptRequested {
     pub session_id: Option<str> = .None
     pub block_id: Option<str> = .None
     pub prompt: SessionPromptRequestPrompt
+}
+
+/// The payload of `client_perform_requested`.
+@derive(std.Json)
+pub struct PerformRequested {
+    pub call_id: str
+    pub action: str
+    /// A JSON object, or empty if there are none.
+    @std.Json(omit_empty, raw)
+    pub args: str = ""
+    /// What it is about, unchecked by the server.
+    pub session_id: Option<str> = .None
+    pub block_id: Option<str> = .None
 }
 
 @derive(std.Json)
@@ -310,6 +325,7 @@ priv fn known_event(name: str, payload: str) -> Event fails { std.json.Bad } {
         "tailscale_status_changed" => .TailscaleStatusChanged,
         "client_prompt_requested" => .PromptRequested(std.json.decode<PromptRequested>(payload)?),
         "client_prompt_ended" => .PromptEnded(std.json.decode<CallIdPayload>(payload)?.call_id),
+        "client_perform_requested" => .PerformRequested(std.json.decode<PerformRequested>(payload)?),
         "session_event" => {
             let e = std.json.decode<SessionEnvelope>(payload)?
             Event.Session { session_id: e.session_id.clone(), event: SessionEvent.read(e.event.type, e.event.payload) }

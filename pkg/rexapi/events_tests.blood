@@ -64,6 +64,7 @@ test "server events" {
     assert Event.parse(r#"{"type":"hosts_changed","payload":{"hash":"h"}}"#)? is .HostsChanged(_)
     assert Event.parse(r#"{"type":"tailscale_status_changed"}"#)? is .TailscaleStatusChanged
     assert Event.parse(r#"{"type":"client_prompt_requested","payload":{"call_id":"1","action":"a","prompt":{"kind":"input","title":"T"},"timeout_ms":300000}}"#)? is .PromptRequested(q) && q.call_id == "1" && q.block_id.is_none()
+    assert Event.parse(r#"{"type":"client_perform_requested","payload":{"call_id":"3","action":"pane.split","args":{"direction":"right"},"origin":"cli","requester":{"client_id":"client:1"}}}"#)? is .PerformRequested(p) && p.args == r#"{"direction":"right"}"# && p.block_id.is_none()
     assert Event.parse(r#"{"type":"client_prompt_ended","payload":{"call_id":"2","reason":"answered"}}"#)? is .PromptEnded("2")
 }
 

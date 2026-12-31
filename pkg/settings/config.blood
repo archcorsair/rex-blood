@@ -91,6 +91,8 @@ pub struct Config {
     pub notify_failed: bool = true
     pub notify_finished: bool = true
     pub notify_messages: bool = true
+    /// Commands on connected hosts may act in the app.
+    pub remote_control: bool = false
     /// Programs that say they are idle stay in Activity.
     pub idle_in_activity: bool = true
     /// How large the window draws everything, in percent.
@@ -271,6 +273,7 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "connect_through_tailscale" => set_bool(mut c.connect_through_tailscale, val)
         "copy_on_select" => set_bool(mut c.copy_on_select, val)
         "focus_follows_mouse" => set_bool(mut c.focus_follows_mouse, val)
+        "remote_control" => set_bool(mut c.remote_control, val)
         "count_on_icon" => set_bool(mut c.count_on_icon, val)
         "open_at_login" => set_bool(mut c.open_at_login, val)
         "quick_terminal" => set_bool(mut c.quick_terminal, val)

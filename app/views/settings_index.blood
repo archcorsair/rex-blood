@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 73] = [
+const SETTING_ROWS: [SettingRow; 74] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -48,6 +48,7 @@ const SETTING_ROWS: [SettingRow; 73] = [
     SettingRow { page: .Behavior, group: "Closing", key: "undo_close", name: "Undo Close", note: "How long something you closed can come back", more: "reopen" }
     SettingRow { page: .Behavior, group: "Panes", key: "focus_follows_mouse", name: "Focus follows mouse", note: "Focus a pane by moving the pointer over it, without clicking", more: "hover" }
     SettingRow { page: .Behavior, group: "Startup", key: "open_at_login", name: "Open at login", note: "Start Rex Blood with the desktop", more: "autostart launch" }
+    SettingRow { page: .Behavior, group: "Commands", key: "remote_control", name: "Remote Control", note: "Let your hosts act in this app, with rex open and rex do", more: "allow actions command line perform scripts security browser" }
     SettingRow { page: .Behavior, group: "Quick Terminal", key: "quick_terminal", name: "Quick terminal", note: "A terminal over your other windows that a shortcut shows and hides", more: "drop down dropdown quake hotkey global" }
     SettingRow { page: .Behavior, group: "Quick Terminal", key: "quick_terminal_keys", name: "Shortcut", more: "quick terminal hotkey global keys" }
     SettingRow { page: .Behavior, group: "Quick Terminal", key: "quick_terminal_host", name: "Host", note: "Where its session runs", more: "quick terminal computer" }

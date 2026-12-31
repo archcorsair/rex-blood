@@ -478,6 +478,10 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
         .RunOpener(url) => if !run_opener(url) { u.toast = "Can't open it: xdg-open is not installed."; u.dirty = true }
         .FindFile { host, block, link } => if find_file(link.target, u.home) is .Some(_) { u.found_file(host, block, link) }
         .OpenFile(link) => if find_file(link, u.home) is .Some(f) { d.open_found(mut u, f) }
+        .OpenFor { host, call_id, link } => if find_file(link, u.home) is .Some(f) {
+            d.open_found(mut u, f)
+            u.performed(host, call_id, .Yes)
+        } else { u.performed(host, call_id, .No { code: "not_found", why: "Rex Blood can't find that file." }) }
         .OpenCopy(path) => if find_file(.File { path: path.clone(), line: .None, col: .None }, u.home) is .Some(f) {
             u.toast = "Opened a copy of ${model.base_name(path)}. It's in ${u.with_tilde(std.path.parent(path) ?? "/")}."
             u.dirty = true
