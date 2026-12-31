@@ -40,6 +40,7 @@ fn Desktop.watch_windows(mut d: Desktop) {
 }
 
 fn Desktop.note_window(mut d: Desktop, name: str, there: bool) {
+    if name == QUICK_ID { d.note_quick(there); return }
     if !name.starts_with(TAB_NAME) && !name.starts_with(MAIN_NAME) { return }
     d.windows.retain({ w => w != name })
     if there && d.windows.len() < WINDOWS_MAX { d.windows.push(name.clone()) }

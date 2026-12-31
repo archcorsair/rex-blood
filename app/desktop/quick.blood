@@ -27,8 +27,12 @@ struct QuickHold {
     info: QuickInfo = QuickInfo {}
     /// Only asks for a shortcut that the desktop knows already, so that no dialog comes up by itself.
     quiet: bool = false
-    /// The person wants to choose keys, with the token for the window where they do.
+    /// The person wants to choose keys, with the token for the window where they do. `later` is when that waits for an answer
+    /// about something else, so they have seen nothing yet.
     choosing: Option<str> = .None
+    later: bool = false
+    /// The desktop's settings didn't open when we last asked.
+    missed: bool = false
     /// When to ask again after the portal went away, and how often it did.
     again_ns: u64 = 0
     losses: u64 = 0
@@ -88,7 +92,7 @@ fn Desktop.toggle_quick(mut d: Desktop, mut u: Ui, token: str) -> bool needs { s
     d.handed == .Some(true)
 }
 
-/// Tells the quick terminal, if one runs, to look at the settings or to let the person choose its shortcut.
+/// Tells the quick terminal, if one runs, to look at the settings (`look`) or to let the person choose its shortcut (`keys`).
 fn Desktop.tell_quick(mut d: Desktop, what: str, token: str = "") needs { std.sys.Net } {
     let w = dbus.Writer.new()
     w.text(what)
@@ -97,8 +101,39 @@ fn Desktop.tell_quick(mut d: Desktop, what: str, token: str = "") needs { std.sy
     let more = w.open(8)
     if !token.is_empty() { w.entry_text("activation-token", token) }
     w.shut(more)
-    d.call(.Quiet, dbus.Target { dest: QUICK_ID, path: APP_PATH, iface: APP_IFACE, member: "ActivateAction", sig: "sava{sv}" }, w)
+    d.call(if what == "keys" { .Choose } else { .Quiet }, dbus.Target { dest: QUICK_ID, path: APP_PATH, iface: APP_IFACE, member: "ActivateAction", sig: "sava{sv}" }, w)
     d.send()
+}
+
+/// The person wants to choose the shortcut, and the quick terminal has yet to hear it. `started` is once we did something
+/// about a missing or older one.
+struct KeysWanted { token: str, until_ns: u64, told: bool = false, failed: bool = false, started: bool = false }
+
+/// How long it has to answer.
+const QUICK_ANSWER_NS: u64 = 6_000_000_000
+
+/// Once a turn: tells it, and again when a new one is there. The person hears when none answers.
+fn Desktop.follow_wanted(mut d: Desktop, mut u: Ui, now: u64) needs { std.sys.Net, std.sys.Process, std.sys.Fs } {
+    let .Some(w) = move std.mem.replace(mut d.wanted, .None) else { return }
+    if d.fd is .None || now >= w.until_ns { u.toast = "The quick terminal doesn't answer."; u.dirty = true; return }
+    if !w.told { d.tell_quick("keys", w.token) } else if w.failed && !w.started {
+        // One of an older version doesn't know the question. It makes room for a new one when it looks around.
+        if d.quick_there { d.tell_quick("look") } else { let _ = start_app(["--quick-hidden"]) }
+        w.started = true
+    }
+    w.told = true
+    d.wanted = .Some(move w)
+}
+
+/// Whether it took the question.
+fn Desktop.heard_quick(mut d: Desktop, failed: bool) {
+    if move std.mem.replace(mut d.wanted, .None) is .Some(w) && failed { w.failed = true; d.wanted = .Some(move w) }
+}
+
+/// It came or went. A new one hasn't heard what the person wants.
+fn Desktop.note_quick(mut d: Desktop, there: bool) {
+    d.quick_there = there
+    if there && move std.mem.replace(mut d.wanted, .None) is .Some(w) { w.told = false; d.wanted = .Some(move w) }
 }
 
 /// What another process asks the quick terminal for. False when it is nothing we know.
@@ -114,11 +149,17 @@ fn take_quick(mut u: Ui, m: dbus.Message) -> bool {
 fn Desktop.choose_quick_keys(mut d: Desktop, token: str) needs { std.sys.Net } {
     let .Some(k) = d.keys else { return }
     let (ready, idle) = (k.info.portal is .Ready && k.info.opens && !k.session.is_empty(), k.step is .Off)
-    if ready { d.open_quick_keys(token) } else if idle {
-        d.hold_with({ mut k => k.choosing = .Some(token.clone()); k.losses = 0 })
-        d.ask_quick_keys()
-    }
+    d.hold_with({ mut k => k.choosing = .Some(token.clone()); k.later = !idle; k.missed = false })
+    if ready { d.open_quick_keys(token) } else if idle { d.hold_with({ mut k => k.losses = 0 }); d.ask_quick_keys() }
     d.send()
+}
+
+/// The desktop's settings didn't open. They get one more try in a new session, and then Settings no longer offers them.
+fn Desktop.miss_quick_keys(mut d: Desktop, now: u64) {
+    let .Some(k) = d.keys else { return }
+    let again = !k.missed
+    d.hold_with({ mut k => k.missed = true; k.later = again })
+    if again { d.lose_quick(now) } else { d.hold_with({ mut k => k.choosing = .None }); d.set_opens(false) }
 }
 
 /// Opens the desktop's settings at the shortcut.
@@ -155,14 +196,20 @@ fn Desktop.ask_quick_keys(mut d: Desktop, quiet: bool = false) needs { std.sys.N
     d.send()
 }
 
-priv fn Desktop.hold_with(mut d: Desktop, change: |mut QuickHold| -> ()) {
+fn Desktop.hold_with(mut d: Desktop, change: |mut QuickHold| -> ()) {
     if move std.mem.replace(mut d.keys, .None) is .Some(k) { change(mut k); d.keys = .Some(move k) }
 }
 
 priv fn Desktop.hold(mut d: Desktop, step: QuickStep, request: str) { d.hold_with({ mut k => k.step = step; k.request = request.clone() }) }
 
 /// What came of asking, for Settings.
-priv fn Desktop.know(mut d: Desktop, portal: QuickPortal, keys: str) { d.hold_with({ mut k => k.info.portal = portal; k.info.keys = cut(model.clean_line(keys), 60) }) }
+priv fn Desktop.know(mut d: Desktop, portal: QuickPortal, keys: str) {
+    d.hold_with({ mut k =>
+        k.info.portal = portal
+        k.info.keys = cut(model.clean_line(keys), 60)
+        if !(portal is .Ready) { k.choosing = .None }
+    })
+}
 
 fn Desktop.set_opens(mut d: Desktop, opens: bool) { d.hold_with({ mut k => k.info.opens = opens }) }
 
@@ -185,7 +232,7 @@ fn Desktop.tick_quick_keys(mut d: Desktop, now: u64) needs { std.sys.Net } { if 
 /// A signal about the shortcut. True when it was one.
 fn Desktop.quick_signal(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
     let .Some(k) = d.keys else { return false }
-    let (step, session, quiet, opens, choosing) = (k.step, k.session.clone(), k.quiet, k.info.opens, k.choosing.clone())
+    let (step, session, quiet, opens, choosing, later) = (k.step, k.session.clone(), k.quiet, k.info.opens, k.choosing.clone(), k.later)
     if m.member == "NameOwnerChanged" && m.sender == DBUS {
         let gone = m.body.len() == 3 && m.body[2] == .Text("") && m.body[0] is .Text(name) && (name == PORTAL || name.starts_with(PORTAL_HALF))
         if gone && u.cfg.quick_terminal { d.lose_quick(u.now_ns) }
@@ -202,13 +249,16 @@ fn Desktop.quick_signal(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
                 d.hold_with({ mut k => k.session = path.clone() })
                 if path.is_empty() { d.know(.Missing, "") } else if quiet { d.list_quick(path) } else { d.bind_quick(path, u) }
             }
-            .Listing => if shortcut_in(all) is .Nothing { d.know(.Canceled, "") } else { d.bind_quick(session, u) }
+            // Somebody who wants to choose gets the desktop's dialog after all.
+            .Listing => if shortcut_in(all) is .Nothing && choosing is .None { d.know(.Canceled, "") } else {
+                if shortcut_in(all) is .Nothing { d.hold_with({ mut k => k.later = false }) }
+                d.bind_quick(session, u)
+            }
             _ => {
                 let keys = text_entry(shortcut_in(all), "trigger_description")
                 d.know(if fine { .Ready } else { .Canceled }, keys)
                 // A desktop that knew the shortcut has shown no dialog.
-                if fine && keys.is_empty() && opens && choosing is .Some(token) { d.open_quick_keys(token) }
-                d.hold_with({ mut k => k.choosing = .None })
+                if fine && (later || keys.is_empty()) && opens && choosing is .Some(token) { d.open_quick_keys(token) } else { d.hold_with({ mut k => k.choosing = .None }) }
             }
         }
         return true
@@ -262,19 +312,51 @@ priv fn shortcut_in(v: dbus.Value) -> dbus.Value {
     .Nothing
 }
 
-/// For a normal window: starts the quick terminal when it is turned on, tells it about its settings, and reads for Settings
-/// what it says about its shortcut.
-struct QuickWatch { path: str, was: Option<(bool, str)> = .None, looked_ns: u64 = 0, stamp: i64 = -1 }
+/// For a normal window: starts the quick terminal when it is turned on or went away, tells it about its settings, and reads
+/// for Settings what it says about its shortcut.
+struct QuickWatch {
+    path: str
+    was: Option<(bool, str)> = .None
+    looked_ns: u64 = 0
+    stamp: i64 = -1
+    /// Whether it ran at the last look, and since when. While it is gone, when to start it, and how often that happened.
+    there: bool = false
+    since_ns: u64 = 0
+    again_ns: u64 = 0
+    starts: u64 = 0
+}
+
+/// How long one that went away has to start its own successor. Each start that didn't last doubles it.
+const QUICK_BACK_NS: u64 = 250_000_000
+/// How long one that starts has to be there.
+const QUICK_START_NS: u64 = 3_000_000_000
+
+/// Starts it. One that runs already is found by its name, and the new one ends at once.
+priv fn QuickWatch.start(mut q: QuickWatch, now: u64) needs { std.sys.Process, std.sys.Fs } {
+    let _ = start_app(["--quick-hidden"])
+    q.starts += 1
+    q.again_ns = now + std.num.max(QUICK_START_NS, q.wait())
+}
+
+priv fn QuickWatch.wait(q: QuickWatch) -> u64 { QUICK_BACK_NS << std.num.min(q.starts, 12) }
 
 fn QuickWatch.follow(mut q: QuickWatch, mut u: Ui, mut d: Desktop, now: u64) needs { std.sys.Net, std.sys.Process, std.sys.Fs } {
     let next = (u.cfg.quick_terminal, u.cfg.quick_terminal_host.clone())
     if q.was != .Some(next.clone()) {
         let first = q.was is .None
         q.was = .Some(next)
-        // One that runs already is found by its name, and the new one ends at once.
-        if u.cfg.quick_terminal { let _ = start_app(["--quick-hidden"]) }
+        q.starts = 0
+        if u.cfg.quick_terminal { q.start(now) }
         if !first { d.tell_quick("look") }
     }
+    if d.quick_there != q.there {
+        q.there = d.quick_there
+        if q.there { q.since_ns = now } else {
+            if now > q.since_ns + QUICK_LIFE_NS { q.starts = 0 }
+            q.again_ns = now + q.wait()
+        }
+    }
+    if u.cfg.quick_terminal && !q.there && now >= q.again_ns && d.ready { q.start(now) }
     if !u.cfg.quick_terminal || !(u.overlay is .Settings || u.on_settings) || now < q.looked_ns + CONFIG_LOOK_NS { return }
     q.looked_ns = now
     let stamp = file_stamp(q.path)
@@ -493,7 +575,9 @@ priv fn quick_loop(ctx: hosts.Context, info_path: str, mut u: Ui, mut win: Win, 
     for d in u.downloads { if !d.part.is_empty() { std.sys.Fs.remove_tree(d.part) ?? () } }
     if move wake_link is .Some(f) { f.close() }
     if move wake_hosts is .Some(f) { f.close() }
+    // The name goes first: winding down can take a while, and one that starts in the meantime needs it.
     if move wake_desk is .Some(f) { f.close() }
+    desk.hang_up()
     if move wake_door is .Some(f) { f.close() }
     win.sh.set_visible(false)
     let Wires { client, worker } = move w

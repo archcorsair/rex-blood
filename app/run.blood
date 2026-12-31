@@ -201,8 +201,9 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         win.tick(mut u, now)
         win.follow_card(mut u)
         up.tick(mut u, now)
-        if place.given.is_empty() { desk.take_name(APP_ID, u.active); quick.follow(mut u, mut desk, now) }
+        if place.given.is_empty() { desk.take_name(APP_ID, u.active) }
         if u.m.apart is .None { desk.take_name(desk.main_name(), u.active) }
+        desk.follow_wanted(mut u, now)
         desk.follow_windows(mut u)
         u.do_errands()
         // Signing out can end the app without a last word, and the first page comes only once.
@@ -222,6 +223,8 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
             u.pump()
             if !u.out.is_empty() || u.overlay is .Paste { .. } { work = u.next_work(move work) }
         }
+        // After the settings are in their file, where the quick terminal reads them.
+        if place.given.is_empty() { quick.follow(mut u, mut desk, now) }
         if app_icon != .Some(u.cfg.app_icon) {
             let fine = use_app_icon(u.cfg.app_icon, ctx.home)
             if !fine && app_icon is .Some(_) { u.toast = "Can't change the icon: Rex Blood has no entry in the desktop's menu."; u.dirty = true }
