@@ -83,7 +83,7 @@ priv fn drop_old_parts(dir: str, new: str) needs { std.sys.Fs } {
     for e in all {
         if !e.name.starts_with(".rex-") || !e.name.ends_with(".part") { continue }
         let path = std.path.join(dir, e.name)
-        if (try std.sys.Fs.stat(path)) is .Ok(s) && now.modified.ns - s.modified.ns > 3_600_000_000_000 { let _ = try std.sys.Fs.remove(path) }
+        if (try std.sys.Fs.stat(path)) is .Ok(s) && now.modified.ns - s.modified.ns > 3_600_000_000_000 { std.sys.Fs.remove(path) ?? () }
     }
 }
 
@@ -164,7 +164,7 @@ fn starts_program(path: str) -> bool needs { std.sys.Fs } {
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? return true
     let head = std.bytes.Bytes.new()
     let read = try std.sys.Fs.read_some_max(fd, mut head, 1024)
-    let _ = try std.sys.Fs.close(move fd)
+    std.sys.Fs.close_quiet(move fd)
     if read is .Err(_) { return true }
     let text = std.text.from_utf8_lossy(head.view_of())
     text.starts_with("\x7fELF") || text.starts_with("MZ") || text.starts_with("#!") || text.contains("[Desktop Entry]")
