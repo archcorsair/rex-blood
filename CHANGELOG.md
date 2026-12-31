@@ -3,20 +3,21 @@
 What people who use the app notice. Each section becomes the text of its release, so
 [docs/RELEASING.md](docs/RELEASING.md#write-what-changed) says how to write one.
 
-## Next
+## 0.0.2
 
 ### New
 
-- **Pair your phone with a QR code:** Scan the code in `Settings > Server` to add your computer to Rex on another device, with Tailscale or without it
-- **Use the Tailscale that's built into Rex:** Connect to other computers on your tailnet without installing Tailscale on this one. Turn it on in `Settings > Server`. It needs Rex 1.1.0 or newer
-- **Icons for many more programs:** Pi, Amp, GitHub Copilot and other agents have their own icon in tabs and panes. So do more languages and terminal tools
-- **Select several tabs at once:** Hold `Ctrl` or `Shift` and click tabs, then move, mute or close them together from their menu
+- **Pair your phone with a QR code:** Scan the code in `Settings > Server` to open your computer's sessions on another device, with Tailscale or without it
+- **Reach your tailnet without installing Tailscale:** Rex Blood can use the Tailscale that's built into Rex to connect to your other computers. Turn it on in `Settings > Server`. It needs Rex 1.1.0 or newer
+- **Select several tabs at once:** Hold `Ctrl` or `Shift` and click tabs, then move, mute or close them together
+- **Icons for many more programs:** Coding agents such as Pi, Amp and GitHub Copilot have their own icon now. So do more languages and terminal tools
 - **Find your way back to the current tab:** When you scroll it out of sight in the sidebar, a button takes you back to it
 
 ### Changed
 
-- **Tailscale in Settings:** The server's Tailscale starts with one button to sign in. Its switches show up once that is done
-- **Activity in the sidebar:** Programs slide to their new place when the order changes, and a row grows smoothly when its program has something to say
+- **Sign in to Tailscale with one button:** The other Tailscale settings show up once you're signed in
+- **Smoother Activity:** Programs in the sidebar slide to their new place, and rows grow and shrink smoothly
+- **See when a new Rex is ready:** `Settings > Server` says so at the top, next to the button that restarts the server
 
 ## 0.0.1
 
