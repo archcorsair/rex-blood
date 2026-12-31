@@ -152,6 +152,8 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
             u.tab_click = if shown && !twice { .Some((tab.clone(), u.now_ns)) } else { .None }
             if twice { u.ask_rename(.Tab { host, session, id: tab }) }
         }
+        .ClickTab { host, session, tab } => u.click_tab((host, session, tab))
+        .SendTabs(to) => { u.close_overlay(); u.send_tabs(to) }
         .NewTabIn { host, session } => {
             u.close_overlay()
             u.show_session(host, session)
@@ -425,6 +427,7 @@ pub fn Ui.show_session(mut u: Ui, host: str, session: str) {
     if u.m.hosts[h].session_ix(session) is .None { return }
     let moved = u.m.host != host || u.m.session != session
     u.m.show(host, session)
+    u.clear_picks()
     if moved { u.attach(host, session) }
     u.moves += 1
     u.touches += 1
@@ -500,7 +503,7 @@ fn Ui.label_of(u: Ui, t: Target) -> str {
             if u.m.hosts[h].blocks.get_view(block) is .Some(b) { b.name() } else { "" }
         }
         .Tailnet => u.device_name()
-        .Host(_) | .OtherTabs { .. } | .OtherPanes { .. } | .Window | .Server(_) | .Device { .. } => ""
+        .Host(_) | .Tabs(_) | .OtherTabs { .. } | .OtherPanes { .. } | .Window | .Server(_) | .Device { .. } => ""
     }
 }
 
@@ -512,7 +515,7 @@ fn Ui.rename(mut u: Ui, t: Target, text: str) {
         .Tab { host, session, id } => call<rexapi.SessionSetWindowLabelRequest>(mut u, host, rexapi.SessionSetWindowLabelRequest { session_id: session.clone(), window_id: .Some(id.clone()), label })
         .Pane { host, session, block } => call<rexapi.SessionSetBlockLabelRequest>(mut u, host, rexapi.SessionSetBlockLabelRequest { session_id: session.clone(), block_id: .Some(block.clone()), label })
         .Tailnet => if label is .Some(name) { let at = u.server.host.clone(); call<rexapi.ServerTailscaleRenameRequest>(mut u, at, rexapi.ServerTailscaleRenameRequest { hostname: name }) }
-        .Host(_) | .OtherTabs { .. } | .OtherPanes { .. } | .Window | .Server(_) | .Device { .. } => {}
+        .Host(_) | .Tabs(_) | .OtherTabs { .. } | .OtherPanes { .. } | .Window | .Server(_) | .Device { .. } => {}
     }
 }
 
@@ -556,6 +559,7 @@ fn Ui.running(u: Ui, t: Target) -> (u64, str) {
                     .Session { host, id } => h.id == host && s.id == id
                     .Tab { host, session, id } => h.id == host && s.id == session && tab.id == id
                     .OtherTabs { host, session, .. } => h.id == host && s.id == session && others.contains(tab.id)
+                    .Tabs(all) => all.any({ x => x.0 == h.id && x.2 == tab.id })
                     .Server(_) => h.id == u.server.host
                     _ => false
                 }
@@ -613,6 +617,7 @@ fn Ui.close_this(mut u: Ui, t: Target) {
         .Session { host, id } => close_call<rexapi.SessionDestroyRequest>(mut u, host, id, rexapi.SessionDestroyRequest { session_id: id.clone() })
         .Tab { host, session, id } => close_call<rexapi.SessionCloseWindowRequest>(mut u, host, session, rexapi.SessionCloseWindowRequest { session_id: session.clone(), window_id: .Some(id.clone()) })
         .Pane { host, session, block } => close_call<rexapi.BlockCloseRequest>(mut u, host, session, rexapi.BlockCloseRequest { session_id: session.clone(), block_id: .Some(block.clone()) })
+        .Tabs(all) => u.close_tabs(all)
         .OtherTabs { host, session, .. } => for id in u.others(t) { u.close_now(.Tab { host: host.clone(), session: session.clone(), id: id.clone() }) }
         .OtherPanes { host, session, .. } => for b in u.others(t) { u.close_now(.Pane { host: host.clone(), session: session.clone(), block: b.clone() }) }
         .Host(id) => u.out.push(.DropHost(id.clone()))
@@ -669,7 +674,10 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
             u.close_overlay()
             call<rexapi.SessionNewWindowRequest>(mut u, host, rexapi.SessionNewWindowRequest { session_id: session, layout: u.shell_layout(host, cwd), focus: .Some(true) })
         }
-        .CloseTab => if u.here() is .Some((h, s, t)) { u.ask_close(.Tab { host: h, session: s, id: t }) }
+        .CloseTab => {
+            let all = u.meant()
+            if all.len() == 1 { u.ask_close(.Tab { host: all[0].0.clone(), session: all[0].1.clone(), id: all[0].2.clone() }) } else if !all.is_empty() { u.ask_close(.Tabs(all)) }
+        }
         .CloseOtherTabs => if u.here() is .Some((h, s, t)) { u.ask_close(.OtherTabs { host: h, session: s, id: t }) }
         .RenameTab => if u.here() is .Some((h, s, t)) { u.ask_rename(.Tab { host: h, session: s, id: t }) }
         .NextTab | .PreviousTab => {
@@ -684,11 +692,11 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
             let n = u.m.hosts[h].sessions[s].tabs.len()
             if n > 0 { u.goto_tab(n - 1) }
         }
-        .MoveTabLeft | .MoveTabRight => u.move_tab(act == .MoveTabRight)
+        .MoveTabLeft | .MoveTabRight => u.move_tabs(act == .MoveTabRight)
         .MoveTabToSession => if u.here() is .Some(_) { u.toggle(u.pick(.Send, "")) }
         .MoveTabToNextSession | .MoveTabToPreviousSession => u.send_along(act == .MoveTabToNextSession)
-        .MarkUnread => { u.close_overlay(); if u.here() is .Some((h, _, t)) { u.mark_tab(h, t, !u.tab_unread(h, t)) } }
-        .MuteTab => if u.here() is .Some((h, _, t)) { u.apply(.MuteTab { host: h, tab: t }) }
+        .MarkUnread => { u.close_overlay(); u.mark_tabs() }
+        .MuteTab => { u.close_overlay(); u.mute_tabs() }
         .SplitRight => { u.close_overlay(); u.split(block, false) }
         .SplitDown => { u.close_overlay(); u.split(block, true) }
         .SplitBest => {
@@ -887,11 +895,11 @@ fn Ui.send_tab(mut u: Ui, at: (str, str, str), to: str) {
 /// Moves the tab on screen to the session after or before its own on the same host.
 fn Ui.send_along(mut u: Ui, next: bool) {
     u.close_overlay()
-    let .Some((h, s, t)) = u.m.current_tab() else { return }
+    let .Some((h, s, _)) = u.m.current_tab() else { return }
     let n = u.m.hosts[h].sessions.len()
     if n < 2 { u.toast = "There is no other session on this host."; return }
     let to = u.m.hosts[h].sessions[if next { (s + 1) % n } else if s == 0 { n - 1 } else { s - 1 }].id.clone()
-    u.send_tab((u.m.host.clone(), u.m.session.clone(), u.m.hosts[h].sessions[s].tabs[t].id.clone()), to)
+    u.send_tabs(to)
 }
 
 fn Ui.find_tab(u: Ui, host: str, tab: str) -> Option<view model.Tab> {
@@ -941,17 +949,6 @@ fn Ui.host_beside(u: Ui, id: str, up: bool) -> str {
 
 /// Whether a host can be disconnected. The server on this computer has no other way back.
 fn can_leave(host: str) -> bool { !host.is_empty() && host != LOCAL_HOST }
-
-fn Ui.move_tab(mut u: Ui, right: bool) {
-    let .Some((h, s, t)) = u.m.current_tab() else { return }
-    let tabs = u.m.hosts[h].sessions[s].tabs.len()
-    if (right && t + 1 >= tabs) || (!right && t == 0) { return }
-    // The server places a tab before another one, or at the end.
-    let before: Option<str> = if !right { .Some(u.m.hosts[h].sessions[s].tabs[t - 1].id.clone()) } else if t + 2 < tabs { .Some(u.m.hosts[h].sessions[s].tabs[t + 2].id.clone()) } else { .None }
-    let id = u.m.hosts[h].sessions[s].tabs[t].id.clone()
-    let (host, session) = (u.m.host.clone(), u.m.session.clone())
-    call<rexapi.SessionMoveWindowRequest>(mut u, host, rexapi.SessionMoveWindowRequest { session_id: session, window_id: .Some(id), before_window_id: before })
-}
 
 /// Floats a tiled pane over the others, or puts a floating one back beside the focused tiled pane.
 fn Ui.float(mut u: Ui, block: str) {
@@ -1115,7 +1112,8 @@ pub fn Ui.command_rows(u: Ui, q: str) -> Vec<CommandRow> {
     let rest: Vec<CommandRow> = []
     for a in settings.ACTIONS {
         if a.key.is_empty() || a.act == .Commands || (a.key.starts_with("tab_") && want.is_empty()) { continue }
-        let t = std.text.ascii_lower_str(a.title)
+        // By what it says now, and by its usual name.
+        let t = std.text.ascii_lower_str("${u.title_of(a.act)} ${a.title}")
         if !has_words(t, want) { continue }
         if t.starts_with(want) { first.push(.Act(a.act)) } else { rest.push(.Act(a.act)) }
     }

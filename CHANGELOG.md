@@ -10,6 +10,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Pair your phone with a QR code:** Scan the code in `Settings > Server` to add your computer to Rex on another device, with Tailscale or without it
 - **Use the Tailscale that's built into Rex:** Connect to other computers on your tailnet without installing Tailscale on this one. Turn it on in `Settings > Server`. It needs Rex 1.1.0 or newer
 - **Icons for many more programs:** Pi, Amp, GitHub Copilot and other agents have their own icon in tabs and panes. So do more languages and terminal tools
+- **Select several tabs at once:** Hold `Ctrl` or `Shift` and click tabs, then move, mute or close them together from their menu
 - **Find your way back to the current tab:** When you scroll it out of sight in the sidebar, a button takes you back to it
 
 ### Changed

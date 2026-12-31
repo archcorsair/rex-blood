@@ -249,7 +249,7 @@ fn Ui.accept_pick(mut u: Ui, list: PickList, query: str, sel: u64) {
     let (kind, session, tab, block) = (rows[sel].kind, rows[sel].session.clone(), rows[sel].tab.clone(), rows[sel].block.clone())
     let name = u.typed_name()
     u.close_overlay()
-    if list is .Send { if u.here() is .Some(at) { u.send_tab(at, session) }; return }
+    if list is .Send { u.send_tabs(session); return }
     match kind {
         .Session | .Under => u.show_session(r, session)
         .Tab => u.show_tab(r, session, tab)

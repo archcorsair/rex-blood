@@ -93,6 +93,7 @@ fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     u.claim = true
     u.touches += 1
     if !(u.overlay is .None) { return u.overlay_key(ev) }
+    if !u.picked().is_empty() && ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE { u.clear_picks(); return false }
     let past = u.past is .Next || (u.past is .All && !(u.shortcut(ev) is .Some(.RawInput)))
     if u.past is .Next { u.past = .None; u.toast = "" }
     if u.pane_ix(u.m.host, u.m.focused_block()) is .Some(i) && u.panes[i].copying is .Some(_) && !u.finding() {
@@ -116,7 +117,7 @@ fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     let acts: Vec<ui.terminal.PaneAction> = []
     u.panes[i].term.handle_input(.Key(ke.clone()), ev.t_ns, mut acts)
     u.take_actions(i, move acts, .None)
-    if !finding { u.typed = true; u.type_into(block, typed_key(ev, ke)) }
+    if !finding { u.clear_picks(); u.typed = true; u.type_into(block, typed_key(ev, ke)) }
     false
 }
 
@@ -472,9 +473,14 @@ fn Ui.on_down(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     let hit = u.pane_at(u.px, u.py)
     let .Some(p) = hit else {
         u.grab = .Controls
-        if button is .Right && u.right_on is .Some(of) { u.open(.Menu { of: of.clone(), x: u.px, y: u.py }) }
+        if button is .Left { u.pick_by = pick_by(ev) }
+        if button is .Right && u.right_on is .Some(of) {
+            if !(of is .Tabs) { u.clear_picks() }
+            u.open(.Menu { of: of.clone(), x: u.px, y: u.py })
+        }
         return button is .Left
     }
+    u.clear_picks()
     let had = u.m.focused_block() == p.block
     u.focus_pane(p.block)
     if !u.in_body(p, u.px, u.py) {

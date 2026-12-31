@@ -1,0 +1,149 @@
+/// Several tabs selected at once with Ctrl or Shift and a click, for the actions that can be about more than one.
+namespace app
+
+/// What a click on a tab does to the selection: end it, add or take out this tab, select up to it, or add up to it.
+@derive(Copy, Eq)
+pub enum PickBy { One, Toggle, Range, More }
+
+fn pick_by(ev: ui.engine.HostEvent) -> PickBy {
+    let m = ui.terminal.mods_from_host_for(ev.mods, .Other)
+    if m.shift { if m.ctrl { .More } else { .Range } } else if m.ctrl { .Toggle } else { .One }
+}
+
+/// The host, session and id of every tab with a row in the sidebar, or a place in the bar, in that order.
+fn Ui.tab_order(u: Ui) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    if u.watch_shown() || u.side_hidden() { return out }
+    let side = u.side_shown()
+    for h in u.m.hosts {
+        if if side { h.conn is .Off || u.is_folded(h.id, "") } else { h.id != u.m.host } { continue }
+        for s in h.sessions {
+            if if side { u.is_folded(h.id, s.id) } else { s.id != u.m.session } { continue }
+            for t in s.tabs { out.push((h.id.clone(), s.id.clone(), t.id.clone())) }
+        }
+    }
+    out
+}
+
+/// The selected tabs. One that closed or went out of sight in a folded session is not among them.
+fn Ui.picked(u: Ui) -> Vec<(str, str, str)> {
+    let out: Vec<(str, str, str)> = []
+    if u.picks.is_empty() { return out }
+    for at in u.tab_order() { if u.is_picked(at.0, at.2) { out.push(at.clone()) } }
+    out
+}
+
+fn Ui.is_picked(u: Ui, host: str, tab: str) -> bool { u.picks.any({ x => x.0 == host && x.1 == tab }) }
+
+/// The tabs an action is about: the selected ones, or else the one on screen.
+fn Ui.meant(u: Ui) -> Vec<(str, str, str)> {
+    let some = u.picked()
+    if some.is_empty() && u.here() is .Some(at) { some.push(at) }
+    some
+}
+
+fn Ui.clear_picks(mut u: Ui) {
+    u.pick_from = .None
+    if !u.picks.is_empty() { u.picks = []; u.dirty = true }
+}
+
+/// A click on a tab. The one on screen counts as selected before the first click with a key.
+fn Ui.click_tab(mut u: Ui, at: (str, str, str)) {
+    let by = std.mem.replace(mut u.pick_by, .One)
+    let order = u.tab_order()
+    let to = order.find_index({ x => x == at })
+    if by is .One || to is .None { u.apply(.ShowTab { host: at.0.clone(), session: at.1.clone(), tab: at.2.clone() }); return }
+    let to = to ?? 0
+    u.tab_click = .None
+    let here = u.here()
+    let some = u.picked()
+    if some.is_empty() && here is .Some(x) && order.contains(x) { some.push(x.clone()) }
+    if by is .Toggle {
+        if some.contains(at) { some.retain({ x => x != at }) } else { some.push(at.clone()) }
+        u.pick_from = .Some(at.clone())
+    } else {
+        let start = u.pick_from ?? here ?? at
+        let from = order.find_index({ x => x == start }) ?? to
+        if by is .Range { some = [] }
+        for i in std.num.min(from, to)..std.num.max(from, to) + 1 { if !some.contains(order[i]) { some.push(order[i].clone()) } }
+        u.pick_from = .Some(order[from].clone())
+    }
+    // The one on screen alone is what it is without a selection.
+    let picks: Vec<(str, str)> = []
+    if !(some.len() == 1 && here == .Some(some[0].clone())) { for x in some { picks.push((x.0.clone(), x.2.clone())) } }
+    u.picks = picks
+    u.dirty = true
+}
+
+/// Moves the meant tabs on by one place in their sessions: the tab they pass goes to their other side.
+fn Ui.move_tabs(mut u: Ui, right: bool) {
+    let all = u.meant()
+    let calls: Vec<(str, str, str, Option<str>)> = []
+    for h in u.m.hosts {
+        for s in h.sessions {
+            let n = s.tabs.len()
+            let i = 0u64
+            while i < n {
+                let start = i
+                while i < n && all.any({ x => x.0 == h.id && x.2 == s.tabs[i].id }) { i += 1 }
+                if i == start { i += 1; continue }
+                if right { if i < n { calls.push((h.id.clone(), s.id.clone(), s.tabs[i].id.clone(), .Some(s.tabs[start].id.clone()))) } } else if start > 0 {
+                    calls.push((h.id.clone(), s.id.clone(), s.tabs[start - 1].id.clone(), if i < n { .Some(s.tabs[i].id.clone()) } else { .None }))
+                }
+            }
+        }
+    }
+    for c in calls { call<rexapi.SessionMoveWindowRequest>(mut u, c.0, rexapi.SessionMoveWindowRequest { session_id: c.1.clone(), window_id: .Some(c.2.clone()), before_window_id: c.3.clone() }) }
+}
+
+/// Sends the meant tabs to the end of another session of their host. The one on screen stays there.
+fn Ui.send_tabs(mut u: Ui, to: str) {
+    let all = u.meant()
+    if all.is_empty() { return }
+    let host = all[0].0.clone()
+    if all.any({ x => x.0 != host }) { u.toast = "Tabs can only move to a session on their own host."; return }
+    let here = u.here()
+    let follow = false
+    let calls: Vec<(str, str)> = []
+    for x in all {
+        if x.1 == to { continue }
+        let shown = here == .Some(x.clone())
+        if shown { follow = true }
+        calls.push(step(rexapi.SessionTransferWindowRequest { session_id: x.1.clone(), window_id: x.2.clone(), to_session_id: to.clone(), focus: .Some(shown) }))
+    }
+    if calls.is_empty() { return }
+    u.out.push(.Calls { host: host.clone(), calls })
+    if follow {
+        let picks = u.picks.clone()
+        u.show_session(host, to)
+        u.picks = picks
+    }
+}
+
+/// Mutes the meant tabs, or all of them again if none is left to mute.
+fn Ui.mute_tabs(mut u: Ui) {
+    let all = u.meant()
+    let on = u.all_muted(all)
+    for x in all { let at = (x.0.clone(), x.2.clone()); if on { u.muted.retain({ m => m != at }) } else if !u.muted.contains(at) { u.muted.push(at) } }
+}
+
+fn Ui.mark_tabs(mut u: Ui) {
+    let all = u.meant()
+    let unread = !u.all_unread(all)
+    for x in all { u.mark_tab(x.0, x.2, unread) }
+}
+
+fn Ui.all_muted(u: Ui, tabs: Vec<(str, str, str)>) -> bool { !tabs.is_empty() && !tabs.any({ x => !u.muted.contains((x.0.clone(), x.2.clone())) }) }
+fn Ui.all_unread(u: Ui, tabs: Vec<(str, str, str)>) -> bool { !tabs.is_empty() && !tabs.any({ x => !u.tab_unread(x.0, x.2) }) }
+
+/// Closes several tabs. The last one of a session goes the way the only one does.
+fn Ui.close_tabs(mut u: Ui, tabs: Vec<(str, str, str)>) {
+    for i in 0..tabs.len() {
+        let (host, session, id) = tabs[i].clone()
+        let n: u64 = if u.m.host_ix(host) is .Some(h) && u.m.hosts[h].session_ix(session) is .Some(s) { u.m.hosts[h].sessions[s].tabs.len() } else { 0 }
+        let (same, after): (u64, bool) = (0, false)
+        for j in 0..tabs.len() { if tabs[j].0 == host && tabs[j].1 == session { same += 1; if j > i { after = true } } }
+        let t: Target = .Tab { host, session, id }
+        if same == n && !after && u.cfg.closing_last_tab is .CloseSession { u.out.push(.CloseLast(t)) } else { u.close_this(t) }
+    }
+}

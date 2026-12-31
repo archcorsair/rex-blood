@@ -43,6 +43,8 @@ pub enum Target {
     Pane { pub host: str, pub session: str, pub block: str }
     /// All tabs of the session but this one.
     OtherTabs { pub host: str, pub session: str, pub id: str }
+    /// These tabs, each with its host and session.
+    Tabs(Vec<(str, str, str)>)
     /// All panes of the tab this one is in, but this one.
     OtherPanes { pub host: str, pub session: str, pub block: str }
     Host(str)
@@ -57,7 +59,7 @@ pub enum Target {
 
 @derive(Eq)
 pub enum MenuFor {
-    Main, Sidebar, Tab(str), Session { pub host: str, pub id: str }, Pane(str), Host(str)
+    Main, Sidebar, Tab(str), Tabs, Session { pub host: str, pub id: str }, Pane(str), Host(str)
     /// The choices of a setting, by its name in the config file.
     Choice(str)
 }
@@ -246,6 +248,11 @@ pub struct Ui {
     pub lost_at: Option<(f32, f32)> = .None
     /// The tab a click found already shown, and when: the next click soon after renames it.
     pub tab_click: Option<(str, u64)> = .None
+    /// Tabs selected with Ctrl or Shift and a click, each with its host, and the one where a range starts.
+    pub picks: Vec<(str, str)> = []
+    pub pick_from: Option<(str, str, str)> = .None
+    /// What the click that began last does to them.
+    pub pick_by: PickBy = .One
     /// The divider pressed last, and when, for a double click.
     pub divider_click: Option<(str, u64)> = .None
     /// How much of a step the wheel has turned with Ctrl held.
@@ -337,6 +344,10 @@ pub enum Msg {
     /// An action on a pane other than the focused one, from its header.
     On { block: str, act: settings.Action }
     ShowTab { host: str, session: str, tab: str }
+    /// A click on a tab's row or place in the bar, which may select it.
+    ClickTab { host: str, session: str, tab: str }
+    /// Move the selected tabs to this session of their host.
+    SendTabs(str)
     NewTabIn { host: str, session: str }
     /// Hide a session's tabs or a host's sessions in the sidebar, or show them again.
     Fold { host: str, session: str }

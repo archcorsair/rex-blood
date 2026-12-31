@@ -950,6 +950,62 @@ test "a button leads back to the tab on screen when its row is scrolled out of s
     }
 }
 
+priv fn Rig.click_with(mut r: Rig, tab: str, mods: u32) {
+    let .Some(b) = r.scene.rect_of(tab_row("1", tab)) else { assert false; return }
+    let (x, y) = (b.x + 60.0, b.y + 10.0)
+    let (a, b) = ((x * 16.0).to_i32(), (y * 16.0).to_i32())
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_MOVE, mods, a, b, t_ns: 0 }, .Some(.Move { x, y }))
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods, a, b, t_ns: 0 }, .Some(.Down { x, y }))
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_UP, mods, a, b, t_ns: 0 }, .Some(.Up { x, y }))
+}
+priv fn Rig.picked(r: Rig) -> str { let out: Vec<str> = []; for x in r.u.picked() { out.push(x.2.clone()) }; std.text.join(out, " ") }
+priv fn Rig.order(r: Rig, session: str) -> str {
+    let out: Vec<str> = []
+    for s in r.u.m.hosts[0].sessions { if s.id == session { for t in s.tabs { out.push(t.id.clone()) } } }
+    std.text.join(out, " ")
+}
+
+test "tabs selected with Ctrl or Shift are moved, sent and closed together, and no others" {
+    let r = Rig.open(true)
+    defer r.close()
+    r.u.cfg.confirm_close = .Always
+    assert r.order("harbor") == "t1 t2 t3 t4" && r.u.m.focused_block() == "a1"
+    r.click_with("t3", CTRL)
+    assert r.picked() == "t1 t3"
+    r.click_with("t3", CTRL)
+    assert r.picked() == ""
+    // The range goes from the last tab clicked with Ctrl, and a second one starts there again.
+    r.click_with("t2", SHIFT)
+    r.click_with("t3", SHIFT)
+    assert r.picked() == "t3"
+    r.click_with("t2", SHIFT)
+    assert r.picked() == "t2 t3" && r.u.m.focused_block() == "a1"
+    let .Some(row) = r.scene.rect_of(tab_row("1", "t2")) else { assert false; return }
+    assert menu_under(r.scene, r.u, row.x + 60.0, row.y + 10.0) == .Some(.Tabs)
+    r.u.apply(.Do(.MoveTabRight))
+    r.settle()
+    assert r.order("harbor") == "t1 t4 t2 t3"
+    r.u.apply(.Do(.MoveTabLeft))
+    r.settle()
+    assert r.order("harbor") == "t1 t2 t3 t4" && r.picked() == "t2 t3"
+    r.u.apply(.SendTabs("tide"))
+    r.settle()
+    assert r.order("harbor") == "t1 t4" && r.order("tide").ends_with(" t2 t3") && r.u.m.session == "harbor"
+    let there = r.order("tide")
+    r.u.apply(.Do(.CloseTab))
+    assert r.u.overlay is .Confirm { what: .Tabs(all), .. } && all.len() == 2
+    r.u.apply(.Go)
+    r.settle()
+    assert "${r.order("tide")} t2 t3" == there && r.order("harbor") == "t1 t4"
+    // Escape only ends the selection, and so does a plain click.
+    r.click_with("t4", CTRL)
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.picked() == "" && r.order("harbor") == "t1 t4"
+    r.click_with("t4", SHIFT)
+    r.click_with("t4", 0)
+    assert r.picked() == "" && r.u.here() == .Some(("1", "harbor", "t4"))
+}
+
 test "a name can be typed at once in a dialog over Settings" {
     let r = Rig.open(false)
     defer r.close()

@@ -58,6 +58,7 @@ fn Ui.toggle_watch(mut u: Ui) {
     u.close_overlay()
     u.watching = !u.watch_shown()
     u.sidebar_open = true
+    u.clear_picks()
     u.card = .None
     u.tip = .None
     u.dirty = true

@@ -127,7 +127,8 @@ fn draw_strip(u: Ui, mut v: ui.View<Msg>, plan: BarPlan) {
     }
     for i in plan.first..plan.first + plan.count {
         let x = 2.0 + (i - plan.first).to_f32() * plan.tab_w
-        if i > plan.first && i != on && i != on + 1 && i != hot && i != hot + 1 {
+        let beside = i > 0 && (u.is_picked(u.m.host, u.m.hosts[h].sessions[s].tabs[i].id) || u.is_picked(u.m.host, u.m.hosts[h].sessions[s].tabs[i - 1].id))
+        if i > plan.first && i != on && i != on + 1 && i != hot && i != hot + 1 && !beside {
             at(mut v, "sep$i", x, 10.0, 1.0, TAB_H - 20.0, v.style(ui.Style { bg: .Some(p.hair) })) { mut v => v.decorative() }
         }
         draw_tab(u, mut v, h, s, i, x, plan.tab_w, i == on, i == hot)
@@ -171,15 +172,17 @@ priv fn draw_tab(u: Ui, mut v: ui.View<Msg>, h: u64, s: u64, i: u64, x: f32, w: 
     let .Some(tab) = tab else { return }
     let title = host.tab_title(tab)
     let act = host.tab_activity(tab)
-    let ground = if on { p.raised } else if hot { ui.Color.over_srgb(p.strip, p.text, if p.dark { 0.05 } else { 0.04 }) } else { p.strip }
+    let picked = u.is_picked(host.id, tab.id)
+    // Only an outline while others are selected and it isn't, as in the sidebar.
+    let ground = if on && (picked || u.picked().is_empty()) { p.raised } else if picked { ui.Color.over_srgb(p.strip, p.text, if p.dark { 0.12 } else { 0.085 }) } else if hot { ui.Color.over_srgb(p.strip, p.text, if p.dark { 0.05 } else { 0.04 }) } else { p.strip }
     let st = v.style(ui.Style {
-        bg: .Some(if on || hot { ground } else { ground.with_alpha(0.0) }), corners: .Capsule
+        bg: .Some(if on || hot || picked { ground } else { ground.with_alpha(0.0) }), corners: .Capsule
         border: .Some(if on { p.raised_edge } else { p.raised_edge.with_alpha(0.0) }), border_w: 1.0
         shadow_blur: if on && !p.dark { 5.0 } else { 0.0 }, shadow_dy: 1.0, shadow_alpha: if on && !p.dark { 0.12 } else { 0.0 }
     })
     at(mut v, "t$i", x, 2.0, w, TAB_H - 4.0, st) { mut v =>
-        v.on_click(Msg.ShowTab { host: host.id.clone(), session: ses.id.clone(), tab: tab.id.clone() })
-        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title.text())
+        v.on_click(Msg.ClickTab { host: host.id.clone(), session: ses.id.clone(), tab: tab.id.clone() })
+        v.describe(if on || picked { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title.text())
         let programs = tab_programs(host, tab)
         let tw = tiles_width(programs.len() - 1)
         let in_h = TAB_H - 4.0
@@ -192,7 +195,7 @@ priv fn draw_tab(u: Ui, mut v: ui.View<Msg>, h: u64, s: u64, i: u64, x: f32, w: 
             let tail: f32 = (if hot || working { 34.0 } else { 14.0 }) + u.mute_w(host.id, tab.id)
             let from = left + tw + 9.0
             let room = std.f32.max(8.0, w - from - tail)
-            let ink = if on { p.text } else if hot { ui.Color.mix_srgb(p.text_2, p.text, 0.5) } else { p.text_2 }
+            let ink = if on || picked { p.text } else if hot { ui.Color.mix_srgb(p.text_2, p.text, 0.5) } else { p.text_2 }
             at(mut v, "title", from, (in_h - 20.0) / 2.0, room, 20.0, ui.StyleId.none()) { mut v =>
                 title_line(mut v, "l", title.main, title.sub, room, TEXT_PT, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, ink, ink, ground)
             }

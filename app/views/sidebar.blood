@@ -183,7 +183,16 @@ fn side_session(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, w: 
         row_tools(mut v, p, w, 2.0, hot, if h.conn is .Online { .Some((.PlusRing, "New Tab", .NewTabIn { host: h.id.clone(), session: s.id.clone() })) } else { .None }, folded, u.fold_turn(h.id, s.id), "Session", fold)
     }
     rows_under(u, mut v, h.id, s.id, w, s.tabs.len().to_f32() * SIDE_STEP) { mut v =>
-        for t in s.tabs { if !u.lifted(h.id, t.id) { side_room(u, mut v, h.id, s.id, t.id); side_tab(u, mut v, h, s, t, w); v.spacer("gap:${t.id}", .Fill, .Fixed { pt: SIDE_GAP }) } }
+        let last = false
+        for i in 0..s.tabs.len() {
+            let .Some(t) = s.tabs.get_view(i) else { continue }
+            if u.lifted(h.id, t.id) { continue }
+            side_room(u, mut v, h.id, s.id, t.id)
+            let now = u.is_picked(h.id, t.id)
+            side_tab(u, mut v, h, s, t, w, if now { .Some((last, i + 1 < s.tabs.len() && u.is_picked(h.id, s.tabs[i + 1].id))) } else { .None })
+            last = now
+            v.spacer("gap:${t.id}", .Fill, .Fixed { pt: SIDE_GAP })
+        }
     }
     side_room(u, mut v, h.id, s.id, "")
     v.spacer("e:${h.id}:${s.id}", .Fill, .Fixed { pt: SIDE_END })
@@ -248,13 +257,14 @@ fn draw_tip(u: Ui, mut v: ui.View<Msg>, t: Tip) {
 }
 
 @derive(Copy)
-enum RowState { Plain, Hot, On }
+enum RowState { Plain, Hot, Picked, On }
 
 /// What a tab's or a program's row sits on.
 fn side_ground(p: Palette, s: RowState) -> ui.Color {
     match s {
         .Plain => p.ground
         .Hot => ui.Color.over_srgb(p.ground, p.text, if p.dark { 0.06 } else { 0.045 })
+        .Picked => ui.Color.over_srgb(p.ground, p.text, if p.dark { 0.12 } else { 0.085 })
         .On => if p.dark { ui.Color.mix_srgb(p.ground, p.raised, 0.9) } else { p.raised }
     }
 }
@@ -266,17 +276,26 @@ fn side_look(p: Palette, on: bool, ground: ui.Color) -> ui.Style {
     }
 }
 
-fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: model.Tab, w: f32) {
+/// A tab's row. `picked` says of a selected one whether the rows above and below it are too: they become one shape.
+fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: model.Tab, w: f32, picked: Option<(bool, bool)> = .None) {
     let p = u.rows_pal(h.id, s.id)
     let on = (h.id == u.m.host && s.id == u.m.session && t.id == s.active_tab) || u.lifted(h.id, t.id)
     let key = "t:${h.id}:${t.id}"
     let hot = v.hover_within(v.scope_id().child(key))
     let title = h.tab_title(t)
     let act = h.tab_activity(t)
-    let ground = side_ground(p, if on { .On } else if hot { .Hot } else { .Plain })
-    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: SIDE_ROW }, style: v.style(ui.Style { corners: .Capsule, ..side_look(p, on, ground) }) }) { mut v =>
-        v.on_click(Msg.ShowTab { host: h.id.clone(), session: s.id.clone(), tab: t.id.clone() })
-        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title.text())
+    // Only an outline while others are selected and it isn't, so it is clear what an action is about.
+    let ground = side_ground(p, if on && !(picked is .None && !u.picked().is_empty() && !u.lifted(h.id, t.id)) { .On } else if picked is .Some(_) { .Picked } else if hot { .Hot } else { .Plain })
+    let under = side_ground(p, .Picked)
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: SIDE_ROW }, style: v.style(ui.Style { corners: .Capsule, ..(if picked is .Some(_) { side_look(p, false, under) } else { side_look(p, on, ground) }) }) }) { mut v =>
+        if picked is .Some((above, below)) {
+            let fill = v.style(ui.Style { bg: .Some(under) })
+            if above { at(mut v, "above", 0.0, 0.0, w, SIDE_ROW / 2.0, fill) { mut v => v.decorative() } }
+            if below { at(mut v, "below", 0.0, SIDE_ROW / 2.0, w, SIDE_ROW / 2.0 + SIDE_GAP, fill) { mut v => v.decorative() } }
+            if on { at(mut v, "on", 0.0, 0.0, w, SIDE_ROW, v.style(ui.Style { corners: .Capsule, ..side_look(p, on, ground) })) { mut v => v.decorative() } }
+        }
+        v.on_click(Msg.ClickTab { host: h.id.clone(), session: s.id.clone(), tab: t.id.clone() })
+        v.describe(if on || picked is .Some(_) { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title.text())
         let programs = tab_programs(h, t)
         at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0 + (if programs.len() > 1 { 1.0 } else { 0.0 }), tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, true) }
         let done = h.tab_progress(t)
@@ -286,7 +305,7 @@ fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: mode
         let ty: f32 = if programs.len() > 1 { 8.0 } else { 7.0 }
         let room = std.f32.max(8.0, w - from - (if hot || working { 36.0 } else { 14.0 }) - u.mute_w(h.id, t.id))
         at(mut v, "title", from, ty, room, 20.0, ui.StyleId.none()) { mut v =>
-            title_line(mut v, "l", title.main, title.sub, room, TEXT_PT, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on || hot { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, if on { p.text_2 } else { p.text_3 }, ground)
+            title_line(mut v, "l", title.main, title.sub, room, TEXT_PT, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on || hot || picked is .Some(_) { p.text } else { ui.Color.mix_srgb(p.text_2, p.text, 0.55) }, if on { p.text_2 } else { p.text_3 }, ground)
         }
         tab_end(u, mut v, w, SIDE_ROW, hot, act, done, .Tab { host: h.id.clone(), session: s.id.clone(), id: t.id.clone() })
     }

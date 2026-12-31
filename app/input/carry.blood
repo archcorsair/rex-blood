@@ -68,6 +68,7 @@ fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
     let (x, y) = point_of(ev)
     let left = ui.engine.button_from_mods(ev.mods) is .Left
     if k == ui.engine.EV_DOWN {
+        if left && !u.picks.is_empty() && u.overlay is .None && spot_under(scene, u, x, y) is .Some((.Empty, _)) { u.clear_picks() }
         if left && u.carry is .None && u.grab is .None && (u.overlay is .None || u.lists_hosts()) { u.carry = load_under(scene, u, x, y) }
         return true
     }

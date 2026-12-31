@@ -20,14 +20,14 @@ struct Item {
     from: str = ""
 }
 
-/// What an action is called right now. Two of them turn something on and off again.
+/// What an action is called right now. Two of them turn something on and off again, and some are about all selected tabs.
 fn Ui.title_of(u: Ui, a: settings.Action) -> str {
-    if a is .MuteTab | .MarkUnread && u.here() is .Some((host, _, tab)) { return tab_word(u, a, host, tab) }
-    settings.action_title(a)
+    if a is .MuteTab | .MarkUnread | .CloseTab | .MoveTabLeft | .MoveTabRight | .MoveTabToSession | .MoveTabToNextSession | .MoveTabToPreviousSession { tab_word(u, a, u.meant()) } else { settings.action_title(a) }
 }
 
-priv fn tab_word(u: Ui, a: settings.Action, host: str, tab: str) -> str {
-    if a is .MuteTab && u.muted.contains((host.clone(), tab.clone())) { "Unmute Tab" } else if a is .MarkUnread && u.tab_unread(host, tab) { "Mark Tab as Read" } else { settings.action_title(a) }
+priv fn tab_word(u: Ui, a: settings.Action, tabs: Vec<(str, str, str)>) -> str {
+    let one = if a is .MuteTab && u.all_muted(tabs) { "Unmute Tab" } else if a is .MarkUnread && u.all_unread(tabs) { "Mark Tab as Read" } else { settings.action_title(a) }
+    if tabs.len() > 1 { one.replace("Tab", "Tabs") } else { one }
 }
 
 fn act_item(u: Ui, a: settings.Action, on: str) -> Item {
@@ -46,6 +46,17 @@ fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
             out.push(sub("Customize View", customize(u)))
             out
         }
+        .Tabs => {
+            let all = u.picked()
+            let out = [act_item(u, .MoveTabLeft, ""), act_item(u, .MoveTabRight, "")]
+            if !all.is_empty() && !all.any({ x => x.0 != all[0].0 }) && u.m.host_ix(all[0].0) is .Some(h) {
+                let to: Vec<Item> = []
+                for s in u.m.hosts[h].sessions { if all.any({ x => x.1 != s.id }) { to.push(Item { title: session_name(s), msg: .SendTabs(s.id.clone()) }) } }
+                if !to.is_empty() { out.push(sub("Move to Session", move to)) }
+            }
+            out.append_move([gap(), act_item(u, .MarkUnread, ""), act_item(u, .MuteTab, ""), gap(), act_item(u, .CloseTab, "")])
+            out
+        }
         .Tab(id) => {
             let out: Vec<Item> = []
             for h in u.m.hosts {
@@ -58,8 +69,8 @@ fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
                     for o in h.sessions { if o.id != s.id { others.push(Item { title: session_name(o), msg: .SendTab { host: h.id.clone(), session: s.id.clone(), tab: id.clone(), to: o.id.clone() } }) } }
                     if !others.is_empty() { out.push(sub("Move to Session", move others)) }
                     out.push(gap())
-                    out.push(Item { title: tab_word(u, .MarkUnread, h.id, id), hint: u.keys.hint(.MarkUnread), msg: .MarkTab { host: h.id.clone(), tab: id.clone(), unread: !u.tab_unread(h.id, id) } })
-                    out.push(Item { title: tab_word(u, .MuteTab, h.id, id), hint: u.keys.hint(.MuteTab), msg: .MuteTab { host: h.id.clone(), tab: id.clone() } })
+                    out.push(Item { title: tab_word(u, .MarkUnread, [(h.id.clone(), s.id.clone(), id.clone())]), hint: u.keys.hint(.MarkUnread), msg: .MarkTab { host: h.id.clone(), tab: id.clone(), unread: !u.tab_unread(h.id, id) } })
+                    out.push(Item { title: tab_word(u, .MuteTab, [(h.id.clone(), s.id.clone(), id.clone())]), hint: u.keys.hint(.MuteTab), msg: .MuteTab { host: h.id.clone(), tab: id.clone() } })
                     out.push(gap())
                     out.push(Item { title: "Close Tab", hint: u.keys.hint(.CloseTab), msg: .CloseAsk(t), danger: true })
                     if s.tabs.len() > 1 { out.push(Item { title: settings.action_title(.CloseOtherTabs), hint: u.keys.hint(.CloseOtherTabs), msg: .CloseAsk(.OtherTabs { host: h.id.clone(), session: s.id.clone(), id: id.clone() }), danger: true }) }

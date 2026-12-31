@@ -187,7 +187,7 @@ fn spot_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<(Spot, mode
 /// What a right press at a point opens a menu for.
 fn menu_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<MenuFor> {
     let (spot, _) = spot_under(scene, u, x, y)?
-    .Some(match spot { .Host(id) => .Host(id.clone()), .Session { host, id } => .Session { host: host.clone(), id: id.clone() }, .Tab { id, .. } => .Tab(id.clone()), .Empty => .Sidebar })
+    .Some(match spot { .Host(id) => .Host(id.clone()), .Session { host, id } => .Session { host: host.clone(), id: id.clone() }, .Tab { host, id, .. } => if u.picks.len() > 1 && u.is_picked(host, id) { .Tabs } else { .Tab(id.clone()) }, .Empty => .Sidebar })
 }
 
 /// The place of a drawn thing, if the point is on it.
