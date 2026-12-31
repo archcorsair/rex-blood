@@ -33,7 +33,7 @@ Something looks as if it should work, or another client did something this app c
 
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
-| Several windows, tabs torn off into a window | mac/0.1.0-preview.18 | L | One window per process. New Window starts another one |
+| Windows that know of each other: Go to Window and Restore to This Window for a tab that has its own, dragging it back | mac/0.1.0-preview.18 | L | One window per process. A tab's own window is in `app/state/apart.blood` |
 | Edit themes in the app | mac/0.1.0-preview.7 | L | Imported themes are files in `~/.config/rex-blood/themes`, and an editor changes them. Colors above the first 16 are the usual ones |
 | Quick terminal over other apps, global shortcut | mac/1.0.0-preview.3 | L | Layer shell and the desktop's shortcut portal |
 | Shortcuts, key sequences and actions from `init.lua` | mac/0.1.0-preview.8 | L | `client.keymap`, `client.action`. Keys already go out as `client.key` |
