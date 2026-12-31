@@ -24,6 +24,9 @@ fn tab_row(host: str, tab: str) -> ui.Id { side_list().child("t:$host:$tab") }
 fn watch_list() -> ui.Id { side_in().child("list_pad").child("watch") }
 fn watch_item(host: str, block: str) -> ui.Id { watch_list().child("w:$host:$block") }
 
+/// The button back to the tab on screen, over that list.
+fn away_btn() -> ui.Id { side_in().child("away").child("box").child("hit") }
+
 fn pane_box(block: str) -> ui.Id { root_id().child("pane:$block").child("box") }
 /// What is at the left of a pane's header, by which it is dragged.
 fn title_id(block: str) -> ui.Id { pane_box(block).child("head").child("box").child("title").child("box") }

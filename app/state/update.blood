@@ -228,6 +228,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .FindClose(b) => u.in_pane(b, .CloseOverlay)
         .Reopen(b) => if u.pane_ix(u.m.host, b) is .Some(i) { u.panes[i].forget(); u.dirty = true }
         .TakeOver => u.claim = true
+        .ToHere => u.way_back = .Some(WayBack {})
         .CopyText(s) => u.out.push(.Copy(s))
         .CancelUpload(call) => u.cancel_upload(call)
         .ClearUploads(block) => u.clear_uploads(block)

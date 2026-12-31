@@ -1,0 +1,74 @@
+/// The button in the sidebar that leads back to the tab on screen while its row is scrolled out of sight.
+namespace app
+
+/// Which end of the list that row is past.
+@derive(Copy, Eq, Show)
+pub enum Away { None, Above, Below }
+
+/// The list on its way to that row: where it ends, once that is known, and when it last moved.
+@derive(Copy)
+pub struct WayBack { pub to: Option<f32> = .None, pub at_ns: u64 = 0 }
+
+const AWAY_W: f32 = 68.0
+const AWAY_H: f32 = 33.0
+/// A row of which less than this can be seen is out of sight.
+const AWAY_LEFT: f32 = 10.0
+/// How fast the list gets there: in a second, this many times what is left becomes a third.
+const BACK_PACE: f32 = 16.0
+
+priv fn here_list(u: Ui) -> ui.Id { if u.watching { watch_list() } else { side_list() } }
+
+/// The row of the tab on screen, or the title it is folded under. For what programs do, the row of the focused pane.
+priv fn here_row(u: Ui, scene: ui.Scene<Msg>) -> Option<ui.Rect> {
+    let (h, s, t) = u.m.current_tab()?
+    let host = u.m.host.clone()
+    if u.watching { return scene.rect_of(watch_item(host, u.m.focused_block())) }
+    for id in [tab_row(host, u.m.hosts[h].sessions[s].tabs[t].id), session_row(host, u.m.hosts[h].sessions[s].id)] { if scene.rect_of(id) is .Some(r) { return .Some(r) } }
+    scene.rect_of(host_row(host))
+}
+
+/// Looks where the row is in the frame that was just drawn.
+fn Ui.look_away(mut u: Ui, scene: ui.Scene<Msg>) {
+    // Rows on their way to another place say nothing yet.
+    if !u.moved.is_empty() || !u.folds.is_empty() { return }
+    let now: Away = .None
+    if u.side_shown() && u.lift is .None && scene.rect_of(here_list(u)) is .Some(all) && here_row(u, scene) is .Some(r) {
+        now = if r.y + r.h < all.y + AWAY_LEFT { .Above } else if r.y > all.y + all.h - AWAY_LEFT { .Below } else { .None }
+    }
+    if now != u.away { u.away = now; u.dirty = true }
+}
+
+/// Moves the list on until the row is in its middle, or the list ends.
+fn way_back_tick(mut u: Ui, mut scene: ui.Scene<Msg>, now: u64) {
+    let .Some(s) = u.way_back else { return }
+    let list = here_list(u)
+    let (.Some(all), .Some(row)) = (scene.rect_of(list), here_row(u, scene)) else { u.way_back = .None; return }
+    if s.at_ns > 0 && now < s.at_ns + FRAME_NS { return }
+    let at = scene.scroll_of(list)
+    let to = s.to ?? std.f32.max(0.0, at + row.y + row.h / 2.0 - all.y - all.h / 2.0)
+    let secs = if s.at_ns == 0 { 0.008 } else { std.f32.min(0.05, (now - s.at_ns).to_f32() / 1_000_000_000.0) }
+    let left = if u.calm || !u.cfg.animation { 0.0 } else { (to - at) * std.f32.exp(-secs * BACK_PACE) }
+    if std.f32.abs(left) < 0.5 { left = 0.0 }
+    scene.input_with(mut u, .Wheel { x: all.x + all.w / 2.0, y: all.y + all.h / 2.0, dy: to - at - left }, draw, on_msg)
+    u.way_back = if left == 0.0 || std.f32.abs(scene.scroll_of(list) - at) < 0.1 { .None } else { .Some(WayBack { to: .Some(to), at_ns: now }) }
+    u.dirty = true
+}
+
+fn draw_away(u: Ui, mut v: ui.View<Msg>, w: f32) {
+    if u.away is .None { return }
+    let .Some((h, _, _)) = u.m.current_tab() else { return }
+    let p = u.pal
+    let program: str = if u.m.hosts[h].blocks.get_view(u.m.focused_block()) is .Some(b) { b.program() } else { "shell" }
+    let y = if u.away is .Above { BAR_H + 8.0 } else { u.h - SIDE_FOOT - AWAY_H - 8.0 }
+    let st = v.style(ui.Style { overlay: true, bg: .Some(p.raised), corners: .Capsule, border: .Some(p.raised_edge), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.45 } else { 0.2 } })
+    at(mut v, "away", (w - AWAY_W) / 2.0, y, AWAY_W, AWAY_H, st) { mut v =>
+        let id = v.scope_id().child("hit")
+        let ink = if v.is_hovered(id) { p.text } else { p.text_2 }
+        let over = ui.Color.over_srgb(p.raised, p.text, 0.06)
+        v.button_box("hit", "Show Current Tab", .Fill, .Fill, v.style(ui.Style {
+            font: ui.Font.sized(0.0, 0), bg: .Some(over.with_alpha(0.0)), hover_bg: .Some(over), pressed_bg: .Some(ui.Color.over_srgb(p.raised, p.text, 0.11)), corners: .Capsule, pad: ui.Insets.zero(), focus_for: id
+        }), .ToHere)
+        tile(mut v, "tile", 13.0, (AWAY_H - TILE_H) / 2.0, TILE_W, TILE_H, badge(program), program, p, p.raised, 1.0)
+        at(mut v, "arrow", 42.0, (AWAY_H - 14.0) / 2.0, 14.0, 14.0, ui.StyleId.none()) { mut v => icon(mut v, "g", if u.away is .Above { .ArrowUp } else { .ArrowDown }, 14.0, ink, 1.5) }
+    }
+}

@@ -155,6 +155,8 @@ enum Spot { Host(str), Session { host: str, id: str }, Tab { host: str, session:
 
 /// What is at a point of the sidebar or the tab bar, and its place.
 fn spot_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<(Spot, model.Rect)> {
+    // The rows under this button are not there to press.
+    if inside(scene, away_btn(), x, y) { return .None }
     if u.watch_shown() {
         let all = hit(scene, watch_list(), x, y)?
         for h in u.m.hosts { for s in h.sessions { for t in s.tabs { for b in t.blocks() {
@@ -269,6 +271,7 @@ fn Win.tick(mut w: Win, mut u: Ui, now: u64) {
     u.tick_heads(now)
     u.tick_blink(now)
     u.tick_watch(w.scene, now)
+    way_back_tick(mut u, mut w.scene, now)
     // The list has its new rows once they were drawn.
     if !u.dirty { pick_tick(mut u, mut w.scene) }
     let hover = w.scene.hovered()
@@ -307,6 +310,7 @@ fn Win.paint(mut w: Win, mut u: Ui, now: u64) needs { ui.WindowHost } {
         w.first = false
         if !w.sh.has_pending_submit() { for i in u.shown() { u.panes[i].term.mark_presented() } }
         w.give_caret(mut u)
+        u.look_away(w.scene)
         if w.sh.has_cap(ui.CAP_A11Y) { let _ = w.sh.flush_a11y() }
     }
     w.sync_ime(mut u)
@@ -375,6 +379,7 @@ fn Win.rest(w: Win, u: Ui, now: u64) -> u64 {
     if u.motion.on || !u.folds.is_empty() || u.gliding() || u.glow is .Some(_) || u.melt is .Some(_) || u.slide is .Some(_) || !u.moved.is_empty() || u.popping() { until = std.num.min(until, now + FRAME_NS) }
     if u.update_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.pair_wake() is .Some(at) { until = std.num.min(until, at) }
+    if u.way_back is .Some(_) { until = std.num.min(until, now + FRAME_NS) }
     if u.reveal { until = std.num.min(until, now + FRAME_NS) }
     if u.menu_due > 0 { until = std.num.min(until, u.menu_due) }
     if u.counting_down() { until = std.num.min(until, (now / 1_000_000_000 + 1) * 1_000_000_000) }

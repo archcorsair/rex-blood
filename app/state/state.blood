@@ -266,6 +266,9 @@ pub struct Ui {
     /// Files sent to panes, the latest first.
     pub uploads: Vec<Upload> = []
     pub tab_scroll: f32 = 0.0
+    /// Where the sidebar's row of the tab on screen is, if out of sight, and the list on its way there.
+    pub away: Away = .None
+    pub way_back: Option<WayBack> = .None
     pub toast: str = ""
     pub update: Updates = Updates {}
     pub server: ServerView = ServerView {}
@@ -347,6 +350,8 @@ pub enum Msg {
     PlaceHost { host: str, at: str }
     Disconnect(str)
     ShowPane { host: str, block: str }
+    /// Scroll the sidebar to the tab on screen.
+    ToHere
     /// A new tab in this folder of the machine on screen.
     OpenFolder(str)
     Open(Overlay)

@@ -11,7 +11,7 @@ pub enum Icon {
     // Program glyphs.
     Prompt, Spark, Star, Cloud, Block, Letter, Branch, Bolt, Peak, Boxes, Wheel, Bars, Cube, Key, Drum
     Page, Folder, Wave, Tunnel, Speed, Bun, Loop, Vee, En, Helix, Zed
-    Transfers, ArrowUp, Picture, Bell, Muted
+    Transfers, ArrowUp, ArrowDown, Picture, Bell, Muted
     /// Tailscale's logo: nine dots, of which four are bright.
     Tailscale
     // What a host can look like, beside the server, the laptop and the globe, and what its row is dragged by.
@@ -308,6 +308,7 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f
             seg(mut c, 10.8, 2.8, 10.8, 13.2, st, k); seg(mut c, 10.8, 13.2, 7.8, 10.2, st, k); seg(mut c, 10.8, 13.2, 13.8, 10.2, st, k)
         }
         .ArrowUp => { seg(mut c, 8.0, 13.0, 8.0, 3.0, st, k); seg(mut c, 8.0, 3.0, 4.0, 7.0, st, k); seg(mut c, 8.0, 3.0, 12.0, 7.0, st, k) }
+        .ArrowDown => { seg(mut c, 8.0, 3.0, 8.0, 13.0, st, k); seg(mut c, 8.0, 13.0, 4.0, 9.0, st, k); seg(mut c, 8.0, 13.0, 12.0, 9.0, st, k) }
         .Picture => {
             // A page with a picture on it.
             seg(mut c, 3.0, 2.8, 3.0, 13.2, st, k); corner(mut c, 4.2, 2.8, 1.2, 2, st, k); seg(mut c, 4.2, 1.6, 9.6, 1.6, st, k)

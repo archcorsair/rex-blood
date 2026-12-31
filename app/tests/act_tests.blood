@@ -924,6 +924,32 @@ test "the eye in the sidebar lists programs by what they do, and a click goes to
     assert !r.u.watching && r.scene.rect_of(side_list()) is .Some(_)
 }
 
+test "a button leads back to the tab on screen when its row is scrolled out of sight" {
+    let r = Rig.open(true)
+    defer r.close()
+    let .Some((h, s, on)) = r.u.m.current_tab() else { assert false; return }
+    let more = r.u.m.hosts[h].sessions[s].tabs[on].clone()
+    for i in 0..40 { more.id = "more$i"; r.u.m.hosts[h].sessions[s].tabs.push(more.clone()) }
+    r.settle()
+    r.u.look_away(r.scene)
+    assert r.u.away == .None
+    // To the last one, which is below, and with the wheel down to it, so that the first one is above.
+    for (tab, want) in [("more39", Away.Below), (r.u.m.hosts[h].sessions[s].tabs[0].id.clone(), Away.Above)] {
+        r.u.m.hosts[h].sessions[s].active_tab = tab.clone()
+        r.settle()
+        r.u.look_away(r.scene)
+        assert r.u.away == want
+        r.settle()
+        assert r.click_id(away_btn())
+        let ticks: u64 = 0
+        while r.u.way_back is .Some(_) && ticks < 200 { r.t += FRAME_NS; way_back_tick(mut r.u, mut r.scene, r.t); r.settle(); ticks += 1 }
+        r.u.look_away(r.scene)
+        assert r.u.away == .None && ticks > 5 && ticks < 100
+        // The button did it, not a row under it.
+        assert r.u.m.hosts[h].sessions[s].active_tab == tab
+    }
+}
+
 test "a name can be typed at once in a dialog over Settings" {
     let r = Rig.open(false)
     defer r.close()

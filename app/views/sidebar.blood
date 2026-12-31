@@ -11,6 +11,8 @@ const SIDE_HEAD: f32 = 27.0
 const SIDE_END: f32 = 4.0
 /// Beside the rows.
 const SIDE_PAD: f32 = 8.0
+/// The buttons under the list.
+const SIDE_FOOT: f32 = 44.0
 
 fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
     let w = u.side_w()
@@ -31,7 +33,7 @@ fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
                 if show.contains(.NewTab) { icon_button(mut v, "new", .Plus, "New Tab", look, .Do(.NewTab)) }
             }
         }
-        v.col("list_pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: BAR_H, right: 0.0, bottom: 44.0 } }) { mut v =>
+        v.col("list_pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: BAR_H, right: 0.0, bottom: SIDE_FOOT } }) { mut v =>
             let pad = ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 }
             if u.watching { v.scroll("watch", ui.Box { w: .Fill, h: .Fill, pad }) { mut v => draw_watch(u, mut v, w - 16.0) } } else { v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
                 let first = true
@@ -49,6 +51,7 @@ fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
                 }
             } }
         }
+        draw_away(u, mut v, w)
         at(mut v, "foot", 10.0, u.h - 37.0, w - 18.0, ICON_BTN, ui.StyleId.none()) { mut v =>
             v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center }) { mut v =>
                 icon_button(mut v, "filter", .Filter, "Go to Tab", look, .Do(.GoToTab))

@@ -557,7 +557,7 @@ fn Ui.on_wheel(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     let lifted = phase is .Ended | .Cancelled
     if lifted { u.on_fingers("", ev) }
     if !(u.overlay is .None) { return true }
-    let .Some(p) = u.pane_at(u.px, u.py) else { return true }
+    let .Some(p) = u.pane_at(u.px, u.py) else { u.way_back = .None; return true }
     if lifted { return false }
     let m = ui.terminal.mods_from_host_for(ev.mods, .Other)
     if !m.ctrl && phase is .Began | .Changed { u.on_fingers(p.block, ev); return false }
