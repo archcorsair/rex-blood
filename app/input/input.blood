@@ -127,6 +127,15 @@ fn repeats(a: settings.Action) -> bool {
     a is .NextTab | .PreviousTab | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .FindNext | .FindPrevious | .PageUp | .PageDown | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .Paste | .PastePrimary
 }
 
+/// Which way a key moves in a list: the arrows, or Ctrl+J and Ctrl+K for hands that stay on the letters.
+fn list_step(ev: ui.engine.HostEvent) -> Option<i64> {
+    if ev.a == ui.engine.HOST_KEY_DOWN { return .Some(1) }
+    if ev.a == ui.engine.HOST_KEY_UP { return .Some(-1) }
+    let .Some(c) = chord_of(ev) else { return .None }
+    if !c.ctrl || c.shift || c.alt || c.super_key { return .None }
+    match c.key { 'j' => .Some(1), 'k' => .Some(-1), _ => .None }
+}
+
 /// Keys while a menu, palette or dialog is open.
 fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     if u.recording is .Some(r) { u.record_key(r.act, ev); return false }
@@ -147,8 +156,8 @@ fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
             return false
         }
         if ev.a == ui.engine.HOST_KEY_TAB && u.complete_path() { u.dirty = true; return false }
-        if list && (ev.a == ui.engine.HOST_KEY_DOWN || ev.a == ui.engine.HOST_KEY_UP) {
-            u.move_sel(if ev.a == ui.engine.HOST_KEY_DOWN { 1 } else { -1 })
+        if list && list_step(ev) is .Some(by) {
+            u.move_sel(by)
             u.dirty = true
             return false
         }

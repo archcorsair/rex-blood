@@ -197,6 +197,7 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Ctrl+Shift+N, Alt+K | New session, change session. A name typed into the list can become a new session |
 | Alt+/, Alt+. | Toggle the sidebar, show what programs do in it |
 | Ctrl+1, Ctrl+2, Ctrl+3 | In the open list: sessions, panes, activity |
+| Ctrl+J, Ctrl+K | Move down and up in any list, like the arrow keys |
 | Ctrl+Alt+U | Mark the tab as unread, to come back to it later. The next visit clears the mark |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy, paste. A pasted image is uploaded and its path typed. Copied files are uploaded too, or just their paths typed when the terminal is on this computer. Dropping files, images or text on a terminal does the same |
 | Ctrl+Shift+M | Copy mode, see below |

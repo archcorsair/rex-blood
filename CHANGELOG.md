@@ -9,6 +9,9 @@ What people who use the app notice. Each section becomes the text of its release
 
 - **More settings:** Sidebar text size, cursor thickness, bright colors for bold text, and opening Rex Blood at login
 - **Count on the app icon:** See in your taskbar or dock how many tabs need you
+- **Waiting tabs first:** Switching to a session opens the tab that waits for you
+- **Ctrl+J and Ctrl+K in lists:** Move down and up without leaving the letters
+- **Full screen stays:** Close the window in full screen and it opens that way again
 - **Scroll by half pages:** `Scroll Half Page Up` and `Scroll Half Page Down`. Give them a shortcut in `Settings > Shortcuts`
 
 ## 0.0.3 - 2026-12-31
