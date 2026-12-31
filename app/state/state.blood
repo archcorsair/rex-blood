@@ -328,6 +328,9 @@ pub struct Ui {
     /// Desktop notifications to show.
     pub notes: Vec<Note> = []
     pub problems: Vec<str> = []
+    /// The person's own themes, and what is wrong with files in their folder.
+    pub themes: Vec<settings.TermPalette> = []
+    pub theme_problems: Vec<str> = []
     pub font_missing: bool = false
     /// The fixed-width fonts on this computer, once Settings had to show them.
     pub font_list: Option<FontList> = .None
@@ -461,6 +464,7 @@ pub enum Msg {
     ResetKeys(settings.Action)
     Win(WinButton)
     OpenConfig
+    OpenThemes
     FindCase(str)
     FindClose(str)
     /// Open a pane's stream again after it failed.
@@ -484,18 +488,19 @@ pub fn Ui.dark(u: Ui) -> bool {
     match u.cfg.scheme { .Auto => u.desk_dark, .Light => false, .Dark => true }
 }
 
+/// The theme chosen for dark or light, or the default one when it isn't there.
+pub fn Ui.theme_for(u: Ui, dark: bool) -> settings.TermPalette { settings.terminal_theme(u.themes, dark, if dark { u.cfg.dark_theme } else { u.cfg.light_theme }) }
+
 /// The terminal theme in force.
-pub fn Ui.term_theme(u: Ui) -> ui.terminal.Theme {
-    terminal_theme(u.dark(), if u.dark() { u.cfg.dark_theme } else { u.cfg.light_theme })
-}
+pub fn Ui.term_theme(u: Ui) -> ui.terminal.Theme { terminal_theme(u.theme_for(u.dark())) }
 
 /// The colors for dark or light, with the theme chosen for it.
 fn Ui.pal_for(u: Ui, dark: bool) -> Palette {
     let accent = ui.Color.from_rgb(u.desk_accent ?? (if dark { ACCENT_DARK } else { ACCENT_LIGHT }), 1.0)
     let base = if dark { Palette.dark(accent) } else { Palette.light(accent) }
-    let name = if dark { u.cfg.dark_theme.clone() } else { u.cfg.light_theme.clone() }
-    if name == settings.DEFAULT_THEME { return base }
-    let t = terminal_theme(dark, name)
+    let chosen = u.theme_for(dark)
+    if chosen.name == settings.DEFAULT_THEME { return base }
+    let t = terminal_theme(chosen)
     Palette.tinted(base, ui.terminal.srgb_to_ui(t.bg, 1.0), ui.terminal.srgb_to_ui(t.fg, 1.0))
 }
 

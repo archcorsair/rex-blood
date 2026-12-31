@@ -127,11 +127,11 @@ priv fn rgb(v: u32) -> ui.terminal.Srgb {
     ui.terminal.Srgb { r: ((v >> 16) & 255).to_u8(), g: ((v >> 8) & 255).to_u8(), b: (v & 255).to_u8() }
 }
 
-/// The terminal theme called `name` for this appearance, or the default one.
-pub fn terminal_theme(dark: bool, name: str) -> ui.terminal.Theme {
-    let c = settings.terminal_theme(dark, name).c
+/// A theme the way terminals take it.
+pub fn terminal_theme(t: settings.TermPalette) -> ui.terminal.Theme {
+    let (c, dark) = (t.c, t.dark)
     ui.terminal.Theme {
-        bg: rgb(c[0]), fg: rgb(c[1]), cursor: rgb(c[2]), cursor_text: rgb(c[0])
+        bg: rgb(c[0]), fg: rgb(c[1]), cursor: rgb(c[2]), cursor_text: rgb(t.cursor_text ?? c[0])
         selection_bg: rgb(c[3]), selection_alpha: 0.6
         match_bg: rgb(if dark { 0x5A4A1C } else { 0xFFE9A0 }), active_match_bg: rgb(if dark { 0x9A7A24 } else { 0xFFCB3D })
         link_color: rgb(c[8])

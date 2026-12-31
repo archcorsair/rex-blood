@@ -38,7 +38,7 @@ fn redraw(mut u: Ui, sized: Vec<(u64, vt.GridSize)>, now: u64) {
     }
 }
 
-priv fn demo_theme(u: Ui) -> settings.TermPalette { settings.terminal_theme(u.dark(), if u.dark() { u.cfg.dark_theme } else { u.cfg.light_theme }) }
+priv fn demo_theme(u: Ui) -> settings.TermPalette { u.theme_for(u.dark()) }
 
 /// Sizes the terminals on screen to their panes. Returns the ones whose grid changed.
 pub fn fit_panes(mut u: Ui, now: u64) -> Vec<(u64, vt.GridSize)> {

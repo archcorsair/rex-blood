@@ -266,6 +266,10 @@ fn Ui.take_config(mut u: Ui, text: str) {
     u.keys = settings.Keymap.build(u.cfg.keys)
     u.problems = got.problems.clone()
     u.problems.append_move(u.keys.problems.clone())
+    u.problems.append_move(u.theme_problems.clone())
+    // The name stays in the config, as its file may come back.
+    if u.theme_for(true).name != u.cfg.dark_theme { u.problems.push("There is no dark theme \"${u.cfg.dark_theme}\", so you see Default.") }
+    if u.theme_for(false).name != u.cfg.light_theme { u.problems.push("There is no light theme \"${u.cfg.light_theme}\", so you see Default.") }
     u.repaint()
 }
 

@@ -1,4 +1,5 @@
-/// The terminal's color themes. Another one is a line in `TERMINAL_THEMES`.
+/// The terminal's color themes. Another one is a line in `TERMINAL_THEMES`. People add their own as files of Ghostty and iTerm,
+/// which the app reads and gives to the functions here as `own`.
 namespace settings
 
 /// A named terminal palette: background, text, cursor, selection, then the 16 ANSI colors.
@@ -6,24 +7,190 @@ pub struct TermPalette {
     pub name: str
     pub dark: bool
     pub c: [u32; 20]
+    /// The text under a block cursor, if it isn't the background's color.
+    pub cursor_text: Option<u32> = .None
 }
 
 /// Names to offer for one appearance, in list order.
-pub fn theme_names(dark: bool) -> Vec<str> {
+pub fn theme_names(own: Vec<TermPalette>, dark: bool) -> Vec<str> {
     let out: Vec<str> = []
     for t in TERMINAL_THEMES {
         if t.dark == dark { out.push(t.name.clone()) }
     }
+    for t in own { if t.dark == dark { out.push(t.name.clone()) } }
     out
 }
 
 /// The theme called `name` for this appearance, or the default one.
-pub fn terminal_theme(dark: bool, name: str) -> TermPalette {
+pub fn terminal_theme(own: Vec<TermPalette>, dark: bool, name: str) -> TermPalette {
+    for t in own { if t.dark == dark && t.name == name { return t.clone() } }
     let at = if dark { 0u64 } else { 1u64 }
     for i in 0..TERMINAL_THEMES.len() {
         if TERMINAL_THEMES[i].dark == dark && TERMINAL_THEMES[i].name == name { at = i }
     }
     TERMINAL_THEMES[at].clone()
+}
+
+/// What a theme in this file is called: its name without an ending that says what kind of file it is.
+pub fn theme_name(file: str) -> str {
+    let name: str = model.clean_line(file)
+    loop {
+        let .Some(end) = THEME_ENDINGS.find_index({ e => name.len() > e.len() && std.text.ascii_lower_str(name).ends_with(e) }) else { break }
+        name = name[..name.len() - THEME_ENDINGS[end].len()].trim()
+    }
+    if name.is_empty() { "Theme" } else { name }
+}
+
+/// `name`, or with a number after it when that is taken.
+pub fn free_name(name: str, taken: |str| -> bool) -> str {
+    let (out, n) = (name.clone(), 1u64)
+    while taken(out) { n += 1; out = "$name $n" }
+    out
+}
+
+/// Reads the colors of a theme file, or says what is wrong with it: a theme or a whole config of Ghostty, or an
+/// `.itermcolors` file of iTerm. What it doesn't set is as in Ghostty. The name is left empty.
+pub fn read_theme(text: str) -> Result<TermPalette, str> {
+    let got = if is_iterm(text) { iterm_colors(text) } else { ghostty_colors(text) }
+    let found = match got { .Ok(f) => f.clone(), .Err(why) => return .Err(why.clone()) }
+    if found.is_empty() { return .Err("there are no colors in it.") }
+    let t = TermPalette { name: "", dark: true, c: GHOSTTY_COLORS }
+    let (cursor, selection): (Option<u32>, Option<u32>) = (.None, .None)
+    for f in found {
+        if f.0 == CURSOR { cursor = .Some(f.1) } else if f.0 == SELECTION { selection = .Some(f.1) } else if f.0 == CURSOR_TEXT { t.cursor_text = .Some(f.1) } else { t.c[f.0] = f.1 }
+    }
+    let (bg, fg) = (t.c[0], t.c[1])
+    t.dark = light_of(bg) < 128
+    t.c[CURSOR] = cursor ?? fg
+    // A selection keeps its text's color here, so one that would hide the text gives way.
+    let soft = mix(bg, fg, 25)
+    let picked = selection ?? soft
+    let (under, over) = (light_of(mix(bg, picked, 60)), light_of(fg))
+    t.c[SELECTION] = if (if under > over { under - over } else { over - under }) < 90 { soft } else { picked }
+    .Ok(t)
+}
+
+/// Whether a theme file is iTerm's, which is XML.
+pub fn is_iterm(text: str) -> bool { text.contains("<plist") }
+
+const THEME_ENDINGS: [str; 5] = [".itermcolors", ".conf", ".ghostty", ".theme", ".txt"]
+/// Where colors are in a palette, and a place after it for the text under the cursor.
+const CURSOR: u64 = 2
+const SELECTION: u64 = 3
+const ANSI: u64 = 4
+const CURSOR_TEXT: u64 = 20
+
+/// The colors Ghostty has without a theme.
+const GHOSTTY_COLORS: [u32; 20] = [0x282C34, 0xFFFFFF, 0xFFFFFF, 0x3E4451, 0x1D1F21, 0xCC6666, 0xB5BD68, 0xF0C674, 0x81A2BE, 0xB294BB, 0x8ABEB7, 0xC5C8C6, 0x666666, 0xD54E53, 0xB9CA4A, 0xE7C547, 0x7AA6DA, 0xC397D8, 0x70C0B1, 0xEAEAEA]
+
+/// How light a color looks, from 0 to 255.
+priv fn light_of(c: u32) -> u32 { (((c >> 16) & 255) * 299 + ((c >> 8) & 255) * 587 + (c & 255) * 114) / 1000 }
+
+/// `a` with some percent of `b` in it.
+priv fn mix(a: u32, b: u32, part: u32) -> u32 {
+    let out = 0u32
+    for shift in [16u32, 8, 0] { out |= ((((a >> shift) & 255) * (100 - part) + ((b >> shift) & 255) * part) / 100) << shift }
+    out
+}
+
+/// `#rrggbb` or `#rgb`, with or without the #.
+priv fn read_color(s: str) -> Option<u32> {
+    let hex: str = if s.starts_with("#") { s[1..].clone() } else { s.clone() }
+    if hex.len() != 6 && hex.len() != 3 { return .None }
+    for i in 0..hex.len() { if !std.text.is_ascii_hexdigit(hex.byte(i)) { return .None } }
+    let v = (std.num.parse_u64_radix(hex, 16) ?? 0).to_u32()
+    .Some(if hex.len() == 6 { v } else { ((v >> 8) * 17) << 16 | (((v >> 4) & 15) * 17) << 8 | (v & 15) * 17 })
+}
+
+/// The colors in lines like `palette = 1=#cc6666`. Lines about anything else are none of our business.
+priv fn ghostty_colors(text: str) -> Result<Vec<(u64, u32)>, str> {
+    let out: Vec<(u64, u32)> = []
+    let n = 0u64
+    for raw in text.lines() {
+        n += 1
+        let line = raw.replace("\"", "").trim()
+        let eq = line.find("=") ?? 0
+        if eq == 0 || line.starts_with("#") { continue }
+        let val: str = line[eq + 1..].trim().clone()
+        let slot: u64 = match line[..eq].trim() {
+            "background" => 0, "foreground" => 1, "cursor-color" => CURSOR, "selection-background" => SELECTION, "cursor-text" => CURSOR_TEXT
+            "palette" => {
+                let at = val.find("=") ?? 0
+                let i = std.num.parse_u64(val[..at].trim()) ?? 256
+                if i > 255 { return .Err("line $n has no color number from 0 to 255.") }
+                // The colors after the first 16 are the usual ones.
+                if i > 15 { continue }
+                val = val[at + 1..].trim().clone()
+                ANSI + i
+            }
+            _ => continue
+        }
+        // Empty is Ghostty's own color, and so are the colors of the cell under the cursor, as near as we get.
+        if val.is_empty() || val.starts_with("cell-") { continue }
+        let .Some(c) = read_color(val) else { return .Err("line $n needs a color such as #1d1f21, not \"${short(val)}\".") }
+        out.push((slot, c))
+    }
+    .Ok(out)
+}
+
+priv fn short(s: str) -> str {
+    let line: str = model.clean_line(s)
+    line[..line.floor_char_boundary(std.num.min(line.len(), 24))].clone()
+}
+
+/// The colors in the property list that iTerm exports: a dictionary of them, each with its red, green and blue from 0 to 1.
+priv fn iterm_colors(text: str) -> Result<Vec<(u64, u32)>, str> {
+    let out: Vec<(u64, u32)> = []
+    let (key, name): (str, str) = ("", "")
+    let (deep, wide) = (0u64, false)
+    let part: [f64; 3] = [-1.0, -1.0, -1.0]
+    for piece in text.split("<") {
+        let at = piece.find(">") ?? continue
+        let val: str = piece[at + 1..].trim()
+        match piece[..at] {
+            "dict" => { deep += 1; if deep == 2 { name = key.clone(); wide = false; part = [-1.0, -1.0, -1.0] } }
+            "/dict" => {
+                if deep == 2 && iterm_slot(name) is .Some(slot) {
+                    for i in 0..3 {
+                        if !(part[i] > -0.5 && part[i] < 1.5) { return .Err("it has no color for \"${short(name)}\".") }
+                        // A color from a wider space can be a little outside.
+                        part[i] = std.num.clamp(part[i], 0.0, 1.0)
+                    }
+                    out.push((slot, if wide { from_p3(part) } else { pack(part) }))
+                }
+                if deep > 0 { deep -= 1 }
+            }
+            "key" => key = val
+            "string" => if key == "Color Space" { wide = val == "P3" }
+            "real" | "integer" => {
+                let x = std.num.parse_f64(val) ?? -1.0
+                match key { "Red Component" => part[0] = x, "Green Component" => part[1] = x, "Blue Component" => part[2] = x, _ => {} }
+            }
+            _ => {}
+        }
+    }
+    .Ok(out)
+}
+
+priv fn iterm_slot(name: str) -> Option<u64> {
+    match name { "Background Color" => return .Some(0), "Foreground Color" => return .Some(1), "Cursor Color" => return .Some(CURSOR), "Selection Color" => return .Some(SELECTION), "Cursor Text Color" => return .Some(CURSOR_TEXT), _ => {} }
+    if name.len() < 12 || !name.starts_with("Ansi ") || !name.ends_with(" Color") { return .None }
+    let i = std.num.parse_u64(name[5..name.len() - 6]) ?? 16
+    if i < 16 { .Some(ANSI + i) } else { .None }
+}
+
+priv fn pack(part: [f64; 3]) -> u32 { (part[0] * 255.0 + 0.5).to_u32() << 16 | (part[1] * 255.0 + 0.5).to_u32() << 8 | (part[2] * 255.0 + 0.5).to_u32() }
+
+/// A color of Display P3, which iTerm saves in, as the nearest one of sRGB.
+priv fn from_p3(part: [f64; 3]) -> u32 {
+    let l: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3 { l[i] = if part[i] <= 0.04045 { part[i] / 12.92 } else { std.f64.pow((part[i] + 0.055) / 1.055, 2.4) } }
+    let s: [f64; 3] = [l[0] * 1.22494 - l[1] * 0.22494, l[1] * 1.04206 - l[0] * 0.04206, l[2] * 1.09827 - l[0] * 0.01964 - l[1] * 0.07864]
+    for i in 0..3 {
+        let x = std.num.clamp(s[i], 0.0, 1.0)
+        s[i] = if x <= 0.0031308 { x * 12.92 } else { std.f64.pow(x, 1.0 / 2.4) * 1.055 - 0.055 }
+    }
+    pack(s)
 }
 
 pub const DEFAULT_THEME: str = "Default"

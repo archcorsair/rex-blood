@@ -82,6 +82,10 @@ pub enum Out {
     /// The shortcuts of actions by name. Without any the action has its usual ones.
     SaveKeys(Vec<(str, Option<str>)>)
     OpenConfig
+    /// Ask for a theme file, add the one at this address, and open the folder with the themes.
+    ImportTheme
+    TakeTheme(str)
+    OpenThemes
     FullScreen
     /// Start the program again on this session.
     NewWindow
@@ -246,6 +250,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .ResetKeys(a) => u.set_keys([(action_key(a), .None)])
         .Win(b) => u.out.push(.Win(b))
         .OpenConfig => u.out.push(.OpenConfig)
+        .OpenThemes => u.out.push(.OpenThemes)
         .FindCase(b) => if u.pane_ix(u.m.host, b) is .Some(i) { u.panes[i].term.toggle_find_case(); u.dirty = true }
         .FindClose(b) => u.in_pane(b, .CloseOverlay)
         .Reopen(b) => if u.pane_ix(u.m.host, b) is .Some(i) { u.panes[i].forget(); u.dirty = true }
@@ -814,6 +819,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .CheckForUpdates => u.check_for_updates()
         .WhatsNew => if u.overlay is .Notes { u.step_back() } else { u.open_notes() }
         .GettingStarted => u.toggle_guide()
+        .ImportTheme => { if u.overlay is .Commands { .. } { u.close_overlay() }; u.out.push(.ImportTheme) }
         .DismissNotice => { if u.overlay is .Commands { .. } { u.close_overlay() }; u.apply(.CloseUpdate); u.apply(.CloseToast) }
         .CopyVersionInfo => u.copy_info(u.version_info(), "Version info copied.")
         .CopyDebugInfo => u.copy_info(u.debug_info(), "Debug info copied.")

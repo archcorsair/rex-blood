@@ -2,7 +2,7 @@
 namespace app
 
 /// The config as last read, to notice changes from an editor.
-struct ConfigFile { path: str, stamp: i64 = -1, looked_ns: u64 = 0 }
+struct ConfigFile { path: str, stamp: i64 = -1, looked_ns: u64 = 0, themes: Vec<ThemeFile> = [] }
 
 const CONFIG_LOOK_NS: u64 = 1_000_000_000
 
@@ -35,13 +35,14 @@ fn write_file(path: str, text: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.write_atomic(real, std.bytes.of_str(text).view_of())) is .Ok(_)
 }
 
-/// Reads the config again if the file changed. True when the look or the font may have.
+/// Reads the config and the themes again if a file changed. True when the look or the font may have.
 fn ConfigFile.look(mut c: ConfigFile, mut u: Ui, now: u64) -> bool needs { std.sys.Fs } {
     if c.looked_ns > 0 && now < c.looked_ns + CONFIG_LOOK_NS { return false }
     c.looked_ns = now
-    let stamp = file_stamp(c.path)
-    if stamp == c.stamp { return false }
+    let (stamp, themes) = (file_stamp(c.path), theme_files(c.themes_dir()))
+    if stamp == c.stamp && themes == c.themes { return false }
     c.stamp = stamp
+    if themes != c.themes { c.themes = themes; c.read_themes(mut u) }
     match read_config(c.path) {
         .Ok(text) => u.take_config(text)
         // What was set before stays in force.

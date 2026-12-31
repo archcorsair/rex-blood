@@ -641,7 +641,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             if l.wire(host) is .Some(i) { let _ = w.client.send(.CancelDownload { host: l.wires[i].num, call }) }
             if !part.is_empty() { let _ = try std.sys.Fs.remove(part) }
         }
-        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenCopy(_) | .NewWindow | .TryDemo | .OpenConfig | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindNotes(_) | .Restart => {}
+        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenCopy(_) | .NewWindow | .TryDemo | .OpenConfig | .ImportTheme | .TakeTheme(_) | .OpenThemes | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindNotes(_) | .Restart => {}
     }
 }
 

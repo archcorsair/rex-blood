@@ -189,6 +189,13 @@ priv fn set_bool(mut slot: bool, val: str) -> bool {
     true
 }
 
+/// Any name will do: its file may be gone only for now, and the app says so.
+priv fn set_theme(mut slot: str, val: str) -> bool {
+    if val.is_empty() || model.clean_line(val) != val { return false }
+    slot = val.clone()
+    true
+}
+
 /// One line of text, with the space at the end of a name still being typed.
 priv fn typed_line(val: str) -> str {
     let s = model.clean_line(val)
@@ -210,8 +217,8 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
     match key {
         "tabs" => { if val == "top" { c.tabs = .Top } else if val == "sidebar" { c.tabs = .Side } else { return false }; true }
         "appearance" => { if val == "auto" { c.scheme = .Auto } else if val == "light" { c.scheme = .Light } else if val == "dark" { c.scheme = .Dark } else { return false }; true }
-        "dark_theme" => { if !theme_names(true).contains(val) { return false }; c.dark_theme = val.clone(); true }
-        "light_theme" => { if !theme_names(false).contains(val) { return false }; c.light_theme = val.clone(); true }
+        "dark_theme" => set_theme(mut c.dark_theme, val)
+        "light_theme" => set_theme(mut c.light_theme, val)
         "app_icon" => { if val == "sunset" { c.app_icon = .Sunset } else if val == "crimson" { c.app_icon = .Crimson } else { return false }; true }
         "animation" => set_bool(mut c.animation, val)
         "font" => { c.font = typed_line(val); true }

@@ -3,7 +3,7 @@
 /// Without a bus the app works the same, with its own defaults.
 namespace app
 
-enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Quiet }
+enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Theme, Quiet }
 
 struct Asked { serial: u32, what: BusAsk }
 
@@ -21,6 +21,8 @@ pub linear struct Desktop {
     serial: u32 = 0
     asked: Vec<Asked> = []
     shown: Vec<Shown> = []
+    /// Open file choosers, by the paths that their answers come from.
+    choosers: Vec<str> = []
     look: DeskLook = DeskLook {}
     /// The session has a bus, whether or not it answers now.
     has_bus: bool
@@ -65,6 +67,7 @@ fn NoteQueue.take(mut q: NoteQueue, now: u64, busy: Vec<(str, str)>) -> Option<N
 const NOTES: str = "org.freedesktop.Notifications"
 const PORTAL: str = "org.freedesktop.portal.Desktop"
 const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+const REQUEST: str = "org.freedesktop.portal.Request"
 const DBUS: str = "org.freedesktop.DBus"
 const GNOME_LOOK: str = "org.gnome.desktop.interface"
 const GNOME_WINDOWS: str = "org.gnome.desktop.wm.preferences"
@@ -87,6 +90,7 @@ pub fn Desktop.open(uid: u32) -> Desktop needs { std.sys.Env, std.sys.Net, std.o
     d.call(.Hello, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "Hello" }, dbus.Writer.new())
     for rule in [
         "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'"
+        "type='signal',interface='$REQUEST',member='Response'"
         "type='signal',interface='$NOTES',member='ActivationToken'"
         "type='signal',interface='$NOTES',member='ActionInvoked'"
         "type='signal',interface='$NOTES',member='NotificationClosed'"
@@ -183,6 +187,7 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
                     d.shown.retain({ s => s.id != id })
                     d.shown.push(Shown { id, host: host.clone(), block: block.clone() })
                 }
+                .Theme => if failed { u.no_chooser() } else if m.body.len() > 0 && m.body[0] is .Text(path) { d.choosers.push(path.clone()) }
                 .Link(url) => if failed { u.out.push(.RunOpener(url.clone())) }
                 .HandOver => d.handed = .Some(!failed)
                 _ => {}
@@ -193,6 +198,12 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
             if m.member == "SettingChanged" && m.body.len() == 3 && m.body[0] is .Text(space) && m.body[1] is .Text(key) && (d.gnome || !space.starts_with("org.gnome.")) {
                 d.look.take(space, key, m.body[2])
                 d.show_look(mut u)
+            }
+            if m.iface == REQUEST && m.member == "Response" {
+                let .Some(i) = d.choosers.find_index({ c => c == m.path }) else { return }
+                drop_at(mut d.choosers, i)
+                if chosen_file(m.body) is .Some(url) { u.out.push(.TakeTheme(url)) }
+                return
             }
             if m.body.is_empty() || !(m.body[0] is .Num(_)) { return }
             let .Num(id) = m.body[0] else { return }
@@ -364,8 +375,38 @@ pub fn Desktop.open_url(mut d: Desktop, url: str) -> bool needs { std.sys.Net } 
     true
 }
 
+/// Asks for a theme file in the desktop's file chooser, which starts in `folder` if that isn't empty. False without a bus.
+fn Desktop.choose_theme(mut d: Desktop, folder: str) -> bool needs { std.sys.Net } {
+    if d.fd is .None { return false }
+    let w = dbus.Writer.new()
+    w.text("")
+    w.text("Import Theme")
+    let options = w.open(8)
+    w.entry_text("accept_label", "Import")
+    if !folder.is_empty() { w.entry_path("current_folder", folder) }
+    w.shut(options)
+    d.call(.Theme, dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: "org.freedesktop.portal.FileChooser", member: "OpenFile", sig: "ssa{sv}" }, w)
+    d.send()
+    true
+}
+
+/// Without a file chooser the person can still put a theme in its folder.
+fn Ui.no_chooser(mut u: Ui) {
+    u.toast = "There is no file chooser here. Put the theme in the folder that opens."
+    u.dirty = true
+    u.out.push(.OpenThemes)
+}
+
+/// The address of the file in a file chooser's answer, unless the person canceled.
+fn chosen_file(body: Vec<dbus.Value>) -> Option<str> {
+    if body.len() != 2 || body[0] != dbus.Value.Num(0) { return .None }
+    let .List(all) = body[1] else { return .None }
+    for e in all { if e is .Entry(kv) && kv.len() == 2 && kv[0] == dbus.Value.Text("uris") && kv[1] is .List(urls) && urls.len() > 0 && urls[0] is .Text(url) { return .Some(url.clone()) } }
+    .None
+}
+
 pub fn Desktop.close(move d: Desktop) needs { std.sys.Net } {
-    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, look: _, has_bus: _, gnome: _, notes: _, icon: _, named: _, handed: _ } = move d
+    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, icon: _, named: _, handed: _ } = move d
     if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
 }
 
@@ -429,6 +470,15 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
         .OpenConfig => {
             cfg.start_file()
             if !run_opener(cfg.path) { u.toast = "Can't open ${cfg.path}."; u.dirty = true }
+        }
+        .ImportTheme => if !d.choose_theme(cfg.themes_nearby()) { u.no_chooser() }
+        .TakeTheme(url) => {
+            let path = path_in_url(url, read_file("/proc/sys/kernel/hostname").trim())
+            if path.is_empty() { u.toast = "That file is on another computer."; u.dirty = true } else { cfg.add_theme(mut u, path) }
+        }
+        .OpenThemes => {
+            let dir = cfg.themes_dir()
+            if (try std.sys.Fs.make_dir_all(dir)) is .Err(_) || !run_opener(dir) { u.toast = "Can't open $dir."; u.dirty = true }
         }
         .SaveKey { key, val, text } => cfg.save_key(mut u, key, val, text)
         .SaveKeys(all) => cfg.save_shortcuts(mut u, all)

@@ -1,0 +1,78 @@
+/// The person's own themes: files in a folder beside the config, which are read again when they change.
+namespace app
+
+/// A file in the folder, and what tells that it changed.
+@derive(Eq)
+struct ThemeFile { name: str, stamp: str }
+
+const THEMES_MAX: u64 = 100
+const THEME_MAX: u64 = 256 * 1024
+
+fn ConfigFile.themes_dir(c: ConfigFile) -> str { std.path.join(std.path.parent(c.path) ?? "", "themes") }
+
+/// The files in the folder by name: one more than are read, if there are that many.
+fn theme_files(dir: str) -> Vec<ThemeFile> needs { std.sys.Fs } {
+    let out: Vec<ThemeFile> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if out.len() > THEMES_MAX { break }
+        // An editor's own files.
+        if e.name.starts_with(".") || e.name.ends_with("~") { continue }
+        let path = std.path.join(dir, e.name)
+        let s = std.sys.Fs.stat(std.sys.Fs.resolve(path) ?? path) ?? continue
+        if s.mode & 0o170000 == 0o100000 { out.push(ThemeFile { name: e.name.clone(), stamp: "${s.modified.ns} ${s.len} ${s.inode}" }) }
+    }
+    out
+}
+
+fn read_theme_file(path: str) -> Result<(settings.TermPalette, str), str> needs { std.sys.Fs } {
+    let text = match try std.sys.Fs.read_regular_bounded(path, THEME_MAX) {
+        .Ok(b) => std.text.from_utf8_lossy(b.view_of())
+        .Err(e) => return .Err(if e.kind is .Invalid | .IsDir { "it isn't a file of at most 256 KB." } else { "${e.kind.message()}." })
+    }
+    match settings.read_theme(text) { .Ok(t) => .Ok((t.clone(), text)), .Err(why) => .Err(why.clone()) }
+}
+
+fn ConfigFile.read_themes(c: ConfigFile, mut u: Ui) needs { std.sys.Fs } {
+    u.themes = []
+    u.theme_problems = []
+    for i in 0..std.num.min(c.themes.len(), THEMES_MAX) {
+        let file = c.themes[i].name.clone()
+        match read_theme_file(std.path.join(c.themes_dir(), file)) {
+            .Ok(got) => {
+                let name = settings.free_name(settings.theme_name(file)) { n => settings.theme_names(u.themes, got.0.dark).contains(n) }
+                u.themes.push(settings.TermPalette { name, ..got.0.clone() })
+            }
+            .Err(why) => u.theme_problems.push("Theme ${model.clean_line(file)}: $why")
+        }
+    }
+    if c.themes.len() > THEMES_MAX { u.theme_problems.push("Only the first $THEMES_MAX files in ${c.themes_dir()} are used.") }
+}
+
+/// Copies a theme file into the folder and chooses it for dark or light, whichever it is.
+fn ConfigFile.add_theme(mut c: ConfigFile, mut u: Ui, path: str) needs { std.sys.Fs } {
+    u.dirty = true
+    let _ = c.look(mut u, c.looked_ns + CONFIG_LOOK_NS)
+    let file = model.base_name(path)
+    let (t, text) = match read_theme_file(path) {
+        .Ok(got) => got.clone()
+        .Err(why) => { u.toast = "Can't import ${model.clean_line(file)}: $why"; return }
+    }
+    let name = settings.theme_name(cut(settings.theme_name(file), 40))
+    // The same file once more is only chosen again.
+    if u.themes.find_index({ x => x.c == t.c && x.dark == t.dark && x.name.starts_with(name) }) is .Some(i) { name = u.themes[i].name.clone() } else {
+        if c.themes.len() >= THEMES_MAX { u.toast = "There are already $THEMES_MAX themes in ${c.themes_dir()}."; return }
+        name = settings.free_name(name) { n => settings.theme_names(u.themes, t.dark).contains(n) || c.themes.any({ f => settings.theme_name(f.name) == n }) }
+        let to = std.path.join(c.themes_dir(), if settings.is_iterm(text) { "$name.itermcolors" } else { name.clone() })
+        if !write_file(to, text) { u.toast = "Can't write $to."; return }
+        let _ = c.look(mut u, c.looked_ns + CONFIG_LOOK_NS)
+    }
+    u.toast = "$name is your ${if t.dark { "dark" } else { "light" }} theme now."
+    c.save_key(mut u, if t.dark { "dark_theme" } else { "light_theme" }, name, true)
+}
+
+/// Where the file chooser starts: with Ghostty's themes, if they are here.
+fn ConfigFile.themes_nearby(c: ConfigFile) -> str needs { std.sys.Fs } {
+    let config = std.path.parent(std.path.parent(c.path) ?? "") ?? ""
+    for dir in [std.path.join(config, "ghostty/themes"), "/usr/share/ghostty/themes", "/usr/local/share/ghostty/themes"] { if std.sys.Fs.exists(dir) ?? false { return dir.clone() } }
+    ""
+}

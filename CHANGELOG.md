@@ -7,6 +7,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### New
 
+- **Import color themes:** Add a theme from Ghostty or iTerm in `Settings > Themes`, or drop its file into `~/.config/rex-blood/themes`. Edit the file and the colors change right away
 - **Tab numbers:** Hold `Alt` or `Ctrl+Shift` and each tab shows the number that takes you there
 - **Drop folders and files into your shell on another computer:** They're copied into the folder you're in and their paths are typed for you, without replacing anything that's already there. Rex 1.1.0 or higher required
 - **Minimize floating panes:** Click the minus in the header or press `Ctrl+Alt+M`, and the pane waits in the lower right corner until you click it. The ones you minimized in Rex on another device show up there too

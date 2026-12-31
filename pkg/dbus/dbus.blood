@@ -63,6 +63,22 @@ pub fn Writer.entry_bool(mut w: Writer, key: str, v: bool) {
     w.u32(if v { 1 } else { 0 })
 }
 
+/// One with text, and one with a path the way the file chooser takes it: bytes that end with a 0.
+pub fn Writer.entry_text(mut w: Writer, key: str, v: str) {
+    w.align(8)
+    w.text(key)
+    w.sig("s")
+    w.text(v)
+}
+pub fn Writer.entry_path(mut w: Writer, key: str, v: str) {
+    w.align(8)
+    w.text(key)
+    w.sig("ay")
+    w.u32((v.len() + 1).to_u32())
+    w.out.push_str(v)
+    w.out.push_byte(0)
+}
+
 /// Starts an array: gives where its length goes. The items follow at `n`.
 pub fn Writer.open(mut w: Writer, n: u64) -> (u64, u64) {
     w.u32(0)

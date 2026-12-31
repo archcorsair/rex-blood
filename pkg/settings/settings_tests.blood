@@ -58,6 +58,26 @@ test "every setting key parses its own default" {
     }
 }
 
+test "theme files of Ghostty and iTerm are read, and bad ones say why" {
+    let .Ok(t) = read_theme("# mine\nfont-size = 13\nbackground = \"#fafafa\"\nforeground=#222\npalette = 1=#ff0000\npalette = 200=#nonsense\ncursor-color = cell-foreground\ncursor-text = 0000ff\nselection-background = #232323\n") else { assert false; return }
+    assert !t.dark && t.c[0] == 0xFAFAFA && t.c[1] == 0x222222 && t.c[5] == 0xFF0000 && t.cursor_text == .Some(0x0000FF)
+    // What isn't set is as in Ghostty, and the text of a selection stays readable.
+    assert t.c[2] == t.c[1] && t.c[4] == 0x1D1F21 && t.c[3] != 0x232323
+    let color = "<dict><key>Color Space</key><string>SPACE</string><key>Red Component</key><real>1</real><key>Green Component</key><real>0</real><key>Blue Component</key><real>0.5</real></dict>"
+    let plist = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>Ansi 9 Color</key>$color<key>Background Color</key>${color.replace(">1<", ">0<")}<key>Ansi 0 Color (Light)</key>$color</dict></plist>"
+    let .Ok(i) = read_theme(plist.replace("SPACE", "sRGB")) else { assert false; return }
+    assert i.dark && i.c[13] == 0xFF0080 && i.c[0] == 0x000080 && i.c[4] == 0x1D1F21
+    let .Ok(wide) = read_theme(plist.replace("SPACE", "P3")) else { assert false; return }
+    assert wide.c[13] >> 16 == 0xFF && wide.c[0] & 255 > 0x80
+    for bad in ["", "font-size = 13", "background = red", "background = #12345", "background = #ééé", "palette = #ffffff", "palette = 256=#ffffff", "palette = 1=", "<plist><dict></dict></plist>", plist.replace("0.5", "nan"), plist.replace(">1<", ">1e99<"), "<plist><dict><dict><key>Ansi Color</dict></dict></dict>"] {
+        let got = read_theme(bad)
+        assert got is .Err(_)
+    }
+    for n in [("Nord", "Nord"), ("Nord.conf", "Nord"), ("Ayu Light.itermcolors", "Ayu Light"), ("a.conf.TXT", "a"), (".conf", ".conf"), ("\x1b[31m", "[31m"), (" ", "Theme")] { assert theme_name(n.0) == n.1 && theme_name(n.1) == n.1 }
+    // The setting stays when its file goes.
+    assert Config.parse("dark_theme = \"Gone\"").config.dark_theme == "Gone" && terminal_theme([t], false, "Gone").name == DEFAULT_THEME
+}
+
 test "a font name can be typed with its spaces" {
     let c = Config {}
     let typed: str = ""

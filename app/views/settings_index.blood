@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 60] = [
+const SETTING_ROWS: [SettingRow; 61] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -21,6 +21,7 @@ const SETTING_ROWS: [SettingRow; 60] = [
     SettingRow { page: .Look, group: "Window", key: "desktop_title_bar", name: "Desktop title bar", note: "Show the desktop's own title bar above the toolbar", more: "window decorations" }
     SettingRow { page: .Look, group: "Panes", key: "pane_headers", name: "Pane headers", note: "Show each pane's program and folder" }
     SettingRow { page: .Look, group: "Panes", key: "animation", name: "Animations", note: "Panes move to their place, and pop in and out", more: "motion" }
+    SettingRow { page: .Themes, key: "import_theme", name: "Import Theme", note: "From Ghostty or iTerm", more: "itermcolors file folder custom colors palette" }
     SettingRow { page: .Themes, group: "Dark Mode", key: "dark_theme", name: "Dark theme", more: "colors" }
     SettingRow { page: .Themes, group: "Light Mode", key: "light_theme", name: "Light theme", more: "colors" }
     SettingRow { page: .Terminal, group: "Text", key: "font", name: "Font", note: "The fixed-width fonts on this computer", more: "typeface family monospace" }
@@ -100,7 +101,7 @@ fn Ui.has_row(u: Ui, r: SettingRow, want: str, notes: bool) -> bool {
     if r.key == "check_updates" && !u.update.own { return false }
     if r.key == "update_channel" && !u.update.has_tip { return false }
     if r.page is .Server && !u.has_server_row(r.key) { return false }
-    if r.key == "dark_theme" || r.key == "light_theme" { return !themes_found(r.key == "dark_theme", want).is_empty() }
+    if r.key == "dark_theme" || r.key == "light_theme" { return !u.themes_found(r.key == "dark_theme", want).is_empty() }
     has_words(std.text.ascii_lower_str(if notes { "${r.words()} ${r.note}" } else { r.words() }), want)
 }
 
@@ -143,10 +144,10 @@ fn action_group(a: settings.Action) -> str {
     }
 }
 
-fn themes_found(dark: bool, want: str) -> Vec<str> {
+fn Ui.themes_found(u: Ui, dark: bool, want: str) -> Vec<str> {
     let words = setting_row(if dark { "dark_theme" } else { "light_theme" }).words()
     let out: Vec<str> = []
-    for name in settings.theme_names(dark) { if has_words(std.text.ascii_lower_str("$words $name"), want) { out.push(name.clone()) } }
+    for name in settings.theme_names(u.themes, dark) { if has_words(std.text.ascii_lower_str("$words $name"), want) { out.push(name.clone()) } }
     out
 }
 

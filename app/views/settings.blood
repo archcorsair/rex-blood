@@ -32,8 +32,8 @@ fn settings_width(u: Ui) -> f32 { settings_rect(u).w - nav_width(u) - GAP - page
 
 /// The colors of Settings. What is on takes the theme's own blue, and the desktop's accent when the theme is the default one.
 fn Ui.settings_pal(u: Ui) -> Palette {
-    let name = if u.pal.dark { u.cfg.dark_theme.clone() } else { u.cfg.light_theme.clone() }
-    let accent = if name == settings.DEFAULT_THEME { u.pal.accent } else { ui.terminal.srgb_to_ui(terminal_theme(u.pal.dark, name).ansi[4], 1.0) }
+    let t = u.theme_for(u.pal.dark)
+    let accent = if t.name == settings.DEFAULT_THEME { u.pal.accent } else { ui.terminal.srgb_to_ui(terminal_theme(t).ansi[4], 1.0) }
     Palette { sheet: u.pal.pane, accent, on_accent: ink_on(accent), ..u.pal }
 }
 
@@ -362,7 +362,7 @@ fn Ui.blink_wake(u: Ui, now: u64) -> Option<u64> {
 
 /// Lines of a terminal in its own font, size and colors: each part with its color, and whether it is bold.
 priv fn preview(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, lines: [Vec<(str, ui.terminal.Srgb, bool)>], cursor: bool, p: Palette) {
-    let t = terminal_theme(p.dark, if p.dark { u.cfg.dark_theme } else { u.cfg.light_theme })
+    let t = terminal_theme(u.theme_for(p.dark))
     let (cw, ch) = (u.fonts.cell.cell_w, u.fonts.cell.cell_h)
     let h = std.f32.ceil(ch * lines.len().to_f32()) + 20.0
     let none = RowEnds { first: false, last: false }
@@ -387,7 +387,7 @@ priv fn preview(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, lines: [Vec<(str, 
 
 /// What a build prints, to see the font by.
 priv fn font_preview(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
-    let t = terminal_theme(p.dark, if p.dark { u.cfg.dark_theme } else { u.cfg.light_theme })
+    let t = terminal_theme(u.theme_for(p.dark))
     let bold: u64 = if u.cfg.bright_now(p.dark) { 8 } else { 0 }
     preview(u, mut v, "font_preview", w, [
         [("~/code", t.ansi[4], false), ("main", t.ansi[5], false), ("$", t.fg, false), ("make test", t.fg, false)]
@@ -398,7 +398,7 @@ priv fn font_preview(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
 
 /// A prompt with the cursor as it is set.
 priv fn cursor_preview(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
-    let t = terminal_theme(p.dark, if p.dark { u.cfg.dark_theme } else { u.cfg.light_theme })
+    let t = terminal_theme(u.theme_for(p.dark))
     preview(u, mut v, "preview", w, [[("~/code", t.ansi[4], false), ("$", t.fg, false)]], true, p)
 }
 
@@ -525,13 +525,20 @@ fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
 }
 
 fn page_themes(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
-    theme_grid(u, mut v, "dark_theme", u.cfg.dark_theme, true, w, p)
-    theme_grid(u, mut v, "light_theme", u.cfg.light_theme, false, w, p)
+    let (folder, add) = (row_button_w(mut v, "Open Folder"), row_button_w(mut v, "Import"))
+    setting(u, mut v, "import_theme", w, p, folder + 8.0 + add) { mut v =>
+        v.row("acts", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+            row_button(mut v, "folder", "Open Folder", p, false, .OpenThemes)
+            row_button(mut v, "b", "Import", p, false, .Do(.ImportTheme))
+        }
+    }
+    theme_grid(u, mut v, "dark_theme", true, w, p)
+    theme_grid(u, mut v, "light_theme", false, w, p)
 }
 
 /// The terminal palettes for one appearance, each on a card in its own colors.
-fn theme_grid(u: Ui, mut v: ui.View<Msg>, key: str, now: str, dark: bool, w: f32, p: Palette) {
-    let names = themes_found(dark, u.sought())
+fn theme_grid(u: Ui, mut v: ui.View<Msg>, key: str, dark: bool, w: f32, p: Palette) {
+    let (names, now) = (u.themes_found(dark, u.sought()), u.theme_for(dark).name)
     if names.is_empty() { return }
     let r = setting_row(key)
     let cols: u64 = if w < 480.0 { 3 } else { 4 }
@@ -552,7 +559,7 @@ fn theme_grid(u: Ui, mut v: ui.View<Msg>, key: str, now: str, dark: bool, w: f32
             at(mut v, "t$i", side + (i % cols).to_f32() * (cw + gap), head + (i / cols).to_f32() * each, cw, each - 6.0, ui.StyleId.none()) { mut v =>
                 v.on_click(.Set { key: key.clone(), val: names[i].clone(), text: true })
                 v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, names[i])
-                ring_box(mut v, cw, card_h, 12.0, on, p) { mut v => theme_picture(mut v, terminal_theme(dark, names[i]), cw - 8.0, card_h - 8.0, p) }
+                ring_box(mut v, cw, card_h, 12.0, on, p) { mut v => theme_picture(mut v, terminal_theme(settings.terminal_theme(u.themes, dark, names[i])), cw - 8.0, card_h - 8.0, p) }
                 under_picture(mut v, names[i], card_h + 1.0, cw, on, p)
             }
         }

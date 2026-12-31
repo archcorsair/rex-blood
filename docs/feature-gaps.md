@@ -37,7 +37,7 @@ Something looks as if it should work, or another client did something this app c
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
 | Several windows, tabs torn off into a window | mac/0.1.0-preview.18 | L | One window per process. New Window starts another one |
-| Import and edit themes | mac/0.1.0-preview.22 | L | 14 built-in themes |
+| Edit themes in the app | mac/0.1.0-preview.7 | L | Imported themes are files in `~/.config/rex-blood/themes`, and an editor changes them. Colors above the first 16 are the usual ones |
 | Quick terminal over other apps, global shortcut | mac/1.0.0-preview.3 | L | Layer shell and the desktop's shortcut portal |
 | Shortcuts, key sequences and actions from `init.lua` | mac/0.1.0-preview.8 | L | `client.keymap`, `client.action`. Keys already go out as `client.key` |
 | `rex open` and `rex do client.*` from a host act on this client | server/1.0.0 | L | `client.perform`, `client.reply` |

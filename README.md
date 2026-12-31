@@ -307,6 +307,10 @@ ssh_agent = ""              # the socket of the agent with your SSH keys, such a
 new_tab = "ctrl+shift+t"
 ```
 
+Color themes of your own go in `~/.config/rex-blood/themes`: Ghostty theme files, or `.itermcolors` files from iTerm. `Import` in
+Settings > Themes puts them there. A theme is called like its file, and its background decides whether it is a dark or a light one.
+Changes to the file apply when you save
+
 ## Known limits
 
 - Servers behind a login page can't be added
