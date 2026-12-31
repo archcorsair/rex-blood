@@ -11,6 +11,19 @@ Load the `contribute` skill in `.agents/skills/contribute/SKILL.md` before your 
 - Reuse what is there: look in `app/views/widgets.blood`, `pkg/model` and `pkg/settings` before you write a helper.
 - Add a test for a bug that happened or for something critical. Otherwise change tests only where a recipe or your change needs it.
 
+## Layout shifts
+
+When something you change can appear, go away, grow or move while the app runs, find out what shifts with it: the row it is in, the
+rows below, the container, and what the person is about to click. Then take the first of these that fits:
+
+1. Nothing shifts, because the room for it is always there or it lies on top.
+2. The shift is animated, with everything that shifts moving together. Reuse the pace of what moves nearby, such as `ROW_PACE`, start
+   from what is on screen now, and jump to the end when `u.calm` is set or `u.cfg.animation` is off.
+3. It jumps, because the person caused it and expects it at once, such as a page that opens.
+
+Name each shift in your summary, with what you chose and the other options, and ask if they want another one. Go on with your choice
+in the meantime. Look at frames from the middle of an animation, not only at its end.
+
 ## Guardrails
 
 - Real Rex servers are somebody's work. Test only against the private ones of `tools/dev/rex-server`.
