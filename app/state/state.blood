@@ -325,6 +325,11 @@ pub struct Ui {
     pub away: Away = .None
     pub way_back: Option<WayBack> = .None
     pub toast: str = ""
+    /// The link to copy that belongs to the toast with this text.
+    pub toast_link: Option<(str, str)> = .None
+    /// Ports of other hosts that lead here, and how many there ever were, which numbers them.
+    pub forwards: Vec<Forward> = []
+    pub forwarded: u64 = 0
     pub update: Updates = Updates {}
     pub whats_new: Notes = Notes {}
     pub guide: Guide = Guide {}
@@ -498,6 +503,11 @@ pub enum Msg {
     CancelUpload(u64)
     ClearUploads(str)
     CancelDownload(u64)
+    CloseForward(u64)
+    /// All of a host, or of every host.
+    CloseForwards(str)
+    /// The button of the toast about a new forward.
+    CopyForward
     /// The button of the toast about a new version.
     UpdateNext
     CloseUpdate

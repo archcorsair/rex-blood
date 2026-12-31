@@ -31,6 +31,7 @@ priv struct Hub {
     now: u64
     conns: Vec<Conn>
     next_key: u64 = 1
+    doors: Vec<Door>
     notes: std.sync.Sink<Note>
     /// Something went to the UI since it was last woken.
     noisy: bool = false
@@ -100,6 +101,27 @@ priv fn hub_close(mut hub: Hub, mut key: u64, linger: u64) {
         hub.conns[i].paused = false
         hub.conns[i].hungry = false
     }
+}
+
+/// Says goodbye once the server has answered the requests `ids`, or halfway through `linger`.
+priv fn hub_part(mut hub: Hub, mut key: u64, linger: u64, move control: wire.Control, move ids: Vec<u64>) {
+    let found = conn_index(hub, key)
+    key = 0
+    if found is .Some(i) {
+        hub.conns[i].closing = hub.now + linger
+        hub.conns[i].parting = .Some(Parting { control, ids, by: hub.now + linger / 2 })
+    }
+}
+
+/// Reads an answer that a goodbye waits for.
+priv fn conn_parting(mut c: Conn, text: str) {
+    let .Some(p) = std.mem.replace(mut c.parting, .None) else { return }
+    match try p.control.receive(text) {
+        .Ok(.Some(.Response { id, .. })) | .Ok(.Some(.Refused { id, .. })) => p.ids.retain({ x => x != id }),
+        .Ok(_) => (),
+        .Err(_) => p.ids.clear(),
+    }
+    if p.ids.is_empty() { socket_close(mut c.ws) } else { c.parting = .Some(move p) }
 }
 
 priv fn hub_pause(mut hub: Hub, key: u64, paused: bool) {

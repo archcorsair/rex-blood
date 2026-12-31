@@ -176,6 +176,8 @@ pub fn Event.host(e: Event) -> u32 {
         .Uploading { host, .. } => host,
         .Downloading { host, .. } => host,
         .Attached { host, .. } => host,
+        .Forwarded { host, .. } => host,
+        .ForwardEnded { host, .. } => host,
         .Restored { host, .. } => host,
         .Output { host, .. } => host,
         .Resized { host, .. } => host,

@@ -37,6 +37,7 @@ priv fn run_worker(move start: Start)
             options,
             now: std.sys.Clock.now(),
             conns: Vec.new_linear<Conn>(),
+            doors: Vec.new_linear<Door>(),
             notes,
             inbox: back,
             waker,
@@ -72,15 +73,17 @@ priv fn run_worker(move start: Start)
             std.sys.IoError { .. } => std.sys.Clock.sleep(std.time.millis(20)),
         }
         w.hub.now = std.sys.Clock.now()
-        for e in wakes { if e.token.raw != WAKE { step_key(mut w, e.token.raw, e.writable || e.error || e.hangup) } }
+        for e in wakes { if e.token.raw != WAKE && !step_door(mut w.hub, e) { step_key(mut w, e.token.raw, e.writable || e.error || e.hangup) } }
         step_buffered(mut w)
         hub_reap(mut w.hub, false)
     }
     close_fd(move bell)
     let Worker { hub, .. } = move w
-    let Hub { conns, notes: sink, inbox: way_back, waker: bellman, lookups, roots, .. } = move hub
+    let Hub { conns, doors, notes: sink, inbox: way_back, waker: bellman, lookups, roots, .. } = move hub
     while (try conns.pop()).ok() is .Some(c) { conn_drop(move c) }
     conns.drain_with({ move c => conn_drop(move c) })
+    while (try doors.pop()).ok() is .Some(d) { door_drop(move d) }
+    doors.drain_with({ move d => door_drop(move d) })
     while (try lookups.pop()).ok() is .Some(t) { t.join() }
     lookups.drain_with({ move t => t.join() })
     if move roots is .Some(shared) { shared.release() }
@@ -144,6 +147,9 @@ priv fn obey(mut w: Worker, serial: u64, move command: Command) needs { std.sys.
         if command is .Call { call, .. } | .Upload { call, .. } | .SendDrop { call, .. } | .Download { call, .. } {
             hub_emit(mut w.hub, serial, 64, .Reply { host: id, call, seq: 0, result: .Err(.Offline) })
         }
+        if command is .Forward { forward, .. } {
+            hub_emit(mut w.hub, serial, 64, .ForwardEnded { host: id, forward, fault: .Some(.Offline) })
+        }
         return
     }
     if command is .RemoveHost { .. } {
@@ -172,6 +178,8 @@ priv fn command_host(c: Command) -> u32 {
         .Feed { host, .. } => host,
         .Download { host, .. } => host,
         .CancelDownload { host, .. } => host,
+        .Forward { host, .. } => host,
+        .CloseForward { host, .. } => host,
         .Input { host, .. } => host,
     }
 }
@@ -190,12 +198,12 @@ priv fn add_host(mut w: Worker, serial: u64, id: u32, url: str, session: Option<
     w.hosts.push(move h)
 }
 
-priv fn remove_host(mut w: Worker, i: u64) {
+priv fn remove_host(mut w: Worker, i: u64) needs { std.sys.Net } {
     host_close(mut w.hosts[i], mut w.hub, SECOND)
     let _ = w.hosts.try_remove(i)
 }
 
-priv fn host_obey(mut h: Host, mut hub: Hub, move command: Command) needs { std.sys.Random } fails { Fault } {
+priv fn host_obey(mut h: Host, mut hub: Hub, move command: Command) needs { std.sys.Net, std.sys.Random } fails { Fault } {
     match move command {
         .AddHost { .. } | .RemoveHost { .. } => (),
         .Reconnect { .. } => host_retry(mut h, mut hub),
@@ -207,6 +215,8 @@ priv fn host_obey(mut h: Host, mut hub: Hub, move command: Command) needs { std.
         .Feed { call, data, last, .. } => upload_more(mut h, call, move data, last),
         .Download { session, block, call, path, .. } => host_download(mut h, mut hub, call, session, block, path)?,
         .CancelDownload { call, .. } => download_cancel(mut h, mut hub, call),
+        .Forward { forward, session, to, port, local, block, .. } => host_forward(mut h, mut hub, forward, session, to, port, local, block),
+        .CloseForward { forward, .. } => host_unforward(mut h, mut hub, forward)?,
         .OpenTerminal { session, block, size, .. } => {
             for p in mut h.panes {
                 if p.block != block { continue }
@@ -232,11 +242,19 @@ priv fn host_obey(mut h: Host, mut hub: Hub, move command: Command) needs { std.
 /// Sends what is queued, drops what is over, and tells the poller what to watch. True when a
 /// connection has data the poller won't announce.
 priv fn settle(mut w: Worker, mut poller: std.sys.Poller, mut next: u64) -> bool needs { std.sys.Net, std.sys.Poll } {
-    let busy = false
+    let busy = doors_watch(mut w.hub, mut poller)
     let i: u64 = 0
     while i < w.hub.conns.len() {
         let key = w.hub.conns[i].key
         let closing = w.hub.conns[i].closing
+        if w.hub.conns[i].parting is .Some(p) {
+            if w.hub.now >= p.by {
+                w.hub.conns[i].parting = .None
+                socket_close(mut w.hub.conns[i].ws)
+            } else {
+                next = std.num.min(next, p.by)
+            }
+        }
         let fault: Option<Fault> = try {
             conn_write(mut w.hub.conns[i])?
             conn_watch(mut w.hub.conns[i], mut poller)?
@@ -276,9 +294,20 @@ priv fn conn_failed(mut w: Worker, key: u64, move fault: Fault) needs { std.sys.
         }
         for u in mut w.hosts[i].uploads { if u.conn == key { upload_lost(mut u, fault); u.conn = 0 } }
         for d in mut w.hosts[i].downloads { if d.conn == key { download_lost(mut d, fault); d.conn = 0 } }
+        for r in mut w.hosts[i].relays { if r.conn == key { r.lost = true; r.conn = 0 } }
     }
     let gone = key
     hub_drop(mut w.hub, mut gone)
+}
+
+/// Notes what the poller saw at a socket on this computer. The next tick of its host does the rest.
+/// False when it is none of those.
+priv fn step_door(mut hub: Hub, e: std.sys.PollEvent) -> bool {
+    let .Some(d) = door_index(hub, e.token.raw) else { return false }
+    if e.readable || e.hangup { hub.doors[d].readable = true }
+    if e.writable || e.hangup { hub.doors[d].writable = true }
+    if e.error { hub.doors[d].broken = true }
+    true
 }
 
 /// Connections whose data already left the socket.
@@ -299,7 +328,10 @@ priv fn step_key(mut w: Worker, key: u64, writable: bool) needs { std.sys.Net, s
     } catch { f => Option<Fault>.Some(f) }
     if w.hub.conns[c].closing > 0 {
         // Nobody listens any more. The peer's goodbye ends it.
-        for m in arrived { if m is .Closed(_) { fault = .Some(.Dropped) } }
+        for m in arrived {
+            if m is .Closed(_) { fault = .Some(.Dropped) }
+            if m is .Text(text) { conn_parting(mut w.hub.conns[c], text) }
+        }
     } else {
         let refused = deliver(mut w, key, move arrived)
         if refused is .Some(_) { fault = move refused }
@@ -324,6 +356,10 @@ priv fn deliver(mut w: Worker, key: u64, move arrived: Vec<Incoming>) -> Option<
             }
             if w.hosts[i].downloads.find_index({ d => d.conn == key }) is .Some(at) {
                 download_incoming(mut w.hosts[i], at, mut w.hub, move m)?
+                continue
+            }
+            if w.hosts[i].relays.find_index({ r => r.conn == key }) is .Some(at) {
+                relay_incoming(mut w.hosts[i], at, mut w.hub, move m)?
                 continue
             }
             let at = w.hosts[i].panes.find_index({ p => p.conn == key }) ?? { return .None }

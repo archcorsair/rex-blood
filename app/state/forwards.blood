@@ -1,0 +1,119 @@
+/// Ports of other hosts that lead here, so that a link to `localhost` in their terminals opens in this computer's browser.
+namespace app
+
+/// A port of a host's machine, and the one here that leads to it.
+pub struct Forward {
+    pub id: u64, pub host: str, pub session: str
+    /// Where it leads, as the host's machine sees it.
+    pub to: str, pub port: u16
+    /// 0 until something listens here.
+    pub here: u16 = 0
+    /// What stands for it on the server.
+    pub block: str = ""
+    /// Links to open once it is there.
+    pub links: Vec<str> = []
+}
+
+/// Where a link leads that means the machine it was printed on, or nothing.
+fn own_port(url: str) -> Option<(str, u16)> {
+    let v = std.url.parse_view(url) ?? return .None
+    let usual: u16 = match std.text.lower(v.scheme) { "http" => 80, "https" => 443, _ => return .None }
+    let to: str = match std.text.lower(v.host) {
+        "localhost" => "localhost", "127.0.0.1" | "0.0.0.0" => "127.0.0.1", "[::1]" | "[::]" => "::1", _ => return .None
+    }
+    let port = v.port ?? usual
+    if port == 0 { .None } else { .Some((to, port)) }
+}
+
+/// The same link on this computer. A page may care whether it is called `localhost`.
+fn link_here(url: str, port: u16) -> str {
+    let v = std.url.parse_view(url) ?? return url.clone()
+    let user = if v.userinfo.is_empty() { "" } else { "${v.userinfo}@" }
+    let name: str = if std.text.lower(v.host) == "localhost" { "localhost" } else { "127.0.0.1" }
+    let query = if v.query is .Some(q) { "?$q" } else { "" }
+    let part = if v.fragment is .Some(f) { "#$f" } else { "" }
+    "${v.scheme}://$user$name:$port${v.path}$query$part"
+}
+
+/// Opens a link to the machine of another host through a forward. False when it is not such a link.
+fn Ui.open_forwarded(mut u: Ui, host: str, url: str) -> bool {
+    let .Some(h) = u.m.host_ix(host) else { return false }
+    let .Some((to, port)) = own_port(url) else { return false }
+    if u.m.hosts[h].kind is .Local { return false }
+    u.dirty = true
+    if !(u.m.hosts[h].conn is .Online) { u.toast = "${u.m.hosts[h].name} is not connected."; return true }
+    if u.forwards.find_index({ f => f.host == host && f.to == to && f.port == port }) is .Some(i) {
+        if u.forwards[i].here > 0 { u.out.push(.OpenUrl(link_here(url, u.forwards[i].here))) } else if !u.forwards[i].links.contains(url) { u.forwards[i].links.push(url.clone()) }
+        return true
+    }
+    u.forwarded += 1
+    u.forwards.push(Forward { id: u.forwarded, host: host.clone(), session: u.m.session.clone(), to, port, links: [url.clone()] })
+    u.out.push(.Forward(u.forwarded))
+    true
+}
+
+/// Something listens here now, or again after the host was gone.
+pub fn Ui.forward_ready(mut u: Ui, host: str, id: u64, here: u16, block: str) {
+    let .Some(i) = u.forwards.find_index({ f => f.id == id && f.host == host }) else { return }
+    let first = u.forwards[i].here == 0
+    u.forwards[i].here = here
+    u.forwards[i].block = block.clone()
+    let links = std.mem.replace(mut u.forwards[i].links, [])
+    for url in links { u.out.push(.OpenUrl(link_here(url, here))) }
+    u.dirty = true
+    if !first || links.is_empty() { return }
+    let port = u.forwards[i].port
+    u.toast = "Forwarding port $port from ${u.host_label(host)}${if here == port { "" } else { " to port $here here" }}."
+    u.toast_link = .Some((u.toast.clone(), link_here(links[0], here)))
+}
+
+/// A forward ended without the person's doing, or never began.
+pub fn Ui.forward_over(mut u: Ui, host: str, id: u64, fault: Option<link.CallError>) {
+    let .Some(i) = u.forwards.find_index({ f => f.id == id && f.host == host }) else { return }
+    let f = u.forwards[i].clone()
+    drop_at(mut u.forwards, i)
+    let name = u.host_label(host)
+    let why = if fault is .Some(e) { " ${call_error(e)}" } else { "" }
+    // The server doesn't know what a forward is.
+    let old = fault is .Some(.Api(e)) && e.code == "not_found"
+    u.toast = if old { "Forwarding a port needs Rex 1.0.0 or newer on $name." } else if f.here == 0 { "Can't forward port ${f.port} from $name.$why" } else { "Port ${f.port} from $name is no longer forwarded.$why" }
+    u.dirty = true
+}
+
+fn Ui.close_forward(mut u: Ui, id: u64) {
+    let .Some(i) = u.forwards.find_index({ f => f.id == id }) else { return }
+    u.out.push(.CloseForward { host: u.forwards[i].host.clone(), id })
+    drop_at(mut u.forwards, i)
+    u.dirty = true
+}
+
+/// Closes all forwards of a host, or those of every host.
+fn Ui.close_forwards(mut u: Ui, host: str) {
+    for f in u.forwards.clone() { if host.is_empty() || f.host == host { u.close_forward(f.id) } }
+}
+
+/// Whether a block stands for a forward of this window. Nothing runs in it.
+fn Ui.is_forward(u: Ui, host: str, block: str) -> bool { u.forwards.any({ f => f.host == host && f.block == block }) }
+
+fn Forward.title(f: Forward) -> str { if f.to.contains(":") { "[${f.to}]:${f.port}" } else { "${f.to}:${f.port}" } }
+
+fn Forward.note(f: Forward) -> str { if f.here == 0 || f.here == f.port { "" } else { "port ${f.here} here" } }
+
+/// The lines of a host's menu that close its forwards.
+fn forward_items(u: Ui, host: str) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for f in u.forwards { if f.host == host { out.push(Item { title: f.title(), hint: f.note(), msg: .CloseForward(f.id) }) } }
+    if out.len() > 1 { out.push(gap()); out.push(Item { title: "Close All", msg: .CloseForwards(host.clone()) }) }
+    out
+}
+
+/// The forwards of every host, to close one of them or all.
+fn forward_rows(u: Ui, want: str) -> Vec<PickRow> {
+    let out: Vec<PickRow> = []
+    for f in u.forwards {
+        let (name, host, note) = (f.title(), u.host_label(f.host), f.note())
+        if has_words(std.text.ascii_lower_str("$name $host $note"), want) { out.push(PickRow { kind: .Forward, name, note: if note.is_empty() { host } else { "$host, $note" }, host: f.host.clone(), forward: f.id }) }
+    }
+    if out.len() > 1 && want.is_empty() { out.push(PickRow { kind: .Forward, name: "Close All Port Forwards" }) }
+    out
+}

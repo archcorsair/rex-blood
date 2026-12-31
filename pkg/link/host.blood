@@ -44,6 +44,12 @@ priv enum Purpose {
     Resize { block: str, indirect: bool }
     Upload { call: u64 }
     Download { call: u64 }
+    /// A new block for a forward, or its old one.
+    Dial { forward: u64, session: str }
+    Claim { forward: u64, block: str }
+    Relay { door: u64 }
+    /// A forward's block isn't needed any more.
+    Release
     Typing
 }
 
@@ -86,6 +92,8 @@ priv struct Host {
     panes: Vec<Pane> = []
     uploads: Vec<Upload> = []
     downloads: Vec<Download> = []
+    forwards: Vec<Forward> = []
+    relays: Vec<Relay> = []
     unread: u64 = 0
     paused: bool = false
 }
@@ -129,6 +137,7 @@ priv fn host_tick(mut h: Host, mut hub: Hub) -> u64
     }
     next = std.num.min(next, uploads_tick(mut h, mut hub))
     next = std.num.min(next, downloads_tick(mut h, mut hub))
+    next = std.num.min(next, forwards_tick(mut h, mut hub))
     let full = h.unread > HOST_UNREAD
     if full != h.paused {
         h.paused = full
@@ -230,7 +239,7 @@ priv fn host_lost(mut h: Host, mut hub: Hub, move fault: Fault) needs { std.sys.
 }
 
 /// Ends everything that needed the control connection.
-priv fn host_offline(mut h: Host, mut hub: Hub, answer: CallError) {
+priv fn host_offline(mut h: Host, mut hub: Hub, answer: CallError) needs { std.sys.Net } {
     h.control = .None
     h.held = []
     h.passes = []
@@ -243,6 +252,7 @@ priv fn host_offline(mut h: Host, mut hub: Hub, answer: CallError) {
     while h.inputs.pop_front() is .Some(q) { host_mute(mut h, mut hub, q.block) }
     h.input_bytes = 0
     for p in mut h.panes { pane_offline(mut p) }
+    forwards_offline(mut h, mut hub)
     for u in mut h.uploads { hub_close(mut hub, mut u.conn, SECOND) }
     for u in std.mem.replace(mut h.uploads, []) {
         host_emit(mut h, mut hub, 0, .Reply { host: h.id, call: u.call, seq: 0, result: .Err(answer.clone()) })
@@ -439,6 +449,8 @@ priv fn host_pending(mut h: Host, id: u64) -> Option<Purpose> {
 
 priv fn host_deliver(mut h: Host, mut hub: Hub, e: wire.ServerEvent) {
     let event = rexapi.Event.parse(e.json) ?? rexapi.Event.Unknown(rexapi.UnknownEvent { name: e.name.clone(), payload: e.json.clone() })
+    if event is .Session { session_id, event: .BlockClosed(b) } { forward_gone(mut h, session_id, b.block_id) }
+    if event is .SessionDestroyed(id) { for f in mut h.forwards { if f.session == id { f.over = true } } }
     host_emit(mut h, mut hub, e.json.len(), .Server { host: h.id, seq: e.seq, event })
 }
 
@@ -474,6 +486,26 @@ priv fn host_answer(mut h: Host, mut hub: Hub, move what: Purpose, seq: u64, mov
             let ticket = try { wire.Ticket.parse(r.ticket ?? "")? } catch { e => fail wire_fault(e) }
             download_ticket(mut h, call, move ticket, std.num.max(r.size, 0).to_u64())
         }
+        .Dial { forward, session } => {
+            let block = try { std.json.Cursor.new(std.bytes.of_str(payload)).field("block_id")?.as_str()? } catch {
+                std.json.Bad { .. } => fail .Protocol { why: "a new_block result without a block" },
+            }
+            if h.forwards.any({ f => f.id == forward }) {
+                forward_ready(mut h, mut hub, forward, block)
+            } else {
+                // Closed while the server was at it.
+                host_ask(mut h, mut hub, "block.close", close_payload(session, block), .Release)?
+            }
+        }
+        .Claim { forward, block } => forward_ready(mut h, mut hub, forward, block),
+        .Relay { door } => {
+            let text = try { std.json.Cursor.new(std.bytes.of_str(payload)).field("ticket")?.as_str()? } catch {
+                std.json.Bad { .. } => fail .Protocol { why: "a data.connect result without a ticket" },
+            }
+            let ticket = try { wire.Ticket.parse(text)? } catch { e => fail wire_fault(e) }
+            relay_ticket(mut h, door, move ticket)
+        }
+        .Release => (),
         .Typing => { h.typing -= 1 }
     }
 }
@@ -487,6 +519,7 @@ priv fn host_refused(mut h: Host, mut hub: Hub, move what: Purpose, seq: u64, mo
             for p in mut h.panes {
                 if p.session == session { if missing { p.over = .Some(.NotFound) } else { pane_penalty(mut p, mut hub, true) } }
             }
+            for f in mut h.forwards { if f.session == session { f.over = true; f.fault = .Some(.Api(error.clone())) } }
         }
         .Ticket { block } => {
             for p in mut h.panes {
@@ -508,6 +541,11 @@ priv fn host_refused(mut h: Host, mut hub: Hub, move what: Purpose, seq: u64, mo
         }
         .Upload { call } => upload_refused(mut h, call, move error),
         .Download { call } => download_refused(mut h, call, move error),
+        .Dial { forward, .. } => forward_failed(mut h, forward, error),
+        // The server lost its block, as after a restart. It gets a new one.
+        .Claim { forward, .. } => for f in mut h.forwards { if f.id == forward { f.block = ""; f.step = .Waiting } },
+        .Relay { door } => relay_refused(mut h, door),
+        .Release => (),
         // The block is gone, or a binding failed. Nobody waits for the answer.
         .Typing => { h.typing -= 1 }
     }
@@ -531,10 +569,14 @@ priv fn host_ready(mut h: Host, mut hub: Hub, seq: u64, payload: str) fails { Fa
 }
 
 /// Ends the host for good, with a goodbye on every connection.
-priv fn host_close(mut h: Host, mut hub: Hub, linger: u64) {
+priv fn host_close(mut h: Host, mut hub: Hub, linger: u64) needs { std.sys.Net } {
+    forwards_close(mut h, mut hub)
     let key = h.conn
     h.conn = 0
-    hub_close(mut hub, mut key, linger)
+    let last: Vec<u64> = []
+    for p in h.pending { if p.what is .Release { last.push(p.id) } }
+    let control = std.mem.replace(mut h.control, .None)
+    if !last.is_empty() && move control is .Some(c) { hub_part(mut hub, mut key, linger, move c, last) } else { hub_close(mut hub, mut key, linger) }
     for p in mut h.panes { hub_close(mut hub, mut p.conn, linger) }
     for u in mut h.uploads { hub_close(mut hub, mut u.conn, linger) }
     for d in mut h.downloads { hub_close(mut hub, mut d.conn, linger) }

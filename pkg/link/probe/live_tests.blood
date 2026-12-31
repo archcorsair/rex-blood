@@ -280,6 +280,11 @@ test "live stable: flood" {
 }
 
 @timeout(ms: 180000)
+test "live stable: forward" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("stable", "forward")? }
+}
+
+@timeout(ms: 180000)
 test "live stable: restart" {
     provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_restart("stable")? }
 }
@@ -317,6 +322,11 @@ test "live snapshot: resume" {
 @timeout(ms: 180000)
 test "live snapshot: flood" {
     provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("snapshot", "flood")? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot: forward" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_alone("snapshot", "forward")? }
 }
 
 @timeout(ms: 180000)
@@ -377,6 +387,11 @@ test "live snapshot: session over TCP" {
 @timeout(ms: 180000)
 test "live snapshot: session over TLS" {
     provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("snapshot", "session", .Tls)? }
+}
+
+@timeout(ms: 180000)
+test "live snapshot: forward over TLS" {
+    provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } { check_network("snapshot", "forward", .Tls)? }
 }
 
 @timeout(ms: 180000)

@@ -5,7 +5,7 @@ namespace app
 @derive(Copy, Eq, Show)
 pub enum ToastTone { Plain, News, Fault }
 
-/// What a toast says, with `note` as a second line. One with a button stays until somebody uses or closes it. `more` is a quieter
+/// What a toast says, with `note` as a second line. The one about a new version stays until somebody uses or closes it. `more` is a quieter
 /// button that leads to what is new, if there is room for it.
 @derive(Eq)
 pub struct ToastFace { pub tone: ToastTone = .Plain, pub icon: Option<Icon> = .None, pub busy: bool = false, pub text: str = "", pub note: str = "", pub button: str = "", pub more: str = "" }
@@ -31,7 +31,7 @@ priv fn Pop.next(p: Pop, want: Option<ToastFace>, now: u64, still: bool) -> Pop 
 
 /// What the upper toast says: a message for its time, or else how far a download is.
 fn Ui.said(u: Ui) -> Option<ToastFace> {
-    if !u.toast.is_empty() { return .Some(ToastFace { text: u.toast.clone() }) }
+    if !u.toast.is_empty() { return .Some(ToastFace { text: u.toast.clone(), button: if u.toast_link is .Some(l) && l.0 == u.toast { "Copy Link" } else { "" } }) }
     if u.slow_download() is .Some(i) { .Some(u.download_face(u.downloads[i])) } else { .None }
 }
 
@@ -96,8 +96,8 @@ fn ToastTone.tint(t: ToastTone, p: Palette) -> ui.Color {
 fn draw_toasts(u: Ui, mut v: ui.View<Msg>, strip: f32) {
     let up = u.tray_up() + u.guide_up()
     draw_pop(u, mut v, "update", u.pop_news, up, strip, .UpdateNext, .CloseUpdate)
-    let stop: Msg = if u.slow_download() is .Some(i) { .CancelDownload(u.downloads[i].call) } else { .Nothing }
-    draw_pop(u, mut v, "toast", u.pop_said, up + u.pop_news.part() * (u.pop_news.face.height() + TOAST_GAP), strip, move stop, .CloseToast)
+    let act: Msg = if !u.toast.is_empty() { .CopyForward } else if u.slow_download() is .Some(i) { .CancelDownload(u.downloads[i].call) } else { .Nothing }
+    draw_pop(u, mut v, "toast", u.pop_said, up + u.pop_news.part() * (u.pop_news.face.height() + TOAST_GAP), strip, move act, .CloseToast)
 }
 
 priv fn draw_pop(u: Ui, mut v: ui.View<Msg>, key: str, pop: Pop, up: f32, strip: f32, move go: Msg, move close: Msg) {

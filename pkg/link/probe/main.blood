@@ -77,6 +77,10 @@ priv linear struct Probe {
     hosts: Vec<Seen>
     panes: Vec<Shown>
     answers: Vec<Answer>
+    /// How often a forward was ready and ended, and its port.
+    forwarded: u64 = 0
+    unforwarded: u64 = 0
+    port: u16 = 0
     failed: bool = false
     began: u64
     step_began: u64
@@ -222,6 +226,11 @@ priv fn note(mut p: Probe, move event: link.Event) {
         }
         .Reply { call, result, .. } => p.answers.push(Answer { call, result: result.clone() }),
         .Server { event: e, .. } => note_change(mut p.hosts[host], e),
+        .Forwarded { port, .. } => {
+            p.forwarded += 1
+            p.port = port
+        }
+        .ForwardEnded { .. } => { p.unforwarded += 1 }
         _ => (),
     }
     let block = event.block()
@@ -688,6 +697,118 @@ priv fn scenario_flood(mut p: Probe, url: str) needs { std.sys.Net, std.sys.Poll
     run_line(mut p, "type", a, session, "echo pr$$((40+2))obe", "pr42obe")?
 }
 
+priv const LARGE: u64 = 16_777_216
+
+/// Leads a port here to one on the server's machine, which is this one.
+priv fn scenario_forward(mut p: Probe, url: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    connect(mut p, 0, url)?
+    let (session, _) = make_session(mut p, 0)?
+    let target = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) ?? {
+        step(mut p, "listen", false)?
+        return
+    }
+    let done = try forward_steps(mut p, url, session, target)
+    std.sys.Net.close_quiet(move target)
+    done?
+}
+
+priv fn forward_steps(mut p: Probe, url: str, session: str, target: std.os.Fd)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    let port = std.sys.Net.local_port(target) ?? 0
+    let _ = p.client.send(.Forward { host: 0, forward: 1, session: session.clone(), to: "127.0.0.1", port, local: port })
+    let ready = wait(mut p, 10_000) { q => q.forwarded == 1 }
+    step(mut p, "forward", ready && p.port != 0 && p.port != port)?
+    let (came, went) = pass_through(mut p, target)
+    step(mut p, "through the forward", came && went == LARGE && memory() < 400_000, ",\"bytes\":$went,\"peak_kb\":${memory()}")?
+    // The connection drops, and the forward outlives it.
+    let before = p.port
+    p.client.cut(0, "")
+    let again = wait(mut p, 20_000) { q => q.forwarded == 2 }
+    step(mut p, "forward again", again && p.port == before)?
+    let (came_again, more) = pass_through(mut p, target)
+    step(mut p, "through it again", came_again && more == LARGE)?
+    let _ = p.client.send(.CloseForward { host: 0, forward: 1 })
+    let _ = wait(mut p, 500) { _ => false }
+    step(mut p, "closed", !reachable(before))?
+    // A goodbye right behind the last request must not call it off.
+    connect(mut p, 1, url)?
+    let _ = p.client.send(.Forward { host: 1, forward: 1, session: session.clone(), to: "localhost", port, local: 0 })
+    let other = wait(mut p, 10_000) { q => q.forwarded == 3 }
+    let _ = p.client.send(.RemoveHost { host: 1 })
+    let _ = wait(mut p, 1000) { _ => false }
+    let left = ask(mut p, 0, "session.list_blocks", "{\"session_id\":${std.json.encode(session)}}")?
+    step(mut p, "goes with its host", other && !left.contains("superlogical.tunnel"))?
+    // Its session ends another one.
+    let _ = p.client.send(.Forward { host: 0, forward: 2, session: session.clone(), to: "localhost", port, local: 0 })
+    let second = wait(mut p, 10_000) { q => q.forwarded == 4 }
+    step(mut p, "second forward", second && reachable(p.port))?
+    let _ = ask(mut p, 0, "session.destroy", "{\"session_id\":${std.json.encode(session)}}")?
+    let over = wait(mut p, 10_000) { q => q.unforwarded == 1 }
+    step(mut p, "ends with its session", over && !reachable(p.port))?
+}
+
+priv fn reachable(port: u16) -> bool needs { std.sys.Net } {
+    match move (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)) {
+        .Ok(fd) => { std.sys.Net.close_quiet(move fd); true }
+        .Err(_) => false,
+    }
+}
+
+/// Connects through the forward, says a word and nothing more, and reads a long answer after a pause.
+/// Answers whether the word arrived, and how much of the answer did.
+priv fn pass_through(mut p: Probe, target: std.os.Fd) -> (bool, u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let near = std.sys.Net.connect(std.sys.SocketAddr.localhost(p.port), .None) ?? { return (false, 0) }
+    let far = std.sys.Net.accept(target) ?? {
+        std.sys.Net.close_quiet(move near)
+        return (false, 0)
+    }
+    let result = talk(mut p, near, far) ?? (false, 0)
+    std.sys.Net.close_quiet(move near)
+    std.sys.Net.close_quiet(move far)
+    result
+}
+
+priv fn talk(mut p: Probe, near: std.os.Fd, far: std.os.Fd) -> (bool, u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.send(near, b"word")?
+    std.sys.Net.shutdown_write(near)?
+    let word = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(far, mut word, 64)? > 0 {}
+    std.sys.Net.set_nonblocking(near, true)?
+    std.sys.Net.set_nonblocking(far, true)?
+    let block = std.bytes.Bytes.zeroed(65_536)
+    for i in 0u64..block.len() { block.set(i, (i % 251).to_u8()) }
+    let (sent, got): (u64, u64) = (0, 0)
+    let fine = (word.to_str() ?? "") == "word"
+    let begin = std.sys.Clock.now()
+    let read = std.bytes.Bytes.new()
+    let open = true
+    while open && std.sys.Clock.now() < begin + 30_000 * MS {
+        if sent < LARGE {
+            let from = sent % block.len()
+            match try std.sys.Net.send_vectored2(far, block.view_range(from, block.len()), []) {
+                .Ok(n) => {
+                    sent += n
+                    if sent == LARGE { std.sys.Net.shutdown_write(far)? }
+                    if sent < LARGE { continue }
+                }
+                .Err(_) => (),
+            }
+        }
+        // Nobody reads at first. The rest has to wait at its source.
+        if std.sys.Clock.now() < begin + 300 * MS { let _ = wait(mut p, 10) { _ => false }; continue }
+        read.clear()
+        match try std.sys.Net.recv_upto(near, mut read, 65_536) {
+            .Ok(n) => {
+                open = n > 0
+                for i in 0u64..n { fine = fine && read.byte(i) == ((got + i) % 65_536 % 251).to_u8() }
+                got += n
+            }
+            .Err(_) => { let _ = wait(mut p, 1) { _ => false } }
+        }
+    }
+    (fine && !open && sent == LARGE, got)
+}
+
 /// The most memory this process ever used, in KiB.
 priv fn memory() -> u64 needs { std.sys.Fs } {
     let text = std.sys.Fs.read_text("/proc/self/status") ?? ""
@@ -734,6 +855,7 @@ priv fn run_scenario(mut p: Probe, name: str, urls: Vec<str>)
         "session" => scenario_session(mut p, urls[0])?,
         "resume" => scenario_resume(mut p, urls[0])?,
         "flood" => scenario_flood(mut p, urls[0])?,
+        "forward" => scenario_forward(mut p, urls[0])?,
         "restart" => {
             let (session, block) = before_restart(mut p, urls[0])?
             during_restart(mut p, session, block)?
@@ -751,7 +873,7 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.sys.Threads.Live, std.os.Libc } {
         let args = std.os.args()
         if args.len() < 2 {
-            std.sys.Stdio.eprintln("usage: probe session|resume|restart|hosts|flood URL [URL]\nPROBE_CA names a PEM file with certificates to trust.")
+            std.sys.Stdio.eprintln("usage: probe session|resume|restart|hosts|flood|forward URL [URL]\nPROBE_CA names a PEM file with certificates to trust.")
             return 2
         }
         let ca: Option<str> = .None

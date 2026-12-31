@@ -70,6 +70,9 @@ pub enum Out {
     /// What is in a folder of a pane's machine, for the path lists, or to `open` it in a tab.
     ListDir { pub host: str, pub session: str, pub block: str, pub dir: str, pub prefix: str, pub open: bool }
     OpenUrl(str)
+    /// Let a port here lead to a host's, for the forward with this number.
+    Forward(u64)
+    CloseForward { pub host: str, pub id: u64 }
     /// Look whether the file behind a link in a pane is there.
     FindFile { pub host: str, pub block: str, pub link: ui.terminal.HoverLink }
     OpenFile(ui.terminal.LinkTarget)
@@ -268,6 +271,9 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .ToHere => u.way_back = .Some(WayBack {})
         .CopyText(s) => u.out.push(.Copy(s))
         .CancelUpload(call) => u.cancel_upload(call)
+        .CloseForward(id) => { u.close_overlay(); u.close_forward(id) }
+        .CloseForwards(host) => { u.close_overlay(); u.close_forwards(host) }
+        .CopyForward => { if u.toast_link is .Some(l) { u.out.push(.Copy(l.1.clone())) }; u.apply(.CloseToast) }
         .ClearUploads(block) => u.clear_uploads(block)
         .CancelDownload(call) => u.drop_download(call)
         .UpdateNext => u.update_next()
@@ -829,6 +835,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .AddHost => u.toggle(.AddHost { url: "", problem: "" })
         .PairDevice => if u.overlay is .Pair { u.step_back() } else { u.close_overlay(); u.open_pair() }
         .Reconnect => { u.close_overlay(); if !host.is_empty() { u.reconnect(host) } }
+        .ClosePortForward => u.toggle(u.pick(.Forwards, ""))
         .Disconnect => { u.close_overlay(); if can_leave(host) { u.out.push(.Disconnect(host)) } else { u.toast = "The server on this computer can't be disconnected." } }
         .Commands => u.toggle(.Commands { query: "", sel: 0 })
         .Settings => u.toggle(.Settings)
@@ -1211,7 +1218,7 @@ pub fn Ui.take_actions(mut u: Ui, i: u64, move acts: Vec<ui.terminal.PaneAction>
 fn Ui.open_link(mut u: Ui, host: str, block: str, link: ui.terminal.LinkTarget) {
     // The program never got the press, so it doesn't get the release either.
     u.grab = .Elsewhere
-    if link is .Url(url) && safe_url(url) { u.out.push(.OpenUrl(url.clone())); return }
+    if link is .Url(url) && safe_url(url) { if !u.open_forwarded(host, url) { u.out.push(.OpenUrl(url.clone())) }; return }
     if !u.may_be_file(host, block, link) { return }
     u.out.push(if u.is_here(host) { .OpenFile(link.clone()) } else { .Download { host: host.clone(), session: u.m.session.clone(), block: block.clone(), link: link.clone() } })
 }

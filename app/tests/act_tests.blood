@@ -446,6 +446,44 @@ test "Ctrl and a click open a link, also in a program that takes the mouse" {
     }
 }
 
+/// Clicks at the top left of pane `i` with Ctrl held, and answers which link opens.
+priv fn Rig.click_link(mut r: Rig, i: u64) -> str {
+    r.left = []
+    let b = r.u.body_of(r.rect(r.u.panes[i].block))
+    let m = r.u.panes[i].term.metrics
+    let (x, y) = (b.x + m.pad_x + 12.0, b.y + m.pad_y + 0.5 * m.cell_h)
+    r.send(ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods: CTRL, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: 0 }, .None)
+    r.release(x, y)
+    for o in r.left { if o is .OpenUrl(url) { return url.clone() } }
+    ""
+}
+
+test "a localhost link of another host opens through a forward, and one of this computer directly" {
+    let r = Rig.open(false)
+    defer r.close()
+    let .Some(i) = r.u.pane_ix("1", "a1") else { assert false; return }
+    r.u.panes[i].term.term.feed_str("\x1b[2J\x1b[Hhttp://0.0.0.0:5173/a?b=c#d")
+    r.u.panes[i].term.snap_dirty = true
+    r.u.panes[i].term.flush_snapshot()
+    assert r.click_link(i) == "http://0.0.0.0:5173/a?b=c#d"
+    assert r.u.forwards.is_empty()
+    r.u.m.hosts[0].kind = .Ssh
+    assert r.click_link(i) == "http://127.0.0.1:5173/a?b=c#d"
+    assert r.click_link(i) == "http://127.0.0.1:5173/a?b=c#d"
+    assert r.u.forwards.len() == 1
+    r.u.apply(.Do(.ClosePortForward))
+    r.u.apply(.Accept)
+    assert r.u.forwards.is_empty()
+}
+
+test "which links mean the machine they were printed on" {
+    let known: [(str, u16); 5] = [("http://localhost", 80), ("HTTPS://LocalHost/x", 443), ("http://127.0.0.1:3000/", 3000), ("http://[::1]:8080", 8080), ("http://[::]:8000/", 8000)]
+    for k in known { assert own_port(k.0) is .Some(p) && p.1 == k.1 }
+    for url in ["http://localhost.example.com/", "http://example.com:5173/", "http://127.0.0.1@example.com/", "mailto:a@localhost", "http://192.168.0.1/", "http://localhost:0/"] { assert own_port(url) is .None }
+    assert link_here("http://me:pw@localhost:3000/a%20b?q=/#x", 4000) == "http://me:pw@localhost:4000/a%20b?q=/#x"
+    assert link_here("https://[::1]/", 4000) == "https://127.0.0.1:4000/"
+}
+
 test "the scrollbar can be dragged, at the edge of a pane of any width" {
     let r = Rig.open(false)
     defer r.close()

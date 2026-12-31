@@ -69,6 +69,7 @@ fn Live.unplug(mut l: Live, mut u: Ui, mut w: Wires, i: u64) {
     l.wires[i].retry_at_ns = .None
     l.wires[i].tries = 0
     l.renumber(mut u, mut w, i)
+    u.forwards.retain({ f => f.host != id })
     l.keys.retain({ k => k.host != id })
     u.panes.retain({ p => p.host != id })
     u.m.switch_off(id)
@@ -91,6 +92,15 @@ fn Live.renumber(mut l: Live, mut u: Ui, mut w: Wires, i: u64) {
     for call in cut { u.upload_over(call, .Err(.Lost)) }
     u.drop_downloads(id)
     for p in mut u.panes { if p.host == id { p.forget() } }
+}
+
+/// The worker forgot a host's forwards along with its old number.
+fn Live.forward_again(mut l: Live, u: Ui, mut w: Wires, i: u64) {
+    for f in u.forwards { if f.host == l.wires[i].id { l.forward(mut w, i, f) } }
+}
+
+fn Live.forward(mut l: Live, mut w: Wires, i: u64, f: Forward) {
+    let _ = w.client.send(.Forward { host: l.wires[i].num, forward: f.id, session: f.session.clone(), to: f.to.clone(), port: f.port, local: if f.here == 0 { f.port } else { f.here }, block: f.block.clone() })
 }
 
 fn Live.rescan(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io } {
@@ -259,6 +269,7 @@ fn Live.drop_host(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { std.sys
     u.panes.retain({ p => p.host != id })
     u.uploads.retain({ x => x.host != id })
     u.drop_downloads(id)
+    u.forwards.retain({ f => f.host != id })
     u.m.drop_host(id)
     // Its form may be open here while another window removes it.
     if u.overlay is .EditHost { host, .. } && host == id { u.step_back() }
@@ -289,6 +300,7 @@ fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event,
             l.wires[i].by = .Itself
             u.drop_login(l.wires[i].id)
             let _ = w.client.send(.AddHost { host: l.wires[i].num, url: "unix://$path" })
+            l.forward_again(u, mut w, i)
         }
         .TunnelRefused(_) => {}
         .Asked(q) => if l.wires.find_index({ x => x.tunnel == .Some(job) }) is .Some(i) { u.take_login(l.wires[i].id, q) }

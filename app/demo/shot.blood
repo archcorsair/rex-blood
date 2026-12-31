@@ -162,6 +162,17 @@ fn open_scene(mut u: Ui, name: str) {
         "main-menu" => u.apply(.Open(.Menu { of: .Main, x: 0.0, y: 0.0 }))
         "tab-menu" => { u.muted = [("1", "t2")]; u.apply(.Open(.Menu { of: .Tab("t2"), x: 380.0, y: 44.0 })) }
         "host-menu" => u.apply(.Open(.Menu { of: .Host("2"), x: 120.0, y: 300.0 }))
+        "forwards" => {
+            for (port, here) in [(5173u16, 5173u16), (8080u16, 41873u16)] {
+                u.forwarded += 1
+                u.forwards.push(Forward { id: u.forwarded, host: "2", session: u.m.session.clone(), to: "localhost", port, here })
+            }
+            u.apply(.Do(.ClosePortForward))
+        }
+        "forwarded" => {
+            let _ = u.open_forwarded("2", "http://localhost:5173/")
+            u.forward_ready("2", u.forwarded, 5173, "f1")
+        }
         "marks" => { u.muted = [("1", "t2"), ("1", "t3")]; u.m.mark_unread("1", "a7") }
         "disconnected" => {
             for i in 1u64..3 { u.m.hosts[i].sessions = []; u.m.hosts[i].conn = .Off }

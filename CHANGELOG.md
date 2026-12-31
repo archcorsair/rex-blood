@@ -15,6 +15,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **SSH passwords and passphrases:** Open hosts that ask for a password, your key's passphrase, a security key's PIN or a code. If a machine wants you to approve the login on a website, you get a button for the link
 - **Go back and forward between panes:** `Navigate Back` returns to the pane you were in before, in any tab, session or host. Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or the side buttons of your mouse
 - **More settings:** Sidebar text size, cursor thickness, bright colors for bold text, and opening Rex Blood at login
+- **Port forwarding:** `Ctrl+click` a `localhost` link on another host and it opens in your browser here. `Close Port Forward` lists the open ones. Rex 1.0.0 or higher required
 - **Open files from other hosts:** `Ctrl+click` a file path or `file://` link in a pane on another computer. You get a copy in `Downloads/Rex`, and it opens right away
 - **Count on the app icon:** See in your taskbar or dock how many tabs need you
 - **Waiting tabs first:** Switching to a session opens the tab that waits for you

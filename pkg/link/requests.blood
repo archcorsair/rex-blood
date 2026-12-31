@@ -97,6 +97,44 @@ priv fn ticket_payload(session: str, block: str) -> str {
     })
 }
 
+/// A forward's block needs a new `ref` for every connection.
+priv fn bytes_payload(session: str, block: str, ref: str) -> str {
+    std.json.encode(rexapi.DataConnectRequest {
+        session_id: session.clone(),
+        block_id: block.clone(),
+        data_ref_id: ref.clone(),
+        subprotocol: .Some(wire.BYTES_SUBPROTOCOL),
+    })
+}
+
+/// Where a forward leads, in the shape of the tunnel's options.
+@derive(std.Json)
+priv struct DialOptions {
+    host: str
+    port: u16
+    client_address: str
+}
+
+priv fn dial_payload(f: Forward) -> str {
+    let here = "127.0.0.1:${f.local}"
+    let there = if f.to.contains(":") { "[${f.to}]:${f.port}" } else { "${f.to}:${f.port}" }
+    std.json.encode(rexapi.SessionNewBlockRequest {
+        session_id: f.session.clone(),
+        flavor: TUNNEL_FLAVOR,
+        options: std.json.encode(DialOptions { host: f.to.clone(), port: f.port, client_address: here.clone() }),
+        // As the rex command names them.
+        label: .Some("fwd -L $here:$there"),
+    })
+}
+
+priv fn claim_payload(session: str, block: str) -> str {
+    std.json.encode(rexapi.SessionOwnBlockRequest { session_id: session.clone(), block_ids: .Some([.Some(block.clone())]) })
+}
+
+priv fn close_payload(session: str, block: str) -> str {
+    std.json.encode(rexapi.BlockCloseRequest { session_id: session.clone(), block_id: .Some(block.clone()) })
+}
+
 /// The method and payload that set a terminal's size. `indirect` is for a plugin's terminal, which
 /// takes the method only by its short name.
 priv fn resize_request(session: str, block: str, size: wire.Size, indirect: bool) -> (str, str) {

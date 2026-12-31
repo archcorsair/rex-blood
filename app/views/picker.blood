@@ -1,15 +1,16 @@
 /// The lists to go somewhere from: sessions, panes and programs at work on one sheet with three pages, and the list of tabs.
-/// One more names the sessions a tab can move to.
+/// One more names the sessions a tab can move to, and one the ports that are forwarded.
 namespace app
 
 @derive(Copy, Eq, Show)
-pub enum PickList { Sessions, Blocks, Activity, Tabs, Send }
+pub enum PickList { Sessions, Blocks, Activity, Tabs, Send, Forwards }
 
 priv const PAGES: [(PickList, str); 3] = [(.Sessions, "Sessions"), (.Blocks, "Blocks"), (.Activity, "Activity")]
 
 /// `Host` and `Group` are headings. `Under` is a session over its panes, and `New` makes a session.
+/// `Forward` closes one, or all without a number.
 @derive(Copy, Eq, Show)
-enum RowKind { Host, Group, Session, Under, Block, Tab, New }
+enum RowKind { Host, Group, Session, Under, Block, Tab, New, Forward }
 
 struct PickRow {
     kind: RowKind
@@ -19,6 +20,7 @@ struct PickRow {
     session: str = ""
     tab: str = ""
     block: str = ""
+    forward: u64 = 0
     programs: Vec<str> = []
     act: model.Activity = .Idle
     /// What a program reported last, and when, in seconds since 1970.
@@ -36,7 +38,7 @@ fn pick_rows(u: Ui, list: PickList, q: str) -> Vec<PickRow> {
     let name = model.clean_line(q)
     let want = std.text.ascii_lower_str(name)
     let m = u.m
-    let out = match list { .Tabs => return tab_rows(m, want), .Send => return send_rows(m, want), .Activity => activity_rows(u, want), .Sessions => host_rows(m, false, want), .Blocks => host_rows(m, true, want) }
+    let out = match list { .Tabs => return tab_rows(m, want), .Send => return send_rows(m, want), .Forwards => return forward_rows(u, want), .Activity => activity_rows(u, want), .Sessions => host_rows(m, false, want), .Blocks => host_rows(m, true, want) }
     if !name.is_empty() && m.host_ix(m.host) is .Some(h) && m.hosts[h].conn is .Online {
         out.push(PickRow { kind: .New, name: "New Session \"$name\"", note: if m.hosts.len() > 1 { "on ${m.hosts[h].name}" } else { "" }, host: m.host.clone() })
     }
@@ -247,6 +249,7 @@ fn Ui.accept_pick(mut u: Ui, list: PickList, query: str, sel: u64) {
     if sel >= rows.len() || !rows[sel].can_pick() { return }
     let r = rows[sel].host.clone()
     let (kind, session, tab, block) = (rows[sel].kind, rows[sel].session.clone(), rows[sel].tab.clone(), rows[sel].block.clone())
+    let forward = rows[sel].forward
     let name = u.typed_name()
     u.close_overlay()
     if list is .Send { u.send_tabs(session); return }
@@ -255,12 +258,13 @@ fn Ui.accept_pick(mut u: Ui, list: PickList, query: str, sel: u64) {
         .Tab => u.show_tab(r, session, tab)
         .Block => u.go_to(r, block)
         .New => u.new_session(r, name)
+        .Forward => if forward == 0 { u.close_forwards("") } else { u.close_forward(forward) }
         _ => {}
     }
 }
 
 /// What was typed into the picker, to name a session made from it.
-fn Ui.typed_name(u: Ui) -> str { if u.overlay is .Switcher { query, list, .. } && !(list is .Tabs | .Send) { model.clean_line(query) } else { "" } }
+fn Ui.typed_name(u: Ui) -> str { if u.overlay is .Switcher { query, list, .. } && !(list is .Tabs | .Send | .Forwards) { model.clean_line(query) } else { "" } }
 
 const PICK_ROW: f32 = 30.0
 const PICK_PAD: f32 = 6.0
@@ -302,7 +306,7 @@ fn draw_picker(u: Ui, mut v: ui.View<Msg>, query: str, sel: u64, list: PickList)
     let p = on_sheet(u.pal)
     let rows = pick_rows(u, list, query)
     // One question without pages.
-    let alone: Option<(str, str)> = match list { .Tabs => .Some(("Go to tab", "No tab matches.")), .Send => .Some(("Move tab to session", "No other session on this host.")), _ => .None }
+    let alone: Option<(str, str)> = match list { .Tabs => .Some(("Go to tab", "No tab matches.")), .Send => .Some(("Move tab to session", "No other session on this host.")), .Forwards => .Some(("Close port forward", if u.forwards.is_empty() { "No port is forwarded." } else { "No forward matches." })), _ => .None }
     let head = PALETTE_HEAD + (if alone is .Some(_) { 0.0 } else { PAGES_H })
     let b = palette_box(u, 1)
     let room = std.f32.max(PICK_ROW, std.f32.min(PICK_ROW * 14.0, u.h - b.y - head - 24.0))

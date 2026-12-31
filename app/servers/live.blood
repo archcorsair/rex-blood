@@ -175,6 +175,7 @@ fn Live.connect(mut l: Live, mut u: Ui, mut w: Wires, id: str, by: Start = .Itse
             let via = l.way_to(u, t) ?? { l.list_route(mut w, u.server.host, t, id); return }
             l.wires[i].through = !via.is_empty()
             let _ = w.client.send(.AddHost { host: l.wires[i].num, url: t.text(), via })
+            l.forward_again(u, mut w, i)
         }
         .Ssh(t) => l.wires[i].tunnel = .Some(w.worker.connect(t, by is .Asking))
     }
@@ -234,6 +235,8 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
         }
         .Uploading { call, done, .. } => u.upload_moved(call, done)
         .Downloading { call, size, bytes, .. } => l.landed.push(.Bytes { call, size, bytes })
+        .Forwarded { forward, port, block, .. } => u.forward_ready(id, forward, port, block)
+        .ForwardEnded { forward, fault, .. } => u.forward_over(id, forward, fault)
         .Reply { call, result, .. } => {
             l.on_reply(mut u, call, move result)
             // Before anything opens again: a tab that went to another session has the same blocks there.
@@ -503,10 +506,10 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     if why is .Keymap { if result is .Ok(text) { u.took_keymap(host, text) } else if result is .Err(.Api(_)) { u.took_keymap(host, "") }; return }
     if why is .Acted(name) { u.took_action(host, name, match result { .Ok(text) => .Ok(text.clone()), .Err(e) => .Err(call_error(e)) }); return }
     if why is .OpenDir { session, dir } { u.found_folder(host, session, dir, listing_of(result)); return }
-    if why is .Last(t) { u.close_last(t, blocks_of(result) is .Some(b) && !b.any({ x => x.placement != "placed" })); return }
+    if why is .Last(t) { u.close_last(t, blocks_of(result) is .Some(b) && !b.any({ x => x.placement != "placed" && !u.is_forward(host, x.block_id ?? "") })); return }
     if why is .Emptied(session) {
         // Another client may close it too, so a failure says nothing.
-        if blocks_of(result) is .Some(b) && b.is_empty() { l.ask(host, "session.destroy", std.json.encode(rexapi.SessionDestroyRequest { session_id: session.clone() }), .Own) }
+        if blocks_of(result) is .Some(b) && !b.any({ x => !u.is_forward(host, x.block_id ?? "") }) { l.ask(host, "session.destroy", std.json.encode(rexapi.SessionDestroyRequest { session_id: session.clone() }), .Own) }
         return
     }
     if why is .Then { method, payload } && (result is .Ok(_) || result is .Err(.Api(_))) {
@@ -641,6 +644,10 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             let why: Purpose = if open { .OpenDir { session: session.clone(), dir: dir.clone() } } else { .Listing { dir: dir.clone(), prefix: prefix.clone() } }
             l.call(mut w, host, rexapi.TerminalListDirRequest.METHOD, std.json.encode(rexapi.BlockCall { session_id: session, block_id: block, args: ask }), why)
         }
+        .Forward(id) => if u.forwards.find_index({ f => f.id == id }) is .Some(k) {
+            if l.wire(u.forwards[k].host) is .Some(i) { l.forward(mut w, i, u.forwards[k]) }
+        }
+        .CloseForward { host, id } => if l.wire(host) is .Some(i) { let _ = w.client.send(.CloseForward { host: l.wires[i].num, forward: id }) }
         .Reconnect(id) => l.reconnect(mut u, mut w, id)
         .Rescan => l.rescan(mut u, mut w)
         .AddHost { name, url } => l.add_typed(mut u, mut w, name, url)

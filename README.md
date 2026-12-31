@@ -164,6 +164,11 @@ rex-blood --host ADDRESS
 Right click on a host in the sidebar to disconnect it. It then stays at the end of the list, also after a restart, until you
 press Connect. Edit Host in the same menu changes its address, name and icon
 
+`Ctrl+click` a `localhost` or `127.0.0.1` link in a terminal of another host, and it opens in the browser on this computer. Rex
+Blood forwards the port, under the same number if it is free here, and only programs on this computer can reach it. `Close Port
+Forward` in the command palette or in the host's menu lists the forwards and closes them. They also end when you quit or
+disconnect the host. This needs Rex 1.0.0 or newer on the host
+
 `Settings > Hosts` lists every host. Drag one by the dots at its left to change the order. For hosts over SSH, choose there which
 agent has your keys: the desktop's own, 1Password, Bitwarden, GNOME Keyring or GnuPG
 
@@ -350,6 +355,7 @@ Changes to the file apply when you save
 - Shortcuts from `init.lua` don't work in copy mode, and `rex.client.perform` can't reach this app
 - A change to Plasma's title bar buttons shows after you restart the app
 - Notifications make no sound on Plasma before 6.4
+- A port is forwarded only by a click on a link, and links to names such as `app.localhost` open without a forward
 - Output can be missing or repeated right after a busy pane opens or reconnects. Open the pane again when it is quiet
 
 ## Contribute

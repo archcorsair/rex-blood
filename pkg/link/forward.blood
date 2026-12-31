@@ -1,0 +1,467 @@
+/// Ports of a host's machine that programs on this computer reach through its Rex server. A forward
+/// listens here, on this computer only, and every connection to it gets a data connection of its own.
+namespace link
+
+priv const TUNNEL_FLAVOR: str = "com.superlogical.tunnel.dial"
+priv const MAX_FORWARDS: u64 = 32
+/// Connections through one host at once. More wait in the system's queue.
+priv const MAX_RELAYS: u64 = 128
+/// Bytes from the server that may wait for a program here before we read no more of them.
+priv const RELAY_AHEAD: u64 = 262_144
+
+/// A socket on this computer: a forward's, which listens, or a program's connection to it.
+priv struct Door {
+    /// Names it in the poller. Connections to servers count from the same numbers.
+    key: u64
+    fd: std.os.Fd
+    /// The poller knows it. It tells of each change once, so what it said counts until a try finds nothing.
+    watched: bool = false
+    readable: bool = false
+    writable: bool = true
+    broken: bool = false
+}
+
+@derive(Copy, std.Eq)
+priv enum ForwardStep {
+    /// Waiting for the host, or for an attachment.
+    Waiting
+    /// The server makes the block that stands for the forward, or gives it back to us.
+    Asking
+    Ready
+}
+
+priv struct Forward {
+    id: u64
+    session: str
+    /// What it leads to, as the host's machine sees it.
+    to: str
+    port: u16
+    /// The port here.
+    local: u16
+    /// The block on the server, or `""` without one.
+    block: str
+    door: u64
+    step: ForwardStep = .Waiting
+    /// No room for another connection until then.
+    rest: u64 = 0
+    over: bool = false
+    fault: Option<CallError> = .None
+}
+
+/// One connection to a forward. What comes from the program goes straight to the server's connection.
+priv struct Relay {
+    forward: u64
+    door: u64
+    conn: u64 = 0
+    asked: bool = false
+    greeting: Vec<u8> = []
+    stream: Option<wire.Terminal> = .None
+    /// The server passes bytes on.
+    open: bool = false
+    /// Bytes for the program, of which `gone` have left.
+    back: std.bytes.Bytes
+    gone: u64 = 0
+    paused: bool = false
+    /// The program has sent its last byte, and the server knows.
+    said: bool = false
+    /// The other end has sent its last byte, and the program knows.
+    heard: bool = false
+    shut: bool = false
+    /// The connection to the server is gone. What came before still goes to the program.
+    lost: bool = false
+    due: u64
+    over: bool = false
+}
+
+priv fn door_index(hub: Hub, key: u64) -> Option<u64> {
+    for i in 0u64..hub.doors.len() { if hub.doors[i].key == key { return .Some(i) } }
+    .None
+}
+
+priv fn door_add(mut hub: Hub, move fd: std.os.Fd) -> u64 {
+    let key = hub.next_key
+    hub.next_key += 1
+    hub.doors.push(Door { key, fd })
+    key
+}
+
+priv fn door_shut(mut hub: Hub, key: u64) needs { std.sys.Net } {
+    if door_index(hub, key) is .Some(i) {
+        if hub.doors.try_remove(i) is .Some(d) { door_drop(move d) }
+    }
+}
+
+priv fn door_drop(move d: Door) needs { std.sys.Net } {
+    let Door { fd, .. } = move d
+    close_fd(move fd)
+}
+
+/// Tells the poller about new sockets here. True when one of them can't be watched.
+priv fn doors_watch(mut hub: Hub, mut poller: std.sys.Poller) -> bool needs { std.sys.Poll } {
+    let failed = false
+    let interest = std.sys.Interest.of(.Readable).with(.Writable).with(.Edge)
+    for i in 0u64..hub.doors.len() {
+        if hub.doors[i].watched { continue }
+        hub.doors[i].watched = true
+        let fd = hub.doors[i].fd.borrow().raw_fd()
+        try { std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: hub.doors[i].key }, interest)? } catch {
+            std.sys.IoError { .. } => {
+                hub.doors[i].broken = true
+                failed = true
+            }
+        }
+    }
+    failed
+}
+
+/// Listens on `port`, or on a free one if something has it.
+priv fn listen_here(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = listen_near(port)?
+    std.sys.Net.set_nonblocking(fd, true) ?? {
+        close_fd(move fd)
+        fail std.sys.io(.Invalid, "listen")
+    }
+    fd
+}
+
+priv fn listen_near(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    // A browser may look for `localhost` at `::1` first, and would find somebody else there.
+    let other: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.listen(std.sys.SocketAddr.localhost_v6(port), std.sys.ListenOptions {})
+    let taken = match move other {
+        .Ok(fd) => { close_fd(move fd); false }
+        .Err(e) => e.kind is .Other { code } && code == std.os.EADDRINUSE,
+    }
+    if !taken {
+        let wanted: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})
+        match move wanted {
+            .Ok(fd) => return fd,
+            .Err(_) => (),
+        }
+    }
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+}
+
+/// Starts to listen for a forward. The server hears of it as soon as the host is connected.
+priv fn host_forward(mut h: Host, mut hub: Hub, forward: u64, session: str, to: str, port: u16, local: u16, block: str) needs { std.sys.Net } {
+    let f = Forward { id: forward, session: session.clone(), to: to.clone(), port, local, block: block.clone(), door: 0 }
+    let opened = try {
+        if h.forwards.len() >= MAX_FORWARDS { fail std.sys.io(.Invalid, "forward") }
+        let fd = listen_here(local)?
+        f.local = std.sys.Net.local_port(fd) ?? 0
+        f.door = door_add(mut hub, move fd)
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if opened { h.forwards.push(move f) } else { host_emit(mut h, mut hub, 0, .ForwardEnded { host: h.id, forward, fault: .Some(.Busy) }) }
+}
+
+priv fn host_unforward(mut h: Host, mut hub: Hub, forward: u64) needs { std.sys.Net } fails { Fault } {
+    let i = h.forwards.find_index({ f => f.id == forward }) ?? { return }
+    let session = h.forwards[i].session.clone()
+    let block = h.forwards[i].block.clone()
+    forward_drop(mut h, i, mut hub)
+    if h.step is .Ready && !block.is_empty() { host_ask(mut h, mut hub, "block.close", close_payload(session, block), .Release)? }
+}
+
+/// Stops to listen, and ends the forward's connections.
+priv fn forward_drop(mut h: Host, i: u64, mut hub: Hub) needs { std.sys.Net } {
+    let id = h.forwards[i].id
+    door_shut(mut hub, h.forwards[i].door)
+    let _ = h.forwards.try_remove(i)
+    for r in mut h.relays { if r.forward == id { r.over = true } }
+    relays_reap(mut h, mut hub)
+}
+
+priv fn relays_reap(mut h: Host, mut hub: Hub) needs { std.sys.Net } {
+    let i: u64 = 0
+    while i < h.relays.len() {
+        if !h.relays[i].over {
+            i += 1
+            continue
+        }
+        door_shut(mut hub, h.relays[i].door)
+        hub_close(mut hub, mut h.relays[i].conn, SECOND)
+        let _ = h.relays.try_remove(i)
+    }
+}
+
+/// The host is gone for now. Its forwards go on listening.
+priv fn forwards_offline(mut h: Host, mut hub: Hub) needs { std.sys.Net } {
+    for f in mut h.forwards { f.step = .Waiting }
+    for r in mut h.relays { r.over = true }
+    relays_reap(mut h, mut hub)
+}
+
+/// Ends the forwards with their host, here and on the server.
+priv fn forwards_close(mut h: Host, mut hub: Hub) needs { std.sys.Net } {
+    while !h.forwards.is_empty() {
+        let last = h.forwards.len() - 1
+        let id = h.forwards[last].id
+        // Without a connection the server can't hear it any more.
+        if (try host_unforward(mut h, mut hub, id)) is .Err(_) { h.step = .Resting }
+    }
+}
+
+/// The server made the block of a forward, or gave it back to us.
+priv fn forward_ready(mut h: Host, mut hub: Hub, forward: u64, block: str) {
+    let i = h.forwards.find_index({ f => f.id == forward }) ?? { return }
+    h.forwards[i].block = block.clone()
+    h.forwards[i].step = .Ready
+    host_emit(mut h, mut hub, 0, .Forwarded { host: h.id, forward, port: h.forwards[i].local, block: block.clone() })
+}
+
+priv fn forward_failed(mut h: Host, forward: u64, error: wire.ApiError) {
+    for f in mut h.forwards { if f.id == forward { f.over = true; f.fault = .Some(.Api(error.clone())) } }
+}
+
+/// The server closed a block, which may be one of a forward.
+priv fn forward_gone(mut h: Host, session: str, block: str) {
+    for f in mut h.forwards { if f.session == session && f.block == block { f.over = true } }
+}
+
+/// Moves the forwards and their connections along. Says when to come back at the latest.
+priv fn forwards_tick(mut h: Host, mut hub: Hub) -> u64 needs { std.sys.Net, std.sys.Random, std.os.Libc } {
+    let next = NEVER
+    let i: u64 = 0
+    while i < h.forwards.len() {
+        if !h.forwards[i].over {
+            if h.step is .Ready && h.forwards[i].step is .Waiting { forward_start(mut h, i, mut hub) }
+            next = std.num.min(next, forward_accept(mut h, i, mut hub))
+        }
+        if h.forwards[i].over {
+            let forward = h.forwards[i].id
+            let fault = std.mem.replace(mut h.forwards[i].fault, .None)
+            forward_drop(mut h, i, mut hub)
+            host_emit(mut h, mut hub, 0, .ForwardEnded { host: h.id, forward, fault })
+            continue
+        }
+        i += 1
+    }
+    let r: u64 = 0
+    while r < h.relays.len() {
+        relay_tick(mut h, r, mut hub)
+        // Losing the host ends them all.
+        if r < h.relays.len() { next = std.num.min(next, h.relays[r].due) }
+        r += 1
+    }
+    let full = h.relays.len() >= MAX_RELAYS
+    relays_reap(mut h, mut hub)
+    // Those that wait can come in now.
+    if full && h.relays.len() < MAX_RELAYS { hub.now } else { next }
+}
+
+/// Asks the server for the forward's block, or for the one it had before the host was gone.
+priv fn forward_start(mut h: Host, i: u64, mut hub: Hub) needs { std.sys.Net } {
+    let forward = h.forwards[i].id
+    let session = h.forwards[i].session.clone()
+    let block = h.forwards[i].block.clone()
+    let fault: Option<Fault> = try {
+        if !h.sessions.contains(session) {
+            if !(h.pending.any({ p => p.what is .Attach { session: s } && s == session })) {
+                host_ask(mut h, mut hub, "session.attach", attach_payload(session), .Attach { session })?
+            }
+            return
+        }
+        h.forwards[i].step = .Asking
+        if block.is_empty() {
+            let payload = dial_payload(h.forwards[i])
+            host_ask(mut h, mut hub, "session.new_block", payload, .Dial { forward, session })?
+        } else {
+            host_ask(mut h, mut hub, "session.own_block", claim_payload(session, block), .Claim { forward, block })?
+        }
+        Option<Fault>.None
+    } catch { f => Option<Fault>.Some(f) }
+    if move fault is .Some(f) { host_lost(mut h, mut hub, f) }
+}
+
+/// Takes the connections that wait. While the host is offline they end at once, so that no page hangs.
+priv fn forward_accept(mut h: Host, i: u64, mut hub: Hub) -> u64 needs { std.sys.Net } {
+    let Some(d) = door_index(hub, h.forwards[i].door) else {
+        h.forwards[i].over = true
+        return NEVER
+    }
+    if hub.doors[d].broken {
+        h.forwards[i].over = true
+        h.forwards[i].fault = .Some(.Busy)
+        return NEVER
+    }
+    while hub.doors[d].readable && h.relays.len() < MAX_RELAYS && hub.now >= h.forwards[i].rest {
+        let got: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept_nonblocking(hub.doors[d].fd)
+        match move got {
+            .Ok(fd) => {
+                if h.step is .Ready {
+                    let door = door_add(mut hub, move fd)
+                    h.relays.push(Relay { forward: h.forwards[i].id, door, back: std.bytes.Bytes.new(), due: hub.now + CONNECT_LIMIT })
+                } else {
+                    close_fd(move fd)
+                }
+            }
+            // Any other fault is mostly one of too many open files.
+            .Err(e) => if e.kind is .WouldBlock { hub.doors[d].readable = false } else { h.forwards[i].rest = hub.now + SECOND },
+        }
+    }
+    if hub.now < h.forwards[i].rest { h.forwards[i].rest } else { NEVER }
+}
+
+/// The server expects a connection. It opens with the next tick.
+priv fn relay_ticket(mut h: Host, door: u64, move ticket: wire.Ticket) {
+    for r in mut h.relays {
+        if r.door != door { continue }
+        let (stream, greeting) = wire.Terminal.open(move ticket)
+        r.stream = .Some(move stream)
+        r.greeting = greeting
+        return
+    }
+}
+
+priv fn relay_refused(mut h: Host, door: u64) { for r in mut h.relays { if r.door == door { r.over = true } } }
+
+priv fn relay_tick(mut h: Host, i: u64, mut hub: Hub) needs { std.sys.Net, std.sys.Random, std.os.Libc } {
+    if hub.now >= h.relays[i].due { h.relays[i].over = true }
+    let .Some(d) = door_index(hub, h.relays[i].door) else { return }
+    if hub.doors[d].broken { h.relays[i].over = true }
+    if h.relays[i].over { return }
+    if h.relays[i].conn == 0 && !h.relays[i].lost {
+        relay_open(mut h, i, mut hub)
+        if i >= h.relays.len() || h.relays[i].over { return }
+    }
+    relay_down(mut h.relays[i], mut hub, d)
+    if (try relay_up(mut h.relays[i], mut hub, d)) is .Err(_) { h.relays[i].over = true }
+    if h.relays[i].back.is_empty() && (h.relays[i].lost || (h.relays[i].said && h.relays[i].shut)) { h.relays[i].over = true }
+}
+
+/// Asks for a ticket, and with that opens the connection to the server.
+priv fn relay_open(mut h: Host, i: u64, mut hub: Hub) needs { std.sys.Net, std.sys.Random, std.os.Libc } {
+    if !h.relays[i].greeting.is_empty() {
+        let opened = try hub_open(mut hub, h.target, h.addrs, wire.DATA_PATH, wire.BYTES_SUBPROTOCOL, wire.DATA_MESSAGE_LIMIT, h.id, true)
+        match opened {
+            .Ok(key) => { h.relays[i].conn = key }
+            .Err(_) => { h.relays[i].over = true }
+        }
+        return
+    }
+    if h.relays[i].asked { return }
+    let id = h.relays[i].forward
+    let at = h.forwards.find_index({ f => f.id == id }) ?? { return }
+    if !(h.forwards[at].step is .Ready) { return }
+    h.relays[i].asked = true
+    let session = h.forwards[at].session.clone()
+    let block = h.forwards[at].block.clone()
+    let door = h.relays[i].door
+    let fault: Option<Fault> = try {
+        let ref = std.Uuid.v4() ?? { fail Fault.Protocol { why: "no random numbers" } }
+        host_ask(mut h, mut hub, "data.connect", bytes_payload(session, block, "conn:$ref"), .Relay { door })?
+        Option<Fault>.None
+    } catch { f => Option<Fault>.Some(f) }
+    if move fault is .Some(f) { host_lost(mut h, mut hub, f) }
+}
+
+/// Hands the program what came for it. One that reads slowly holds up only its own connection.
+priv fn relay_down(mut r: Relay, mut hub: Hub, d: u64) needs { std.sys.Net } {
+    while r.gone < r.back.len() && hub.doors[d].writable {
+        let sent: Result<u64, std.sys.IoError> = try std.sys.Net.send_vectored2(hub.doors[d].fd, r.back.view_range(r.gone, r.back.len()), [])
+        match sent {
+            .Ok(n) => { r.gone += n }
+            .Err(e) => if e.kind is .WouldBlock { hub.doors[d].writable = false } else { r.over = true; return },
+        }
+    }
+    if r.gone == r.back.len() || r.gone >= RELAY_AHEAD {
+        r.back.consume(r.gone)
+        r.gone = 0
+    }
+    let full = r.back.len() - r.gone > RELAY_AHEAD
+    if full != r.paused {
+        r.paused = full
+        hub_pause(mut hub, r.conn, full)
+    }
+    if r.heard && !r.shut && r.back.is_empty() {
+        r.shut = true
+        if (try std.sys.Net.shutdown_write(hub.doors[d].fd)) is .Err(_) { r.over = true }
+    }
+}
+
+/// Reads what a program sent into `scratch`, if anything is there now. False when the connection is broken.
+priv fn door_read(mut d: Door, mut scratch: std.bytes.Bytes) -> bool needs { std.sys.Net } {
+    scratch.clear()
+    let got: Result<u64, std.sys.IoError> = try std.sys.Net.recv_upto(d.fd, mut scratch, wire.BYTES_MESSAGE_MAX)
+    match got {
+        .Ok(_) => true,
+        .Err(e) => {
+            d.readable = false
+            e.kind is .WouldBlock
+        }
+    }
+}
+
+/// Hands the server what the program sent, as far as its connection keeps up.
+priv fn relay_up(mut r: Relay, mut hub: Hub, d: u64) needs { std.sys.Net } fails { Fault } {
+    if !r.open || r.lost { return }
+    let .Some(c) = conn_index(hub, r.conn) else { return }
+    while !r.said && hub.doors[d].readable && hub_backlog(hub, r.conn) < UPLOAD_AHEAD {
+        if !door_read(mut hub.doors[d], mut hub.scratch) { fail .Dropped }
+        if !hub.doors[d].readable { break }
+        // An empty message says that this was all.
+        socket_send_binary(mut hub.conns[c].ws, hub.scratch)?
+        r.said = hub.scratch.is_empty()
+    }
+    hub.conns[c].hungry = !r.said && hub.doors[d].readable
+}
+
+/// Something arrived on the connection of relay `i`.
+priv fn relay_incoming(mut h: Host, i: u64, mut hub: Hub, move m: Incoming) fails { Fault } {
+    match move m {
+        .Closed(fault) => fail fault,
+        .Text(_) => fail .Protocol { why: "a text message on a data connection" },
+        .Opened => {
+            let greeting = h.relays[i].greeting.clone()
+            hub_send_binary(mut hub, h.relays[i].conn, greeting)?
+        }
+        .Binary(data) => {
+            if h.relays[i].open {
+                if data.is_empty() { h.relays[i].heard = true }
+                if !h.relays[i].heard { h.relays[i].back.push_bytes(data) }
+                return
+            }
+            let stream = std.mem.replace(mut h.relays[i].stream, .None) ?? { fail .Protocol { why: "data before the handshake" } }
+            let events: Vec<wire.TerminalEvent> = []
+            let read = try stream.receive(move data, mut events)
+            h.relays[i].stream = .Some(move stream)
+            if read is .Err(e) { fail wire_fault(e) }
+            for e in events {
+                if e is .Rejected(why) { fail .Closed { code: 0, reason: "$why" } }
+                if e is .Accepted { .. } {
+                    h.relays[i].open = true
+                    h.relays[i].due = NEVER
+                }
+            }
+        }
+    }
+}
+
+/// The port of another listener that asks for the same one.
+priv fn port_beside(move fd: std.os.Fd) -> (u16, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let port = std.sys.Net.local_port(fd) ?? 0
+    let second = listen_here(port) ?? {
+        close_fd(move fd)
+        fail std.sys.io(.Invalid, "listen")
+    }
+    let other = std.sys.Net.local_port(second) ?? 0
+    close_fd(move fd)
+    close_fd(move second)
+    (port, other)
+}
+
+test "a free port is kept, and one that something has gives another" {
+    provide { std.sys.Net.Live } {
+        let first = listen_here(0)?
+        let free = std.sys.Net.local_port(first) ?? 0
+        close_fd(move first)
+        let again = listen_here(free)?
+        let same = std.sys.Net.local_port(again) ?? 0
+        close_fd(move again)
+        assert free != 0 && same == free
+        let (port, other) = port_beside(listen_here(0)?)?
+        assert port != 0 && other != 0 && other != port
+        let (six, beside) = port_beside(std.sys.Net.listen(std.sys.SocketAddr.localhost_v6(0), std.sys.ListenOptions {})?)?
+        assert six != 0 && beside != 0 && beside != six
+    }
+}

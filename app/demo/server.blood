@@ -42,7 +42,9 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                     u.close_overlay()
                 }
                 .DropHost(id) => u.m.drop_host(id)
-                .Disconnect(id) => u.m.switch_off(id)
+                .Disconnect(id) => { u.forwards.retain({ f => f.host != id }); u.m.switch_off(id) }
+                .Forward(id) => if u.forwards.find_index({ f => f.id == id }) is .Some(i) { let f = u.forwards[i].clone(); u.forward_ready(f.host, id, f.port, "f$id") }
+                .CloseForward { .. } => {}
                 .PlaceHost { host, at } => {
                     let ids = u.m.hosts.map({ h => h.id.clone() })
                     if ids.find_index({ x => x == at }) is .Some(k) { ids.retain({ x => x != host }); ids.insert(k, host) ?? () }

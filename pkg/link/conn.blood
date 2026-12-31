@@ -80,11 +80,20 @@ priv struct Conn {
     hungry: bool = false
     /// When to give up on a clean end, once one was asked for.
     closing: u64 = 0
+    /// What to wait for before the goodbye.
+    parting: Option<Parting> = .None
     /// Whose certificate to expect, for TLS.
     secure: Option<tls.ServerName> = .None
     /// The Rex server on this computer hasn't connected us yet, and what it said so far.
     asking: bool = false
     said: std.bytes.Bytes
+}
+
+/// Requests the server still has to carry out. A goodbye right behind them would call them off.
+priv struct Parting {
+    control: wire.Control
+    ids: Vec<u64>
+    by: u64
 }
 
 /// The most one connection reads before the others get a turn.

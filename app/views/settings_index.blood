@@ -137,7 +137,7 @@ fn action_group(a: settings.Action) -> str {
         .SplitRight | .SplitDown | .SplitBest | .ClosePane | .CloseOtherPanes | .UndoClose | .ZoomPane | .FloatPane | .MinimizePane | .RenamePane | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane | .NavigateBack | .NavigateForward => "Panes"
         .MovePaneLeft | .MovePaneRight | .MovePaneUp | .MovePaneDown | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .BalanceSplits => "Panes"
         .NewSession | .RenameSession | .CloseSession | .NextSession | .PreviousSession | .SwitchSession => "Sessions"
-        .AddHost | .Reconnect | .Disconnect | .PairDevice => "Hosts"
+        .AddHost | .Reconnect | .Disconnect | .ClosePortForward | .PairDevice => "Hosts"
         .Find | .FindNext | .FindPrevious | .Copy | .Paste | .PastePrimary | .SelectAll | .ClearScrollback | .CopyMode | .ResetTerminal | .SendNextKey | .RawInput => "Terminal"
         .PageUp | .PageDown | .HalfPageUp | .HalfPageDown | .ScrollTop | .ScrollBottom | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .ResetText => "Terminal"
         .InsertPath | .OpenFileBrowser | .GoToFolder | .GoToFavorite | .ToggleFavorite => "Folders"
