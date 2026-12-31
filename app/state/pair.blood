@@ -1,0 +1,212 @@
+/// Adding another device to Rex with a QR code. The code holds either the address of a server on the tailnet, or a link that
+/// the server on this computer makes for one device, which then asks to be let in.
+namespace app
+
+/// A server on the tailnet that another device can add.
+pub struct PairCard { host: str, name: str, icon: Icon, here: bool, url: str, code: Option<qr.Code> }
+
+pub enum PairStep {
+    /// The server was asked for a link.
+    Asking
+    Shown
+    /// A device used the link. It shows the same six digits, and its name is its own choice.
+    Request { id: str, name: str, digits: str }
+    /// The person let it in, and the server hasn't said so yet.
+    Letting { id: str, name: str }
+    Done(str)
+    Over(str)
+}
+
+pub struct PairView {
+    cards: Vec<PairCard> = []
+    /// The card in the middle, and where the row of cards comes from.
+    sel: u64 = 0
+    from: f32 = 0.0
+    from_ns: u64 = 0
+    /// With a link of the server instead of an address.
+    linked: bool = false
+    /// It lets a device ask, so it is kept here only while it is on screen, and never written anywhere.
+    link: str = ""
+    code: Option<qr.Code> = .None
+    step: PairStep = .Asking
+    asked_ns: u64 = 0
+    /// The request that was answered already, in case the server still lists it.
+    answered: str = ""
+    copied_ns: u64 = 0
+    look_ns: u64 = 0
+}
+
+const COPIED_NS: u64 = 2_000_000_000
+const PAIR_LOOK_NS: u64 = 1_000_000_000
+
+/// Whether the server on this computer makes links. One for all accounts isn't asked to.
+fn Ui.can_link(u: Ui) -> bool { u.server_runs() && !u.server.shared && u.server.pairing is .Some(_) }
+
+/// This computer's server first, then the other hosts of the list that are on the tailnet. Without their codes, which take time.
+fn Ui.pair_cards(u: Ui) -> Vec<PairCard> {
+    let out: Vec<PairCard> = []
+    let mine = u.server_address()
+    if !mine.is_empty() && u.server_host() is .Some(h) { out.push(PairCard { host: u.server.host.clone(), name: u.m.hosts[h].name.clone(), icon: host_icon(u.m.hosts[h]), here: true, url: mine.clone(), code: .None }) }
+    for h in u.m.hosts {
+        if h.id == u.server.host || !on_tailnet(h.endpoint) || (!mine.is_empty() && hosts.same_endpoint(h.endpoint, mine)) { continue }
+        out.push(PairCard { host: h.id.clone(), name: h.name.clone(), icon: host_icon(h), here: false, url: h.endpoint.clone(), code: .None })
+    }
+    out
+}
+
+fn Ui.can_pair(u: Ui) -> bool { u.can_link() || !u.pair_cards().is_empty() }
+
+/// Opens the dialog, on this computer's own server.
+fn Ui.open_pair(mut u: Ui) {
+    if !u.can_pair() { u.toast = if u.server_runs() { "Sign in to Tailscale in Settings first." } else { "Start the Rex server on this computer first." }; u.dirty = true; return }
+    u.pair = PairView {}
+    u.fill_cards()
+    u.open(.Pair)
+    u.out.push(.CheckServer)
+    if u.can_link() && (u.pair.cards.is_empty() || !u.pair.cards[0].here) { u.pair_by(true) }
+}
+
+/// Takes the servers there are now, and stays on the one in the middle.
+fn Ui.fill_cards(mut u: Ui) {
+    let new = u.pair_cards()
+    let same = new.len() == u.pair.cards.len()
+    if same { for i in 0..new.len() { if new[i].url != u.pair.cards[i].url || new[i].name != u.pair.cards[i].name { same = false } } }
+    if same { return }
+    let host: str = if u.pair.sel < u.pair.cards.len() { u.pair.cards[u.pair.sel].host.clone() } else { "" }
+    for c in mut new { c.code = qr.encode(c.url, .Quarter) }
+    u.pair.sel = new.find_index({ c => c.host == host }) ?? 0
+    u.pair.from_ns = 0
+    u.pair.cards = new
+    u.dirty = true
+}
+
+/// Moves another server to the middle.
+fn Ui.pair_to(mut u: Ui, i: u64) {
+    if i >= u.pair.cards.len() || i == u.pair.sel { return }
+    u.pair.from = u.pair_at()
+    u.pair.sel = i
+    u.pair.copied_ns = 0
+    u.pair.from_ns = if u.calm || !u.cfg.animation { 0 } else { u.now_ns }
+    u.dirty = true
+}
+
+/// Which card is in the middle now, also between two of them.
+fn Ui.pair_at(u: Ui) -> f32 {
+    let to = u.pair.sel.to_f32()
+    if u.pair.from_ns == 0 { return to }
+    let t = (u.now_ns - std.num.min(u.now_ns, u.pair.from_ns)).to_f32() / 1_000_000_000.0 * PANE_PACE
+    to + (u.pair.from - to) * (1.0 + t) * std.f32.exp(-t)
+}
+
+/// Changes between addresses and a link.
+fn Ui.pair_by(mut u: Ui, link: bool) {
+    if !link { u.drop_link(); u.dirty = true; return }
+    if !u.can_link() { return }
+    u.pair.linked = true
+    u.new_link()
+}
+
+fn Ui.new_link(mut u: Ui) {
+    u.pair.link = ""
+    u.pair.code = .None
+    u.pair.copied_ns = 0
+    u.pair.answered = ""
+    u.pair.step = .Asking
+    call<rexapi.ServerPairingOpenRequest>(mut u, u.server.host.clone(), rexapi.ServerPairingOpenRequest {})
+    u.dirty = true
+}
+
+/// Forgets the link and lets nobody ask with it any more. One that is still on its way is dropped when it comes.
+fn Ui.drop_link(mut u: Ui) {
+    let open = u.pair.linked && u.pair.step is .Shown | .Request { .. }
+    u.pair.linked = false
+    u.pair.link = ""
+    u.pair.code = .None
+    u.pair.copied_ns = 0
+    if open { u.end_pairing() }
+}
+
+priv fn Ui.end_pairing(mut u: Ui) { call<rexapi.ServerPairingCloseRequest>(mut u, u.server.host.clone(), rexapi.ServerPairingCloseRequest {}) }
+
+fn Ui.took_link(mut u: Ui, r: Result<rexapi.ServerPairingOpenResponse, str>) {
+    let wanted = u.overlay is .Pair && u.pair.linked
+    match r {
+        .Ok(got) => {
+            if !wanted { u.end_pairing(); return }
+            u.pair.link = got.link.clone()
+            // The link is long, and fewer cells are easier to read than more of them that may be lost.
+            u.pair.code = qr.encode(got.link, .Medium)
+            u.pair.step = if u.pair.code is .Some(_) { .Shown } else { .Over("The server's link is too long for a code") }
+            u.pair.look_ns = u.now_ns + PAIR_LOOK_NS
+            u.took_pairing(got.pairing)
+        }
+        // What went wrong inside the tunnel is a long chain of details, and too much for the card.
+        .Err(why) => if wanted { u.pair.step = .Over(if why.starts_with("pairing: ") { "Couldn't get a code. Check this computer's internet connection" } else { why.clone() }) }
+    }
+    u.dirty = true
+}
+
+/// Takes what the server says about its devices, and about the one that asks.
+fn Ui.took_pairing(mut u: Ui, p: rexapi.PairingStatus) {
+    u.server.pairing = .Some(p.clone())
+    u.dirty = true
+    if !(u.overlay is .Pair) || !u.pair.linked { return }
+    let known = p.devices ?? []
+    match u.pair.step.clone() {
+        .Letting { id, name } => if known.any({ d => d.id == id }) { u.pair.step = .Done(name) } else if p.open_until is .None { u.pair.step = .Over("The device went away") }
+        .Shown | .Request { .. } => {
+            if p.request is .Some(r) && r.device_id != u.pair.answered {
+                if u.pair.step is .Request { id, .. } && id == r.device_id { return }
+                u.pair.step = .Request { id: r.device_id.clone(), name: device_label(r.name), digits: model.clean_line(r.code) }
+                u.pair.asked_ns = u.now_ns
+            } else { u.pair.step = if p.open_until is .None { .Over("This code has expired") } else { .Shown } }
+        }
+        _ => return
+    }
+    if u.pair.step is .Done(_) | .Over(_) { u.pair.link = ""; u.pair.code = .None }
+}
+
+/// Lets the device in that asked, or turns it away.
+fn Ui.answer_pair(mut u: Ui, id: str, yes: bool) {
+    let .Request { id: now, name, .. } = u.pair.step.clone() else { return }
+    // It came up by itself. A click meant for what was there before must not let anyone in.
+    if now != id || u.now_ns < u.pair.asked_ns + ANSWER_NS { return }
+    u.pair.answered = id.clone()
+    let host = u.server.host.clone()
+    if yes { u.pair.step = .Letting { id: id.clone(), name }; call<rexapi.ServerPairingConfirmRequest>(mut u, host, rexapi.ServerPairingConfirmRequest { device_id: id.clone() }) } else {
+        u.pair.step = .Shown
+        call<rexapi.ServerPairingRejectRequest>(mut u, host, rexapi.ServerPairingRejectRequest { device_id: id.clone() })
+    }
+    u.dirty = true
+}
+
+fn device_label(name: Option<str>) -> str { let s = model.clean_line(name ?? ""); if s.is_empty() { "A device" } else { s } }
+
+fn Ui.copy_pair(mut u: Ui) {
+    let text: str = if u.pair.linked { u.pair.link.clone() } else if u.pair.sel < u.pair.cards.len() { u.pair.cards[u.pair.sel].url.clone() } else { "" }
+    if text.is_empty() { return }
+    u.out.push(.Copy(text))
+    u.pair.copied_ns = u.now_ns
+    u.dirty = true
+}
+
+fn Ui.tick_pair(mut u: Ui, now: u64) {
+    if !(u.overlay is .Pair) { return }
+    if u.pair.from_ns > 0 { if now >= u.pair.from_ns + SLIDE_NS { u.pair.from_ns = 0 }; u.dirty = true }
+    if u.pair.copied_ns > 0 && now >= u.pair.copied_ns + COPIED_NS { u.pair.copied_ns = 0; u.dirty = true }
+    if !u.pair_waits() { return }
+    if !u.server_runs() { u.pair.step = .Over("The server isn't connected"); u.pair.link = ""; u.pair.code = .None; u.dirty = true; return }
+    // The server sends no word when a device asks.
+    if now >= u.pair.look_ns { u.pair.look_ns = now + PAIR_LOOK_NS; u.out.push(.CheckPairing) }
+}
+
+priv fn Ui.pair_waits(u: Ui) -> bool { u.overlay is .Pair && u.pair.linked && u.pair.step is .Shown | .Request { .. } | .Letting { .. } }
+
+/// When the dialog changes next by itself.
+fn Ui.pair_wake(u: Ui) -> Option<u64> {
+    if !(u.overlay is .Pair) { return .None }
+    if u.pair.from_ns > 0 { return .Some(u.now_ns + FRAME_NS) }
+    let at: Option<u64> = if u.pair_waits() { .Some(u.pair.look_ns) } else { .None }
+    if u.pair.copied_ns > 0 { let done = u.pair.copied_ns + COPIED_NS; at = .Some(std.num.min(at ?? done, done)) }
+    at
+}

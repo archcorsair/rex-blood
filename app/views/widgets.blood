@@ -12,6 +12,11 @@ fn ink_style(mut v: ui.View<Msg>, pt: f32, face: u8, ink: ui.Color) -> ui.StyleI
     v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(ink), text_trim: .Cap })
 }
 
+/// The same for a line in the middle of a box that is wider than it.
+fn middle_ink(mut v: ui.View<Msg>, pt: f32, face: u8, ink: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.aligned(pt, face, .Center), color: .Some(ink), text_trim: .Cap })
+}
+
 /// One line of text at its natural width.
 fn txt(mut v: ui.View<Msg>, key: str, s: str, pt: f32, face: u8, ink: ui.Color) {
     let st = ink_style(mut v, pt, face, ink)

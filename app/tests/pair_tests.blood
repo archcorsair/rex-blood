@@ -1,0 +1,73 @@
+/// Pairing another device: who gets in, and what is left of the link.
+namespace app
+
+priv fn asks(id: str, until: bool) -> rexapi.PairingStatus {
+    rexapi.PairingStatus { state: "on", open_until: if until { .Some("2099-01-01T00:00:00Z") } else { .None }, request: if id.is_empty() { .None } else { .Some(rexapi.PairingStatusRequest { device_id: id.clone(), name: .Some("Tablet\n"), code: "402913", requested_at: "" }) } }
+}
+
+priv fn calls_in(out: Vec<Out>, method: str) -> u64 {
+    let n: u64 = 0
+    for o in out { if o is .Call { method: m, .. } && m == method { n += 1 } }
+    n
+}
+
+test "a device gets in only with a click on Pair, after its number was there to read" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.Pair)
+    r.u.apply(.PairBy(true))
+    r.settle()
+    assert r.u.pair.step is .Shown && !r.u.pair.link.is_empty()
+    r.u.now_ns += 5_000_000_000
+    r.u.took_pairing(asks("nodekey:2", true))
+    assert r.u.pair.step is .Request { name, digits, .. } && name == "Tablet" && digits == "402913"
+    // It came up under the pointer, or under a hand on the way to Enter.
+    r.u.apply(.PairAnswer { id: "nodekey:2", yes: true })
+    r.u.apply(.Accept)
+    assert r.u.pair.step is .Request { .. } && calls_in(r.u.out, "server.pairing.confirm") == 0
+    r.u.now_ns += ANSWER_NS
+    // Another device than the one that was on screen.
+    r.u.apply(.PairAnswer { id: "nodekey:3", yes: true })
+    assert calls_in(r.u.out, "server.pairing.confirm") == 0
+    r.u.apply(.PairAnswer { id: "nodekey:2", yes: true })
+    assert calls_in(r.u.out, "server.pairing.confirm") == 1
+    // An answer from before it got there doesn't ask again.
+    r.u.took_pairing(asks("nodekey:2", true))
+    assert r.u.pair.step is .Letting { .. }
+    r.u.took_pairing(rexapi.PairingStatus { devices: .Some([rexapi.PairingStatusDevice { id: "nodekey:2" }]), ..asks("", false) })
+    assert r.u.pair.step is .Done(name) && name == "Tablet"
+    assert r.u.pair.link.is_empty() && r.u.pair.code is .None
+}
+
+test "the link ends with the dialog, also one that comes late" {
+    let r = Rig.open(false)
+    defer r.close()
+    for back in [true, false] {
+        r.u.apply(.Pair)
+        r.u.apply(.PairBy(true))
+        r.settle()
+        r.u.out = []
+        if back { r.u.apply(.PairBy(false)) } else { r.u.apply(.Dismiss) }
+        assert calls_in(r.u.out, "server.pairing.close") == 1 && r.u.pair.link.is_empty()
+        r.u.out = []
+        r.u.took_link(.Ok(rexapi.ServerPairingOpenResponse { link: "rex://pair?t=late", pairing: asks("", true) }))
+        assert calls_in(r.u.out, "server.pairing.close") == 1 && r.u.pair.link.is_empty()
+        r.settle()
+    }
+}
+
+test "back from a link, the server that was chosen is in the middle again" {
+    // The Mac app dims it there.
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.Pair)
+    assert r.u.pair.cards.len() == 2 && r.u.pair.cards[0].here
+    r.u.apply(.PairTo(1))
+    r.u.apply(.PairBy(true))
+    r.settle()
+    r.u.now_ns += 1_000_000_000
+    r.u.tick_pair(r.u.now_ns)
+    r.u.apply(.PairBy(false))
+    r.settle()
+    assert r.u.pair.sel == 1 && r.u.pair_at() == 1.0
+}

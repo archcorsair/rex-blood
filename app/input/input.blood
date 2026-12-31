@@ -133,6 +133,10 @@ fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
             if u.overlay is .Settings && !u.settings_query.is_empty() { u.seek("") } else if !u.step_menu(false) { u.step_back() }
             return false
         }
+        if u.overlay is .Pair && !u.pair.linked && (ev.a == ui.engine.HOST_KEY_RIGHT || ev.a == ui.engine.HOST_KEY_LEFT) {
+            if ev.a == ui.engine.HOST_KEY_RIGHT { u.pair_to(u.pair.sel + 1) } else if u.pair.sel > 0 { u.pair_to(u.pair.sel - 1) }
+            return false
+        }
         if (ev.a == ui.engine.HOST_KEY_RIGHT || ev.a == ui.engine.HOST_KEY_LEFT) && u.step_menu(ev.a == ui.engine.HOST_KEY_RIGHT) { return false }
         if ev.a == ui.engine.HOST_KEY_TAB && u.complete_path() { u.dirty = true; return false }
         if list && (ev.a == ui.engine.HOST_KEY_DOWN || ev.a == ui.engine.HOST_KEY_UP) {
@@ -161,7 +165,7 @@ fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     }
     if picker && u.shortcut(ev) is .Some(.NewSession) { if !is_repeat(ev) { u.run(.NewSession, "") }; return false }
     // The shortcut that opened it closes it, or opens another one. Alt with a letter comes as text.
-    if u.shortcut(ev) is .Some(act) && act is .Commands | .SwitchSession | .GoToTab | .Activity | .ViewActivity | .AddHost | .Settings | .InsertPath | .GoToFolder | .GoToFavorite | .CheckForUpdates | .DismissNotice {
+    if u.shortcut(ev) is .Some(act) && act is .Commands | .SwitchSession | .GoToTab | .Activity | .ViewActivity | .AddHost | .PairDevice | .Settings | .InsertPath | .GoToFolder | .GoToFavorite | .CheckForUpdates | .DismissNotice {
         if !is_repeat(ev) { u.run(act, "") }
         return false
     }

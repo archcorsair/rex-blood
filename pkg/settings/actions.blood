@@ -10,7 +10,7 @@ pub enum Action {
     FocusLeft, FocusRight, FocusUp, FocusDown, NextPane, PreviousPane
     MovePaneLeft, MovePaneRight, MovePaneUp, MovePaneDown, ResizePaneLeft, ResizePaneRight, ResizePaneUp, ResizePaneDown, BalanceSplits
     NewSession, RenameSession, CloseSession, NextSession, PreviousSession, SwitchSession
-    AddHost, Reconnect, Disconnect
+    AddHost, Reconnect, Disconnect, PairDevice
     InsertPath, GoToFolder, GoToFavorite, ToggleFavorite
     Commands, Activity, ViewActivity, Find, FindNext, FindPrevious
     Copy, Paste, PastePrimary, SelectAll, CopyMode, ClearScrollback, ResetTerminal, SendNextKey, RawInput
@@ -38,7 +38,7 @@ pub struct ActionInfo { pub act: Action, pub key: str, pub title: str, pub chord
 
 // The shortcuts of the Windows app, except where Linux has another use for the keys: programs get plain Ctrl+C, Ctrl+V and
 // Alt+Enter, desktops open a terminal with Ctrl+Alt+T, Ctrl+PgUp and Ctrl+PgDn change tabs, and Shift+Ins pastes the selection.
-pub const ACTIONS: [ActionInfo; 96] = [
+pub const ACTIONS: [ActionInfo; 97] = [
     ActionInfo { act: .NewTab, key: "new_tab", title: "New Tab", chords: "ctrl+shift+t" }
     ActionInfo { act: .CloseTab, key: "close_tab", title: "Close Tab", chords: "ctrl+alt+w" }
     ActionInfo { act: .CloseOtherTabs, key: "close_other_tabs", title: "Close Other Tabs", chords: "" }
@@ -95,6 +95,7 @@ pub const ACTIONS: [ActionInfo; 96] = [
     ActionInfo { act: .AddHost, key: "add_host", title: "Add Host", chords: "" }
     ActionInfo { act: .Reconnect, key: "reconnect", title: "Reconnect Host", chords: "" }
     ActionInfo { act: .Disconnect, key: "disconnect", title: "Disconnect Host", chords: "" }
+    ActionInfo { act: .PairDevice, key: "pair_device", title: "Pair Device with QR Code", chords: "" }
     ActionInfo { act: .Commands, key: "commands", title: "Command Palette", chords: "ctrl+shift+p" }
     ActionInfo { act: .Activity, key: "activity", title: "Toggle Activity", chords: "alt+period" }
     ActionInfo { act: .ViewActivity, key: "view_activity", title: "View Activity", chords: "" }

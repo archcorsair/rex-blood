@@ -1,0 +1,242 @@
+/// The dialog that shows a QR code to add a server to another device.
+namespace app
+
+const PAIR_W: f32 = 560.0
+/// How far apart the codes are.
+const PAIR_GAP: f32 = 26.0
+/// What is above the code and under it.
+const PAIR_HEAD: f32 = 148.0
+const PAIR_FOOT: f32 = 134.0
+
+fn draw_pair(u: Ui, mut v: ui.View<Msg>) {
+    let p = on_sheet(u.pal)
+    let w = std.f32.min(PAIR_W, u.w - 24.0)
+    // A low window has a smaller code, and in a lower one the middle scrolls.
+    let s = std.f32.round(std.f32.max(170.0, std.f32.min(240.0, u.h - 24.0 - PAIR_HEAD - PAIR_FOOT - 67.0)))
+    let body = PAIR_HEAD + s + PAIR_FOOT
+    let h = std.f32.min(body + 67.0, u.h - 24.0)
+    let (x, y) = dialog_place(u, w, h)
+    let by_link = u.pair.linked
+    backdrop(u, mut v, true)
+    sheet(u, mut v, x, y, w, h, 14.0) { mut v =>
+        at(mut v, "body", 0.0, 0.0, w - 2.0, h - 67.0, v.style(ui.Style { clip_children: true })) { mut v =>
+            v.scroll("scroll", ui.Box { w: .Fill, h: .Fill }) { mut v => v.stack("in", ui.Box.fixed(w - 2.0, body)) { mut v =>
+                pair_head(mut v, w - 2.0, by_link, p)
+                if by_link { pair_link(u, mut v, w - 2.0, s, p) } else { pair_row(u, mut v, w - 2.0, s, p) }
+            } }
+        }
+        hline(mut v, "hl", 0.0, h - 67.0, w - 2.0, p.line)
+        if by_link && !u.pair.cards.is_empty() || !by_link && u.can_link() {
+            let other: str = if by_link { "Use Tailscale Instead" } else { "Use Superlogical Networking Instead" }
+            at(mut v, "other", 20.0, h - 50.0, button_width(mut v, other), 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", other, p, false, .PairBy(!by_link)) }
+        }
+        let dw = button_width(mut v, "Done")
+        at(mut v, "done", w - 22.0 - dw, h - 50.0, dw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", "Done", p, !(u.pair.step is .Request { .. }) || !by_link, .Dismiss) }
+    }
+}
+
+priv fn pair_head(mut v: ui.View<Msg>, w: f32, by_link: bool, p: Palette) {
+    let m = w / 2.0
+    let round = v.style(ui.Style { bg: .Some(p.hover), corners: .Circle })
+    let pair: [(str, f32, Icon); 2] = [("a", m - 70.0, .Server), ("b", m + 30.0, .Phone)]
+    for d in pair { at(mut v, d.0, d.1, 20.0, 40.0, 40.0, round) { mut v => v.decorative(); at(mut v, "i", 9.0, 9.0, 22.0, 22.0, ui.StyleId.none()) { mut v => icon(mut v, "g", d.2, 22.0, p.text, 1.2) } } }
+    for i in 0..3u64 { at(mut v, "d$i", m - 12.0 + i.to_f32() * 10.0, 38.0, 4.0, 4.0, v.style(ui.Style { bg: .Some(p.text_3), corners: .Circle })) { mut v => v.decorative() } }
+    middle(mut v, "title", 70.0, 22.0, w) { mut v => txt(mut v, "t", if by_link { "Pair Another Device" } else { "Choose a Server to Pair With" }, 14.5, ui.FACE_SEMIBOLD, p.text) }
+    let line: str = if by_link { "Open Rex on your other device and choose Pair via QR Code. You can also choose Add Remote Host there and paste the link." } else { "Open Rex on your other device and choose Pair via QR Code. You can also choose Add Remote Host there and enter the address." }
+    let lw = std.f32.min(430.0, w - 40.0)
+    at(mut v, "line", (w - lw) / 2.0, 95.0, lw, 40.0, ui.StyleId.none()) { mut v => middle_para(mut v, line, lw, p.text_2) }
+}
+
+priv fn middle(mut v: ui.View<Msg>, key: str, y: f32, h: f32, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    at(mut v, key, 0.0, y, w, h, ui.StyleId.none()) { mut v => center(mut v, "c") { mut v => body(mut v) } }
+}
+
+/// Lines of text in the middle. The toolkit puts only a single line there, so they are broken here.
+priv fn middle_para(mut v: ui.View<Msg>, s: str, w: f32, ink: ui.Color) {
+    let lines: Vec<str> = [""]
+    for word in s.replace("\n", " ").split(" ") {
+        if word.is_empty() { continue }
+        let last = lines.len() - 1
+        let longer: str = if lines[last].is_empty() { word.clone() } else { "${lines[last]} $word" }
+        if !lines[last].is_empty() && line_width(mut v, longer, TEXT_PT, ui.FACE_REGULAR) + 3.0 > w { lines.push(word.clone()) } else { lines[last] = longer }
+    }
+    let st = middle_ink(mut v, TEXT_PT, ui.FACE_REGULAR, ink)
+    for i in 0..lines.len() { middle(mut v, "l$i", i.to_f32() * 19.0, 19.0, w) { mut v => v.text_box("t", lines[i], .Fill, .Hug, st) } }
+}
+
+/// The servers on the tailnet side by side, with the chosen one in the middle and what is known of it below.
+priv fn pair_row(u: Ui, mut v: ui.View<Msg>, w: f32, s: f32, p: Palette) {
+    let now = u.pair_at()
+    at(mut v, "cards", 0.0, PAIR_HEAD, w, s, v.style(ui.Style { clip_children: true })) { mut v =>
+        for i in 0..u.pair.cards.len() {
+            let c = u.pair.cards.get_view(i)
+            let .Some(c) = c else { break }
+            let off = i.to_f32() - now
+            let x = (w - s) / 2.0 + off * (s + PAIR_GAP)
+            if x + s <= 0.0 || x >= w || c.code is .None { continue }
+            let far = std.f32.min(1.0, std.f32.abs(off))
+            // Nothing can start left of the row, so a card there is drawn without the part that is outside.
+            let cut = std.f32.max(0.0, -x)
+            let st = v.style(ui.Style { opacity: 1.0 - 0.72 * far, hover_opacity: .Some(1.0 - 0.45 * far) })
+            at(mut v, "card$i", x + cut, 0.0, s - cut, s, st) { mut v =>
+                if i != u.pair.sel { v.on_click(.PairTo(i)); v.describe(ui.SELECTABLE, c.name) } else { v.describe(ui.SELECTABLE | ui.SELECTED, c.name) }
+                if c.code is .Some(q) { code_card(u, mut v, q, s, cut) }
+            }
+        }
+    }
+    let .Some(c) = u.pair.cards.get_view(u.pair.sel) else { return }
+    let mark: str = if c.here { "This computer" } else { "" }
+    let y = PAIR_HEAD + s
+    middle(mut v, "name", y + 12.0, 22.0, w) { mut v =>
+        v.row("r", ui.Box { w: .Hug, h: .Fill, gap: 7.0, align: .Center }) { mut v =>
+            icon(mut v, "i", c.icon, 16.0, p.text, 1.25)
+            txt(mut v, "n", c.name, 14.0, ui.FACE_SEMIBOLD, p.text)
+            if !mark.is_empty() { txt(mut v, "m", mark, SMALL_PT, ui.FACE_REGULAR, p.text_2) }
+        }
+    }
+    middle(mut v, "url", y + 34.0, 20.0, w) { mut v => txt(mut v, "t", c.url, TEXT_PT, ui.FACE_REGULAR, p.text_2) }
+    pair_copy(u, mut v, "Copy Address", y + 62.0, w, p)
+    middle(mut v, "note", y + 104.0, 18.0, w) { mut v => txt(mut v, "t", "Your other device has to be on the same Tailscale network", SMALL_PT, ui.FACE_REGULAR, p.text_3) }
+}
+
+priv fn pair_copy(u: Ui, mut v: ui.View<Msg>, label: str, y: f32, w: f32, p: Palette) {
+    let word: str = if u.pair.copied_ns > 0 { "Copied" } else { label.clone() }
+    let bw = button_width(mut v, word)
+    at(mut v, "copy", std.f32.round((w - bw) / 2.0), y, bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", word, p, false, .PairCopy) }
+}
+
+/// The link of the server on this computer, and the device that used it.
+priv fn pair_link(u: Ui, mut v: ui.View<Msg>, w: f32, low: f32, p: Palette) {
+    // Its code has more cells, and there is less to say under it.
+    let s = low + 34.0
+    let x = std.f32.round((w - s) / 2.0)
+    let y = PAIR_HEAD + s
+    if u.pair.step is .Shown && u.pair.code is .Some(q) {
+        at(mut v, "code", x, PAIR_HEAD, s, s, ui.StyleId.none()) { mut v => code_card(u, mut v, q, s, 0.0) }
+        pair_copy(u, mut v, "Copy Link", y + 16.0, w, p)
+        let bad: str = if u.server.pairing is .Some(st) { model.clean_line(st.error ?? "") } else { "" }
+        middle(mut v, "note", y + 58.0, 18.0, w) { mut v => txt(mut v, "t", if bad.is_empty() { "This code works once and expires after five minutes" } else { bad }, SMALL_PT, ui.FACE_REGULAR, if bad.is_empty() { p.text_3 } else { p.danger }) }
+        return
+    }
+    at(mut v, "wait", x, PAIR_HEAD, s, s, v.style(ui.Style { bg: .Some(p.hover), radius: 18.0 })) { mut v => v.decorative() }
+    let mid = PAIR_HEAD + s / 2.0
+    let still = u.calm || !u.cfg.animation
+    let lw = s - 28.0
+    match u.pair.step {
+        .Asking | .Shown | .Letting { .. } => {
+            at(mut v, "sp", (w - 26.0) / 2.0, mid - 30.0, 26.0, 26.0, ui.StyleId.none()) { mut v => spinner(mut v, "s", 26.0, still, p.text_2) }
+            middle(mut v, "say", mid + 8.0, 20.0, w) { mut v => txt(mut v, "t", if u.pair.step is .Letting { .. } { "Pairing" } else { "Getting a code" }, TEXT_PT, ui.FACE_REGULAR, p.text_2) }
+        }
+        .Request { id, name, digits } => {
+            at(mut v, "who", x + 14.0, mid - 74.0, lw, 40.0, ui.StyleId.none()) { mut v => middle_para(mut v, "${short(name, 40)} wants to pair", lw, p.text) }
+            let half = digits.len() / 2
+            middle(mut v, "digits", mid - 24.0, 44.0, w) { mut v => txt(mut v, "t", if digits.len() == 6 { "${digits[..half]} ${digits[half..]}" } else { digits.clone() }, 32.0, u.fonts.mono, p.text) }
+            at(mut v, "same", x + 14.0, mid + 32.0, lw, 40.0, ui.StyleId.none()) { mut v => middle_para(mut v, "Your device must show this number", lw, p.text_2) }
+            let (no, yes) = (button_width(mut v, "Don't Pair"), button_width(mut v, "Pair"))
+            at(mut v, "answer", std.f32.round((w - no - yes - 8.0) / 2.0), y + 16.0, no + yes + 8.0, 32.0, ui.StyleId.none()) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                push_button(mut v, "no", "Don't Pair", p, false, .PairAnswer { id: id.clone(), yes: false })
+                push_button(mut v, "yes", "Pair", p, true, .PairAnswer { id: id.clone(), yes: true })
+            } }
+        }
+        .Done(name) => {
+            at(mut v, "ok", (w - 34.0) / 2.0, mid - 38.0, 34.0, 34.0, ui.StyleId.none()) { mut v => icon(mut v, "i", .Check, 34.0, p.accent, 1.5) }
+            at(mut v, "say", x + 14.0, mid + 8.0, lw, 40.0, ui.StyleId.none()) { mut v => middle_para(mut v, "${short(name, 40)} is paired", lw, p.text) }
+        }
+        .Over(why) => {
+            at(mut v, "say", x + 14.0, mid - 28.0, lw, 60.0, ui.StyleId.none()) { mut v => middle_para(mut v, why, lw, p.text_2) }
+            let bw = button_width(mut v, "Get a New Code")
+            if u.can_link() { at(mut v, "again", std.f32.round((w - bw) / 2.0), y + 16.0, bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", "Get a New Code", p, true, .PairNew) } }
+        }
+    }
+}
+
+priv fn short(s: str, most: u64) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in s.chars() { if n == most { out.push("…"); break }; out.push_char(c); n += 1 }
+    out
+}
+
+const CODE_INK: u32 = 0x111318
+
+/// A code on white, which phones read best, without its first `cut` points. The app's icon covers less than the code can lose.
+/// One with many cells goes without, since some readers take the dark icon for a part of it.
+priv fn code_card(u: Ui, mut v: ui.View<Msg>, q: qr.Code, s: f32, cut: f32) {
+    let r: f32 = 18.0
+    let left: f32 = if cut > 0.0 { 0.0 } else { r }
+    at(mut v, "paper", 0.0, 0.0, s - cut, s, v.style(ui.Style { bg: .Some(solid(0xFFFFFF)), radii: .Some(ui.CornerRadii.new(left, r, r, left)), border: .Some(if u.pal.dark { solid(0xFFFFFF) } else { u.pal.sheet_edge }), border_w: 1.0 })) { mut v => v.decorative() }
+    // Readers need an empty edge of four cells. The card's own room counts.
+    let k = s / (q.size + 8).to_f32()
+    let edge = k * 4.0
+    let n = q.size
+    let dense = n > 41
+    let hole = if dense { 0 } else { n * 22 / 100 / 2 * 2 + 1 }
+    let (a, b) = ((n - hole) / 2, (n + hole) / 2)
+    let ink = solid(CODE_INK)
+    // A canvas holds so many strokes, so each takes as many lines as fit.
+    let y: u64 = 0
+    while y < n {
+        let (to, count) = (y, 0u64)
+        while to < n {
+            let more: u64 = 0
+            for x in 0..n { if code_dot(q, x, to, a, b) { more += 1 } }
+            if count + more > ui.canvas.CTX_STROKES { break }
+            count += more
+            to += 1
+        }
+        if to == y { to = y + 1 }
+        at(mut v, "l$y", 0.0, edge + y.to_f32() * k, s - cut, (to - y).to_f32() * k, ui.StyleId.none()) { mut v =>
+            v.canvas_static("c", ui.Size { w: s - cut, h: (to - y).to_f32() * k }) { c =>
+                let st = ui.canvas.StrokeStyle { width: k * (if dense { 1.06 } else { 0.94 }), ink, caps: ui.CAP_ROUND }
+                for row in y..to { for x in 0..n {
+                    if !code_dot(q, x, row, a, b) { continue }
+                    let (px, py) = (edge + (x.to_f32() + 0.5) * k - cut, ((row - y).to_f32() + 0.5) * k)
+                    if px > -k { c.line(ui.canvas.Pt { x: px - 0.01, y: py }, ui.canvas.Pt { x: px + 0.01, y: py }, st) }
+                } }
+            }
+            v.decorative()
+        }
+        y = to
+    }
+    at(mut v, "eyes", 0.0, 0.0, s - cut, s, ui.StyleId.none()) { mut v =>
+        v.canvas_static("c", ui.Size { w: s - cut, h: s }) { c =>
+            let far = edge + (n - 7).to_f32() * k
+            for e in [(edge, edge), (far, edge), (edge, far)] {
+                if e.0 + 7.0 * k < cut { continue }
+                round_rect(mut c, e.0 - cut + k * 0.5, e.1 + k * 0.5, k * 6.0, k * 1.8, ui.canvas.StrokeStyle { width: k, ink })
+            }
+        }
+        v.decorative()
+    }
+    for i in 0..3u64 {
+        let (ex, ey) = (if i == 1 { edge + (n - 5).to_f32() * k } else { edge + k * 2.0 }, if i == 2 { edge + (n - 5).to_f32() * k } else { edge + k * 2.0 })
+        let from = std.f32.max(ex - cut, 0.0)
+        let wide = ex + k * 3.0 - cut - from
+        if wide > 0.0 { at(mut v, "eye$i", from, ey, wide, k * 3.0, v.style(ui.Style { bg: .Some(ink), radius: std.f32.min(k, wide / 2.0) })) { mut v => v.decorative() } }
+    }
+    if dense { return }
+    let is = (hole.to_f32() - 0.6) * k
+    let ix = (s - is) / 2.0
+    if ix >= cut { at(mut v, "logo", ix - cut, ix, is, is, ui.StyleId.none()) { mut v => app_picture(u, mut v, u.cfg.app_icon, is) } }
+}
+
+/// Whether a cell is a dot: a dark one that is neither in a corner's square nor under the icon.
+priv fn code_dot(q: qr.Code, x: u64, y: u64, a: u64, b: u64) -> bool {
+    let n = q.size
+    if (x < 7 && y < 7) || (x + 7 >= n && y < 7) || (x < 7 && y + 7 >= n) { return false }
+    if x >= a && x < b && y >= a && y < b { return false }
+    q.dark(x, y)
+}
+
+priv fn round_rect(mut c: ui.canvas.Ctx, x: f32, y: f32, w: f32, r: f32, st: ui.canvas.StrokeStyle) {
+    let q = std.f32.PI / 2.0
+    let (x1, y1) = (x + w, y + w)
+    c.line(pt(x + r, y), pt(x1 - r, y), st)
+    c.line(pt(x1, y + r), pt(x1, y1 - r), st)
+    c.line(pt(x1 - r, y1), pt(x + r, y1), st)
+    c.line(pt(x, y1 - r), pt(x, y + r), st)
+    c.arc(pt(x + r, y + r), r, q * 2.0, q * 3.0, st)
+    c.arc(pt(x1 - r, y + r), r, q * 3.0, q * 4.0, st)
+    c.arc(pt(x1 - r, y1 - r), r, 0.0, q, st)
+    c.arc(pt(x + r, y1 - r), r, q, q * 2.0, st)
+}

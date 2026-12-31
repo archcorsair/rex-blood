@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 49] = [
+const SETTING_ROWS: [SettingRow; 50] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -46,7 +46,8 @@ const SETTING_ROWS: [SettingRow; 49] = [
     SettingRow { page: .Notifications, group: "Activity", key: "idle_in_activity", name: "Idle programs in Activity", note: "Keep programs there that say they are idle" }
     SettingRow { page: .Server, key: "server", name: "Rex server", more: "start stop restart running sessions" }
     SettingRow { page: .Server, key: "server_version", name: "Rex version", more: "installed update" }
-    SettingRow { page: .Server, key: "server_address", name: "Remote address", more: "url copy tailscale" }
+    SettingRow { page: .Server, group: "Other Devices", key: "server_address", name: "Remote address", more: "url copy tailscale" }
+    SettingRow { page: .Server, group: "Other Devices", key: "pair_device", name: "Pair another device", note: "Show a QR code for Rex on your phone or another computer", more: "qr code phone" }
     SettingRow { page: .Server, group: "Tailscale", key: "tailscale_account", name: "Tailscale account", more: "sign in out login" }
     SettingRow { page: .Server, group: "Tailscale", key: "serve_tailscale", name: "Serve over Tailscale", note: "Your other devices reach this server until it stops", more: "tailnet remote" }
     SettingRow { page: .Server, group: "Tailscale", key: "limit_tailscale", name: "Limit access to your account", note: "Off lets in everyone your tailnet's rules allow", more: "members share" }
@@ -122,7 +123,7 @@ fn action_group(a: settings.Action) -> str {
         .SplitRight | .SplitDown | .SplitBest | .ClosePane | .CloseOtherPanes | .UndoClose | .ZoomPane | .FloatPane | .RenamePane | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane => "Panes"
         .MovePaneLeft | .MovePaneRight | .MovePaneUp | .MovePaneDown | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .BalanceSplits => "Panes"
         .NewSession | .RenameSession | .CloseSession | .NextSession | .PreviousSession | .SwitchSession => "Sessions"
-        .AddHost | .Reconnect | .Disconnect => "Hosts"
+        .AddHost | .Reconnect | .Disconnect | .PairDevice => "Hosts"
         .Find | .FindNext | .FindPrevious | .Copy | .Paste | .PastePrimary | .SelectAll | .ClearScrollback | .CopyMode | .ResetTerminal | .SendNextKey | .RawInput => "Terminal"
         .PageUp | .PageDown | .ScrollTop | .ScrollBottom | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .ResetText => "Terminal"
         .InsertPath | .GoToFolder | .GoToFavorite | .ToggleFavorite => "Folders"

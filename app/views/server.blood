@@ -6,6 +6,7 @@ fn Ui.has_server_row(u: Ui, key: str) -> bool {
     match key {
         "server_version" => !u.server_version().is_empty()
         "server_address" => !u.server_address().is_empty()
+        "pair_device" => u.can_pair()
         "tailscale_account" => u.server_runs() && !u.server.shared && u.server.tail is .Some(_)
         // Before that, signing in is all there is to do.
         "serve_tailscale" => !u.server.shared && u.tailscale_signed_in()
@@ -45,6 +46,9 @@ fn page_server(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     setting_box(u, mut v, "server_version", if waits.is_empty() { "" } else { "$waits is installed. Restart the server to use it" }, w, if waits.is_empty() { ROW_LOW } else { ROW_HIGH }, p, vw, 20.0) { mut v => title_line(mut v, "l", ver, "", vw, TEXT_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) }
     let (copy, rename) = (row_button_w(mut v, "Copy"), row_button_w(mut v, "Rename"))
     setting_now(u, mut v, "server_address", u.server_address(), w, p, copy) { mut v => row_button(mut v, "b", "Copy", p, false, .CopyAddress) }
+    let show = row_button_w(mut v, "Pair")
+    setting(u, mut v, "pair_device", w, p, show) { mut v => row_button(mut v, "b", "Pair", p, false, .Pair) }
+    if !u.seeks() { paired_devices(u, mut v, w, p) }
     let who = u.account_row()
     let sign: Vec<(str, Msg, bool)> = if who.button.is_empty() { [] } else if who.button == "Sign In" { [("Sign In", .SignIn, true)] } else { [(who.button.clone(), .CloseAsk(.Tailnet), false)] }
     lead_row(u, mut v, "tailscale_account", who, sign, w, p)
@@ -52,4 +56,24 @@ fn page_server(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     on_off(u, mut v, LIMIT, u.server.tail is .Some(t) && !t.allow_tailnet_members, w, p)
     on_off(u, mut v, THROUGH, u.server.tail is .Some(t) && t.outbound == .Some(true), w, p)
     setting_now(u, mut v, "tailscale_name", u.device_name(), w, p, rename) { mut v => row_button(mut v, "b", "Rename", p, false, .RenameDevice) }
+}
+
+/// The devices that were let in with a link.
+priv fn paired_devices(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
+    let .Some(st) = u.server.pairing else { return }
+    let all = st.devices ?? []
+    if all.is_empty() || !u.server_runs() || u.server.shared { return }
+    group_title(mut v, "g:paired", "Paired Devices", false, w, p)
+    let bw = row_button_w(mut v, "Remove")
+    for i in 0..all.len() {
+        let name = device_label(all[i].name)
+        let long = span_text(model.read_time(all[i].paired_at ?? ""), u.wall)
+        let note: str = if all[i].connected == .Some(true) { "Connected" } else if long.is_empty() { "Not connected" } else { "Not connected, paired $long ago" }
+        card_row(mut v, "device:${all[i].id}", w, ROW_HIGH, RowEnds { first: i == 0, last: i + 1 == all.len() }, p) { mut v =>
+            let room = w - bw - CARD_PAD * 2.0 - 12.0
+            at(mut v, "n", CARD_PAD, 6.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, "", room, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.pane) }
+            at(mut v, "d", CARD_PAD, 25.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", note, "", room, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) }
+            at(mut v, "x", w - bw - CARD_PAD, (ROW_HIGH - CONTROL_H) / 2.0, bw, CONTROL_H, ui.StyleId.none()) { mut v => row_button(mut v, "b", "Remove", p, false, .CloseAsk(.Device { id: all[i].id.clone(), name: name.clone() })) }
+        }
+    }
 }

@@ -1,0 +1,6 @@
+/// QR codes for short texts, such as an address to scan with a phone. Pure: no I/O, no clock, no randomness.
+Package {
+    name: "qr"
+    src: "."
+    caps: []
+}

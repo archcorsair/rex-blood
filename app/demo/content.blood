@@ -22,10 +22,13 @@ priv fn single(id: str, b: str) -> model.Tab {
 }
 
 /// The server on this computer, as its page in Settings has it.
+/// A made-up link to pair a device, as long as a real one.
+const DEMO_LINK: str = "rex://pair?a=demo0123456789abcdefdemo0123456789abcdefdemo0123456789abcdefdemo0123456789abcdefdemo0123456789abcdefdemo0123456789abcdefdemo0123456789abcdefdemo0123456789abcdef&n=workstation&t=made-up-for-the-demo-only&icon=laptop"
+
 fn demo_server() -> ServerView {
     let name = "workstation.example.ts.net"
     ServerView {
-        host: "1", account: "mira@example.com", pid: 4120, since: DEMO_NOW - 331_800, installed: "1.1.0", looked: true
+        host: "1", pairing: .Some(rexapi.PairingStatus { state: "on", devices: .Some([rexapi.PairingStatusDevice { id: "nodekey:1", name: .Some("Mira's phone"), paired_at: .Some("2026-09-02T09:00:00Z"), connected: .Some(true) }]) }), account: "mira@example.com", pid: 4120, since: DEMO_NOW - 331_800, installed: "1.1.0", looked: true
         tail: .Some(rexapi.TailscaleStatus {
             state: "running", dns_name: .Some(name.clone()), account: .Some(rexapi.TailscaleStatusAccount { login_name: "mira@example.com" }), allow_tailnet_members: false
             https: .Some(rexapi.TailscaleStatusHttps { state: "available", url: .Some("https://$name") })

@@ -54,7 +54,7 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                 }
                 .FindUpdate => u.take_update(.Newest { version: VERSION, way: .Page })
                 .CheckAgent => u.took_agent(demo_agent(u.cfg.ssh_agent))
-                .CheckServer => {}
+                .CheckServer | .CheckPairing => {}
                 .StepServer(step) => if u.server_host() is .Some(h) {
                     if !(step is .Start) { u.start_melt("1") }
                     match step {
@@ -122,6 +122,17 @@ fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
         "server.tailscale.enable" | "server.tailscale.login" | "server.tailscale.disable" => if u.server.tail is .Some(t) {
             let on = method != "server.tailscale.disable"
             u.took_tailscale(rexapi.TailscaleStatus { state: if on { "running" } else { "disabled" }, account: if on { .Some(rexapi.TailscaleStatusAccount { login_name: "mira@example.com" }) } else { .None }, https: if on { .Some(rexapi.TailscaleStatusHttps { state: "available", url: .Some("https://${t.dns_name ?? ""}") }) } else { .None }, ..t.clone() })
+        }
+        "server.pairing.open" => if u.server.pairing is .Some(was) {
+            let link = DEMO_LINK
+            u.took_link(.Ok(rexapi.ServerPairingOpenResponse { link, pairing: rexapi.PairingStatus { open_until: .Some("2099-01-01T00:00:00Z"), ..was.clone() } }))
+        }
+        "server.pairing.close" | "server.pairing.reject" | "server.pairing.confirm" | "server.pairing.remove" => if u.server.pairing is .Some(was) {
+            let id = text_field(payload, "device_id")
+            let some = (was.devices ?? []).clone()
+            if method == "server.pairing.remove" { some.retain({ x => x.id != id }) }
+            if method == "server.pairing.confirm" { some.push(rexapi.PairingStatusDevice { id: id.clone(), name: if was.request is .Some(r) { r.name.clone() } else { .None } }) }
+            u.took_pairing(rexapi.PairingStatus { request: .None, devices: .Some(some), open_until: if method == "server.pairing.reject" { was.open_until.clone() } else { .None }, ..was.clone() })
         }
         "server.tailscale.logout" => if u.server.tail is .Some(t) { u.took_tailscale(rexapi.TailscaleStatus { state: "disabled", account: .None, https: .None, ..t.clone() }) }
         "server.tailscale.rename" => if u.server.tail is .Some(t) {

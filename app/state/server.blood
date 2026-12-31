@@ -14,6 +14,8 @@ pub struct ServerView {
     pub looked: bool = false
     /// What is being done to it.
     pub step: Option<hosts.ServerStep> = .None
+    /// The devices paired with it and the one that asks, if it can pair any.
+    pub pairing: Option<rexapi.PairingStatus> = .None
     /// Its own Tailscale, if it can run that.
     pub tail: Option<rexapi.TailscaleStatus> = .None
     /// Who is signed in there. A server whose Tailscale is off doesn't say it.
@@ -125,8 +127,10 @@ fn Ui.took_server(mut u: Ui, s: rexapi.ServerStatusResponse) {
     u.server.pid = s.pid
     u.server.since = model.read_time(s.started_at)
     u.dirty = true
+    if s.pairing is .Some(p) { u.took_pairing(p) } else { u.server.pairing = .None }
     let .Some(t) = s.tailscale else { u.server.tail = .None; return }
     u.took_tailscale(t)
+    if u.overlay is .Pair { u.fill_cards() }
     // The answer may still be from before the restart.
     if !other { return }
     let again = std.mem.replace(mut u.server.again, .None)

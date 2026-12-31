@@ -1,0 +1,58 @@
+/// Codes that `zbarimg` and ZXing have read back. A change to them needs reading them again.
+namespace qr
+
+test "an address, cell by cell" {
+    let want: [str; 29] = [
+        "#######.###########.#.#######"
+        "#.....#.......##.#.#..#.....#"
+        "#.###.#..######.#.###.#.###.#"
+        "#.###.#...##.#######..#.###.#"
+        "#.###.#.#.#..#....###.#.###.#"
+        "#.....#.###..#....#.#.#.....#"
+        "#######.#.#.#.#.#.#.#.#######"
+        ".........#.#.#.#....#........"
+        ".#######...#.#..#.#....##...#"
+        "...###.#..#.....##...##.###.#"
+        ".##..##..#..######...###....."
+        "###.##.##..#.#.#..#.###.##.#."
+        ".####.####..####.#...#.#..###"
+        "#.#....#..##....#######.##.##"
+        "..#####..###.##.##....##....."
+        ".#.###..#...#.##.##.###.##.#."
+        "...#..#....##.#.#...#..#.###."
+        "###..#..#.#..###..########.##"
+        "#....##.#.#.##.##...#.#.##..."
+        "#..#...#...###.#....#.###..##"
+        "#.###.##.##.####.#..#####.###"
+        "........#.###.#.#...#...##..#"
+        "#######.#.#.##.##.###.#.#...."
+        "#.....#.#####..#...##...##..."
+        "#.###.#.#.#..#.#..#.#######.#"
+        "#.###.#.###...####.###.#.##.."
+        "#.###.#.###.#.#...#######.##."
+        "#.....#.#....##.#.#.#.#.##.#."
+        "#######....##....#.#.##.###.."
+    ]
+    let .Some(c) = encode("https://den.example.ts.net", .Quarter) else { assert false; return }
+    assert c.size == want.len
+    for y in 0..c.size {
+        let line: str = ""
+        for x in 0..c.size { line.push(if c.dark(x, y) { "#" } else { "." }) }
+        assert line == want[y]
+    }
+}
+
+test "a link that takes several blocks and the version's own number" {
+    let long: str = ""
+    for _ in 0..12u64 { long.push("rex://pair?a=0123456") }
+    let .Some(c) = encode(long, .Medium) else { assert false; return }
+    let sum: u64 = 0
+    for y in 0..c.size { for x in 0..c.size { sum = (sum * 31 + (if c.dark(x, y) { 1 } else { 0 })) % 1_000_003 } }
+    assert c.size == 61 && sum == 6985
+}
+
+test "a text that is too long has no code" {
+    let long: str = ""
+    for _ in 0..400u64 { long.push("0123456789") }
+    assert encode(long, .Medium) is .None
+}

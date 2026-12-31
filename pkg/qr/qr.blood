@@ -1,0 +1,269 @@
+/// QR codes in byte mode, with enough error correction that a picture can go in the middle. Written from ISO/IEC 18004.
+namespace qr
+
+/// A code: `size` cells in each direction, without the empty border of four cells that readers need around it.
+pub struct Code { pub size: u64, cells: Vec<bool> }
+
+pub fn Code.dark(c: Code, x: u64, y: u64) -> bool { x < c.size && y < c.size && c.cells[y * c.size + x] }
+
+/// How much of a code can be lost: about a seventh (M), or a quarter (Q), which takes more cells.
+@derive(Copy, Eq)
+pub enum Level { Medium, Quarter }
+
+/// For versions 1 to 40, at each level: how many check bytes a block has, and in how many blocks the data goes.
+const CHECK_BYTES: [[u64; 40]; 2] = [
+    [10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28]
+    [13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28, 30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30]
+]
+const BLOCKS: [[u64; 40]; 2] = [
+    [1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49]
+    [1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68]
+]
+
+priv fn Level.row(l: Level) -> u64 { if l == .Medium { 0 } else { 1 } }
+
+/// The code for `text`, or nothing if it is too long for one.
+pub fn encode(text: str, level: Level) -> Option<Code> {
+    let bytes = std.bytes.of_str(text)
+    let n = bytes.len()
+    let ver: u64 = 1
+    while ver <= 40 && 4 + count_bits(ver) + n * 8 > data_bytes(ver, level) * 8 { ver += 1 }
+    if ver > 40 { return .None }
+    let b = Bits {}
+    b.push(4, 4)
+    b.push(n, count_bits(ver))
+    for i in 0..n { b.push(bytes[i].to_u64(), 8) }
+    let room = data_bytes(ver, level) * 8
+    b.push(0, std.num.min<u64>(4, room - b.len))
+    b.push(0, (8 - b.len % 8) % 8)
+    let pad: u64 = 0xEC
+    while b.len < room { b.push(pad, 8); pad = pad ^ 0xEC ^ 0x11 }
+    let all = with_checks(b.bytes, ver, level)
+    let g = Grid.new(ver, level)
+    g.draw_fixed()
+    g.draw_data(all)
+    g.mask_best()
+    .Some(Code { size: g.size, cells: g.cells })
+}
+
+priv fn count_bits(ver: u64) -> u64 { if ver < 10 { 8 } else { 16 } }
+
+/// How many cells of a version hold data and checks.
+priv fn raw_cells(ver: u64) -> u64 {
+    let n = (16 * ver + 128) * ver + 64
+    if ver >= 2 {
+        let a = ver / 7 + 2
+        n -= (25 * a - 10) * a - 55
+        if ver >= 7 { n -= 36 }
+    }
+    n
+}
+
+priv fn data_bytes(ver: u64, level: Level) -> u64 { raw_cells(ver) / 8 - CHECK_BYTES[level.row()][ver - 1] * BLOCKS[level.row()][ver - 1] }
+
+struct Bits { bytes: Vec<u64> = [], len: u64 = 0 }
+
+fn Bits.push(mut b: Bits, val: u64, n: u64) {
+    for i in 0..n {
+        if b.len % 8 == 0 { b.bytes.push(0) }
+        let at = b.len / 8
+        b.bytes[at] = b.bytes[at] | ((val >> (n - 1 - i)) & 1) << (7 - b.len % 8)
+        b.len += 1
+    }
+}
+
+/// Product in the field of 256 elements that the checks are computed in.
+priv fn times(a: u64, b: u64) -> u64 {
+    let z: u64 = 0
+    for i in 0..8u64 {
+        z = (z << 1) ^ ((z >> 7) * 0x11D)
+        z = z ^ ((b >> (7 - i)) & 1) * a
+    }
+    z
+}
+
+/// The check bytes of one block.
+priv fn checks(data: [u64], n: u64) -> Vec<u64> {
+    let div: Vec<u64> = []
+    for i in 0..n { div.push(if i + 1 == n { 1 } else { 0 }) }
+    let root: u64 = 1
+    for _ in 0..n {
+        for j in 0..n { div[j] = times(div[j], root) ^ (if j + 1 < n { div[j + 1] } else { 0 }) }
+        root = times(root, 2)
+    }
+    let rest: Vec<u64> = []
+    for _ in 0..n { rest.push(0) }
+    for d in data {
+        let f = d ^ rest[0]
+        for j in 0..n { rest[j] = (if j + 1 < n { rest[j + 1] } else { 0 }) ^ times(div[j], f) }
+    }
+    rest
+}
+
+/// Cuts the data into blocks, adds the checks of each, and takes a byte of every block in turn.
+priv fn with_checks(data: [u64], ver: u64, level: Level) -> Vec<u64> {
+    let (blocks, n, raw) = (BLOCKS[level.row()][ver - 1], CHECK_BYTES[level.row()][ver - 1], raw_cells(ver) / 8)
+    let short = blocks - raw % blocks
+    let len = raw / blocks - n
+    let parts: Vec<Vec<u64>> = []
+    let ends: Vec<Vec<u64>> = []
+    let at: u64 = 0
+    for i in 0..blocks {
+        let to = at + len + (if i < short { 0 } else { 1 })
+        let part: Vec<u64> = []
+        for k in at..to { part.push(data[k]) }
+        ends.push(checks(part, n))
+        parts.push(part)
+        at = to
+    }
+    let out: Vec<u64> = []
+    for k in 0..len + 1 { for p in parts { if k < p.len() { out.push(p[k]) } } }
+    for k in 0..n { for e in ends { out.push(e[k]) } }
+    out
+}
+
+/// A code on its way. `fixed` are the cells that hold no data, which no mask changes.
+struct Grid { ver: u64, level: Level, size: u64, cells: Vec<bool>, fixed: Vec<bool> }
+
+fn Grid.new(ver: u64, level: Level) -> Grid {
+    let size = ver * 4 + 17
+    let g = Grid { ver, level, size, cells: [], fixed: [] }
+    for _ in 0..size * size { g.cells.push(false); g.fixed.push(false) }
+    g
+}
+
+fn Grid.set(mut g: Grid, x: u64, y: u64, dark: bool) { let i = y * g.size + x; g.cells[i] = dark; g.fixed[i] = true }
+
+fn Grid.draw_fixed(mut g: Grid) {
+    for i in 0..g.size { g.set(6, i, i % 2 == 0); g.set(i, 6, i % 2 == 0) }
+    let far = g.size - 7
+    for c in [(0u64, 0u64), (far, 0), (0, far)] {
+        // With its empty edge, as far as that is inside the code.
+        for dy in 0..9u64 { for dx in 0..9u64 {
+            let (x, y) = (c.0 + dx, c.1 + dy)
+            if x < 1 || y < 1 || x > g.size || y > g.size { continue }
+            let d = std.num.max(away(dx, 4), away(dy, 4))
+            g.set(x - 1, y - 1, d != 2 && d != 4)
+        } }
+    }
+    let spots = eyes(g.ver)
+    for i in 0..spots.len() { for j in 0..spots.len() {
+        let last = spots.len() - 1
+        if (i == 0 && j == 0) || (i == 0 && j == last) || (i == last && j == 0) { continue }
+        for dy in 0..5u64 { for dx in 0..5u64 { g.set(spots[i] + dx - 2, spots[j] + dy - 2, std.num.max(away(dx, 2), away(dy, 2)) != 1) } }
+    } }
+    // Keeps the place of the mask's number until one is chosen.
+    g.draw_format(0)
+    if g.ver >= 7 {
+        let rest = g.ver
+        for _ in 0..12u64 { rest = (rest << 1) ^ ((rest >> 11) * 0x1F25) }
+        let bits = g.ver << 12 | rest
+        for i in 0..18u64 {
+            let dark = (bits >> i) & 1 == 1
+            let (a, b) = (g.size - 11 + i % 3, i / 3)
+            g.set(a, b, dark)
+            g.set(b, a, dark)
+        }
+    }
+}
+
+priv fn away(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Where the small squares are, along either edge.
+priv fn eyes(ver: u64) -> Vec<u64> {
+    if ver == 1 { return [] }
+    let n = ver / 7 + 2
+    let step = (ver * 8 + n * 3 + 5) / (n * 4 - 4) * 2
+    let out: Vec<u64> = [6]
+    for i in 1..n { out.push(ver * 4 + 10 - (n - 1 - i) * step) }
+    out
+}
+
+/// Writes the level and the number of the mask, twice.
+fn Grid.draw_format(mut g: Grid, mask: u64) {
+    let data = (if g.level == .Medium { 0u64 } else { 3 }) << 3 | mask
+    let rest = data
+    for _ in 0..10u64 { rest = (rest << 1) ^ ((rest >> 9) * 0x537) }
+    let bits = (data << 10 | rest) ^ 0x5412
+    for i in 0..15u64 {
+        let dark = (bits >> i) & 1 == 1
+        if i < 6 { g.set(8, i, dark) } else if i < 8 { g.set(8, i + 1, dark) } else if i == 8 { g.set(7, 8, dark) } else { g.set(14 - i, 8, dark) }
+        if i < 8 { g.set(g.size - 1 - i, 8, dark) } else { g.set(8, g.size - 15 + i, dark) }
+    }
+    g.set(8, g.size - 8, true)
+}
+
+/// Writes the bytes from the lower right, two columns at a time, up and down.
+fn Grid.draw_data(mut g: Grid, data: [u64]) {
+    let i: u64 = 0
+    let right = g.size - 1
+    loop {
+        // The column of the dotted line is left out.
+        if right == 6 { right = 5 }
+        for k in 0..g.size {
+            let up = (right + 1) & 2 == 0
+            let y = if up { g.size - 1 - k } else { k }
+            for x in [right, right - 1] {
+                let at = y * g.size + x
+                if g.fixed[at] || i >= data.len() * 8 { continue }
+                g.cells[at] = (data[i / 8] >> (7 - i % 8)) & 1 == 1
+                i += 1
+            }
+        }
+        if right < 3 { break }
+        right -= 2
+    }
+}
+
+fn Grid.mask(mut g: Grid, mask: u64) {
+    for y in 0..g.size { for x in 0..g.size {
+        let i = y * g.size + x
+        if g.fixed[i] { continue }
+        let flip = match mask {
+            0 => (x + y) % 2 == 0, 1 => y % 2 == 0, 2 => x % 3 == 0, 3 => (x + y) % 3 == 0
+            4 => (x / 3 + y / 2) % 2 == 0, 5 => x * y % 2 + x * y % 3 == 0, 6 => (x * y % 2 + x * y % 3) % 2 == 0
+            _ => ((x + y) % 2 + x * y % 3) % 2 == 0
+        }
+        if flip { g.cells[i] = !g.cells[i] }
+    } }
+}
+
+/// Takes the mask that leaves the fewest patterns a reader could stumble over.
+fn Grid.mask_best(mut g: Grid) {
+    let (best, low) = (0u64, u64.MAX)
+    for m in 0..8u64 {
+        g.mask(m)
+        g.draw_format(m)
+        let bad = g.badness()
+        if bad < low { best = m; low = bad }
+        // A mask takes itself back.
+        g.mask(m)
+    }
+    g.mask(best)
+    g.draw_format(best)
+}
+
+fn Grid.badness(g: Grid) -> u64 {
+    let n = g.size
+    let bad: u64 = 0
+    let dark: u64 = 0
+    for a in 0..n {
+        for down in [false, true] {
+            // The last eleven cells as bits, to find what looks like a corner's square with its empty edge.
+            let (run, was, last): (u64, bool, u64) = (0, false, 0)
+            for b in 0..n {
+                let on = if down { g.cells[b * n + a] } else { g.cells[a * n + b] }
+                if b > 0 && on == was { run += 1 } else { run = 1; was = on }
+                if run == 5 { bad += 3 } else if run > 5 { bad += 1 }
+                last = (last << 1 | (if on { 1 } else { 0 })) & 0x7FF
+                if b >= 10 && (last == 0x5D0 || last == 0x05D) { bad += 40 }
+                if !down && on { dark += 1 }
+            }
+        }
+    }
+    for y in 1..n { for x in 1..n {
+        let c = g.cells[y * n + x]
+        if c == g.cells[y * n + x - 1] && c == g.cells[(y - 1) * n + x] && c == g.cells[(y - 1) * n + x - 1] { bad += 3 }
+    } }
+    bad + away(dark * 20, n * n * 10) / (n * n) * 10
+}

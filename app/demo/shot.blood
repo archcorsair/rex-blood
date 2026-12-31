@@ -184,6 +184,16 @@ fn open_scene(mut u: Ui, name: str) {
         "settings-record" => { u.settings_page = .Shortcuts; u.set_keys([("new_tab", .Some("ctrl+shift+y")), ("close_tab", .Some(""))]); u.apply(.Record(.RenameTab)) }
         "settings-search" => u.apply(.Seek("cursor"))
         "settings-server" => u.settings_page = .Server
+        "settings-pair" => { u.settings_page = .Server; u.apply(.Pair) }
+        "settings-pair-middle" => { u.settings_page = .Server; u.apply(.Pair); u.apply(.PairTo(1)); u.pair.from_ns = 0 }
+        "settings-pair-link" | "settings-pair-request" | "settings-pair-done" | "settings-pair-over" => {
+            u.settings_page = .Server
+            u.apply(.Pair)
+            u.pair.linked = true
+            u.pair.link = DEMO_LINK
+            u.pair.code = qr.encode(u.pair.link, .Medium)
+            u.pair.step = if name == "settings-pair-link" { .Shown } else if name == "settings-pair-request" { .Request { id: "nodekey:2", name: "Mira's tablet", digits: "402913" } } else if name == "settings-pair-done" { .Done("Mira's tablet") } else { .Over("This code has expired") }
+        }
         "settings-server-waits" => { u.settings_page = .Server; u.server.installed = "1.1.1" }
         "settings-server-stopped" => { u.settings_page = .Server; u.m.switch_off("1"); u.m.hosts[0].stopped = true }
         "settings-server-busy" => { u.settings_page = .Server; u.server.step = .Some(.Restart); if u.server.tail is .Some(t) { u.took_tailscale(rexapi.TailscaleStatus { state: "needs_login", account: .None, https: .None, ..t.clone() }) } }

@@ -7,6 +7,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### New
 
+- **Pair your phone with a QR code:** Scan the code in `Settings > Server` to add your computer to Rex on another device, with Tailscale or without it
 - **Use the Tailscale that's built into Rex:** Connect to other computers on your tailnet without installing Tailscale on this one. Turn it on in `Settings > Server`. It needs Rex 1.1.0 or newer
 
 ### Changed

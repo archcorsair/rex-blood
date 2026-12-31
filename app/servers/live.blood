@@ -31,6 +31,9 @@ enum Purpose {
     /// What the server on this computer says about itself, and about its Tailscale.
     Server
     Tailscale
+    /// A link for another device from that server, and what else is done about its devices.
+    PairLink
+    Pairing
     /// The hosts that the server on this computer connects us to.
     Routes
     /// Adding one to them, for this host.
@@ -471,10 +474,17 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
         if !left.is_empty() { l.later.insert(0, Later { host, method: left[0].0.clone(), payload: left[0].1.clone(), why: .Next(left.slice(1, left.len())) }) ?? () }
         return
     }
+    if why is .PairLink {
+        u.took_link(match result {
+            .Ok(text) => match try std.json.decode<rexapi.ServerPairingOpenResponse>(text) { .Ok(r) => .Ok(r), .Err(_) => .Err("The server gave an answer this client can't read.") }
+            .Err(e) => .Err(call_error(e))
+        })
+        return
+    }
     let text = match result {
         .Ok(t) => t.clone()
         .Err(e) => {
-            if why is .Asked | .Show(_) | .Then { .. } | .Tailscale { u.toast = call_error(e); u.dirty = true }
+            if why is .Asked | .Show(_) | .Then { .. } | .Tailscale | .Pairing { u.toast = call_error(e); u.dirty = true }
             // The switches show what was asked for.
             if why is .Tailscale { u.server.sign_in = false; u.server.leaving = false; l.ask_server(u) }
             return
@@ -482,7 +492,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     }
     u.dirty = true
     match why {
-        .Asked | .Own | .Upload | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        .Asked | .Own | .Upload | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Steer(_) | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
         .Show(since) => {
             let session = model.clean_line(text_field(text, "session_id"))
             if !session.is_empty() { l.want = .Some(Want { host, session, since, made: true }) }
@@ -510,6 +520,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
         .Version => if (try std.json.decode<rexapi.ServerVersionResponse>(text)) is .Ok(r) { u.m.set_version(host, r.rex_version) }
         .Server => if host == u.server.host && (try std.json.decode<rexapi.ServerStatusResponse>(text)) is .Ok(r) { u.took_server(r) }
         // The answers of all these calls look the same.
+        .Pairing => if (try std.json.decode<rexapi.ServerPairingCloseResponse>(text)) is .Ok(r) { u.took_pairing(r.pairing) }
         .Tailscale => if (try std.json.decode<rexapi.ServerTailscaleEnableResponse>(text)) is .Ok(r) { u.took_tailscale(r.tailscale) }
     }
 }
@@ -546,6 +557,8 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
                 .Steer(ses)
             }
             _ if method.starts_with("server.tailscale.") => .Tailscale
+            "server.pairing.open" => .PairLink
+            _ if method.starts_with("server.pairing.") => .Pairing
             _ => .Asked
         })
         .CloseLast(t) => if t is .Tab { host, session, .. } | .Pane { host, session, .. } {
@@ -582,6 +595,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         .SaveHost { host, to } => l.save_host(mut u, mut w, host, to)
         .CheckAgent => l.check_agent(mut u, mut w)
         .CheckServer => l.check_server(mut u, mut w)
+        .CheckPairing => l.ask_server(u)
         .StepServer(step) => l.step_server(mut u, mut w, step)
         .TrustKey(id) => {
             let .Some(i) = l.keys.find_index({ k => k.host == id }) else { return }

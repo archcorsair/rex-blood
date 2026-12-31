@@ -265,6 +265,7 @@ fn Win.tick(mut w: Win, mut u: Ui, now: u64) {
     u.tick_glow(now)
     u.tick_melt(now)
     u.tick_slide(now)
+    u.tick_pair(now)
     u.tick_heads(now)
     u.tick_blink(now)
     u.tick_watch(w.scene, now)
@@ -373,6 +374,7 @@ fn Win.rest(w: Win, u: Ui, now: u64) -> u64 {
     if u.news_ns is .Some(at) { until = std.num.min(until, at) }
     if u.motion.on || !u.folds.is_empty() || u.gliding() || u.glow is .Some(_) || u.melt is .Some(_) || u.slide is .Some(_) || !u.moved.is_empty() || u.popping() { until = std.num.min(until, now + FRAME_NS) }
     if u.update_wake() is .Some(at) { until = std.num.min(until, at) }
+    if u.pair_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.reveal { until = std.num.min(until, now + FRAME_NS) }
     if u.menu_due > 0 { until = std.num.min(until, u.menu_due) }
     if u.counting_down() { until = std.num.min(until, (now / 1_000_000_000 + 1) * 1_000_000_000) }

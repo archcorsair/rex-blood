@@ -166,6 +166,10 @@ agent has your keys: the desktop's own, 1Password, Bitwarden, GNOME Keyring or G
 devices reach it. A server that was stopped starts without Tailscale, also after a reboot. To always have it on, start the
 server with the option `--tailscale`
 
+To add your computer to Rex on a phone or another computer, choose `Pair` there and scan the QR code. It works for the hosts on
+your tailnet too. A device that isn't on your tailnet can use Superlogical Networking instead: the code is for one device, and
+you let it in once both show the same number. Paired devices are listed in `Settings > Server`, where you can remove them
+
 You can open the other computers on your tailnet without installing Tailscale on this one. Sign the server in to Tailscale, then
 turn on `Connect through this server's Tailscale` there. Add a computer by its full address, such as `studio.example.ts.net`. It
 is saved in Rex's own list of hosts too, because the server only connects to those. This needs Rex 1.1.0 or newer on your
