@@ -538,6 +538,7 @@ fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     choice(u, mut v, "zoom", w, p)
     setting(u, mut v, "sidebar_font_size", w, p, STEPPER_W) { mut v => stepper(mut v, "sidebar_font_size", "sidebar text size", c.sidebar_font_size, 1.0, settings.SIDE_FONT_MIN, settings.SIDE_FONT_MAX, " pt", p) }
     on_off(u, mut v, "desktop_title_bar", c.desktop_title_bar, w, p)
+    on_off(u, mut v, "back_buttons", c.back_buttons, w, p)
     on_off(u, mut v, "pane_headers", c.pane_headers, w, p)
     on_off(u, mut v, "animation", c.animation, w, p)
 }

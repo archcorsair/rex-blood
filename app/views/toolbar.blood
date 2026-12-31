@@ -15,27 +15,32 @@ fn actions_w(u: Ui) -> f32 {
 
 /// Where everything in the bar sits, so drawing and hit testing agree.
 @derive(Copy)
-struct BarPlan { menu_x: f32, place_x: f32, place_w: f32, strip_x: f32, strip_w: f32, tab_w: f32, first: u64, count: u64, actions_x: f32, hidden: u64 }
+struct BarPlan { menu_x: f32, back: bool, place_x: f32, place_w: f32, strip_x: f32, strip_w: f32, tab_w: f32, first: u64, count: u64, actions_x: f32, hidden: u64 }
 
 fn win_buttons_w(n: u64) -> f32 { if n == 0 { 0.0 } else { n.to_f32() * WIN_BTN + 6.0 } }
 const WIN_BTN: f32 = 30.0
+/// Navigate Back and Forward, each as far from the next button as the menu.
+const BACK_W: f32 = 72.0
 
 fn bar_plan(u: Ui, place_w: f32) -> BarPlan {
     let left = 8.0 + (if u.chrome.client { win_buttons_w(u.chrome.left.len()) } else { 0.0 })
     let right = 8.0 + (if u.chrome.client { win_buttons_w(u.chrome.right.len()) } else { 0.0 })
     let actions_x = u.w - right - actions_w(u)
-    let place_x = left + 36.0
+    // They stay left of the session's name, whose width changes as they go from one to another. A window too narrow for two tabs with
+    // text beside the longest name has none.
+    let back = u.cfg.back_buttons && u.quick is .None && left + 36.0 + BACK_W + place_max(u) + 10.0 + TAB_TEXT_MIN * 2.0 + 28.0 <= actions_x
+    let place_x = left + 36.0 + (if back { BACK_W } else { 0.0 })
     let strip_x = place_x + place_w + 10.0
     let n = if u.m.current() is .Some((h, s)) { u.m.hosts[h].sessions[s].tabs.len() } else { 0u64 }
     // A little empty bar always stays, to drag the window by.
     let room = std.f32.max(0.0, actions_x - strip_x - 28.0)
-    if n == 0 || room < TAB_MIN { return BarPlan { menu_x: left + 2.0, place_x, place_w, strip_x, strip_w: 0.0, tab_w: 0.0, first: 0, count: 0, actions_x, hidden: n } }
+    if n == 0 || room < TAB_MIN { return BarPlan { menu_x: left + 2.0, back, place_x, place_w, strip_x, strip_w: 0.0, tab_w: 0.0, first: 0, count: 0, actions_x, hidden: n } }
     let active = if u.m.current_tab() is .Some((_, _, t)) { t } else { 0u64 }
     let fit = std.num.max<u64>(1, ((room - 4.0) / TAB_MIN).to_u64())
     let (count, more): (u64, f32) = if n <= fit { (n, 0.0) } else { (std.num.max<u64>(1, ((room - 4.0 - 38.0) / TAB_MIN).to_u64()), 38.0) }
     let first = if active >= count { active + 1 - count } else { 0u64 }
     let tab_w = std.f32.floor(std.f32.min(TAB_MAX, (room - 4.0 - more) / count.to_f32()))
-    BarPlan { menu_x: left + 2.0, place_x, place_w, strip_x, strip_w: tab_w * count.to_f32() + 4.0 + more, tab_w, first, count, actions_x, hidden: n - count }
+    BarPlan { menu_x: left + 2.0, back, place_x, place_w, strip_x, strip_w: tab_w * count.to_f32() + 4.0 + more, tab_w, first, count, actions_x, hidden: n - count }
 }
 
 fn place_label(u: Ui) -> (str, str, Icon, bool) {
@@ -49,12 +54,14 @@ fn place_label(u: Ui) -> (str, str, Icon, bool) {
 
 fn session_name(s: model.Session) -> str { if s.label.is_empty() { "Session" } else { s.label.clone() } }
 
+priv fn place_max(u: Ui) -> f32 { std.f32.max(70.0, u.w * 0.2) + 44.0 }
+
 fn place_width(u: Ui, mut v: ui.View<Msg>) -> f32 {
     // The quick terminal has no other session to go to.
     if u.quick is .Some(_) { return 0.0 }
     let (ses, host, _, _) = place_label(u)
     let w = std.f32.max(line_width(mut v, ses, TEXT_PT, ui.FACE_SEMIBOLD), line_width(mut v, host, 10.5, ui.FACE_REGULAR))
-    std.f32.min(w, std.f32.max(70.0, u.w * 0.2)) + 44.0
+    std.f32.min(w + 44.0, place_max(u))
 }
 
 fn draw_toolbar(u: Ui, mut v: ui.View<Msg>) {
@@ -63,6 +70,7 @@ fn draw_toolbar(u: Ui, mut v: ui.View<Msg>) {
     v.stack("bar", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: BAR_H } }) { mut v =>
         if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left) }
         at(mut v, "menu", plan.menu_x, (BAR_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => menu_button(mut v, quiet(p)) }
+        if plan.back { at(mut v, "back", plan.menu_x + 36.0, (BAR_H - ICON_BTN) / 2.0, BACK_W - 8.0, ICON_BTN, ui.StyleId.none()) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v => back_buttons(u, mut v) } } }
         if plan.place_w > 0.0 { at(mut v, "place", plan.place_x, 4.0, plan.place_w, BAR_H - 8.0, ui.StyleId.none()) { mut v => draw_place(u, mut v, plan.place_w) } }
         if plan.count > 0 {
             let st = v.style(ui.Style { bg: .Some(p.strip), corners: .Capsule })
@@ -258,6 +266,14 @@ fn news_dot(u: Ui, mut v: ui.View<Msg>, news: model.Activity, look: IconLook) {
 }
 
 fn menu_button(mut v: ui.View<Msg>, look: IconLook) { icon_button(mut v, "menu", .Lines, "Main Menu", look, .Open(.Menu { of: .Main, x: 0.0, y: 0.0 })) }
+
+/// Navigate Back and Forward, faint while there is no pane to go to.
+fn back_buttons(u: Ui, mut v: ui.View<Msg>) {
+    let look = quiet(u.pal)
+    let faint = IconLook { ink: u.pal.text_3, ink_hover: u.pal.text_3, ..look }
+    icon_button(mut v, "back", .Turning(-1.0), "Navigate Back", if u.next_visit(true) is .Some(_) { look } else { faint }, .Do(.NavigateBack))
+    icon_button(mut v, "forward", .Turning(1.0), "Navigate Forward", if u.next_visit(false) is .Some(_) { look } else { faint }, .Do(.NavigateForward))
+}
 
 fn draw_actions(u: Ui, mut v: ui.View<Msg>) {
     let look = quiet(u.pal)

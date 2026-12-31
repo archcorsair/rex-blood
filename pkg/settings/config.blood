@@ -46,6 +46,8 @@ pub struct Config {
     pub pane_headers: bool = true
     /// The desktop's own title bar above the toolbar, which otherwise is the title bar.
     pub desktop_title_bar: bool = false
+    /// Buttons for Navigate Back and Forward.
+    pub back_buttons: bool = false
     pub notifications: bool = true
     pub play_sounds: bool = true
     pub confirm_close: Confirm = .Auto
@@ -266,6 +268,7 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "sidebar_font_size" => set_num(mut c.sidebar_font_size, val, SIDE_FONT_MIN, SIDE_FONT_MAX)
         "pane_headers" => set_bool(mut c.pane_headers, val)
         "desktop_title_bar" => set_bool(mut c.desktop_title_bar, val)
+        "back_buttons" => set_bool(mut c.back_buttons, val)
         "notifications" => set_bool(mut c.notifications, val)
         "play_sounds" => set_bool(mut c.play_sounds, val)
         "programs_may_copy" => set_bool(mut c.programs_may_copy, val)

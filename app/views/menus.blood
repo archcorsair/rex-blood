@@ -243,11 +243,13 @@ fn tab_lines(u: Ui) -> Vec<Item> {
 fn customize(u: Ui) -> Vec<Item> {
     let c = u.cfg.clone()
     let scheme: str = match c.scheme { .Auto => "auto", .Light => "light", .Dark => "dark" }
+    let bar = button_items(u, settings.BAR_BUTTONS.to_vec())
+    bar.push(Item { title: "Back and Forward", on: c.back_buttons, msg: .Set { key: "back_buttons", val: if c.back_buttons { "false" } else { "true" }, text: false } })
     [
         Item { title: "Change Theme", msg: .SettingsAt(.Look) }, gap()
         sub("Color Scheme", choices("appearance", scheme, [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")]))
         sub("Toolbar Layout", choices("tabs", if c.tabs is .Top { "top" } else { "sidebar" }, [("Tabs Across the Top", "top"), ("Tabs in a Sidebar", "sidebar")]))
-        sub("Toolbar Buttons", button_items(u, settings.BAR_BUTTONS.to_vec())), gap()
+        sub("Toolbar Buttons", move bar), gap()
         Item { title: "Pane Headers", on: c.pane_headers, msg: .Set { key: "pane_headers", val: if c.pane_headers { "false" } else { "true" }, text: false } }
         sub("Pane Buttons", button_items(u, settings.PANE_BUTTONS.to_vec()))
     ]

@@ -17,7 +17,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Minimize floating panes:** Click the minus in the header or press `Ctrl+Alt+M`, and the pane waits in the lower right corner until you click it. The ones you minimized in Rex on another device show up there too
 - **Answer questions from scripts:** When a Rex script asks for text or a choice with `rex.ui.input` or `rex.ui.pick`, you can answer it right in the app
 - **SSH passwords and passphrases:** Open hosts that ask for a password, your key's passphrase, a security key's PIN or a code. If a machine wants you to approve the login on a website, you get a button for the link
-- **Go back and forward between panes:** `Navigate Back` returns to the pane you were in before, in any tab, session or host. Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or the side buttons of your mouse
+- **Go back and forward between panes:** `Navigate Back` returns to the pane you were in before, in any tab, session or host. Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or the side buttons of your mouse. `Settings > Appearance` can add buttons for it
 - **More settings:** Sidebar text size, cursor thickness, bright colors for bold text, and opening Rex Blood at login
 - **Port forwarding:** `Ctrl+click` a `localhost` link on another host and it opens in your browser here. `Close Port Forward` lists the open ones. Rex 1.0.0 or higher required
 - **Forward any port:** Pick `Forward Port` in the command palette or a host's menu and type its number, no link needed. `Edit Host` lists the open ones, with links to copy

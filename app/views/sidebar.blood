@@ -55,6 +55,7 @@ fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
         at(mut v, "foot", 10.0, u.h - 37.0, w - 18.0, ICON_BTN, ui.StyleId.none()) { mut v =>
             v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center }) { mut v =>
                 icon_button(mut v, "filter", .Filter, "Go to Tab", look, .Do(.GoToTab))
+                if u.cfg.back_buttons && w - 18.0 >= ICON_BTN * 5.0 + ICON_GAP * 4.0 { back_buttons(u, mut v) }
                 v.spacer("s", .Fill, .Fixed { pt: 1.0 })
                 icon_button(mut v, "ns", .AddSession, "New Session", look, .Do(.NewSession))
                 icon_button(mut v, "nh", .AddHost, "Add Host", look, .Do(.AddHost))

@@ -13,13 +13,14 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 74] = [
+const SETTING_ROWS: [SettingRow; 75] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
     SettingRow { page: .Look, group: "Window", key: "zoom", name: "Zoom", note: "Size of everything in the window, terminals too", more: "interface scale bigger larger smaller percent" }
     SettingRow { page: .Look, group: "Window", key: "sidebar_font_size", name: "Sidebar text size", note: "Tabs and sessions in the sidebar", more: "font" }
     SettingRow { page: .Look, group: "Window", key: "desktop_title_bar", name: "Desktop title bar", note: "Show the desktop's own title bar above the toolbar", more: "window decorations" }
+    SettingRow { page: .Look, group: "Window", key: "back_buttons", name: "Back and forward buttons", note: "Go to the panes you were in before", more: "navigate history toolbar" }
     SettingRow { page: .Look, group: "Panes", key: "pane_headers", name: "Pane headers", note: "Show each pane's program and folder" }
     SettingRow { page: .Look, group: "Panes", key: "animation", name: "Animations", note: "Panes move to their place, and pop in and out", more: "motion" }
     SettingRow { page: .Themes, key: "import_theme", name: "Import Theme", note: "From Ghostty or iTerm", more: "itermcolors file folder custom colors palette" }

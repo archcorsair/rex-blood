@@ -1030,21 +1030,28 @@ fn Ui.can_visit(u: Ui, at: (str, str)) -> bool {
     u.m.hosts[h].sessions.any({ s => s.tabs.any({ t => t.layers.any({ l => !l.minimized && l.blocks().contains(at.1) }) }) })
 }
 
-/// Goes to the pane that was on screen before this one, or after it, past those that are closed.
-fn Ui.navigate(mut u: Ui, back: bool) {
+/// The visit before this one, or after it, past those whose pane is closed.
+fn Ui.next_visit(u: Ui, back: bool) -> Option<u64> {
     let here = (u.m.host.clone(), u.m.focused_block())
     let at = u.visit
     // Nothing is on screen, as on a host that is away. The last pane that was is one step back.
     if back && here.1.is_empty() && !u.visits.is_empty() { at += 1 }
     while if back { at > 0 } else { at + 1 < u.visits.len() } {
         at = if back { at - 1 } else { at + 1 }
-        let to = u.visits[at].clone()
-        if to == here || !u.can_visit(to) { continue }
-        u.visit = at
-        u.go_to(to.0, to.1)
+        if u.visits[at] != here && u.can_visit(u.visits[at]) { return .Some(at) }
+    }
+    .None
+}
+
+/// Goes to the pane that was on screen before this one, or after it.
+fn Ui.navigate(mut u: Ui, back: bool) {
+    let .Some(at) = u.next_visit(back) else {
+        u.toast = if back { "There is no pane to go back to." } else { "There is no pane to go forward to." }
         return
     }
-    u.toast = if back { "There is no pane to go back to." } else { "There is no pane to go forward to." }
+    let to = u.visits[at].clone()
+    u.visit = at
+    u.go_to(to.0, to.1)
 }
 
 /// The tiled layer or the floating window a pane is in.

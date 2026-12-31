@@ -86,7 +86,7 @@ fn Win.on_empty_bar(w: Win, u: Ui, x: f32, y: f32) -> bool {
         buttons
     } else {
         if y >= BAR_H { return false }
-        [bar_part("wl"), bar_part("wr"), bar_part("menu"), bar_part("place"), bar_part("strip"), bar_part("acts")]
+        [bar_part("wl"), bar_part("wr"), bar_part("menu"), bar_part("back"), bar_part("place"), bar_part("strip"), bar_part("acts")]
     }
     for id in taken { if inside(w.scene, id, x, y) { return false } }
     true
