@@ -498,10 +498,12 @@ pub fn Ui.focus_pane(mut u: Ui, block: str) {
 }
 
 /// Makes a session. Without a name the server picks one.
-fn Ui.new_session(mut u: Ui, host: str, name: str) {
+fn Ui.new_session(mut u: Ui, host: str, name: str) { let dir = u.first_folder(host); u.new_session_in(host, name, dir) }
+
+fn Ui.new_session_in(mut u: Ui, host: str, name: str, dir: str) {
     call<rexapi.SessionCreateRequest>(mut u, host, rexapi.SessionCreateRequest {
         label: if name.is_empty() { .None } else { .Some(name.clone()) }
-        initial_windows: .Some([rexapi.SessionCreateRequestInitialWindow { layout: u.shell_layout(host, u.first_folder(host)) }])
+        initial_windows: .Some([rexapi.SessionCreateRequestInitialWindow { layout: u.shell_layout(host, dir) }])
     })
 }
 

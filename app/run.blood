@@ -3,7 +3,7 @@ namespace app
 
 pub bundle Desk = { ui.WindowHost, ui.LinuxHost, std.sys.Env, std.sys.Stdio }
 
-pub struct Options { pub demo: bool = false, pub host: str = "", pub w: f32 = 0.0, pub h: f32 = 0.0, pub scheme: Option<settings.Scheme> = .None }
+pub struct Options { pub demo: bool = false, pub host: str = "", pub w: f32 = 0.0, pub h: f32 = 0.0, pub scheme: Option<settings.Scheme> = .None, pub errand: Option<Errand> = .None }
 
 /// What programs need to open windows on this desktop and to look like the others there.
 const DESKTOP_VARS: [str; 17] = [
@@ -28,6 +28,8 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
     u.muted = place.was.muted.clone()
     u.home = ctx.home.clone()
     if !o.demo { for name in DESKTOP_VARS { if std.sys.Env.var(name) is .Some(val) { u.desk_env.push((name.clone(), val)) } } }
+    // Rex's own apps set it too: `rex app` in a terminal starts the program it names.
+    if !o.demo && (try std.sys.Fs.resolve("/proc/self/exe")) is .Ok(me) { u.desk_env.push(("REX_APP", me)) }
     let cfg = ConfigFile { path: std.path.join(ctx.config_dir, "config.toml") }
     u.config_path = cfg.path.clone()
     u.system = system_line()
@@ -37,6 +39,12 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
     u.chrome.right = right
     if o.scheme is .Some(s) { u.cfg.scheme = s }
     let desk = Desktop.open(ctx.uid)
+    if o.errand is .Some(e) {
+        // Somebody who says what the window should be like wants a window of its own.
+        let plain = !o.demo && o.host.is_empty() && o.w == 0.0 && o.scheme is .None
+        if plain && desk.hand_over(mut u, e, std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? "") { desk.close(); return 0 }
+        u.errands.push((e.clone(), .None))
+    }
     // The desktop's colors, before the first frame shows the wrong ones.
     let until = std.sys.Clock.now() + 150_000_000
     let unknown = DeskLook {}
@@ -167,6 +175,8 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         u.set_wall((std.time.wall_ns() / 1_000_000_000).to_u64())
         win.tick(mut u, now)
         up.tick(mut u, now)
+        if place.given.is_empty() { desk.take_name(u.active) }
+        u.do_errands()
         // Signing out can end the app without a last word, and the first page comes only once.
         let next = (u.guide.welcome, u.guide.list, u.guide.learned.len())
         if next != guided { guided = next; place.keep(u, win.state) }
@@ -203,7 +213,8 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         win.paint(mut u, now)
         let done = std.sys.Clock.now()
         let rest = if more || sending || files.reading is .Some(_) { 0u64 } else { std.num.min(std.num.min(std.num.min(win.rest(u, done), l.rest(done)), desk.rest(done)), (cfg.looked_ns + CONFIG_LOOK_NS - std.num.min(done, cfg.looked_ns + CONFIG_LOOK_NS)) / 1_000_000 + 1) }
-        if !win.turn(mut u, rest) { break }
+        // An errand that waits for its host is looked at again until its time is over.
+        if !win.turn(mut u, if u.errands.is_empty() { rest } else { std.num.min(rest, 1000) }) { break }
     }
     files.close()
     if move wake_link is .Some(f) { f.close() }

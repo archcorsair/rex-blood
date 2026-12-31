@@ -1,0 +1,104 @@
+/// What another start of the program asks this window for: a tab in a folder, or what a `rex://` link names. Any web page can
+/// hold such a link, so all it ever does is show a session that is already in the list.
+namespace app
+
+@derive(Eq, Show)
+pub enum Errand { Folder(str), Link(str) }
+
+/// How many wait at once, how long for their host, and how long a link may be.
+const ERRANDS_MAX: u64 = 16
+const ERRAND_NS: u64 = 10_000_000_000
+const LINK_MAX: u64 = 2048
+
+fn is_rex_link(s: str) -> bool { std.text.ascii_lower_str(s).starts_with("rex:") }
+
+/// The address of an errand, as one start of the program gives it to another.
+fn Errand.uri(e: Errand) -> str { match e { .Folder(dir) => url_of_path(dir), .Link(link) => link.clone() } }
+
+fn errand_at(uri: str) -> Option<Errand> {
+    if is_rex_link(uri) { return if uri.len() > LINK_MAX { .None } else { .Some(.Link(uri.clone())) } }
+    let dir = path_in_url(uri, "")
+    if dir.starts_with("/") { .Some(.Folder(dir)) } else { .None }
+}
+
+/// Does what was asked for as soon as its host is there.
+fn Ui.do_errands(mut u: Ui) {
+    for e in std.mem.replace(mut u.errands, []) {
+        let until = e.1 ?? u.now_ns + ERRAND_NS
+        let late = u.now_ns >= until
+        let done = match e.0 { .Folder(dir) => u.tab_in(dir, late), .Link(link) => u.follow_link(link, late) }
+        if done { u.dirty = true } else { u.errands.push((e.0.clone(), .Some(until))) }
+    }
+}
+
+/// Opens a tab in a folder of this computer. False while its server may still come.
+fn Ui.tab_in(mut u: Ui, dir: str, late: bool) -> bool {
+    let known = u.m.host_ix(u.server.host)
+    let .Some(h) = (if known is .Some(_) { known } else { u.m.hosts.find_index({ h => h.kind is .Local }) }) else {
+        u.toast = "Can't open the folder: there is no Rex server on this computer."
+        return true
+    }
+    if !(u.m.hosts[h].conn is .Online) {
+        if !late && u.m.hosts[h].conn is .Connecting | .Waiting { .. } { return false }
+        u.toast = "Can't open the folder: the Rex server on this computer isn't connected."
+        return true
+    }
+    let host = u.m.hosts[h].id.clone()
+    if u.m.host != host || u.m.session.is_empty() {
+        if u.m.hosts[h].sessions.is_empty() { u.clear_front(); u.new_session_in(host, "", dir); return true }
+        let first = u.m.hosts[h].sessions[0].id.clone()
+        u.show_session(host, first)
+    }
+    u.clear_front()
+    call<rexapi.SessionNewWindowRequest>(mut u, host, rexapi.SessionNewWindowRequest { session_id: u.m.session.clone(), layout: u.shell_layout(host, dir), focus: .Some(true) })
+    true
+}
+
+/// Shows the session, tab or pane that a link names. False while its host may still come.
+fn Ui.follow_link(mut u: Ui, link: str, late: bool) -> bool {
+    let words = link_words(link)
+    // A link without anything in it only brings the window to the front.
+    if words.is_empty() { return true }
+    match std.text.ascii_lower_str(words[0]) {
+        "session" | "tab" => {}
+        "pair" => { u.toast = "Rex Blood can't use pairing links. Add the host by its address."; return true }
+        _ => { u.toast = "Rex Blood can't open this kind of link."; return true }
+    }
+    let found: Option<(str, str, str, str)> = .None
+    // Whether another look may find more: a host on its way, or the tabs of the session.
+    let (coming, bare) = (false, false)
+    for h in u.m.hosts {
+        if h.conn is .Connecting { coming = true }
+        for s in h.sessions {
+            if h.conn is .Online && !s.loaded { coming = true }
+            if names(words, s.id) && found is .None { found = .Some((h.id.clone(), s.id.clone(), "", "")); bare = !s.loaded }
+            for t in s.tabs {
+                let block = t.blocks().find({ b => names(words, b) }) ?? ""
+                if names(words, t.id) || !block.is_empty() { found = .Some((h.id.clone(), s.id.clone(), t.id.clone(), block)) }
+            }
+        }
+    }
+    if !late && (if found is .Some(f) { bare && f.2.is_empty() && words.len() > 2 } else { coming }) { return false }
+    let .Some((host, session, tab, block)) = found else { u.toast = "None of your hosts has the session in this link."; return true }
+    u.clear_front()
+    if tab.is_empty() { u.show_session(host, session) } else { u.show_tab(host, session, tab) }
+    if !block.is_empty() { u.focus_pane(block) }
+    true
+}
+
+/// What is between the marks of a link. Rex doesn't say how its session links are built, so an ID may be anywhere in one.
+priv fn link_words(link: str) -> Vec<str> {
+    let rest: str = link[4..].clone()
+    for mark in ["?", "&", "=", "#"] { rest = rest.replace(mark, "/") }
+    let out: Vec<str> = []
+    for w in rest.split("/") {
+        let word: str = ""
+        std.enc.push_percent_decode_lossy(mut word, w)
+        if !word.is_empty() { out.push(word) }
+    }
+    out
+}
+
+/// Whether one of the words is this ID, such as `session:01a2`, with its kind or without.
+priv fn names(words: Vec<str>, id: str) -> bool { words.any({ w => bare_id(w) == bare_id(id) }) }
+priv fn bare_id(id: str) -> str { let at = id.find(":") ?? return id.clone(); id[at + 1..].clone() }

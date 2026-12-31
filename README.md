@@ -180,6 +180,16 @@ turn on `Connect through this server's Tailscale` there. Add a computer by its f
 is saved in Rex's own list of hosts too, because the server only connects to those. This needs Rex 1.1.0 or newer on your
 computer, and doesn't work for `ssh://` addresses
 
+#### Open a folder
+```sh
+rex-blood FOLDER
+```
+
+It opens in a new tab on this computer, in the window you used last. With Rex 1.1.0 or newer, `rex app FOLDER` does the same in
+tabs that Rex Blood opened. For other terminals, set `REX_APP` to the path of `rex-blood`
+
+A `rex://session` link shows the session it names, if that is on one of your hosts
+
 # Shortcuts
 
 Shortcuts based off the official Windows app, except where Linux uses the keys for something else

@@ -166,6 +166,8 @@ pub struct Ui {
     pub colors: str = ""
     /// The home folder on this computer.
     pub home: str = ""
+    /// What other starts of the program asked for, and until when each waits for its host.
+    pub errands: Vec<(Errand, Option<u64>)> = []
     pub sidebar_open: bool = true
     /// The sidebar shows what programs do, instead of sessions with their tabs.
     pub watching: bool = false

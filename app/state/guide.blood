@@ -66,15 +66,19 @@ fn Ui.open_welcome(mut u: Ui) {
 /// Goes on to the app, and to the list if `around`.
 fn Ui.leave_welcome(mut u: Ui, around: bool) {
     if !u.guide.welcome { return }
-    u.guide.welcome = false
-    u.close_overlay()
-    if u.moves() { u.guide.left_ns = .Some(u.now_ns) } else { u.guide.show = [] }
+    u.clear_front()
     if around { u.guide.learned = []; u.guide.list = true }
     // A page without a terminal is no place to start.
     let .Some(h) = u.host_that_answers() else { return }
     let id = u.m.hosts[h].id.clone()
     if u.m.host != id { u.m.show(id, "") }
     if u.m.hosts[h].sessions.is_empty() { u.run(.NewTab, "") }
+}
+
+/// Closes what is open, the first page too, so that the terminals show.
+fn Ui.clear_front(mut u: Ui) {
+    if std.mem.replace(mut u.guide.welcome, false) { if u.moves() { u.guide.left_ns = .Some(u.now_ns) } else { u.guide.show = [] } }
+    u.close_overlay()
 }
 
 /// The host on screen if it is connected, or else the first one that is.

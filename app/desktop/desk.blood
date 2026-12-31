@@ -1,8 +1,9 @@
-/// The session bus: the desktop's colors and motion setting, notifications, and opening links.
+/// The session bus: the desktop's colors and motion setting, notifications, opening links, and what another start of the
+/// program hands over to this one.
 /// Without a bus the app works the same, with its own defaults.
 namespace app
 
-enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), Quiet }
+enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Quiet }
 
 struct Asked { serial: u32, what: BusAsk }
 
@@ -30,6 +31,10 @@ pub linear struct Desktop {
     icon: str = APP_ID
     /// The number on the app's icon.
     count: u32 = 0
+    /// Whether the window was in use when it last asked for the app's name on the bus.
+    named: Option<bool> = .None
+    /// The answer of the window that got our errand.
+    handed: Option<bool> = .None
 }
 
 /// Notifications waiting to go out: the newest of each pane, and few a second, since a program can
@@ -63,6 +68,11 @@ const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
 const DBUS: str = "org.freedesktop.DBus"
 const GNOME_LOOK: str = "org.gnome.desktop.interface"
 const GNOME_WINDOWS: str = "org.gnome.desktop.wm.preferences"
+/// Where the desktop's rules want an app to take what it should open.
+const APP_IFACE: str = "org.freedesktop.Application"
+const APP_PATH: str = "/io/github/archcorsair/RexBlood"
+/// How long a window that already runs has to answer before we open one of our own.
+const HAND_OVER_NS: u64 = 3_000_000_000
 
 pub fn Desktop.open(uid: u32) -> Desktop needs { std.sys.Env, std.sys.Net, std.os.Libc } {
     let path = dbus.socket_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
@@ -174,6 +184,7 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
                     d.shown.push(Shown { id, host: host.clone(), block: block.clone() })
                 }
                 .Link(url) => if failed { u.out.push(.RunOpener(url.clone())) }
+                .HandOver => d.handed = .Some(!failed)
                 _ => {}
             }
             drop_at(mut d.asked, i)
@@ -193,8 +204,61 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
             }
             if m.member == "ActionInvoked" || m.member == "NotificationClosed" { drop_at(mut d.shown, i) }
         }
-        .Call => {}
+        .Call => {
+            // Without the name nobody has a reason to call.
+            let ours = d.named is .Some(_) && m.iface == APP_IFACE && m.member == "Open" && m.body.len() == 2
+            if ours { take_errands(mut u, m.body) }
+            d.serial += 1
+            if d.outbox.len() < OUTBOX_MAX { d.outbox.push_bytes(dbus.answer(d.serial, m, if ours { "" } else { "org.freedesktop.DBus.Error.UnknownMethod" }).view_of()) }
+        }
     }
+}
+
+/// Takes what another start of the program was asked to open, and the token that lets the window come to the front.
+fn take_errands(mut u: Ui, body: Vec<dbus.Value>) {
+    if body[0] is .List(all) {
+        for x in all { if x is .Text(uri) && u.errands.len() < ERRANDS_MAX && errand_at(uri) is .Some(e) { u.errands.push((e, .None)) } }
+    }
+    let token: str = ""
+    if body[1] is .List(more) {
+        for x in more { if x is .Entry(kv) && kv.len() == 2 && kv[0] == .Text("activation-token") && kv[1] is .Text(t) { token = t.clone() } }
+    }
+    u.out.push(.Raise(token))
+}
+
+/// Takes the app's name on the bus, where other starts of the program find this window. The one in use has it, and the
+/// others wait in line.
+pub fn Desktop.take_name(mut d: Desktop, active: bool) needs { std.sys.Net } {
+    if d.fd is .None || d.named == .Some(active) { return }
+    let new = d.named is .None
+    d.named = .Some(active)
+    if !active && !new { return }
+    let w = dbus.Writer.new()
+    w.text(APP_ID)
+    // Others may take it over, and a window in use takes it from them.
+    w.u32(if active { 3 } else { 1 })
+    d.call(.Quiet, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "RequestName", sig: "su" }, w)
+    d.send()
+}
+
+/// Gives an errand to the window that already runs. False when there is none, or it doesn't answer.
+pub fn Desktop.hand_over(mut d: Desktop, mut u: Ui, e: Errand, token: str) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let w = dbus.Writer.new()
+    let uris = w.open(4)
+    w.text(e.uri())
+    w.shut(uris)
+    let more = w.open(8)
+    if !token.is_empty() {
+        w.text("activation-token")
+        w.sig("s")
+        w.text(token)
+    }
+    w.shut(more)
+    d.call(.HandOver, dbus.Target { dest: APP_ID, path: APP_PATH, iface: APP_IFACE, member: "Open", sig: "asa{sv}" }, w)
+    d.send()
+    let until = std.sys.Clock.now() + HAND_OVER_NS
+    while d.handed is .None && d.fd is .Some(_) && std.sys.Clock.now() < until { d.drain(mut u); std.sys.Clock.sleep(std.time.millis(3)) }
+    d.handed == .Some(true)
 }
 
 /// Gives the look to the views. GNOME says "no preference" for its light style.
@@ -301,7 +365,7 @@ pub fn Desktop.open_url(mut d: Desktop, url: str) -> bool needs { std.sys.Net } 
 }
 
 pub fn Desktop.close(move d: Desktop) needs { std.sys.Net } {
-    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, look: _, has_bus: _, gnome: _, notes: _, icon: _ } = move d
+    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, look: _, has_bus: _, gnome: _, notes: _, icon: _, named: _, handed: _ } = move d
     if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
 }
 

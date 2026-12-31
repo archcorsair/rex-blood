@@ -1140,3 +1140,26 @@ test "the first page is left only with a server that answers, unless with Escape
     r.key(ui.engine.HOST_KEY_ESCAPE, 0)
     assert !r.u.guide.welcome && !r.u.guide.list
 }
+
+test "a link from a web page shows what is there, and does nothing else" {
+    let r = Rig.open(false)
+    defer r.close()
+    let hosts = r.u.m.hosts.len()
+    for link in ["rex:", "rex://", "rex://pair?a=0123&n=evil&t=x", "rex://session/new?server=evil&cmd=id", "rex://session/harbor;id", "rex://add?url=ssh://me@evil", "rex://session/%00%ff?=&&#", "rex://settings/server"] {
+        r.u.errands = [(.Link(link.clone()), .Some(0))]
+        r.u.do_errands()
+        r.settle()
+        assert r.u.errands.is_empty() && r.d.calls.is_empty() && r.left.is_empty()
+        assert r.u.m.hosts.len() == hosts && r.u.overlay is .None && r.u.m.session == "harbor"
+    }
+    r.u.errands = [(.Link("rex://session/session%3Atide"), .None)]
+    r.u.do_errands()
+    assert r.u.m.session == "tide"
+    r.u.errands = [(.Link("REX://session/harbor?window=t2"), .None)]
+    r.u.do_errands()
+    assert r.u.here() == .Some(("1", "harbor", "t2"))
+    r.settle()
+    assert r.d.calls == ["session.attach", "session.attach", "session.focus_window"] && r.left.is_empty()
+    assert errand_at("rex://session/${"a".repeat(3000)}") is .None && errand_at("https://example.com") is .None && errand_at("file://evil/etc") is .None
+    assert errand_at(Errand.Folder("/tmp/a b/50%#?ü").uri()) == .Some(.Folder("/tmp/a b/50%#?ü"))
+}

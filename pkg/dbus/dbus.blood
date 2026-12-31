@@ -109,6 +109,25 @@ fn message(kind: u8, serial: u32, to: Target, body: Writer) -> std.bytes.Bytes {
     out
 }
 
+/// The answer to a call, ready to send: nothing, or the name of an error.
+pub fn answer(serial: u32, to: Message, error: str = "") -> std.bytes.Bytes {
+    let w = Writer.new()
+    for b in [108u8, if error.is_empty() { 2 } else { 3 }, 1, 1] { w.out.push_byte(b) }
+    w.u32(0)
+    w.u32(serial)
+    let f = w.open(8)
+    w.field(4, "s", error)
+    w.align(8)
+    w.out.push_byte(5)
+    w.sig("u")
+    w.u32(to.serial)
+    w.field(6, "s", to.sender)
+    w.shut(f)
+    w.align(8)
+    let Writer { out } = move w
+    out
+}
+
 @derive(Copy)
 struct Reader { at: u64 = 0, big: bool = false }
 

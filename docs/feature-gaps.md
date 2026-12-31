@@ -43,7 +43,7 @@ Something looks as if it should work, or another client did something this app c
 | Quick terminal over other apps, global shortcut | mac/1.0.0-preview.3 | L | Layer shell and the desktop's shortcut portal |
 | Shortcuts, key sequences and actions from `init.lua` | mac/0.1.0-preview.8 | L | `client.keymap`, `client.action`. Keys already go out as `client.key` |
 | `rex open` and `rex do client.*` from a host act on this client | server/1.0.0 | L | `client.perform`, `client.reply` |
-| `rex://` links | ios/1.0.3 | M | A link handler and single instance |
+| Copy Session Link, and pairing with a server by its `rex://pair` link | ios/1.0.3 | M | `rex://session` links open here. How Rex writes them is not documented, and a paired server is only reached over Superlogical Networking |
 
 ## Smaller or rarer
 
