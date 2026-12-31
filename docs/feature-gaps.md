@@ -38,8 +38,7 @@ Something looks as if it should work, or another client did something this app c
   swipe
 - Windows and desktop: transparent background, tray icon
 - Hosts: forwarding any port without a link, proxies, web hosts that need a login, hosts shared with the `rex` command
-- Other: a box to write long messages in, another shell or a startup command for a tab, links for other apps
-  after a question, network and graphics diagnostics, setup of agents,
+- Other: a box to write long messages in, links for other apps after a question, network and graphics diagnostics, setup of agents,
   microphone and speaker for another device
 
 ## Left out
