@@ -32,8 +32,40 @@ pub fn is_newer(a: str, b: str) -> bool {
     false
 }
 
-/// The version of the latest release.
-pub fn newest() -> str needs { http.Client } fails { Trouble } {
+/// Builds of a change on `master` have a fourth number from here on. Releases for new Rex builds stay far below it.
+priv const TIP_FROM: u64 = 1000
+
+fn is_tip(version: str) -> bool {
+    let parts = version.split(".")
+    is_version(version) && parts.len() == 4 && (std.num.parse_u64(parts[3]) ?? 0) >= TIP_FROM
+}
+
+/// The tag that has the files and the changelog of a version. All builds of a change share one.
+fn tag_of(version: str) -> str { if is_tip(version) { "tip" } else { "v$version" } }
+
+/// The page of a version.
+pub fn page_of(version: str) -> str { "$PAGE/tag/${tag_of(version)}" }
+
+/// The newest version: the latest release, or with `tip` also the build of the last change, if that is newer.
+pub fn newest(tip: bool) -> str needs { http.Client } fails { Trouble } {
+    if !tip { return latest()? }
+    let built = last_build()
+    let got: Result<str, Trouble> = try latest()
+    match got {
+        .Ok(v) => if is_newer(built, v) { built } else { v.clone() }
+        .Err(e) => { if built.is_empty() { fail e.clone() }; built }
+    }
+}
+
+/// The version of the build of the last change, or nothing if there is none right now.
+priv fn last_build() -> str needs { http.Client } {
+    let req = http.ClientRequest.get("$PAGE/download/tip/VERSION").with_max_response_bytes(64).with_timeout(http.ClientTimeout { total_ms: 20_000 })
+    let got: Result<http.ClientResponse, http.ClientError> = try http.execute_with_redirects(req, http.RedirectConfig {})
+    let v: str = match got { .Ok(r) => if r.is_ok() { std.text.from_utf8_lossy(r.body).trim().clone() } else { "" }, .Err(_) => "" }
+    if is_tip(v) { v } else { "" }
+}
+
+priv fn latest() -> str needs { http.Client } fails { Trouble } {
     let got: Result<http.ClientResponse, http.ClientError> = try http.Client.head("$PAGE/latest")
     let to: str = match got {
         .Ok(r) => r.header("location") ?? ""

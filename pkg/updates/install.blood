@@ -12,6 +12,9 @@ pub fn origin(program: str) -> Origin needs { std.sys.Fs } {
     match kind.trim() { "pacman" => .Pacman, "deb" => .Deb, "rpm" => .Rpm, "nix" => .Nix, _ => .Unknown }
 }
 
+/// Whether this copy can follow the builds of every change. The flake only has releases.
+pub fn has_tip(o: Origin) -> bool { !(o is .Nix | .Unknown) }
+
 /// How this copy gets a new version.
 @derive(Eq, Show)
 pub enum Way {
@@ -23,10 +26,11 @@ pub enum Way {
     Page
 }
 
-pub fn way(o: Origin) -> Way needs { std.sys.Fs, std.sys.Process } {
+pub fn way(o: Origin, tip: bool) -> Way needs { std.sys.Fs, std.sys.Process } {
     match o {
-        // Whoever added the repository gets updates from there, and only together with the rest of the system.
-        .Pacman => if ran(["pacman", "-Si", "rex-blood"]) { .Command("sudo pacman -Syu") } else { .Install }
+        // Whoever added the repository gets updates from there, and only together with the rest of the system. It has no
+        // builds of a change.
+        .Pacman => if !tip && ran(["pacman", "-Si", "rex-blood"]) { .Command("sudo pacman -Syu") } else { .Install }
         .Deb => .Install
         // The system's image is not to be changed in place there.
         .Rpm => if std.sys.Fs.exists("/run/ostree-booted") ?? false { .Page } else { .Install }
@@ -63,24 +67,27 @@ fn listed_sum(sums: str, name: str) -> str {
 priv const KEPT_IN: str = "/var/cache/rex-blood"
 priv const PACKAGE_MAX: u64 = 268_435_456
 
-/// Installs the newest release and gives its version, or nothing if this one is it.
-pub fn install(program: str, now: str) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Process } fails { Trouble } {
+/// Installs the newest release, or with `tip` the build of the last change, and gives its version, or nothing if this one is it.
+pub fn install(program: str, now: str, tip: bool) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Process } fails { Trouble } {
     let o = origin(program)
-    match way(o) {
+    match way(o, tip) {
         .Install => {}
         .Command(c) => fail Trouble { why: "This copy gets updates with: $c" }
         .Page => fail Trouble { why: "This copy did not come from a package that can be updated here. Update it the way you installed it." }
     }
     if (try std.sys.Fs.make_dir_all(KEPT_IN)) is .Err(_) || (try std.sys.Fs.write_atomic("$KEPT_IN/try", std.bytes.of_str("").view_of())) is .Err(_) {
-        fail Trouble { why: "Only root can do this. Try: sudo rex-blood --update" }
+        fail Trouble { why: "Only root can do this. Try: ${by_hand(tip)}" }
     }
-    let got: Result<Option<str>, Trouble> = try install_newest(o, now)
+    let got: Result<Option<str>, Trouble> = try install_newest(o, now, tip)
     std.sys.Fs.remove_tree(KEPT_IN) ?? ()
     match got { .Ok(v) => v.clone(), .Err(e) => fail e.clone() }
 }
 
-priv fn install_newest(o: Origin, now: str) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Process } fails { Trouble } {
-    let version = newest()?
+/// The command that installs an update without the app.
+pub fn by_hand(tip: bool) -> str { if tip { "sudo rex-blood --update --tip" } else { "sudo rex-blood --update" } }
+
+priv fn install_newest(o: Origin, now: str, tip: bool) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let version = newest(tip)?
     if !is_newer(version, now) { return .None }
     install_version(o, version)?
     .Some(version)
@@ -88,10 +95,10 @@ priv fn install_newest(o: Origin, now: str) -> Option<str> needs { http.Client, 
 
 priv fn install_version(o: Origin, version: str) needs { http.Client, std.sys.Fs, std.sys.Process } fails { Trouble } {
     let name = package_name(o, version, std.os.host_arch_raw() is .Some(.Aarch64))
-    let sums = std.text.from_utf8_lossy(download("$PAGE/download/v$version/SHA256SUMS")?)
+    let sums = std.text.from_utf8_lossy(download("$PAGE/download/${tag_of(version)}/SHA256SUMS")?)
     let sum = listed_sum(sums, name)
     if sum.is_empty() { fail Trouble { why: "Release $version has no package for this computer." } }
-    let data = download("$PAGE/download/v$version/$name")?
+    let data = download("$PAGE/download/${tag_of(version)}/$name")?
     if hex(std.crypto.sha256(data)) != sum { fail Trouble { why: "The package of $version arrived damaged." } }
     let path = "$KEPT_IN/$name"
     if (try std.sys.Fs.write_atomic(path, data)) is .Err(e) { fail Trouble { why: "Can't write $path: ${e.kind.message()}." } }

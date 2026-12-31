@@ -274,6 +274,7 @@ fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
         "confirm_close" => (match u.cfg.confirm_close { .Auto => "auto", .Always => "always", .Never => "never" }, [("Auto", "auto"), ("Always", "always"), ("Never", "never")])
         "closing_last_tab" => (match u.cfg.closing_last_tab { .CloseSession => "close_session", .KeepSession => "keep_session" }, [("Close session", "close_session"), ("Keep session", "keep_session")])
         "undo_close" => (settings.secs_text(u.cfg.undo_close), [("Off", "off"), ("30 s", "30s"), ("1 min", "1m"), ("5 min", "5m")])
+        "update_channel" => (match u.cfg.update_channel { .Release => "release", .Tip => "tip" }, [("Releases only", "release"), ("Tip", "tip")])
         "check_updates" => (match u.cfg.check_updates { .Daily => "daily", .Weekly => "weekly", .Never => "never" }, [("Daily", "daily"), ("Weekly", "weekly"), ("Never", "never")])
         _ => (u.with_tilde(u.cfg.ssh_agent), if u.agent.list.is_empty() { [("Desktop", "")] } else { u.agent.list.clone() })
     }

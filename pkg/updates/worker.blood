@@ -21,7 +21,7 @@ pub enum News {
     NotInstalled(str)
 }
 
-priv enum Task { Look, Install, ReadDisk, Notes(str) }
+priv enum Task { Look { tip: bool }, Install { tip: bool }, ReadDisk, Notes(str) }
 
 priv linear struct Order { task: Task, program: str, stop: std.tasks.CancelSource, ring: std.sync.Shared<std.sync.Mutex<std.os.Fd>> }
 
@@ -46,11 +46,11 @@ pub fn Worker.fd(w: Worker) -> i32 { w.bell.borrow().raw_fd() }
 
 pub fn Worker.is_busy(w: Worker) -> bool { w.job is .Some(_) }
 
-/// Asks GitHub for the newest release.
-pub fn Worker.look(mut w: Worker) needs { Io } { w.begin(.Look) }
+/// Asks GitHub for the newest release, or with `tip` for the build of the last change.
+pub fn Worker.look(mut w: Worker, tip: bool) needs { Io } { w.begin(.Look { tip }) }
 
-/// Asks the person for the password and installs the newest release.
-pub fn Worker.install(mut w: Worker) needs { Io } { w.begin(.Install) }
+/// Asks the person for the password and installs what `look` finds.
+pub fn Worker.install(mut w: Worker, tip: bool) needs { Io } { w.begin(.Install { tip }) }
 
 /// Asks GitHub what changed in this version and before it.
 pub fn Worker.read_notes(mut w: Worker, version: str) needs { Io } { w.begin(.Notes(version.clone())) }
@@ -87,8 +87,8 @@ priv fn Job.end(move j: Job) -> News {
 priv fn run_order(move o: Order) -> News needs { Io } {
     let Order { task, program, stop, ring } = move o
     let news: News = match move task {
-        .Look => look(program)
-        .Install => ask_and_install(program, stop)
+        .Look { tip } => look(program, tip)
+        .Install { tip } => ask_and_install(program, stop, tip)
         .ReadDisk => read_disk(program)
         .Notes(version) => read_notes(version)
     }
@@ -100,9 +100,10 @@ priv fn run_order(move o: Order) -> News needs { Io } {
     news
 }
 
-priv fn look(program: str) -> News needs { Io } {
-    let got: Result<str, Trouble> = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { try newest() }
-    match got { .Ok(version) => .Newest { version, way: way(origin(program)) }, .Err(e) => .NoAnswer(e.why) }
+priv fn look(program: str, tip: bool) -> News needs { Io } {
+    let from = origin(program)
+    let got: Result<str, Trouble> = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { try newest(tip && has_tip(from)) }
+    match got { .Ok(version) => .Newest { version, way: way(from, tip) }, .Err(e) => .NoAnswer(e.why) }
 }
 
 priv fn read_notes(version: str) -> News needs { Io } {
@@ -119,9 +120,10 @@ priv fn read_disk(program: str) -> News needs { std.sys.Process } {
 }
 
 /// polkit's `pkexec` shows the desktop's question for the password. packaging/io.github.archcorsair.RexBlood.policy has its words.
-priv fn ask_and_install(program: str, stop: std.tasks.CancelSource) -> News needs { std.sys.Process } {
+priv fn ask_and_install(program: str, stop: std.tasks.CancelSource, tip: bool) -> News needs { std.sys.Process } {
     let cmd = std.sys.command("pkexec")
     cmd.args = [program.clone(), "--update"]
+    if tip { cmd.args.push("--tip") }
     let how = std.sys.SpawnOptions.piped()
     how.stdin = .Null
     how.stdout = .Null
@@ -175,6 +177,6 @@ pub fn Worker.close(move w: Worker) needs { std.sys.Net } {
 }
 
 /// `install` with a client for the web, for the program that runs as root.
-pub fn update(program: str, now: str) -> Result<Option<str>, Trouble> needs { Io } {
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { try install(program, now) }
+pub fn update(program: str, now: str, tip: bool) -> Result<Option<str>, Trouble> needs { Io } {
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { try install(program, now, tip) }
 }

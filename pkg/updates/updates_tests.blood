@@ -12,7 +12,7 @@ fn asked(status: u16, to: str) -> str {
     let headers = http.ClientHeaders.new()
     if !to.is_empty() { headers.set("location", to) ?? () }
     provide { http.Client.Stub(http.ClientStubConfig.empty().with_route(http.StubRoute.ok(.Head, .Url { url: "$PAGE/latest" }, status, headers, []))) } {
-        match try newest() { .Ok(v) => v.clone(), .Err(e) => e.why.clone() }
+        match try newest(false) { .Ok(v) => v.clone(), .Err(e) => e.why.clone() }
     }
 }
 
@@ -22,6 +22,21 @@ test "the newest version is in the address GitHub leads to" {
     assert asked(302, PAGE) == "GitHub has no release of Rex Blood."
     assert asked(404, "") == "GitHub has no release of Rex Blood."
     assert asked(302, "$PAGE/tag/v0.0.2-beta") == "GitHub has no release of Rex Blood."
+}
+
+fn asked_for_tip(built: str, latest: str) -> str {
+    let headers = http.ClientHeaders.new()
+    headers.set("location", "$PAGE/tag/v$latest") ?? ()
+    let routes = http.ClientStubConfig.empty().with_route(http.StubRoute.ok(.Head, .Url { url: "$PAGE/latest" }, 302, headers, [])).with_route(http.StubRoute.ok(.Get, .Url { url: "$PAGE/download/tip/VERSION" }, if built.is_empty() { 404 } else { 200 }, http.ClientHeaders.new(), std.bytes.of_str("$built\n")))
+    provide { http.Client.Stub(routes) } { match try newest(true) { .Ok(v) => v.clone(), .Err(e) => e.why.clone() } }
+}
+
+test "who follows every change gets its build until a newer release is out" {
+    assert asked_for_tip("0.0.2.1036", "0.0.2") == "0.0.2.1036"
+    assert asked_for_tip("0.0.2.1036", "0.0.3") == "0.0.3"
+    // Without a build, and with something else in its file.
+    assert asked_for_tip("", "0.0.2") == "0.0.2" && asked_for_tip("../x", "0.0.2") == "0.0.2"
+    assert tag_of("0.0.2.1036") == "tip" && tag_of("0.0.2") == "v0.0.2" && tag_of("0.0.2.57") == "v0.0.2.57"
 }
 
 test "a package is named and checked as the release lists it" {

@@ -52,6 +52,7 @@ fn page_about(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     setting(u, mut v, "whats_new", w, p, show) { mut v => row_button(mut v, "b", "Show", p, false, .Do(.WhatsNew)) }
     // Whoever made another package delivers its updates.
     if u.update.own { choice(u, mut v, "check_updates", w, p) }
+    if u.update.has_tip { choice(u, mut v, "update_channel", w, p) }
     let (copy, report, open) = (row_button_w(mut v, "Copy"), row_button_w(mut v, "Open GitHub"), row_button_w(mut v, "Open"))
     setting(u, mut v, "version_info", w, p, copy) { mut v => row_button(mut v, "b", "Copy", p, false, .Do(.CopyVersionInfo)) }
     setting(u, mut v, "debug_info", w, p, copy) { mut v => row_button(mut v, "b", "Copy", p, false, .Do(.CopyDebugInfo)) }

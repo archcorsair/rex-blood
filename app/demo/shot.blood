@@ -204,7 +204,7 @@ fn open_scene(mut u: Ui, name: str) {
         }
         "melt-settings" => { u.apply(.Do(.Settings)); u.settings_page = .Server; u.server.step = .Some(.Restart); u.start_melt("1"); u.now_ns += 600_000_000 }
         "restart-server" => { u.settings_page = .Server; u.ask_server(.Restart) }
-        "settings-about" => { u.settings_page = .About; u.update.own = true; u.update.looked = DEMO_NOW - 7200 }
+        "settings-about" => { u.settings_page = .About; u.update.own = true; u.update.has_tip = true; u.update.looked = DEMO_NOW - 7200 }
         "update" => { u.update = Updates { own: true }; u.take_update(.Newest { version: "9.0.0", way: .Install }) }
         "updated" => { u.update.step = .Installing; u.take_update(.OnDisk("9.0.0")) }
         "up-to-date" => { u.update.asked = true; u.take_update(.Newest { version: VERSION, way: .Page }) }

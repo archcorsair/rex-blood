@@ -130,10 +130,14 @@ its checksum and gives it to your package manager, after your desktop has asked 
 while the app restarts. Check for Updates in the main menu, or with the default shortcut: `Alt+Shift+U`. What's New in the same menu shows what changed
 in each version
 
+To get every change before it is released, choose Tip in `Settings > About > Update channel`. These builds passed the tests, but
+nobody has used them yet. If you go back to releases, you keep the build you have until a newer release is out. With Nix there are
+only releases
+
 #### Updates without opening Rex Blood
 
 ```sh
-sudo rex-blood --update
+sudo rex-blood --update        # add --tip for the build of the last change
 ```
 
 If you get the app from the pacman repository or with Nix, it only tells you the command for the update. A package that somebody
@@ -260,6 +264,7 @@ session_folder = "~/code"   # where new sessions start; ~ works on this computer
 confirm_close = "auto"      # asks when a program is running; or "always", "never"
 closing_last_tab = "close_session"  # or "keep_session", which leaves it with no tabs
 check_updates = "daily"     # looks for a new version of the app; or "weekly", "never"
+update_channel = "release"  # or "tip", a build of every change before it is released
 undo_close = "30s"          # how long something closed can come back: up to "10m", or "off"
 favorites = ["~/code"]      # the folders Go to Favorite lists
 animation = true            # panes move to their place, and pop in and out

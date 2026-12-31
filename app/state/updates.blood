@@ -12,6 +12,8 @@ pub struct Updates {
     pub way: updates.Way = .Page
     /// One of our own packages brought this copy. Others don't look by themselves: whoever made them delivers updates.
     pub own: bool = false
+    /// This copy can also follow the builds of every change.
+    pub has_tip: bool = false
     /// Since when GitHub is being asked, and whether the person waits for the answer.
     pub since_ns: Option<u64> = .None
     pub asked: bool = false
@@ -126,6 +128,15 @@ fn Ui.look_for_update(mut u: Ui) {
     u.out.push(.FindUpdate)
 }
 
+/// Another channel may have another newest version, so what is known of the old one no longer counts.
+fn Ui.change_channel(mut u: Ui) {
+    if u.update.step is .Newer { u.update.step = .Idle; u.update.version = ""; u.update.shown = false }
+    u.update.why = ""
+    u.update.fresh_ns = 0
+    u.update.since_ns = .None
+    if u.update.own { u.look_for_update() }
+}
+
 /// The button of the toast.
 fn Ui.update_next(mut u: Ui) {
     u.dirty = true
@@ -135,7 +146,7 @@ fn Ui.update_next(mut u: Ui) {
         .Newer => match u.update.way.clone() {
             .Install => { u.update.why = ""; u.update.step = .Installing; u.show_update(); u.out.push(.InstallUpdate) }
             .Command(c) => { u.update.shown = false; u.toast = "Copied: $c"; u.out.push(.Copy(c)) }
-            .Page => { u.update.shown = false; u.apply(.OpenUrl("${updates.PAGE}/tag/v${u.update.version}")) }
+            .Page => { u.update.shown = false; u.apply(.OpenUrl(updates.page_of(u.update.version))) }
         }
         .Installed => u.out.push(.Restart)
         .Idle => u.check_for_updates()
@@ -180,7 +191,7 @@ fn Ui.take_update(mut u: Ui, news: updates.News) {
         .Notes { of, list } => if of == u.whats_new.of { u.whats_new = if list.is_empty() { Notes { of: of.clone(), why: "There are no release notes for this version" } } else { Notes { of: of.clone(), list: list.clone() } } }
         .NoNotes { of, why } => if of == u.whats_new.of { u.whats_new = Notes { of: of.clone(), why: plain_end(why) } }
         .Dismissed => u.not_installed("")
-        .NotAllowed => { let c = "sudo rex-blood --update"; u.not_installed("No password dialog. Copied: $c"); u.out.push(.Copy(c)) }
+        .NotAllowed => { let c = updates.by_hand(u.cfg.update_channel is .Tip); u.not_installed("No password dialog. Copied: $c"); u.out.push(.Copy(c)) }
         .NotInstalled(why) => u.not_installed(why)
     }
 }

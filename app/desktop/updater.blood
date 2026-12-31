@@ -26,6 +26,7 @@ fn Updater.open(mut u: Ui, state_dir: str) -> Updater needs { std.sys.Fs, std.sy
     let program = std.sys.Fs.resolve("/proc/self/exe") ?? ""
     let path = std.path.join(state_dir, "updates")
     u.update.own = !(updates.origin(program) is .Unknown)
+    u.update.has_tip = updates.has_tip(updates.origin(program))
     u.update.looked = last_look(path)
     Updater { worker: updates.Worker.open(program)?, program, stamp: file_stamp(program), path, auto_ns: std.sys.Clock.now() + FIRST_LOOK_NS, updated: is_update(std.path.join(state_dir, "version"), VERSION) }
 }
@@ -79,7 +80,8 @@ fn Updater.tick(mut up: Updater, mut u: Ui, now: u64) needs { updates.Io } {
     if up.todo.is_empty() || up.worker.is_busy() { return }
     let job = up.todo[0].clone()
     drop_at(mut up.todo, 0)
-    match job { .Look => up.worker.look(), .Install => up.worker.install(), .ReadDisk => up.worker.read_disk(), .Notes(version) => up.worker.read_notes(version) }
+    let tip = u.cfg.update_channel is .Tip
+    match job { .Look => up.worker.look(tip), .Install => up.worker.install(tip), .ReadDisk => up.worker.read_disk(), .Notes(version) => up.worker.read_notes(version) }
 }
 
 priv fn Updater.look_by_itself(mut up: Updater, mut u: Ui, now: u64) needs { std.sys.Fs } {
@@ -96,9 +98,9 @@ fn Updater.close(move up: Updater) needs { std.sys.Net } {
 }
 
 /// `rex-blood --update`, which the button Install runs as root.
-fn update_here() -> u8 needs { std.sys.Stdio, updates.Io } {
+fn update_here(tip: bool) -> u8 needs { std.sys.Stdio, updates.Io } {
     let program = std.sys.Fs.resolve("/proc/self/exe") ?? ""
-    match updates.update(program, VERSION) {
+    match updates.update(program, VERSION, tip) {
         .Ok(.Some(v)) => { say("Rex Blood $v is installed.\n"); 0 }
         .Ok(.None) => { say("Rex Blood $VERSION is the newest version.\n"); 0 }
         .Err(e) => { std.sys.Stdio.eprintln("rex-blood: ${e.why}"); 1 }

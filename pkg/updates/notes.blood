@@ -18,9 +18,9 @@ pub struct Release { pub version: str, pub lines: Vec<Line> = [] }
 
 /// What changed in `version` and in all before it, the newest first. A build that was never released gets the newest text.
 pub fn notes(version: str) -> Vec<Release> needs { http.Client } fails { Trouble } {
-    if is_version(version) && changelog("v$version")? is .Some(text) {
+    if is_version(version) && changelog(tag_of(version))? is .Some(text) {
         let list = read_changelog(text)
-        // A release for a new Rex has what was new by then, under no version of its own.
+        // A build of a change or for a new Rex has what was new by then, under no version of its own.
         if !list.is_empty() && list[0].version == COMING { list[0].version = version.clone() }
         return list
     }
