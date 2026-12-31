@@ -665,7 +665,20 @@ fn Ui.step_session(mut u: Ui, d: i64) {
     let at = all.find_index({ x => x.0 == u.m.host && x.1 == u.m.session }) ?? 0
     let to = if d > 0 { (at + 1) % n } else if at == 0 { n - 1 } else { at - 1 }
     let (h, s) = (all[to].0.clone(), all[to].1.clone())
-    u.show_session(h, s)
+    u.visit_session(h, s)
+}
+
+/// Goes to a session, and there to the tab that waits for the person, if one does.
+fn Ui.visit_session(mut u: Ui, host: str, session: str) {
+    u.show_session(host, session)
+    let .Some((_, _, on)) = u.here() else { return }
+    let .Some(h) = u.m.host_ix(host) else { return }
+    let .Some(s) = u.m.hosts[h].session_ix(session) else { return }
+    let waiting: Vec<str> = []
+    for t in u.m.hosts[h].sessions[s].tabs { if u.m.hosts[h].tab_activity(t) is .Blocked { waiting.push(t.id.clone()) } }
+    if waiting.is_empty() || waiting.contains(on) { return }
+    let to = waiting[0].clone()
+    u.show_tab(host, session, to)
 }
 
 /// Where a new pane of `size` splits: which pane, and which way.

@@ -251,7 +251,7 @@ fn Ui.accept_pick(mut u: Ui, list: PickList, query: str, sel: u64) {
     u.close_overlay()
     if list is .Send { u.send_tabs(session); return }
     match kind {
-        .Session | .Under => u.show_session(r, session)
+        .Session | .Under => u.visit_session(r, session)
         .Tab => u.show_tab(r, session, tab)
         .Block => u.go_to(r, block)
         .New => u.new_session(r, name)
