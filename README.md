@@ -26,8 +26,8 @@ Rex Blood is not made or supported by Superlogical. Setting expectations :warnin
 
 Install instructions can be found [here](https://archcorsair.com/rex-blood/#install)
 
-You need a Vulkan driver and a CPU with x86-64-v3 (Intel Haswell, AMD Zen, or newer) or 64-bit ARM. The ARM packages have
-only run under emulation so far, not on an ARM computer. There is none for Arch
+You need a Vulkan driver and a CPU with x86-64-v3 (Intel Haswell, AMD Zen, or newer) or 64-bit ARM. The ARM packages
+are built and tested on ARM servers, but haven't been tested on a desktop yet. There is none for Arch
 
 You also need [Rex](https://www.superlogical.com/rex/docs/linux/installation) on each computer you connect to. Use the official
 install. A package somebody else made, such as one from the AUR, can be an older version. If a command like `rex block new` says
