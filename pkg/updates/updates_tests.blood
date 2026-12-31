@@ -65,3 +65,14 @@ test "a changelog is read without its marks, and a line that goes on is one para
     ]
     assert got[1].lines == [Line { kind: .Text, text: "Expect bugs. The README lists the known limits." }]
 }
+
+test "only a desktop that can't ask for the password gets the terminal's command, whose words stay apart" {
+    let failed = "Error executing command as another user"
+    assert nobody_asked("$failed: No authentication agent found.\n") && nobody_asked("pkexec must be setuid root\n")
+    assert !nobody_asked("$failed: Not authorized\n\nThis incident has been reported.\n") && !nobody_asked("")
+    let odd = "/opt/it's $(id); \"x\"/rex-blood"
+    assert in_terminal("/usr/bin/sudo", odd, true) == ["/usr/bin/sudo", odd.clone(), "--update", "--tip"]
+    // Root's settings may say another channel.
+    assert in_terminal("/usr/bin/doas", "/usr/bin/rex-blood", false) == ["/usr/bin/doas", "/usr/bin/rex-blood", "--update", "--release"]
+    assert in_terminal("", odd, false).is_empty() && in_terminal("/usr/bin/sudo", "", false).is_empty()
+}

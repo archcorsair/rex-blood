@@ -25,12 +25,24 @@ pub struct Updates {
     pub go_on: bool = false
     /// The last update brought this version, which is said once.
     pub updated: bool = false
+    /// The tab that installs it, where the password is asked.
+    pub tab: Option<UpdateTab> = .None
+    /// The last installation found nothing that asks for the password in a window.
+    pub no_dialog: bool = false
+    /// Settings has a row about that. It stays as it was when Settings opened, so that nothing moves there.
+    pub advised: bool = false
+    /// Hyprland's agent is installed, and only has to be started.
+    pub agent_here: bool = false
     /// Why the last look brought no answer, or the installation failed.
     pub why: str = ""
     /// The toast is on screen, until then.
     pub shown: bool = false
     pub end_ns: u64 = 0
 }
+
+/// Without a block the server has yet to answer. It may answer before it tells of the tab, but not long before: `until_ns`.
+@derive(Eq)
+pub struct UpdateTab { pub host: str, pub block: str = "", pub until_ns: u64 = 0, pub seen: bool = false, pub over: bool = false, pub failed: bool = false }
 
 /// What changed in the version `of` and before it. Without a list or a reason GitHub is still being asked.
 @derive(Eq)
@@ -52,6 +64,8 @@ priv const SHOWN_NS: u64 = 5_000_000_000
 priv const OFFERED_NS: u64 = 10_000_000_000
 /// How long an answer holds, however often somebody asks.
 priv const FRESH_NS: u64 = 60_000_000_000
+/// How long after the server's answer the new tab has to show up.
+const TAB_NS: u64 = 10_000_000_000
 
 pub fn Ui.update_toast(u: Ui) -> ToastFace {
     if u.update.checking() { return ToastFace { busy: true, text: "Checking for updates…" } }
@@ -60,6 +74,7 @@ pub fn Ui.update_toast(u: Ui) -> ToastFace {
     let button = u.update_button()
     match u.update.step {
         .Newer => ToastFace { icon: .Some(.ArrowUp), text: "Update available", note: "Rex Blood $v", more: WHATS_NEW, button }
+        .Installing if u.update.tab is .Some(_) => ToastFace { busy: true, text: "Installing update", note: "Type your password in the tab", button }
         .Installing => ToastFace { busy: true, text: "Installing update", note: "Rex Blood $v" }
         .Installed => ToastFace { tone: .News, icon: .Some(.Check), text: "Update ready", note: "Restart to finish installing $v", button }
         .Idle if u.update.updated => ToastFace { tone: .News, icon: .Some(.Check), text: "Updated to $VERSION", more: WHATS_NEW }
@@ -71,6 +86,7 @@ pub fn Ui.update_toast(u: Ui) -> ToastFace {
 pub fn Ui.update_button(u: Ui) -> str {
     match u.update.step {
         .Newer => match u.update.way { .Install => "Install", .Command(_) => "Copy Command", .Page => "Open Page" }
+        .Installing if u.update.tab is .Some(_) => "Show Tab"
         .Installed => "Restart", _ => ""
     }
 }
@@ -105,6 +121,7 @@ fn Ui.check_for_updates(mut u: Ui) {
     match u.update.step {
         _ if u.update.checking() => u.show_update()
         .Newer | .Installed if u.update.shown => u.update_next()
+        .Installing if u.update.tab is .Some(_) => u.update_next()
         .Installing | .Installed => u.show_update()
         _ if u.now_ns < u.update.fresh_ns && u.update.why.is_empty() => u.show_update()
         _ => u.ask_for_update()
@@ -153,14 +170,94 @@ fn Ui.update_next(mut u: Ui) {
         // An even newer version may be out since the last answer, or this one was taken back. A command names no version.
         .Newer if u.now_ns >= u.update.fresh_ns && !(u.update.way is .Command(_)) => { u.update.go_on = true; u.ask_for_update() }
         .Newer => match u.update.way.clone() {
-            .Install => { u.update.why = ""; u.update.step = .Installing; u.show_update(); u.out.push(.InstallUpdate) }
+            .Install => { u.update.tab = .None; u.update.why = ""; u.update.step = .Installing; u.show_update(); u.out.push(.InstallUpdate) }
             .Command(c) => { u.update.shown = false; u.toast = "Copied: $c"; u.out.push(.Copy(c)) }
             .Page => { u.update.shown = false; u.apply(.OpenUrl(updates.page_of(u.update.version))) }
         }
         .Installed => u.out.push(.Restart)
         .Idle => u.check_for_updates()
-        .Installing => {}
+        .Installing => u.show_update_tab()
     }
+}
+
+/// Why it failed, for as long as the tab is there.
+priv const TAB_SAYS: str = "The tab says why"
+/// What runs in the tab: a word about password windows, then the command. The tab closes when that is done, and stays when it
+/// failed. The program status says so to Rex and to us.
+priv const TAB_SCRIPT: str = "printf '%s\\n\\n' \"$$1\"; shift; trap 'exit 0' INT; \"$$@\" && exit 0; printf '\\033]7501;state=error\\007\\n%s' 'Not installed. Press Enter to close this tab'; read -r _"
+
+fn Ui.on_hyprland(u: Ui) -> bool { u.desk_env.any({ e => e.0 == "XDG_CURRENT_DESKTOP" && std.text.ascii_lower_str(e.1).split(":").contains("hyprland") }) }
+
+/// Installs the update in a new tab on the Rex server of this computer, and shows it. False without such a server: another one that
+/// is a socket here may lead to another computer.
+priv fn Ui.install_in_tab(mut u: Ui, words: Vec<str>) -> bool {
+    if words.is_empty() || !u.server_runs() { return false }
+    let h = u.server_host() ?? return false
+    let host = u.m.hosts[h].id.clone()
+    let agent: str = if u.on_hyprland() { "hyprpolkitagent" } else { "a polkit agent" }
+    let command: Vec<str> = ["sh", "-c", TAB_SCRIPT, "sh", "Install and start $agent to get a password window next time"]
+    command.append_move(words.clone())
+    let session = u.go_for_tab(h)
+    u.update.tab = .Some(UpdateTab { host: host.clone() })
+    u.out.push(.InstallInTab { host, session, layout: "{\"block\":{\"flavor\":\"${model.SHELL_FLAVOR}\",\"options\":{\"shell\":\"none\",\"command\":${std.json.encode(command)}}}}" })
+    u.show_update()
+    true
+}
+
+/// The server made the tab with this pane, or without one it could not.
+fn Ui.took_update_tab(mut u: Ui, block: str) {
+    let .Some(t) = u.update.tab.clone() else { return }
+    if !(u.update.step is .Installing) { return }
+    if block.is_empty() { u.copy_update(); return }
+    u.update.tab = .Some(UpdateTab { block: block.clone(), until_ns: u.now_ns + TAB_NS, ..t })
+}
+
+/// The last resort: the command, for a terminal of the person's own.
+priv fn Ui.copy_update(mut u: Ui) {
+    let c = updates.by_hand(u.cfg.update_channel is .Tip)
+    u.not_installed("No password dialog. Copied: $c")
+    u.out.push(.Copy(c))
+}
+
+/// Whether the tab is there, as far as is known.
+priv fn Ui.has_update_tab(u: Ui) -> bool { u.update.tab is .Some(t) && u.m.host_ix(t.host) is .Some(h) && u.m.hosts[h].conn is .Online && model.block_placed(u.m.hosts[h], t.block) }
+
+priv fn Ui.show_update_tab(mut u: Ui) {
+    u.show_update()
+    if u.update.tab.clone() is .Some(t) && u.has_update_tab() { u.clear_front(); u.go_to(t.host, t.block) }
+}
+
+/// Notes how the installation in the tab goes on. True when the tab is gone and the program's file has to be looked at.
+fn Ui.follow_update_tab(mut u: Ui) -> bool {
+    let .Some(t) = u.update.tab.clone() else { return false }
+    let busy = u.update.step is .Installing
+    if t.over { return false }
+    let h = u.m.host_ix(t.host)
+    let online = h is .Some(h) && u.m.hosts[h].conn is .Online
+    // What the tab said goes with it. A server that comes back has nothing running in its tabs.
+    if !online || (t.failed && !u.has_update_tab()) {
+        u.update.tab = .None
+        if t.failed && u.update.why == TAB_SAYS { u.update.why = ""; u.dirty = true }
+        if busy { u.not_installed(""); u.show_update() }
+        return false
+    }
+    if t.failed || t.block.is_empty() { return false }
+    if u.has_update_tab() {
+        if !t.seen { u.update.tab = .Some(UpdateTab { seen: true, ..t.clone() }) }
+        let .Some(h) = h else { return false }
+        let failed = u.m.hosts[h].blocks.get_view(t.block) is .Some(b) && (b.exit_code is .Some(_) || b.records.any({ r => r.id.is_empty() && r.state is .Error }))
+        if failed { u.update.tab = .Some(UpdateTab { failed: true, ..t }); if busy { u.not_installed(TAB_SAYS) } }
+        return false
+    }
+    if !t.seen && u.now_ns < t.until_ns { return false }
+    u.update.tab = if busy { .Some(UpdateTab { over: true, ..t }) } else { .None }
+    busy
+}
+
+/// Whether to tell of password windows in Settings: only to those who had none, and whose updates Install brings.
+fn Ui.advises_dialog(u: Ui) -> bool {
+    if u.overlay is .Settings || u.on_settings { return u.update.advised }
+    u.update.no_dialog && u.update.has_tip && !(u.update.way is .Command(_))
 }
 
 /// What came of a look or an installation.
@@ -195,15 +292,22 @@ fn Ui.take_update(mut u: Ui, news: updates.News) {
         }
         .OnDisk(version) => {
             if u.update.step is .Installed && u.update.version == version { return }
-            if updates.is_version(version) && version != VERSION { u.update.step = .Installed; u.update.version = version.clone(); u.show_update() } else if u.update.step is .Installing { u.not_installed("The installation failed.") }
+            if updates.is_version(version) && version != VERSION { u.password_window(true); u.update.tab = .None; u.update.step = .Installed; u.update.version = version.clone(); u.show_update() } else if u.update.tab is .Some(t) {
+                // While it is still there the file may be on its way. Whoever closed it can press Install again.
+                if t.over { u.update.tab = .None; u.not_installed(""); u.show_update() }
+            } else if u.update.step is .Installing { u.not_installed("The installation failed.") }
         }
         .Notes { of, list } => if of == u.whats_new.of { u.whats_new = if list.is_empty() { Notes { of: of.clone(), why: "There are no release notes for this version" } } else { Notes { of: of.clone(), list: list.clone(), from_ns: u.now_ns } } }
         .NoNotes { of, why } => if of == u.whats_new.of { u.whats_new = Notes { of: of.clone(), why: plain_end(why) } }
-        .Dismissed => u.not_installed("")
-        .NotAllowed => { let c = updates.by_hand(u.cfg.update_channel is .Tip); u.not_installed("No password dialog. Copied: $c"); u.out.push(.Copy(c)) }
-        .NotInstalled(why) => u.not_installed(why)
+        .Dismissed => { u.password_window(true); u.not_installed("") }
+        .NotAllowed => { u.password_window(true); u.copy_update() }
+        .NoDialog(words) => if u.update.step is .Installing { u.password_window(false); if !u.install_in_tab(words) { u.copy_update() } }
+        .NotInstalled(why) => { u.password_window(true); u.not_installed(why) }
     }
 }
+
+/// Remembers whether the password was asked in a window. An update that didn't come from Install says nothing about that.
+priv fn Ui.password_window(mut u: Ui, there: bool) { if u.update.step is .Installing && u.update.tab is .None { u.update.no_dialog = !there } }
 
 priv fn Ui.not_installed(mut u: Ui, why: str) {
     if !(u.update.step is .Installing) { return }
@@ -223,5 +327,6 @@ fn Ui.age_update(mut u: Ui, now: u64) {
 priv fn Updates.fades(x: Updates) -> bool { x.shown && x.step is .Idle && !x.checking() && x.why.is_empty() }
 
 fn Ui.update_wake(u: Ui) -> Option<u64> {
-    if u.update.fades() { .Some(u.update.end_ns) } else { .None }
+    if u.update.fades() { return .Some(u.update.end_ns) }
+    if u.update.tab is .Some(t) && t.until_ns > 0 && !t.seen && !t.over { .Some(t.until_ns) } else { .None }
 }

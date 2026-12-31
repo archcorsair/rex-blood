@@ -150,3 +150,74 @@ test "the keys that dismiss a notice go to the program when there is none" {
     r.key('.' | 0i32, CS)
     assert r.u.typed
 }
+
+/// What Install does on a desktop without a password window. The words are those of `updates.in_terminal`.
+fn Rig.no_dialog(mut r: Rig, words: Vec<str>) -> Vec<Out> {
+    r.took(.Newest { version: "9.0.0", way: .Install })
+    r.left = []
+    r.u.update_next()
+    r.u.take_update(.NoDialog(words.clone()))
+    r.settle()
+    std.mem.replace(mut r.left, []).filter({ o => !(o is .InstallUpdate) })
+}
+
+test "without a password window the update installs in a tab of this computer's server, and nowhere else" {
+    let r = Rig.open(false)
+    defer r.close()
+    let words: Vec<str> = ["/usr/bin/sudo", "/opt/it's $(id); \"x\"/rex-blood", "--update", "--release"]
+    r.u.server.host = ""
+    // The first host is a socket here too, but not known as this computer's own server.
+    assert r.no_dialog(words) == [Out.Copy("sudo rex-blood --update")] && r.u.update.tab is .None && r.u.update_toast().button == "Retry"
+    r.u.server.host = "1"
+    assert r.no_dialog([]) == [Out.Copy("sudo rex-blood --update")]
+    r.u.m.hosts[0].conn = .Off
+    assert r.no_dialog(words) == [Out.Copy("sudo rex-blood --update")]
+    r.u.m.hosts[0].conn = .Online
+    // Whatever is on screen, it goes to this computer.
+    r.u.show_session("2", r.u.m.hosts[1].sessions[0].id.clone())
+    let got = r.no_dialog(words)
+    assert got.len() == 1 && got[0] is .InstallInTab { host, session, .. } && host == "1" && !session.is_empty()
+    let .InstallInTab { layout, .. } = got[0].clone() else { assert false; return }
+    // Each word is a word of the command, which no shell reads again.
+    assert layout.contains(",${std.json.encode(words)[1..]}}}}") && r.u.update_button() == "Show Tab"
+    // It can't be made after all.
+    r.u.took_update_tab("")
+    r.settle()
+    assert r.wants(.Copy("sudo rex-blood --update")) && r.u.update.step is .Newer
+}
+
+test "the notice follows the tab that installs an update, and never waits for one that is gone" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.server.host = "1"
+    let block = r.u.m.focused_block()
+    for how in ["fails", "is away", "is closed", "never comes"] {
+        let _ = r.no_dialog(["/usr/bin/sudo", "/usr/bin/rex-blood", "--update", "--release"])
+        r.u.took_update_tab(if how == "never comes" { "none" } else { block })
+        assert !r.u.follow_update_tab() && r.u.update.step is .Installing
+        // Another press only goes there.
+        r.u.update_next()
+        r.settle()
+        assert !r.wants(.InstallUpdate) && r.u.update.step is .Installing
+        if how == "fails" {
+            r.u.m.set_records("1", block, [rexapi.ProgramStatus { state: "error", updated_at: "" }])
+            assert !r.u.follow_update_tab() && r.u.update_toast().note == "The tab says why" && r.u.update_toast().button == "Retry"
+            r.u.update.tab = .Some(UpdateTab { host: "1", block: "gone", failed: true })
+            assert !r.u.follow_update_tab() && r.u.update.tab is .None && r.u.update_button() == "Install" && r.u.update_toast().note != "The tab says why"
+            r.u.m.set_records("1", block, [])
+            continue
+        }
+        if how == "is away" {
+            r.u.m.hosts[0].conn = .Connecting
+            assert !r.u.follow_update_tab() && r.u.update.step is .Newer && r.u.update.tab is .None
+            r.u.m.hosts[0].conn = .Online
+            continue
+        }
+        if how == "is closed" { r.u.update.tab = .Some(UpdateTab { host: "1", block: "gone", seen: true }) }
+        r.u.now_ns += TAB_NS
+        // The program's file is looked at once, and says that nothing was installed.
+        assert r.u.follow_update_tab() && !r.u.follow_update_tab() && r.u.update.step is .Installing
+        r.took(.OnDisk(VERSION))
+        assert r.u.update.step is .Newer && r.u.update.tab is .None && r.u.update.shown && r.u.update_button() == "Install"
+    }
+}

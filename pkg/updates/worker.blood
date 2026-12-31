@@ -15,8 +15,10 @@ pub enum News {
     OnDisk(str)
     /// The person closed the question for the password.
     Dismissed
-    /// Nobody asked for the password, or it was wrong.
+    /// The password was wrong, or this person may not install anything.
     NotAllowed
+    /// The desktop has nothing that asks for the password in a window. These words install the update in a terminal, if it can ask there.
+    NoDialog(Vec<str>)
     /// Why the package manager installed nothing, as a sentence.
     NotInstalled(str)
 }
@@ -128,7 +130,7 @@ priv fn ask_and_install(program: str, stop: std.tasks.CancelSource, tip: bool) -
     let how = std.sys.SpawnOptions.piped()
     how.stdin = .Null
     how.stdout = .Null
-    let child = std.sys.spawn_io(cmd, how) ?? { return .NotAllowed }
+    let child = std.sys.spawn_io(cmd, how) ?? { return .NoDialog(in_terminal(root_tool(), program, tip)) }
     let said = std.bytes.Bytes.new()
     let exit: std.sys.Exit = loop {
         if stop.is_cancelled() {
@@ -142,12 +144,26 @@ priv fn ask_and_install(program: str, stop: std.tasks.CancelSource, tip: bool) -
     }
     while said.len() < 65_536 && (child.read_stderr_within(mut said, 100_000_000) ?? 0) > 0 {}
     child.abort()
+    let text = std.text.from_utf8_lossy(said.view_of())
     match exit {
         .Code(0) => read_disk(program)
         .Code(126) => .Dismissed
-        .Code(127) => .NotAllowed
-        _ => .NotInstalled(reason(std.text.from_utf8_lossy(said.view_of())))
+        .Code(127) => if nobody_asked(text) { .NoDialog(in_terminal(root_tool(), program, tip)) } else { .NotAllowed }
+        _ => .NotInstalled(reason(text))
     }
+}
+
+/// Whether `pkexec` had no way to ask for the password: no agent, no polkit, or no right to ask. A wrong password ends with the
+/// same code. It says this in English everywhere.
+fn nobody_asked(said: str) -> bool { said.contains("No authentication agent found") || said.contains("Error getting authority") || said.contains("must be setuid root") }
+
+/// What asks for the password in a terminal on this computer, by its path, or nothing.
+priv fn root_tool() -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("sh")
+    cmd.args = ["-c", "command -v sudo || command -v doas"]
+    cmd.timeout_ns = 10_000_000_000
+    let path: str = match try std.sys.Process.run_status(cmd) { .Ok(out) => out.stdout.trim().clone(), .Err(_) => "" }
+    if path.starts_with("/") && !path.contains("\n") { path } else { "" }
 }
 
 /// The line of a package manager's output that says what went wrong.

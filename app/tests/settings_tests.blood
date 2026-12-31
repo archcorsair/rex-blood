@@ -8,6 +8,7 @@ test "every row of Settings is on its page, and its name finds it" {
     defer r.close()
     r.u.update.own = true
     r.u.update.has_tip = true
+    r.u.update.no_dialog = true
     let lost: Vec<str> = []
     for row in SETTING_ROWS {
         r.u.apply(.SettingsAt(row.page))
@@ -29,6 +30,7 @@ test "the rows of a card in Settings follow each other as the list of rows has t
     defer r.close()
     r.u.update.own = true
     r.u.update.has_tip = true
+    r.u.update.no_dialog = true
     let wrong: Vec<str> = []
     let (page, below): (SettingsPage, f32) = (.Look, 0.0)
     for row in SETTING_ROWS {

@@ -54,7 +54,7 @@ fn Live.startup_answered(mut l: Live, mut u: Ui, call: u64, result: Result<str, 
 }
 
 /// The pane that a new tab or split has.
-priv fn made_block(text: str) -> str {
+fn made_block(text: str) -> str {
     if (try std.json.decode<rexapi.SessionNewSplitResponse>(text)) is .Ok(r) && r.block_ids is .Some(all) && !all.is_empty() && all[0] is .Some(b) { model.clean_line(b) } else { "" }
 }
 

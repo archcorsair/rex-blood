@@ -86,6 +86,10 @@ pub fn install(program: str, now: str, tip: bool) -> Option<str> needs { http.Cl
 /// The command that installs an update without the app.
 pub fn by_hand(tip: bool) -> str { if tip { "sudo rex-blood --update --tip" } else { "sudo rex-blood --update" } }
 
+/// The words of that command for a terminal, where `by` asks for the password. Without that there are none. They always say the
+/// channel, as the settings that root finds may be others.
+fn in_terminal(by: str, program: str, tip: bool) -> Vec<str> { if by.is_empty() || !program.starts_with("/") { [] } else { [by.clone(), program.clone(), "--update", if tip { "--tip" } else { "--release" }] } }
+
 priv fn install_newest(o: Origin, now: str, tip: bool) -> Option<str> needs { http.Client, std.sys.Fs, std.sys.Process } fails { Trouble } {
     let version = newest(tip)?
     if !is_newer(version, now) { return .None }

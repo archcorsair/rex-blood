@@ -13,6 +13,8 @@ linear struct Updater {
     auto_ns: u64
     /// An update brought this version, and nobody has said so yet.
     updated: bool
+    /// Where every window finds that Install had no password window, and what is written there.
+    dialog_path: str, no_dialog: bool
 }
 
 @derive(Eq, Show)
@@ -21,6 +23,10 @@ enum UpdateJob { Look, Install, ReadDisk, Notes(str) }
 /// A new window has other things to do first, and a look that failed needs time for the network to come back.
 const FIRST_LOOK_NS: u64 = 10_000_000_000
 const LOOK_AGAIN_NS: u64 = 3_600_000_000_000
+/// Hyprland's polkit agent, and what starts it. Its package doesn't do that by itself. Its name on the bus is no help: version 0.2.0
+/// never takes it.
+const HYPR_AGENT: str = "hyprpolkitagent"
+const HYPR_UNIT: str = "/usr/lib/systemd/user/hyprpolkitagent.service"
 
 fn Updater.open(mut u: Ui, state_dir: str) -> Updater needs { std.sys.Fs, std.sys.Unix, std.sys.Clock } fails { std.sys.IoError } {
     let program = std.sys.Fs.resolve("/proc/self/exe") ?? ""
@@ -28,7 +34,9 @@ fn Updater.open(mut u: Ui, state_dir: str) -> Updater needs { std.sys.Fs, std.sy
     u.update.own = !(updates.origin(program) is .Unknown)
     u.update.has_tip = updates.has_tip(updates.origin(program))
     u.update.looked = last_look(path)
-    Updater { worker: updates.Worker.open(program)?, program, stamp: file_stamp(program), path, auto_ns: std.sys.Clock.now() + FIRST_LOOK_NS, updated: is_update(std.path.join(state_dir, "version"), VERSION) }
+    let dialog_path = std.path.join(state_dir, "password-window")
+    u.update.no_dialog = read_file(dialog_path).trim() == "none"
+    Updater { dialog_path, no_dialog: u.update.no_dialog, worker: updates.Worker.open(program)?, program, stamp: file_stamp(program), path, auto_ns: std.sys.Clock.now() + FIRST_LOOK_NS, updated: is_update(std.path.join(state_dir, "version"), VERSION) }
 }
 
 /// Whether an older version than `now` ran before. `path` keeps which one ran last.
@@ -50,15 +58,23 @@ fn last_look(path: str) -> u64 needs { std.sys.Fs } {
 }
 
 /// Work about updates. Gives back what it is not for.
-fn Updater.local(mut up: Updater, mut u: Ui, move o: Out) -> Option<Out> {
+fn Updater.local(mut up: Updater, mut u: Ui, move o: Out) -> Option<Out> needs { std.sys.Fs } {
     match move o {
         .FindUpdate => up.todo.push(.Look)
         .InstallUpdate => up.todo.push(.Install)
         .FindNotes(version) => up.todo.push(.Notes(version))
+        // Settings isn't on screen yet, so the row can still go.
+        .FindAgent => { u.update.agent_here = std.sys.Fs.exists(HYPR_UNIT) ?? false; if runs_now(HYPR_AGENT) { u.update.advised = false } }
         .Restart => { u.restart = true; u.closing = true }
         other => return .Some(other)
     }
     .None
+}
+
+/// Whether a program with this name runs. Linux cuts names to 15 characters.
+priv fn runs_now(name: str) -> bool needs { std.sys.Fs } {
+    // What isn't a process has no such file.
+    (std.sys.Fs.list("/proc") ?? []).any({ e => read_file("/proc/${e.name}/comm").trim() == name })
 }
 
 fn Updater.tick(mut up: Updater, mut u: Ui, now: u64) needs { updates.Io } {
@@ -71,6 +87,9 @@ fn Updater.tick(mut up: Updater, mut u: Ui, now: u64) needs { updates.Io } {
         }
         u.take_update(news)
     }
+    if u.update.no_dialog != up.no_dialog { up.no_dialog = u.update.no_dialog; let _ = write_file(up.dialog_path, if up.no_dialog { "none\n" } else { "" }) }
+    // The tab is gone once it installed the update, and also when somebody closed it. The program's file tells which.
+    if u.follow_update_tab() { up.todo.push(.ReadDisk) }
     if now >= up.next_ns {
         up.next_ns = now + CONFIG_LOOK_NS
         let stamp = file_stamp(up.program)
@@ -97,10 +116,11 @@ fn Updater.close(move up: Updater) needs { std.sys.Net } {
     worker.close()
 }
 
-/// `rex-blood --update`, which the button Install runs as root. `told` is whether it came with `--tip`.
-fn update_here(told: bool) -> u8 needs { std.sys.Env, std.sys.Stdio, updates.Io } {
+/// `rex-blood --update`, which the button Install runs as root. `told` is the channel that came with it, `--tip` or `--release`. The
+/// second is only for Install in a tab, so `--help` is silent about it.
+fn update_here(told: str) -> u8 needs { std.sys.Env, std.sys.Stdio, updates.Io } {
     let program = std.sys.Fs.resolve("/proc/self/exe") ?? ""
-    let tip = told || chose_tip()
+    let tip = told == "--tip" || (told != "--release" && chose_tip())
     match updates.update(program, VERSION, tip) {
         .Ok(.Some(v)) => { say("Rex Blood $v is installed.\n"); 0 }
         .Ok(.None) => { say(if tip { "Rex Blood $VERSION is the newest version on Tip.\n" } else { "Rex Blood $VERSION is the newest release. Add --tip for the build of the last change.\n" }); 0 }

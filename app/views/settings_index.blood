@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 77] = [
+const SETTING_ROWS: [SettingRow; 78] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -81,6 +81,7 @@ const SETTING_ROWS: [SettingRow; 77] = [
     SettingRow { page: .Hosts, group: "Other Computers", key: "new_server", name: "Set up a new server", note: "How to install Rex on another computer", more: "installation guide" }
     SettingRow { page: .Hosts, group: "SSH", key: "ssh_agent", name: "SSH agent", note: "Where ssh finds keys for ssh:// hosts" }
     SettingRow { page: .About, key: "updates", name: "Updates", more: "version install restart" }
+    SettingRow { page: .About, key: "password_window", name: "Password window", more: "updates install dialog polkit agent hyprland hyprpolkitagent authentication" }
     SettingRow { page: .About, key: "app_version", name: "Rex Blood", note: "An unofficial client for Rex servers", more: "version commit" }
     SettingRow { page: .About, key: "whats_new", name: "What's new", note: "What changed in each version", more: "release notes changelog history" }
     SettingRow { page: .About, key: "getting_started", name: "Getting started", note: "The first page, and a guide to the app", more: "onboarding welcome tutorial tour help" }
@@ -117,6 +118,7 @@ fn Ui.has_row(u: Ui, r: SettingRow, want: str, notes: bool) -> bool {
     // A normal window has the size and place the person gives it.
     if u.quick_info.plain && r.key is "quick_terminal_edge" | "quick_terminal_width" | "quick_terminal_height" { return false }
     if r.key == "check_updates" && !u.update.own { return false }
+    if r.key == "password_window" && !u.advises_dialog() { return false }
     if r.key == "update_channel" && !u.update.has_tip { return false }
     if r.page is .Server && !u.has_server_row(r.key) { return false }
     if r.key == "dark_theme" || r.key == "light_theme" { return !u.themes_found(r.key == "dark_theme", want).is_empty() }

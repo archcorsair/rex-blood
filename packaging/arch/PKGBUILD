@@ -10,7 +10,8 @@ license=('MIT')
 depends=('glibc' 'gcc-libs' 'wayland' 'libxkbcommon' 'libxcb' 'freetype2' 'harfbuzz' 'fontconfig' 'dbus'
          'vulkan-icd-loader' 'xdg-utils' 'libnotify' 'hicolor-icon-theme')
 optdepends=('openssh: hosts over SSH' 'tailscale: finding hosts on your tailnet' 'noto-fonts-cjk: Chinese, Japanese and Korean text'
-            'noto-fonts-emoji: color emoji' 'polkit: installing updates from the app')
+            'noto-fonts-emoji: color emoji' 'polkit: installing updates from the app'
+            'hyprpolkitagent: password window for updates on Hyprland')
 options=('!strip' '!debug')
 source=("rex-blood-${pkgver}-x86_64.tar.gz")
 sha256sums=('@SHA256@')

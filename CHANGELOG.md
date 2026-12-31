@@ -28,7 +28,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### Fixed
 
-- **Installing an update no longer loads forever:** On desktops without a password dialog the app kept waiting for a password. Now it tells you and copies the command to run instead
+- **Installing an update no longer loads forever:** On desktops without a password dialog the app kept waiting for a password. Now it opens a tab where you type it and see the update install. `Settings > About` says how to get a password window next time
 - **Update channel in the terminal:** `rex-blood --update` ignored your update channel and only looked for releases, now it follows `Settings > About > Update channel`
 
 ## 0.0.3 - 2026-12-31

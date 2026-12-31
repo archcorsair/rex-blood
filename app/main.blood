@@ -39,7 +39,7 @@ fn start(args: Vec<str>) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.Io
         i += 1
         match a {
             "--version" => { say("rex-blood $VERSION\n"); return 0 }
-            "--update" => return update_here(i < args.len() && args[i] == "--tip")
+            "--update" => return update_here(if i < args.len() { args[i] } else { "" })
             "--help" | "-h" => { say(HELP); return 0 }
             "--demo" => { o.demo = true; continue }
             "--quick" => { o.quick = .Some(true); continue }

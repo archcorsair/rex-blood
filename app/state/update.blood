@@ -145,6 +145,10 @@ pub enum Out {
     /// Ask GitHub for the newest version of the app, and install it.
     FindUpdate
     InstallUpdate
+    /// Install it in a new tab of this session, or of a new one.
+    InstallInTab { pub host: str, pub session: str, pub layout: str }
+    /// Look whether Hyprland's polkit agent is there, for the row that Settings has about it.
+    FindAgent
     /// Ask GitHub what changed in this version of the app and before it.
     FindNotes(str)
     /// Close this window and start the program again.
@@ -353,6 +357,8 @@ pub fn Ui.open(mut u: Ui, move o: Overlay) {
     if o is .Settings && !was_there {
         u.settings_query = ""
         u.lit_setting = ""
+        u.update.advised = u.advises_dialog()
+        if u.update.advised && u.on_hyprland() { u.out.push(.FindAgent) }
         if u.settings_page is .Hosts { u.out.push(.CheckAgent) }
         u.out.push(.CheckServer)
     }

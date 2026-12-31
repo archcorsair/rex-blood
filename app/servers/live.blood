@@ -14,6 +14,8 @@ enum Purpose {
     Then { method: str, payload: str }
     /// Makes a tab or pane, which a window apart then goes to by itself.
     Made
+    /// Makes the tab that installs an update, which is shown as with `Show`.
+    Updating(u64)
     /// The calls that come after it.
     Next(Vec<(str, str)>)
     /// It answers with a session to show, unless the person went elsewhere: `moves` then.
@@ -549,6 +551,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     if why is .Steer(ses) { for f in u.m.steered(host, ses) { if f is .FetchView { session, .. } { l.ask_view(host, session) } } }
     if why is .Submitted { at, text } { if result is .Err(e) { u.unsent(at, text, call_error(e)) }; return }
     if why is .Copied { session, block, id, nth, got } { l.took_copy(mut u, host, session, block, id, nth, got.clone(), result); return }
+    if why is .Updating(since) { l.took_update_tab(mut u, host, since, result); return }
     if why is .Upload { u.upload_over(call, result); return }
     if why is .Dropped(first) { l.took_drop(mut u, first, result); return }
     if why is .Placed { from, to, cell, items } { l.placed(mut u, from, to, cell, items, result); return }
@@ -607,7 +610,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
     }
     u.dirty = true
     match why {
-        .Asked | .Own | .Upload | .Dropped(_) | .Placed { .. } | .Dragging { .. } | .Download | .Fetch { .. } | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Submitted { .. } | .Copied { .. } | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) => {}
+        .Asked | .Own | .Upload | .Dropped(_) | .Placed { .. } | .Dragging { .. } | .Download | .Fetch { .. } | .Find { .. } | .PairLink | .Routes | .Route { .. } | .Listing { .. } | .OpenDir { .. } | .Keymap | .Acted(_) | .Steer(_) | .Submitted { .. } | .Copied { .. } | .Last(_) | .Emptied(_) | .Then { .. } | .Next(_) | .Updating(_) => {}
         // A new tab and a new split both name their panes.
         .Made => if (try std.json.decode<rexapi.SessionNewSplitResponse>(text)) is .Ok(r) && r.block_ids is .Some(all) && !all.is_empty() && all[0] is .Some(b) { u.m.turn_to(model.clean_line(b)) }
         .Show(since) => {
@@ -641,6 +644,21 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
         .Pairing => if (try std.json.decode<rexapi.ServerPairingCloseResponse>(text)) is .Ok(r) { u.took_pairing(r.pairing) }
         .Tailscale => if (try std.json.decode<rexapi.ServerTailscaleEnableResponse>(text)) is .Ok(r) { u.took_tailscale(r.tailscale) }
     }
+}
+
+/// The pane of the tab for an update, or why there is none. Without a session in the call it came with one of its own.
+fn Live.took_update_tab(mut l: Live, mut u: Ui, host: str, since: u64, result: Result<str, link.CallError>) {
+    let block: str = ""
+    if result is .Ok(text) {
+        block = made_block(text)
+        if (try std.json.decode<rexapi.SessionCreateResponse>(text)) is .Ok(r) {
+            if r.initial_windows is .Some(all) && !all.is_empty() && all[0].block_ids is .Some(b) && !b.is_empty() { block = model.clean_line(b[0]) }
+            l.want = .Some(Want { host: host.clone(), session: model.clean_line(r.session_id), since, made: true })
+        }
+        // A window apart goes to what it makes by itself.
+        u.m.turn_to(block)
+    }
+    u.took_update_tab(block)
 }
 
 fn blocks_of(r: Result<str, link.CallError>) -> Option<Vec<rexapi.BlockInfo>> {
@@ -755,6 +773,15 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             l.wires[i].tunnel = .None
             set_conn(mut u, id, .Locked)
         }
+        .InstallInTab { host, session, layout } => {
+            let window_label: Option<str> = .Some("Update Rex Blood")
+            if session.is_empty() {
+                l.call(mut w, host, rexapi.SessionCreateRequest.METHOD, std.json.encode(rexapi.SessionCreateRequest { initial_windows: .Some([rexapi.SessionCreateRequestInitialWindow { window_label, layout }]) }), .Updating(u.moves))
+            } else {
+                let focus: Option<bool> = .Some(!u.m.is_apart(host, session))
+                l.call(mut w, host, rexapi.SessionNewWindowRequest.METHOD, std.json.encode(rexapi.SessionNewWindowRequest { session_id: session, window_label, layout, focus }), .Updating(u.moves))
+            }
+        }
         .Win(.Close) => u.closing = true
         // Done by the time it gets here. A new `Out` is an error until it is in one of the four.
         .Copy(_) | .Select(_) | .AskPaste { .. } | .AskSecret | .ReadClip(_) | .FocusField | .FullScreen | .Raise(_) | .Win(_) | .HandOut { .. } | .EndDrag | .HandTab { .. } | .TellTab { .. } | .TellGuest { .. } => {}
@@ -777,7 +804,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             l.takes.retain({ t => u.downloads.any({ d => d.out == t.id }) })
             if !part.is_empty() { std.sys.Fs.remove_tree(part) ?? () }
         }
-        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenFor { .. } | .OpenCopy(_) | .NewWindow | .TabWindow { .. } | .GoToWindow { .. } | .TakeTab { .. } | .GiveTab(_) | .Quick(_) | .QuickLook | .QuickKeys(_) | .TryDemo | .OpenConfig | .ImportTheme | .TakeTheme(_) | .OpenThemes | .CopyTheme { .. } | .ReadTheme(_) | .SaveTheme | .RenameTheme { .. } | .DropTheme(_) | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindNotes(_) | .Restart => {}
+        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenFor { .. } | .OpenCopy(_) | .NewWindow | .TabWindow { .. } | .GoToWindow { .. } | .TakeTab { .. } | .GiveTab(_) | .Quick(_) | .QuickLook | .QuickKeys(_) | .TryDemo | .OpenConfig | .ImportTheme | .TakeTheme(_) | .OpenThemes | .CopyTheme { .. } | .ReadTheme(_) | .SaveTheme | .RenameTheme { .. } | .DropTheme(_) | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindAgent | .FindNotes(_) | .Restart => {}
     }
 }
 

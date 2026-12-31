@@ -134,6 +134,11 @@ To get every change before it is released, choose Tip in `Settings > About > Upd
 nobody has used them yet. If you go back to releases, you keep the build you have until a newer release is out. With Nix there are
 only releases
 
+If your desktop has no password dialog, Install opens a tab that asks for the password there. To get a password window next time,
+install and start a polkit agent. On Hyprland that's the package `hyprpolkitagent`: start it with
+`systemctl --user start hyprpolkitagent`, and put the same command in Hyprland's autostart. On Sway, niri and other small window
+managers, install `lxqt-policykit` and have `lxqt-policykit-agent` start with your desktop
+
 #### Updates without opening Rex Blood
 
 ```sh

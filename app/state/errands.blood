@@ -44,14 +44,22 @@ fn Ui.tab_in(mut u: Ui, dir: str, late: bool) -> bool {
         return true
     }
     let host = u.m.hosts[h].id.clone()
+    let session = u.go_for_tab(h)
+    if session.is_empty() { u.new_session_in(host, "", dir); return true }
+    call<rexapi.SessionNewWindowRequest>(mut u, host, rexapi.SessionNewWindowRequest { session_id: session, layout: u.shell_layout(host, dir), focus: .Some(true) })
+    true
+}
+
+/// Goes to a host for a new tab there. Gives the session that it goes into, or nothing if the host has none yet.
+fn Ui.go_for_tab(mut u: Ui, h: u64) -> str {
+    let host = u.m.hosts[h].id.clone()
     if u.m.host != host || u.m.session.is_empty() {
-        if u.m.hosts[h].sessions.is_empty() { u.clear_front(); u.new_session_in(host, "", dir); return true }
+        if u.m.hosts[h].sessions.is_empty() { u.clear_front(); return "" }
         let first = u.m.hosts[h].sessions[0].id.clone()
         u.show_session(host, first)
     }
     u.clear_front()
-    call<rexapi.SessionNewWindowRequest>(mut u, host, rexapi.SessionNewWindowRequest { session_id: u.m.session.clone(), layout: u.shell_layout(host, dir), focus: .Some(true) })
-    true
+    u.m.session.clone()
 }
 
 /// Shows the session, tab or pane that a link names. False while its host may still come.

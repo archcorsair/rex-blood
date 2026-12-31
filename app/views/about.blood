@@ -3,6 +3,9 @@ namespace app
 
 const SITE_URL: str = "https://archcorsair.com/rex-blood"
 const REPORT_URL: str = "https://github.com/archcorsair/rex-blood/issues/new/choose"
+/// How to get a password window, on Hyprland and elsewhere.
+const HYPR_AGENT_URL: str = "https://wiki.hypr.land/hypr-ecosystem/user/hyprpolkitagent/"
+const AGENT_URL: str = "https://github.com/archcorsair/rex-blood#updates"
 const LICENSE_URL: str = "https://github.com/archcorsair/rex-blood/blob/master/LICENSE"
 
 /// The app's version, and the commit it was built from if the build said it.
@@ -40,11 +43,16 @@ fn Ui.copy_info(mut u: Ui, text: str, said: str) {
 
 fn page_about(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     let now = u.update_row()
-    let doing: str = if now.busy { "" } else if now.button.is_empty() { "Check Now" } else { now.button.clone() }
+    let doing: str = if !now.button.is_empty() { now.button.clone() } else if now.busy { "" } else { "Check Now" }
     let nw = if doing.is_empty() { 0.0 } else { row_button_w(mut v, doing) }
     setting_box(u, mut v, "updates", now.note, w, 68.0, p, nw, CONTROL_H) { mut v =>
         if !doing.is_empty() { row_button(mut v, "b", doing, p, !now.button.is_empty(), if now.button.is_empty() { .Do(.CheckForUpdates) } else { .UpdateNext }) }
     }
+    let hypr = u.on_hyprland()
+    let how = if hypr && u.update.agent_here { "How to Start" } else { "How to Install" }
+    let hw = row_button_w(mut v, how)
+    let needs: str = if !hypr { "install and start a polkit agent" } else if u.update.agent_here { "start hyprpolkitagent" } else { "install and start hyprpolkitagent" }
+    setting_now(u, mut v, "password_window", "To type your password in a window, $needs", w, p, hw) { mut v => row_button(mut v, "b", how, p, false, .OpenUrl(if hypr { HYPR_AGENT_URL } else { AGENT_URL })) }
     let ver = app_version()
     let vw = line_width(mut v, ver, TEXT_PT, ui.FACE_REGULAR)
     setting_box(u, mut v, "app_version", setting_row("app_version").note, w, ROW_HIGH, p, vw, 20.0) { mut v => title_line(mut v, "l", ver, "", vw, TEXT_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.pane) }
