@@ -1843,7 +1843,8 @@ static uint16_t x11_cursor_glyph(uint32_t kind) {
         case UI_CURSOR_TEXT:      return 152u; // XC_xterm
         case UI_CURSOR_RESIZE_EW: return 108u; // XC_sb_h_double_arrow
         case UI_CURSOR_RESIZE_NS: return 116u; // XC_sb_v_double_arrow
-        case UI_CURSOR_GRABBING:  return 52u;  // XC_fleur
+        case UI_CURSOR_GRABBING:
+        case UI_CURSOR_RESIZE_ALL: return 52u; // XC_fleur
         default:                  return 0u;
     }
 }

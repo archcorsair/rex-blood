@@ -129,6 +129,8 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   the app at 6.
 - **A closed hand.** `PointerCursor.Grabbing` (`host/abi.blood`, `ui_host_abi.h`, `wayland_linux.c`, `x11_linux.c`) while something is
   dragged. Linux only.
+- **Four arrows.** `PointerCursor.ResizeAll` (the same files), for where two dividers meet. Wayland's `all_resize` needs a newer protocol than
+  most desktops have, so it is `all_scroll`, which looks the same.
 - **No pointer.** `PointerCursor.Hidden` (the same files): no pointer at all, for while the person types.
 - **A selection that is written over goes.** `se_wrote_over_selection` (`ui/terminal/session.blood`) drops a selection when its text is no
   longer there, as after `clear`; upstream keeps the place highlighted. `PaneState.select` sets one, and can ask for the place

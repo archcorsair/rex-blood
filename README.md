@@ -212,8 +212,8 @@ a tab then move, mute, mark or close all of them. A plain click or `Escape` ends
 
 Panes, tabs and sessions move when you drag them, a pane by its header. Dropped near an edge of another pane it goes beside
 that one, and in the middle the two change places. A floating pane goes where you drop it. Hold `Ctrl` to put it back beside
-another pane. The gaps between panes, the edges of a floating pane and the sidebar's edge can be dragged too. With the sidebar
-hidden, the empty part of the headers along the top moves the window
+another pane. The gaps between panes, the edges of a floating pane and the sidebar's edge can be dragged too. Where gaps meet, a
+drag resizes in both directions. With the sidebar hidden, the empty part of the headers along the top moves the window
 
 To change a shortcut, click it in Settings under Shortcuts and press other keys. A program in the terminal doesn't get the
 keys of a shortcut. To give them back, press `Backspace` there instead, or set it to nothing under `[keys]` in the config file:

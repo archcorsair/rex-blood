@@ -10,8 +10,9 @@ priv fn check_pointer_cursor_from_raw_zero_alloc() needs { std.r#test.Asserts } 
     assert ui.PointerCursor.from_raw(3u32) == Option.Some(ui.PointerCursor.ResizeEW)
     assert ui.PointerCursor.from_raw(4u32) == Option.Some(ui.PointerCursor.ResizeNS)
     assert ui.PointerCursor.from_raw(5u32) == Option.Some(ui.PointerCursor.Grabbing)
-    assert ui.PointerCursor.from_raw(6u32) == Option.Some(ui.PointerCursor.Hidden)
-    assert ui.PointerCursor.from_raw(7u32) is Option.None
+    assert ui.PointerCursor.from_raw(6u32) == Option.Some(ui.PointerCursor.ResizeAll)
+    assert ui.PointerCursor.from_raw(7u32) == Option.Some(ui.PointerCursor.Hidden)
+    assert ui.PointerCursor.from_raw(8u32) is Option.None
     assert ui.PointerCursor.from_raw(99u32) is Option.None
     assert ui.PointerCursor.from_raw(4294967295u32) is Option.None
 }
@@ -84,7 +85,7 @@ test "Window.set_cursor fails closed when unopen, deduplicates on open headless 
             assert sh.set_cursor(ui.PointerCursor.Pointer)
             assert sh.cursor == ui.PointerCursor.Pointer
             // Unknown raw discriminant must fail without clearing the active cursor.
-            assert ui.WindowHost.set_cursor(h, 7u32) == 0u64
+            assert ui.WindowHost.set_cursor(h, 8u32) == 0u64
             assert ui.WindowHost.set_cursor(h, 4294967295u32) == 0u64
             assert sh.set_cursor(ui.PointerCursor.Text)
             assert sh.set_cursor(ui.PointerCursor.ResizeEW)

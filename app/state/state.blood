@@ -208,7 +208,8 @@ pub struct Ui {
     pub heads: Vec<Head> = []
     pub px: f32 = 0.0
     pub py: f32 = 0.0
-    pub drag: Option<Drag> = .None
+    /// More than one where dividers meet.
+    pub drag: Vec<Drag> = []
     pub grab: Grab = .None
     pub sizing: Option<Sizing> = .None
     pub glide: Option<Glide> = .None

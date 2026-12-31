@@ -107,6 +107,8 @@ pub enum PointerCursor {
     ResizeNS
     /// Closed hand while something is dragged (`UI_CURSOR_GRABBING`).
     Grabbing
+    /// Four arrows, for where two splitters meet (`UI_CURSOR_RESIZE_ALL`).
+    ResizeAll
     /// No pointer at all, such as while the person types (`UI_CURSOR_HIDDEN`).
     Hidden
 }
@@ -361,7 +363,8 @@ pub fn PointerCursor.raw(c: ui.PointerCursor) -> u32 {
         ui.PointerCursor.ResizeEW => 3u32
         ui.PointerCursor.ResizeNS => 4u32
         ui.PointerCursor.Grabbing => 5u32
-        ui.PointerCursor.Hidden => 6u32
+        ui.PointerCursor.ResizeAll => 6u32
+        ui.PointerCursor.Hidden => 7u32
     }
 }
 
@@ -375,7 +378,8 @@ pub fn PointerCursor.from_raw(raw: u32) -> Option<ui.PointerCursor> {
         3u32 => Option.Some(ui.PointerCursor.ResizeEW)
         4u32 => Option.Some(ui.PointerCursor.ResizeNS)
         5u32 => Option.Some(ui.PointerCursor.Grabbing)
-        6u32 => Option.Some(ui.PointerCursor.Hidden)
+        6u32 => Option.Some(ui.PointerCursor.ResizeAll)
+        7u32 => Option.Some(ui.PointerCursor.Hidden)
         _ => Option.None
     }
 }

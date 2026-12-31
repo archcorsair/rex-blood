@@ -3,6 +3,12 @@
 What people who use the app notice. Each section becomes the text of its release, so
 [docs/RELEASING.md](docs/RELEASING.md#write-what-changed) says how to write one.
 
+## Next
+
+### New
+
+- **Resize panes in both directions at once:** Drag the point where the gaps between panes meet
+
 ## 0.0.2
 
 ### New

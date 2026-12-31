@@ -284,12 +284,30 @@ fn Ui.pane_behind(u: Ui, x: f32, y: f32, but: str) -> Option<model.PaneRect> {
 
 pub fn Ui.divider_at(u: Ui, x: f32, y: f32) -> Option<model.Divider> {
     if u.on_card(x, y) || u.on_cover() || (u.pane_at(x, y) is .Some(p) && p.floating) { return .None }
-    let s = DIVIDER_SLOP
-    for d in u.placement().dividers {
-        let r = if d.axis is .Horizontal { model.Rect { x: d.rect.x - s, w: d.rect.w + s * 2.0, ..d.rect } } else { model.Rect { y: d.rect.y - s, h: d.rect.h + s * 2.0, ..d.rect } }
-        if r.contains(x, y) { return .Some(d.clone()) }
-    }
+    for d in u.placement().dividers { if near_divider(d, x, y, DIVIDER_SLOP, 0.0) { return .Some(d.clone()) } }
     .None
+}
+
+/// The dividers a press takes: all that meet there, so that a drag goes both ways.
+fn Ui.dividers_at(u: Ui, x: f32, y: f32) -> Vec<model.Divider> {
+    let .Some(first) = u.divider_at(x, y) else { return [] }
+    let .Some(l) = u.layer_of(first.before) else { return [first] }
+    // One ends where the other begins, on the far side of the gap.
+    let all: Vec<model.Divider> = []
+    for d in u.placement().dividers { if near_divider(d, x, y, DIVIDER_SLOP * 2.0, GAP + DIVIDER_SLOP * 2.0) && l.blocks().contains(d.before) { all.push(d.clone()) } }
+    if both_ways(all.map({ d => d.axis })) { all } else { [first] }
+}
+
+/// Whether a point is at most `across` beside a divider, and `past` beyond its ends.
+fn near_divider(d: model.Divider, x: f32, y: f32, across: f32, past: f32) -> bool {
+    let (w, h) = if d.axis is .Horizontal { (across, past) } else { (past, across) }
+    model.Rect.new(d.rect.x - w, d.rect.y - h, d.rect.w + w * 2.0, d.rect.h + h * 2.0).contains(x, y)
+}
+
+fn both_ways(axes: Vec<model.Axis>) -> bool { axes.contains(.Horizontal) && axes.contains(.Vertical) }
+
+fn resize_cursor(axes: Vec<model.Axis>) -> ui.PointerCursor {
+    if both_ways(axes) { .ResizeAll } else if axes.contains(.Horizontal) { .ResizeEW } else { .ResizeNS }
 }
 
 /// Whether a point in a pane belongs to its terminal, not to its header or find bar.
@@ -430,13 +448,15 @@ fn Ui.set_over(mut u: Ui, block: str) {
 }
 
 fn Ui.drag_to(mut u: Ui) {
-    let .Some(d) = u.drag.clone() else { return }
-    let pos = if d.axis is .Horizontal { u.px } else { u.py }
-    let r = model.clamp_ratio(std.f32.min(d.high, std.f32.max(d.low, (pos - d.start - GAP / 2.0) / std.f32.max(1.0, d.span - GAP))))
-    if r == d.ratio { return }
-    u.drag = .Some(Drag { ratio: r, ..d.clone() })
-    let _ = u.m.set_ratio(d.split, r)
-    u.dirty = true
+    for i in 0..u.drag.len() {
+        let d = u.drag[i].clone()
+        let pos = if d.axis is .Horizontal { u.px } else { u.py }
+        let r = model.clamp_ratio(std.f32.min(d.high, std.f32.max(d.low, (pos - d.start - GAP / 2.0) / std.f32.max(1.0, d.span - GAP))))
+        if r == d.ratio { continue }
+        let _ = u.m.set_ratio(d.split, r)
+        u.drag[i] = Drag { ratio: r, ..d }
+        u.dirty = true
+    }
 }
 
 fn Ui.on_down(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
@@ -457,15 +477,17 @@ fn Ui.on_down(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
         u.grab = .FloatEdge
         return false
     }
-    if button is .Left && u.divider_at(u.px, u.py) is .Some(d) {
-        let twice = u.divider_click is .Some(c) && c.0 == d.split && u.now_ns < c.1 + DOUBLE_NS
-        u.divider_click = if twice { .None } else { .Some((d.split.clone(), u.now_ns)) }
+    let held = if button is .Left { u.dividers_at(u.px, u.py) } else { [] }
+    if !held.is_empty() {
+        let split = held[0].split.clone()
+        let twice = u.divider_click is .Some(c) && c.0 == split && u.now_ns < c.1 + DOUBLE_NS
+        u.divider_click = if twice { .None } else { .Some((split, u.now_ns)) }
         if twice {
-            if u.layer_of(d.before) is .Some(l) { for b in l.even_row(d.split) { u.set_border(b, b.ratio) } }
+            for d in held { if u.layer_of(d.before) is .Some(l) { for b in l.even_row(d.split) { u.set_border(b, b.ratio) } } }
             u.grab = .Elsewhere
             return false
         }
-        u.drag = .Some(Drag { split: d.split, axis: d.axis, start: d.start, span: d.span, before: d.before, after: d.after, ratio: d.ratio, from: d.ratio, low: d.low, high: d.high })
+        u.drag = held.map({ d => Drag { split: d.split.clone(), axis: d.axis, start: d.start, span: d.span, before: d.before.clone(), after: d.after.clone(), ratio: d.ratio, from: d.ratio, low: d.low, high: d.high } })
         u.grab = .Divider
         return false
     }
@@ -548,14 +570,11 @@ fn Ui.release_grab(mut u: Ui) {
 }
 
 fn Ui.end_drag(mut u: Ui, send: bool) {
-    let .Some(d) = std.mem.replace(mut u.drag, .None) else { return }
-    if !send || d.ratio == d.from { return }
-    u.divider_click = .None
-    let (host, session) = (u.m.host.clone(), u.m.session.clone())
-    call<rexapi.SessionResizePaneRequest>(mut u, host, rexapi.SessionResizePaneRequest {
-        session_id: session, direction: if d.axis is .Horizontal { .Horizontal } else { .Vertical }
-        before_block_id: .Some(d.before), after_block_id: .Some(d.after), ratio: d.ratio.to_f64()
-    })
+    for d in std.mem.replace(mut u.drag, []) {
+        if !send || d.ratio == d.from { continue }
+        u.divider_click = .None
+        u.set_border(model.Border { split: d.split.clone(), axis: d.axis, ratio: d.ratio, before: d.before.clone(), after: d.after.clone() }, d.ratio)
+    }
 }
 
 fn Ui.on_wheel(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
@@ -665,10 +684,13 @@ fn Ui.tell_focus(mut u: Ui, at: FocusAt, on: bool) {
 /// The pointer shape for where it is.
 pub fn Ui.cursor(u: Ui) -> ui.PointerCursor {
     if u.carry is .Some(c) && c.on { return if c.load is .Pane(_) { .Grabbing } else { .Default } }
-    if u.drag is .Some(d) { return if d.axis is .Horizontal { .ResizeEW } else { .ResizeNS } }
+    if !u.drag.is_empty() { return resize_cursor(u.drag.map({ d => d.axis })) }
     if !(u.overlay is .None) { return .Default }
     if u.grab is .SideEdge || (u.grab is .None && u.on_side_edge(u.px, u.py)) { return .ResizeEW }
-    if u.grab is .None && u.divider_at(u.px, u.py) is .Some(d) { return if d.axis is .Horizontal { .ResizeEW } else { .ResizeNS } }
+    if u.grab is .None {
+        let near = u.dividers_at(u.px, u.py)
+        if !near.is_empty() { return resize_cursor(near.map({ d => d.axis })) }
+    }
     let .Some(p) = u.pane_at(u.px, u.py) else { return .Default }
     if !u.in_body(p, u.px, u.py) { return .Default }
     if u.typed { return .Hidden }
