@@ -1,0 +1,59 @@
+/// Questions from scripts: they come up unexpected, so they must not take what the person types elsewhere.
+namespace app
+
+fn Rig.asks(mut r: Rig, call: str, prompt: str) {
+    if (try rexapi.Event.parse("{\"type\":\"client_prompt_requested\",\"payload\":{\"call_id\":\"$call\",\"prompt\":$prompt}}")) is .Ok(.PromptRequested(q)) { r.u.take_ask("1", q) }
+}
+
+/// Lets time pass with nothing pressed.
+fn Rig.wait(mut r: Rig, ms: u64) { r.t += ms * 1_000_000; r.u.now_ns = r.t; r.u.tick_asks(r.t); r.settle() }
+
+priv const BRANCH: str = r#"{"kind":"input","title":"New branch","value":"fix/"}"#
+priv const FRUIT: str = r#"{"kind":"pick","title":"Which ones?","multiple":true,"items":[{"id":"a","title":"Apple"},{"id":"b","title":"Plum","selected":true},{"id":"c","title":"Pear"}]}"#
+
+test "a script's question waits until the person stops typing, and always gets an answer" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.char('l', 0)
+    r.asks("7", BRANCH)
+    r.asks("8", FRUIT)
+    r.wait(100)
+    assert r.u.overlay is .None
+    r.wait(600)
+    assert r.u.overlay is .Ask && r.u.asks[0].text == "fix/"
+    // This Enter was for the shell.
+    r.u.accept()
+    r.wait(100)
+    assert r.u.asks.len() == 2 && r.d.replies.is_empty()
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    assert r.d.replies == [r#"{"call_id":"7","result":{"cancelled":true}}"#]
+    // The next one has its turn, and what is ticked comes back in the order of the list.
+    r.wait(700)
+    assert r.u.overlay is .Ask && r.u.asks[0].call == "8"
+    r.wait(700)
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    r.key(ui.engine.HOST_KEY_ENTER, CTRL)
+    assert r.d.replies.len() == 2 && r.d.replies[1] == r#"{"call_id":"8","result":{"ids":["a","b"]}}"#
+    assert r.u.overlay is .None && r.u.asks.is_empty()
+}
+
+test "a question goes away with its host, and when another app answered it" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.Open(.Commands { query: "", sel: 0 }))
+    r.asks("1", BRANCH)
+    r.wait(2000)
+    // It doesn't open over something else.
+    assert r.u.overlay is .Commands { .. }
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    r.wait(700)
+    assert r.u.overlay is .Ask
+    r.u.drop_asks("1", "1")
+    assert r.u.overlay is .None && r.u.asks.is_empty()
+    r.asks("2", BRANCH)
+    r.wait(2000)
+    r.u.drop_asks("2", "")
+    assert r.u.overlay is .Ask
+    r.u.drop_asks("1", "")
+    assert r.u.overlay is .None && r.u.asks.is_empty() && r.d.replies.is_empty()
+}

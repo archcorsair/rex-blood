@@ -255,7 +255,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
 
 pub fn Ui.open(mut u: Ui, move o: Overlay) {
     if o is .Commands { .. } { u.learned(.Commands) } else if o is .Switcher { list: .Activity, .. } { u.learned(.Activity) } else if o is .Pair { u.learned(.Phone) }
-    let field = o is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Rename { .. } | .AddHost { .. } | .EditHost { .. } | .Menu { of: .Main, .. }
+    let field = o is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Rename { .. } | .AddHost { .. } | .EditHost { .. } | .Ask | .Menu { of: .Main, .. }
     let was_there = u.overlay is .Settings || u.on_settings
     if o is .Settings && !was_there {
         u.settings_query = ""
@@ -287,7 +287,7 @@ fn Ui.leave_add(mut u: Ui) {
 }
 
 /// Closes what is open, but not Settings under it.
-fn Ui.step_back(mut u: Ui) { if u.on_settings { u.open(.Settings) } else { u.close_overlay() } }
+fn Ui.step_back(mut u: Ui) { if u.overlay is .Ask { u.answer("{\"cancelled\":true}") } else if u.on_settings { u.open(.Settings) } else { u.close_overlay() } }
 
 pub fn Ui.close_overlay(mut u: Ui) {
     u.leave_add()
@@ -307,6 +307,7 @@ fn Ui.set_query(mut u: Ui, q: str) {
         .Menu { of, x, y, .. } => .Menu { of: of.clone(), x, y, sel: if q.trim().is_empty() { -1 } else { 0 }, query: q.clone() }
         .Rename { what, .. } => .Rename { what: what.clone(), text: q.clone() }
         .AddHost { .. } => .AddHost { url: q.clone(), problem: "" }
+        .Ask => { u.reveal = true; if !u.asks.is_empty() { u.asks[0].text = q.clone(); u.asks[0].sel = 0 }; .Ask }
         o => o.clone()
     }
     u.overlay = next
@@ -314,7 +315,7 @@ fn Ui.set_query(mut u: Ui, q: str) {
 }
 
 fn Ui.rows(u: Ui) -> u64 {
-    match u.overlay { .Commands { query, .. } => u.command_rows(query).len(), .Paths { what, query, .. } => u.path_rows(what, query).len(), _ => 0 }
+    match u.overlay { .Commands { query, .. } => u.command_rows(query).len(), .Paths { what, query, .. } => u.path_rows(what, query).len(), .Ask => if u.asks.is_empty() { 0 } else { u.asks[0].rows().len() }, _ => 0 }
 }
 
 fn Ui.set_sel(mut u: Ui, i: u64) {
@@ -322,6 +323,7 @@ fn Ui.set_sel(mut u: Ui, i: u64) {
         .Commands { query, .. } => .Commands { query: query.clone(), sel: i }
         .Switcher { query, list, .. } => .Switcher { query: query.clone(), sel: i, list }
         .Paths { what, query, .. } => .Paths { what, query: query.clone(), sel: i }
+        .Ask => { if !u.asks.is_empty() { u.asks[0].sel = i }; .Ask }
         o => o.clone()
     }
     u.overlay = next
@@ -348,7 +350,7 @@ fn Ui.move_sel(mut u: Ui, d: i64) {
     }
     let n = u.rows()
     if n == 0 { return }
-    let sel: u64 = match u.overlay { .Commands { sel, .. } | .Paths { sel, .. } => sel, _ => 0 }
+    let sel: u64 = match u.overlay { .Commands { sel, .. } | .Paths { sel, .. } => sel, .Ask => u.asks[0].sel, _ => 0 }
     u.reveal = true
     u.set_sel(if d > 0 { (sel + 1) % n } else if sel == 0 { n - 1 } else { sel - 1 })
 }
@@ -367,6 +369,7 @@ fn Ui.accept(mut u: Ui) {
         }
         .Switcher { query, sel, list } => u.accept_pick(list, query, sel)
         .Paths { .. } => u.accept_path()
+        .Ask => u.accept_ask()
         .Menu { sel, path, .. } => if sel >= 0 && !u.step_menu(true) { u.pick_line(path.len(), sel.to_u64()) }
         .AddHost { url, .. } => if !url.trim().is_empty() { u.connect(url.trim(), "") }
         .Rename { .. } | .EditHost { .. } | .Confirm { .. } | .Paste { .. } => u.confirm()
@@ -385,6 +388,7 @@ fn Ui.confirm(mut u: Ui) {
     let o = u.overlay.clone()
     // The form stays until the host is saved, since its address may be refused.
     if o is .EditHost { host, to, .. } { u.out.push(.SaveHost { host: host.clone(), to: hosts.Details { label: model.clean_line(to.label), ..to.clone() } }); return }
+    if o is .Ask { u.finish_ask(); return }
     u.step_back()
     match o {
         .Rename { what, text } => u.rename(what, model.clean_line(text))

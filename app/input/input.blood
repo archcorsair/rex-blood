@@ -95,6 +95,8 @@ fn is_repeat(ev: ui.engine.HostEvent) -> bool { (ev.mods & ui.engine.MOD_REPEAT)
 fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     u.claim = true
     u.touches += 1
+    u.key_ns = u.now_ns
+    if u.hushed() { return false }
     if !(u.overlay is .None) { return u.overlay_key(ev) }
     if !u.picked().is_empty() && ev.kind == ui.engine.EV_KEY && ev.a == ui.engine.HOST_KEY_ESCAPE { u.clear_picks(); return false }
     let past = u.past is .Next || (u.past is .All && !(u.shortcut(ev) is .Some(.RawInput)))
@@ -141,7 +143,7 @@ fn list_step(ev: ui.engine.HostEvent) -> Option<i64> {
 fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     if u.recording is .Some(r) { u.record_key(r.act, ev); return false }
     if ev.kind == ui.engine.EV_KEY {
-        let list = u.overlay is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Menu { .. }
+        let list = u.overlay is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Menu { .. } | .Ask
         if u.overlay is .Welcome && ev.a == ui.engine.HOST_KEY_ESCAPE { u.leave_welcome(false); return false }
         if ev.a == ui.engine.HOST_KEY_ESCAPE {
             if u.overlay is .Settings && !u.settings_query.is_empty() { u.seek("") } else if !u.step_menu(false) { u.step_back() }
@@ -167,7 +169,8 @@ fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
             if u.on_button { return true }
             // An Enter meant to follow the paste in the terminal must not agree to it.
             if u.overlay is .Paste { .. } && u.now_ns < u.opened_ns + ANSWER_NS { return false }
-            if !is_repeat(ev) { u.accept(); u.dirty = true }
+            if u.overlay is .Ask && ui.terminal.mods_from_host_for(ev.mods, .Other).ctrl { u.finish_ask() } else if !is_repeat(ev) { u.accept() }
+            u.dirty = true
             return false
         }
     }
@@ -264,7 +267,9 @@ fn typed_key(ev: ui.engine.HostEvent, ke: vt.KeyEvent) -> Typed {
 }
 
 fn Ui.on_ime(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
+    u.key_ns = u.now_ns
     if !(u.overlay is .None) { return u.recording is .None }
+    if u.hushed() { return false }
     let block = u.m.focused_block()
     let host = u.m.host.clone()
     let .Some(i) = u.pane_ix(host, block) else { return false }

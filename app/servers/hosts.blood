@@ -83,6 +83,7 @@ fn Live.renumber(mut l: Live, mut u: Ui, mut w: Wires, i: u64) {
     l.wires[i].seq = 0
     l.next_num += 1
     l.forget_calls(id)
+    u.drop_asks(id, "")
     let cut: Vec<u64> = []
     for x in u.uploads { if x.host == id && x.state is .Going { cut.push(x.call) } }
     for call in cut { u.upload_over(call, .Err(.Lost)) }
@@ -250,6 +251,7 @@ fn Live.drop_host(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { std.sys
         drop_at(mut l.wires, i)
     }
     l.forget_calls(id)
+    u.drop_asks(id, "")
     u.panes.retain({ p => p.host != id })
     u.uploads.retain({ x => x.host != id })
     u.m.drop_host(id)

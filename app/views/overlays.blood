@@ -30,6 +30,7 @@ priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
         .EditHost { host, to, problem } => draw_edit_host(u, mut v, host, to, problem)
         .AddHost { url, problem } => draw_add_host(u, mut v, url, problem)
         .Paste { text, lines, odd, .. } => draw_paste(u, mut v, text, lines, odd)
+        .Ask => draw_ask(u, mut v)
     }
 }
 
@@ -107,11 +108,11 @@ fn palette_box(u: Ui, total: u64) -> PaletteBox {
     PaletteBox { x: std.f32.round((u.w - w) / 2.0), y, w, h: PALETTE_HEAD + 1.0 + rows.to_f32() * ROW_H + 13.0, rows }
 }
 
-fn palette_head(u: Ui, mut v: ui.View<Msg>, b: PaletteBox, hint: str, query: str) {
+fn palette_head(u: Ui, mut v: ui.View<Msg>, b: PaletteBox, hint: str, query: str, y: f32 = 0.0, mark: Icon = .Search) {
     let p = on_sheet(u.pal)
-    at(mut v, "well", 6.0, 6.0, b.w - 14.0, 34.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.08)), radius: 9.0 })) { mut v => v.decorative() }
-    at(mut v, "glass", 17.0, 15.0, 16.0, 16.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Search, 16.0, p.text_2) }
-    field_box(u, mut v, 42.0, 6.0, b.w - 60.0, 34.0, hint, query, 14.0, false)
+    at(mut v, "well", 6.0, y + 6.0, b.w - 14.0, 34.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.08)), radius: 9.0 })) { mut v => v.decorative() }
+    at(mut v, "glass", 17.0, y + 15.0, 16.0, 16.0, ui.StyleId.none()) { mut v => icon(mut v, "g", mark, 16.0, p.text_2) }
+    field_box(u, mut v, 42.0, y + 6.0, b.w - 60.0, 34.0, hint, query, 14.0, false)
 }
 
 fn row_style(mut v: ui.View<Msg>, p: Palette, on: bool) -> ui.StyleId {

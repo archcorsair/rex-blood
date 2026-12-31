@@ -284,6 +284,7 @@ fn pick_tick(mut u: Ui, mut scene: ui.Scene<Msg>) {
             (from, sel)
         }
         .Paths { sel, .. } => (sel, sel)
+        .Ask if !u.asks.is_empty() => (u.asks[0].sel, u.asks[0].sel)
         _ => { u.reveal = false; return }
     }
     let .Some(r) = scene.rect_of(pick_list_id()) else { return }

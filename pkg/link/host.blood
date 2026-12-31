@@ -512,7 +512,8 @@ priv fn host_ready(mut h: Host, mut hub: Hub, seq: u64, payload: str) fails { Fa
     h.sessions = boot.sessions
     h.passes = boot.passes
     host_emit(mut h, mut hub, boot.json.len(), .Bootstrapped { host: h.id, seq, json: boot.json })
-    for e in std.mem.replace(mut h.held, []) { if e.seq > seq { host_deliver(mut h, mut hub, e) } }
+    // The bootstrap has no open questions in it.
+    for e in std.mem.replace(mut h.held, []) { if e.seq > seq || e.name.starts_with("client_prompt_") { host_deliver(mut h, mut hub, e) } }
     for p in mut h.panes { pane_online(mut p, hub.now) }
 }
 

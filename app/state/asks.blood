@@ -1,0 +1,139 @@
+/// Questions that scripts ask the person with `rex.ui.input` and `rex.ui.pick`. A server asks every app that is connected to it,
+/// and the first answer counts. One question is open at a time, and the others wait for it.
+namespace app
+
+/// One of the things to choose from. `find` is what the search looks in: not `detail`, which is often a time or a size.
+struct Choice { id: str, title: str, note: str = "", detail: str = "", icon: Option<Icon> = .None, find: str = "", ticked: bool = false }
+
+/// `call` is what the server knows it by, and `block` the pane that asks if it is not a script. `pick` has a list, in which the person
+/// can tick several things if `many`, or answer with other text if `other`.
+pub struct Question {
+    host: str, call: str, block: str = "", who: str
+    title: str, hint: str = "", confirm: str = ""
+    pick: bool = false, many: bool = false, other: bool = false
+    items: Vec<Choice> = []
+    /// What is typed into its field, and the chosen row.
+    text: str = "", sel: u64 = 0
+}
+
+/// A row to answer with: one of the things to choose from, or what is typed.
+@derive(Copy, Eq)
+enum AnswerRow { Item(u64), Typed }
+
+/// How many questions wait here. Rex tells the script of any more that the app is busy.
+const ASKS_MAX: u64 = 16
+/// Servers allow this many too.
+const CHOICES_MAX: u64 = 2000
+
+fn choice_icon(name: str) -> Icon {
+    match name {
+        "folder" => .Folder, "branch" => .Branch, "terminal" => .Prompt, "code" => .Code, "server" => .Server, "database" => .Drum, "package" => .Cube, "globe" => .Globe
+        "link" => .Loop, "person" => .Person, "tag" => .Tag, "clock" => .Clock, "star" => .Star, "gear" => .Gear, "plus" => .Plus, _ => .Page
+    }
+}
+
+/// Takes a question from a server. It opens when nothing is in its way, see `tick_asks`.
+pub fn Ui.take_ask(mut u: Ui, host: str, r: rexapi.PromptRequested) {
+    let q = r.prompt
+    let refuse: str = if q.kind != "input" && q.kind != "pick" { "not_supported" } else if u.asks.len() >= ASKS_MAX { "conflict" } else { "" }
+    if !refuse.is_empty() {
+        let error = rexapi.ClientReplyRequestError { code: refuse, message: "This app can't show the question." }
+        call<rexapi.ClientReplyRequest>(mut u, host, rexapi.ClientReplyRequest { call_id: r.call_id.clone(), error: .Some(error) })
+        return
+    }
+    let (pick, many) = (q.kind == "pick", q.multiple ?? false)
+    let items: Vec<Choice> = []
+    if q.items is .Some(all) {
+        for x in all {
+            if !pick || items.len() == CHOICES_MAX { break }
+            let title = model.clean_line(if x.title.is_empty() { x.id } else { x.title })
+            let (note, detail) = (model.clean_line(x.subtitle ?? ""), model.clean_line(x.detail ?? ""))
+            let find = std.text.ascii_lower_str("$title $note")
+            items.push(Choice { id: x.id.clone(), title, note, detail, icon: if x.icon is .Some(name) { .Some(choice_icon(name)) } else { .None }, find, ticked: many && (x.selected ?? false) })
+        }
+    }
+    let block: str = if r.block_id is .Some(b) { b.clone() } else { "" }
+    let act = model.clean_line(r.action ?? "")
+    let who: str = if !block.is_empty() { u.pane_name(host, block) } else if act.is_empty() { "a script" } else { "the script $act" }
+    u.asks.push(Question {
+        host: host.clone(), call: r.call_id.clone(), block, who
+        title: model.clean_line(q.title), hint: model.clean_line(q.placeholder ?? ""), confirm: cut(model.clean_line(q.confirm ?? ""), 60)
+        pick, many, other: pick && !many && (q.allow_other ?? false), items, text: model.clean_text(q.value ?? "")
+    })
+}
+
+priv fn Ui.pane_name(u: Ui, host: str, block: str) -> str {
+    if u.m.host_ix(host) is .Some(h) && u.m.hosts[h].blocks.get_view(block) is .Some(b) { b.name() } else { "a program" }
+}
+
+/// Opens the next question once nothing else is open. One from a script comes unexpected, so it waits until the person has stopped typing.
+fn Ui.tick_asks(mut u: Ui, now: u64) { if u.ask_wake() is .Some(at) && now >= at { u.open(.Ask) } }
+
+fn Ui.ask_wake(u: Ui) -> Option<u64> {
+    if u.asks.is_empty() || !(u.overlay is .None) || !(u.grab is .None) || u.dragging() { return .None }
+    .Some(if u.asks[0].block.is_empty() { u.key_ns + ANSWER_NS } else { 0 })
+}
+
+/// The open question has only just come up, so what the person does was meant for something else.
+fn Ui.ask_is_new(u: Ui) -> bool { u.overlay is .Ask && u.now_ns < u.opened_ns + ANSWER_NS }
+
+/// The rows for what is typed.
+fn Question.rows(q: Question) -> Vec<AnswerRow> {
+    if !q.pick { return [.Typed] }
+    let want = std.text.ascii_lower_str(q.text)
+    let out: Vec<AnswerRow> = []
+    for i in 0..q.items.len() { if has_words(q.items[i].find, want) { out.push(.Item(i)) } }
+    if q.other && !q.text.is_empty() { out.push(.Typed) }
+    out
+}
+
+/// Enter on the chosen row, or a click on it: the answer, or a tick where there can be several.
+fn Ui.accept_ask(mut u: Ui) {
+    if u.asks.is_empty() || u.ask_is_new() { return }
+    let rows = u.asks[0].rows()
+    if u.asks[0].sel >= rows.len() { return }
+    match rows[u.asks[0].sel] {
+        .Typed => u.answer("{\"text\":${std.json.encode(u.asks[0].text)}}")
+        .Item(i) if u.asks[0].many => {
+            u.asks[0].items[i].ticked = !u.asks[0].items[i].ticked
+            // A click took the keyboard from the field.
+            u.out.push(.FocusField)
+        }
+        .Item(i) => u.answer("{\"ids\":[${std.json.encode(u.asks[0].items[i].id)}]}")
+    }
+}
+
+/// Answers with everything that is ticked.
+fn Ui.finish_ask(mut u: Ui) {
+    if u.asks.is_empty() { return }
+    if !u.asks[0].many { u.accept_ask(); return }
+    let ids: Vec<str> = []
+    for x in u.asks[0].items { if x.ticked { ids.push(std.json.encode(x.id)) } }
+    u.answer("{\"ids\":[${std.text.join(ids, ",")}]}")
+}
+
+/// Sends the answer to the open question, as JSON, and closes it.
+fn Ui.answer(mut u: Ui, result: str) {
+    if u.asks.is_empty() || u.ask_is_new() { return }
+    let (host, call_id) = (u.asks[0].host.clone(), u.asks[0].call.clone())
+    drop_at(mut u.asks, 0)
+    u.close_overlay()
+    call<rexapi.ClientReplyRequest>(mut u, host, rexapi.ClientReplyRequest { call_id, result: result.clone() })
+}
+
+/// Forgets a question that was answered elsewhere or timed out, or all of a host that is gone if `call` is "".
+pub fn Ui.drop_asks(mut u: Ui, host: str, call: str) {
+    let first = u.asks.len() > 0 && u.asks[0].host == host && (call.is_empty() || u.asks[0].call == call)
+    u.asks.retain({ q => q.host != host || !(call.is_empty() || q.call == call) })
+    if !first || !(u.overlay is .Ask) { return }
+    u.close_overlay()
+    // The rest of an answer must not go to the terminal behind it.
+    u.hush_ns = u.key_ns + ANSWER_NS
+}
+
+/// Whether a key still belongs to a question that went away while the person typed.
+fn Ui.hushed(mut u: Ui) -> bool {
+    if !(u.overlay is .None) || u.now_ns >= u.hush_ns { return false }
+    u.hush_ns = u.now_ns + ANSWER_NS
+    true
+}

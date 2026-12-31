@@ -3,7 +3,7 @@
 namespace app
 
 /// While `busy`, a program runs in its shells: Enter shows no new prompt.
-pub struct Demo { pub busy: bool = false, pub closed: Option<model.State> = .None, pub made: u64 = 0, pub calls: Vec<str> = [], pub stopped: Option<model.Host> = .None }
+pub struct Demo { pub busy: bool = false, pub closed: Option<model.State> = .None, pub made: u64 = 0, pub calls: Vec<str> = [], pub replies: Vec<str> = [], pub stopped: Option<model.Host> = .None }
 
 /// Answers everything the app asked for. Gives back what needs a window.
 pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
@@ -266,6 +266,7 @@ fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
             let before = text_field(payload, "before_session_id")
             let _ = u.m.apply_event(host, .SessionMoved(rexapi.SessionMoved { session_id: sid, before_session_id: some_id(before) }))
         }
+        "client.reply" => d.replies.push(payload.clone())
         "client.undo_close" => if std.mem.replace(mut d.closed, .None) is .Some(m) { u.m = m }
         _ => {}
     }

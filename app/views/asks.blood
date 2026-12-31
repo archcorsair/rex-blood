@@ -1,0 +1,97 @@
+/// A question from a script, on a sheet like the command palette's.
+namespace app
+
+/// What is over the field: the question, and who asks.
+const ASK_TOP: f32 = 48.0
+/// Under a list to tick things in: how many are ticked, and the button.
+const ASK_FOOT: f32 = 50.0
+const ASK_ROWS: u64 = 14
+
+fn draw_ask(u: Ui, mut v: ui.View<Msg>) {
+    let .Some(q) = u.asks.get_view(0) else { return }
+    let p = on_sheet(u.pal)
+    let rows = q.rows()
+    let b = palette_box(u, 1)
+    let (head, foot) = (ASK_TOP + PALETTE_HEAD, if q.many { ASK_FOOT } else { 0.0 })
+    let room = std.f32.max(PICK_ROW, std.f32.min(PICK_ROW * ASK_ROWS.to_f32(), u.h - b.y - head - foot - 24.0))
+    let body = std.f32.min(room, std.num.max<u64>(1, rows.len()).to_f32() * PICK_ROW) + PICK_PAD * 2.0
+    backdrop(u, mut v, true)
+    sheet(u, mut v, b.x, b.y, b.w, head + body + 3.0 + foot, 14.0) { mut v =>
+        let w = b.w - 36.0
+        at(mut v, "title", 17.0, 11.0, w, 22.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", q.title, "", w, 14.5, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
+        let from = if u.m.hosts.len() > 1 && u.m.host_ix(q.host) is .Some(h) { "Asked by ${q.who} on ${u.m.hosts[h].name}" } else { "Asked by ${q.who}" }
+        at(mut v, "from", 17.0, 31.0, w, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", from, "", w, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.sheet) }
+        palette_head(u, mut v, b, q.hint, q.text, ASK_TOP, if q.pick { .Search } else { .Pencil })
+        hline(mut v, "hl", 0.0, head, b.w - 2.0, p.line)
+        if rows.is_empty() { no_rows(mut v, p, b.w, head, if q.items.is_empty() { "There is nothing to choose from." } else { "Nothing matches." }) }
+        at(mut v, "body", 0.0, head + 1.0, b.w - 2.0, body, ui.StyleId.none()) { mut v =>
+            v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: PICK_PAD, right: 6.0, bottom: PICK_PAD } }) { mut v =>
+                // Only the rows in sight and some around them, as there can be thousands.
+                let first = std.num.min<u64>(u.ask_top, rows.len())
+                first = if first > ASK_ROWS { first - ASK_ROWS } else { 0 }
+                let end = std.num.min<u64>(rows.len(), first + ASK_ROWS * 3)
+                v.spacer("above", .Fill, .Fixed { pt: first.to_f32() * PICK_ROW })
+                for i in first..end { draw_answer(mut v, p, q, rows[i], i, b.w - 14.0) }
+                v.spacer("below", .Fill, .Fixed { pt: (rows.len() - end).to_f32() * PICK_ROW })
+            }
+        }
+        if q.many {
+            let y = head + body + 1.0
+            let n = q.items.filter({ x => x.ticked }).len()
+            hline(mut v, "fl", 0.0, y, b.w - 2.0, p.line)
+            at(mut v, "n", 17.0, y + 16.0, 120.0, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "t", "$n selected", SMALL_PT, ui.FACE_REGULAR, p.text_2) }
+            at(mut v, "btns", 140.0, y + 9.0, b.w - 151.0, 32.0, ui.StyleId.none()) { mut v =>
+                v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .End }) { mut v =>
+                    txt(mut v, "k", "Ctrl+Enter", SMALL_PT, ui.FACE_REGULAR, p.text_3)
+                    push_button(mut v, "yes", if q.confirm.is_empty() { "Done" } else { cut(q.confirm, 28) }, p, true, .Go)
+                }
+            }
+        }
+    }
+}
+
+priv fn Question.has_icons(q: Question) -> bool { q.items.any({ x => x.icon is .Some(_) }) }
+
+fn draw_answer(mut v: ui.View<Msg>, p: Palette, q: Question, row: AnswerRow, i: u64, w: f32) {
+    let on = i == q.sel
+    let ink = if on { on_lit(p) } else { p }
+    v.stack("row$i", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: PICK_ROW }, style: pick_style(mut v, p, on) }) { mut v =>
+        v.on_click(.Pick(i))
+        let .Item(k) = row else {
+            let label: str = if !q.confirm.is_empty() { q.confirm.clone() } else if q.text.is_empty() { "Answer with no text" } else { "Use \"${q.text}\"" }
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label)
+            // In line with the names above it.
+            let from: f32 = if q.has_icons() { 37.0 } else { 11.0 }
+            if from > 11.0 { at(mut v, "ic", 11.0, 7.0, 16.0, 16.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Pencil, 16.0, ink.text_2, 1.2) } }
+            at(mut v, "t", from, 5.0, w - 11.0 - from, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", label, "", w - 11.0 - from, TEXT_PT, ui.FACE_REGULAR, ink.text, ink.text_2, ink.sheet) }
+            return
+        }
+        let .Some(x) = q.items.get_view(k) else { return }
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, if x.ticked { "${x.title}, selected" } else { x.title.clone() })
+        let from: f32 = 11.0
+        if q.many {
+            let st = ui.Style { radius: 4.5, bg: .Some(if x.ticked { ink.accent } else { ink.sheet }), border: .Some(if x.ticked { ink.accent } else { ink.text_3 }), border_w: 1.0 }
+            at(mut v, "tick", from, 7.0, 16.0, 16.0, v.style(st)) { mut v => if x.ticked { center(mut v, "c") { mut v => icon(mut v, "g", .Check, 12.0, ink.on_accent, 2.0) } } }
+            from += 26.0
+        }
+        if x.icon is .Some(g) { at(mut v, "ic", from, 7.0, 16.0, 16.0, ui.StyleId.none()) { mut v => icon(mut v, "g", g, 16.0, ink.text_2, 1.2) } }
+        // The names line up, also where some have no icon.
+        if q.has_icons() { from += 26.0 }
+        let right = w - 11.0
+        if !x.detail.is_empty() {
+            let dw = std.f32.min(line_width(mut v, x.detail, SMALL_PT, ui.FACE_REGULAR), w * 0.35)
+            right -= dw
+            at(mut v, "d", right, 6.0, dw, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", x.detail, "", dw, SMALL_PT, ui.FACE_REGULAR, ink.text_2, ink.text_2, ink.sheet) }
+            right -= 12.0
+        }
+        let room = std.f32.max(8.0, right - from)
+        at(mut v, "t", from, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", x.title, x.note, room, TEXT_PT, ui.FACE_REGULAR, ink.text, ink.text_2, ink.sheet) }
+    }
+}
+
+/// Draws other rows once the list has been scrolled to them.
+fn ask_tick(mut u: Ui, scene: ui.Scene<Msg>) {
+    if !(u.overlay is .Ask) { return }
+    let top = (std.f32.max(0.0, scene.scroll_of(pick_list_id())) / PICK_ROW).to_u64()
+    if top != u.ask_top { u.ask_top = top; u.dirty = true }
+}

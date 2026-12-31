@@ -93,6 +93,8 @@ pub enum Overlay {
     Welcome
     /// Text that would run commands or hide something, held until the person says yes.
     Paste { pub host: str, pub session: str, pub block: str, pub text: str, pub lines: u64, pub odd: bool }
+    /// The first question in `Ui.asks`.
+    Ask
 }
 
 /// How sure discovery is that a machine runs Rex.
@@ -240,6 +242,12 @@ pub struct Ui {
     pub on_button: bool = false
     /// When the open overlay came up, so a key pressed just before it does not answer it.
     pub opened_ns: u64 = 0
+    /// When the last key came, and until when keys go nowhere because a question went away under them.
+    pub key_ns: u64 = 0
+    pub hush_ns: u64 = 0
+    /// What scripts ask, the first one first, and the row at the top of its list.
+    pub asks: Vec<Question> = []
+    pub ask_top: u64 = 0
     /// The window should close.
     pub closing: bool = false
     /// The last pointer move went to the drawn controls.

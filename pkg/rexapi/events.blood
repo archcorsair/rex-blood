@@ -13,6 +13,10 @@ pub enum Event {
     KeymapChanged(ConfigChanged)
     HostsChanged(ConfigChanged)
     TailscaleStatusChanged
+    /// A script or a block asks the person something. `client.reply` answers it.
+    PromptRequested(PromptRequested)
+    /// The question with this `call_id` was answered elsewhere, or is over for another reason.
+    PromptEnded(str)
     /// Something changed in one session.
     Session { session_id: str, event: SessionEvent }
     /// An event this client has no type for, or whose payload isn't as documented.
@@ -79,6 +83,18 @@ pub struct UnknownEvent {
 pub struct ConfigChanged {
     pub generation: Option<u64>
     pub hash: Option<str>
+}
+
+/// The payload of `client_prompt_requested`.
+@derive(std.Json)
+pub struct PromptRequested {
+    pub call_id: str
+    /// The action that asks.
+    pub action: Option<str> = .None
+    /// Only for a question from a block.
+    pub session_id: Option<str> = .None
+    pub block_id: Option<str> = .None
+    pub prompt: SessionPromptRequestPrompt
 }
 
 @derive(std.Json)
@@ -251,6 +267,9 @@ priv struct ClientPayload { client: ClientInfo }
 priv struct ClientIdPayload { client_id: str }
 
 @derive(std.Json)
+priv struct CallIdPayload { call_id: str }
+
+@derive(std.Json)
 priv struct LabelPayload { label: str }
 
 @derive(Copy, std.Json)
@@ -284,6 +303,8 @@ priv fn known_event(name: str, payload: str) -> Event fails { std.json.Bad } {
         "keymap_changed" => .KeymapChanged(std.json.decode<ConfigChanged>(payload)?),
         "hosts_changed" => .HostsChanged(std.json.decode<ConfigChanged>(payload)?),
         "tailscale_status_changed" => .TailscaleStatusChanged,
+        "client_prompt_requested" => .PromptRequested(std.json.decode<PromptRequested>(payload)?),
+        "client_prompt_ended" => .PromptEnded(std.json.decode<CallIdPayload>(payload)?.call_id),
         "session_event" => {
             let e = std.json.decode<SessionEnvelope>(payload)?
             Event.Session { session_id: e.session_id.clone(), event: SessionEvent.read(e.event.type, e.event.payload) }

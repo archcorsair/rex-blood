@@ -190,10 +190,14 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
             if ours { u.start_melt(id) }
             set_conn(mut u, id, if ours { .Connecting } else if retry_ms is .Some(ms) { .Waiting { retry_at_ns: now + ms * 1_000_000, why } } else { .Failed { why } })
             l.forget_calls(id)
+            u.drop_asks(id, "")
             // This computer's own Tailscale is gone, but the server's is there.
             if fault is .Unreachable { .. } && !l.wires[i].through && l.routes is .Some(_) && on_tailnet(l.wires[i].endpoint) { u.out.push(.Reconnect(id.clone())) }
         }
         .Server { seq, event, .. } => {
+            // A bootstrap has no open questions in it, so these count whatever their number is.
+            if event is .PromptRequested(q) { u.take_ask(id, q); u.dirty = true; return }
+            if event is .PromptEnded(call) { u.drop_asks(id, call); return }
             if seq <= l.wires[i].seq { return }
             // The stream tells the owner only along with a new size.
             if event is .TailscaleStatusChanged && id == u.server.host { l.ask_server(u) }
@@ -558,6 +562,8 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             }
             _ if method.starts_with("server.tailscale.") => .Tailscale
             "server.pairing.open" => .PairLink
+            // Somebody may have answered just before.
+            "client.reply" => .Own
             _ if method.starts_with("server.pairing.") => .Pairing
             _ => .Asked
         })

@@ -16,6 +16,8 @@ pub enum Icon {
     Tailscale
     // What a host can look like, beside the server, the laptop and the globe, and what its row is dragged by.
     Sky, MiniPc, Tower, Desktop, Phone, Grip
+    // What a script can put beside the things to choose from.
+    Code, Person, Tag, Clock
     /// The arrow of a title with rows under it: down, or to the right at 1.
     Turning(f32)
     /// The sign of one program, see `program_icons.blood`.
@@ -364,6 +366,20 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f
             let fat = ui.canvas.StrokeStyle { width: 2.0 * k, ..st }
             seg(mut c, 3.4, 3.8, 12.6, 3.8, fat, k); seg(mut c, 12.6, 3.8, 3.4, 12.2, fat, k); seg(mut c, 3.4, 12.2, 12.6, 12.2, fat, k)
         }
+        .Code => {
+            seg(mut c, 5.0, 4.6, 1.8, 8.0, st, k); seg(mut c, 1.8, 8.0, 5.0, 11.4, st, k); seg(mut c, 11.0, 4.6, 14.2, 8.0, st, k)
+            seg(mut c, 14.2, 8.0, 11.0, 11.4, st, k); seg(mut c, 9.2, 3.6, 6.8, 12.4, st, k)
+        }
+        .Person => {
+            ring(mut c, 8.0, 5.2, 2.7, st, k); seg(mut c, 2.8, 13.4, 13.2, 13.4, st, k)
+            c.quad_bezier(pt(2.8 * k, 13.4 * k), pt(3.4 * k, 9.9 * k), pt(8.0 * k, 9.9 * k), st)
+            c.quad_bezier(pt(13.2 * k, 13.4 * k), pt(12.6 * k, 9.9 * k), pt(8.0 * k, 9.9 * k), st)
+        }
+        .Tag => {
+            seg(mut c, 2.6, 2.6, 8.2, 2.6, st, k); seg(mut c, 8.2, 2.6, 13.6, 8.0, st, k); seg(mut c, 13.6, 8.0, 8.0, 13.6, st, k)
+            seg(mut c, 8.0, 13.6, 2.6, 8.2, st, k); seg(mut c, 2.6, 8.2, 2.6, 2.6, st, k); dot(mut c, 5.6, 5.6, 0.95, ink, k)
+        }
+        .Clock => { ring(mut c, 8.0, 8.0, 5.8, st, k); seg(mut c, 8.0, 4.8, 8.0, 8.2, st, k); seg(mut c, 8.0, 8.2, 10.3, 9.6, st, k) }
         .Loop => {
             ring(mut c, 5.2, 8.0, 2.9, st, k); ring(mut c, 10.8, 8.0, 2.9, st, k)
         }

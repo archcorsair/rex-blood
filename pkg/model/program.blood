@@ -183,7 +183,10 @@ const MAX_LINE: u64 = 2048
 
 /// Text from a program or server as one safe line: no control characters, no direction overrides,
 /// no invisible formatting, and a bounded length.
-pub fn clean_line(s: str) -> str {
+pub fn clean_line(s: str) -> str { clean_text(s).trim() }
+
+/// The same with the spaces around it, for text that the person goes on typing.
+pub fn clean_text(s: str) -> str {
     let out: str = ""
     for c in s.chars() {
         if out.len() + 4 > MAX_LINE { break }
@@ -192,7 +195,7 @@ pub fn clean_line(s: str) -> str {
             || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF
         if !hidden { std.text.push_char(mut out, c) }
     }
-    out.trim()
+    out
 }
 
 /// A tab's title and the dimmer text after it. A blocked program's message replaces both, because

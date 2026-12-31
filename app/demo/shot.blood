@@ -126,6 +126,12 @@ fn set_scene(mut u: Ui, name: str) {
     }
 }
 
+/// A script on the first host asks, the way its server says it.
+fn demo_ask(mut u: Ui, action: str, prompt: str) {
+    if (try rexapi.Event.parse("{\"type\":\"client_prompt_requested\",\"payload\":{\"call_id\":\"1\",\"action\":\"$action\",\"prompt\":$prompt}}")) is .Ok(.PromptRequested(r)) { u.take_ask("1", r) }
+    u.tick_asks(u.now_ns)
+}
+
 /// Scenes that open something over the demo.
 fn open_scene(mut u: Ui, name: str) {
     u.now_ns = 1_000_000_000
@@ -154,6 +160,10 @@ fn open_scene(mut u: Ui, name: str) {
         "rename" => u.apply(.Do(.RenameTab))
         "confirm" => u.apply(.Do(.CloseTab))
         "paste" => u.paste(FocusAt { host: "1", session: "harbor", block: "a3" }, "cd /srv/harbor\nsudo systemctl restart harbor\nrm -rf ./cache\n")
+        "ask" => demo_ask(mut u, "new_branch", r#"{"kind":"input","title":"New branch","placeholder":"feature/x","value":"feature/","confirm":"Create branch"}"#)
+        "ask-pick" => demo_ask(mut u, "deploy", r#"{"kind":"pick","title":"Deploy which service?","placeholder":"Search services","items":[{"id":"a","title":"api","subtitle":"Handles sign in and orders","icon":"server","detail":"3 hours ago"},{"id":"w","title":"web","subtitle":"The shop","icon":"globe","detail":"Yesterday"},{"id":"d","title":"migrations","icon":"database","detail":"Last week"},{"id":"k","title":"worker","subtitle":"Sends mail","icon":"gear"},{"id":"t","title":"v2.4.0","subtitle":"The last release","icon":"tag"},{"id":"n","title":"nightly","icon":"clock"},{"id":"m","title":"Mira","subtitle":"On call","icon":"person"},{"id":"c","title":"scripts/deploy.lua","icon":"code"}]}"#)
+        "ask-other" => { demo_ask(mut u, "review", r#"{"kind":"pick","title":"Who reviews it?","placeholder":"Search people","allow_other":true,"items":[{"id":"m","title":"Mira","subtitle":"On call","icon":"person"},{"id":"t","title":"Tomas","subtitle":"Away until Monday","icon":"person"}]}"#); u.set_query("m") }
+        "ask-many" => demo_ask(mut u, "check", r#"{"kind":"pick","title":"Run which checks?","placeholder":"Search checks","multiple":true,"confirm":"Run checks","items":[{"id":"l","title":"Lint","detail":"4 s","selected":true},{"id":"u","title":"Unit tests","subtitle":"The whole workspace","detail":"50 s","selected":true},{"id":"e","title":"Browser tests","detail":"6 min"},{"id":"d","title":"Links in the docs","detail":"20 s"}]}"#)
         "add-host" => { u.machines = demo_machines(); u.apply(.Do(.AddHost)) }
         "offline" => u.m.hosts[0].conn = .Waiting { retry_at_ns: 9_000_000_000, why: "" }
         "sized" => {
