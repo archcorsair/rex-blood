@@ -244,8 +244,8 @@ fn draw_pieces(mut v: ui.View<Msg>, key: str, all: Vec<Piece>, top: f32, pt: f32
 
 /// The picture over a version, made of what the app draws anyway. A version without one of its own has the app's icon.
 priv fn draw_cover(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, t: f32, p: Palette) {
-    // What comes next has the picture of the next release.
-    match if r.coming { "0.0.3" } else { r.version } {
+    // What comes next has the picture of the next release, once there is one.
+    match if r.coming { "" } else { r.version } {
         "0.0.3" => cover_panes(mut v, w, t, p)
         "0.0.2" => cover_programs(mut v, w, t, p)
         _ => {

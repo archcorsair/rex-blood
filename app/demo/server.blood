@@ -80,7 +80,7 @@ priv fn point(lead: str, text: str) -> updates.Line { updates.Line { kind: .Poin
 /// What the first versions brought, in short.
 fn demo_notes() -> Vec<updates.Release> {
     [
-        updates.Release { version: "0.0.3", lines: [
+        updates.Release { version: "0.0.3", date: "December 31, 2026", lines: [
             updates.Line { kind: .Heading, text: "New" }
             point("Get shown around", "`Getting Started` in the main menu points out what's worth knowing first")
             point("Resize panes in both directions at once", "Drag the point where the gaps between panes meet")
