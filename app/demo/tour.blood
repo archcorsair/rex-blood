@@ -27,16 +27,18 @@ pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, std.sys.Fs } {
     let sh = ui.Window.open(o.w, o.h, "Rex", ui.tokens.Theme.Dark, .Headless { scale: .Retina2x })
     defer sh.close()
     if !sh.is_open() { return 1 }
+    // The window holds only so many pictures, and there are hundreds of replays.
+    let icons = load_app_icons(mut sh)
     let stops: Vec<Stop> = []
     for dark in [true, false] {
-        let (u, _) = replay(mut sh, o, dark, [])
+        let (u, _) = replay(mut sh, o, icons, dark, [])
         if sight(u) is .Some(s) { stops.push(Stop { dark, by: [], sight: s }) }
     }
     let views: str = ""
     let at: u64 = 0
     while at < stops.len() {
         let (dark, by, now) = (stops[at].dark, stops[at].by.clone(), stops[at].sight.clone())
-        let (u, _) = replay(mut sh, o, dark, by)
+        let (u, _) = replay(mut sh, o, icons, dark, by)
         let scene: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, o.w, o.h)
         defer scene.close()
         let drawn = if now.over.is_empty() { shoot(mut sh, mut scene, mut u, draw, "${o.dir}/$at.png") } else {
@@ -52,7 +54,7 @@ pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, std.sys.Fs } {
                 if r.target is .Some(t) && scene.unseen_button(ui.Id { bits: t.owner.key }) is .Some(b) { name = b.0 }
                 let next = by.clone()
                 next.push(Press { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, msg })
-                let (v, alone) = replay(mut sh, o, dark, next)
+                let (v, alone) = replay(mut sh, o, icons, dark, next)
                 if alone && sight(v) is .Some(s) {
                     if stops.find_index({ x => x.sight == s }) is .Some(k) { to = k.to_i64() }
                     // One change to the panes is enough: every further one would double the views.
@@ -68,12 +70,12 @@ pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, std.sys.Fs } {
 }
 
 /// The demo after these presses, and whether the last one asked for nothing that only a desktop can do.
-priv fn replay(mut sh: ui.Window, o: TourOptions, dark: bool, by: Vec<Press>) -> (Ui, bool) needs { ui.WindowHost } {
+priv fn replay(mut sh: ui.Window, o: TourOptions, icons: AppIcons, dark: bool, by: Vec<Press>) -> (Ui, bool) needs { ui.WindowHost } {
     let u = Ui.new(o.w, o.h)
     u.cfg.scheme = if dark { .Dark } else { .Light }
     u.config_path = "~/.config/rex-blood/config.toml"
     u.fonts = bind_fonts(mut sh, u.cfg.font, "")
-    u.app_icons = load_app_icons(mut sh)
+    u.app_icons = icons
     u.fonts.cell = measure_cell(sh, u.cfg, u.fonts.mono, 2.0)
     u.keys = settings.Keymap.build([])
     u.chrome.client = true
