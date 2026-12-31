@@ -214,7 +214,8 @@ fn draw_confirm(u: Ui, mut v: ui.View<Msg>, what: Target, running: u64, name: st
 
 /// What the person loses, and that the rest comes back.
 priv fn server_warning(step: hosts.ServerStep, running: u64, name: str) -> str {
-    let ends: str = if running == 0 { "Nothing is running." } else if running == 1 { "$name is still running and will end." } else { "$running programs are still running and will end." }
+    // The server starts some programs again, such as Claude Code.
+    let ends: str = if running == 0 { "Nothing is running." } else if step is .Restart { if running == 1 { "$name is still running. It ends if it can't resume." } else { "$running programs are still running. Those that can't resume will end." } } else if running == 1 { "$name is still running and will end." } else { "$running programs are still running and will end." }
     "$ends Your sessions and tabs come back${if step is .Stop { " when you start it again" } else { "" }}."
 }
 
