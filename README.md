@@ -299,6 +299,7 @@ programs_may_copy = true    # the program in the focused pane can set the clipbo
 connect_through_tailscale = false # true: the Rex server on this computer connects you to your tailnet
 notifications = true        # and one switch for each kind: notify_waiting, notify_failed, notify_finished,
                             # and notify_messages for those a program sends itself
+play_sounds = true          # with notifications, from the desktop's sound theme
 idle_in_activity = true     # programs that say they are idle stay in Activity
 count_on_icon = true        # how many tabs wait, failed or have something new, on the app's icon
 ssh_agent = ""              # the socket of the agent with your SSH keys, such as "~/.1password/agent.sock".
@@ -320,6 +321,7 @@ Changes to the file apply when you save
 - Slanted text needs a font with a real italic, and emoji fonts in the COLRv1 and SVG formats are skipped
 - Arabic letters in a terminal are not joined
 - A change to Plasma's title bar buttons shows after you restart the app
+- Notifications make no sound on Plasma before 6.4
 - Output can be missing or repeated right after a busy pane opens or reconnects. Open the pane again when it is quiet
 
 ## Contribute

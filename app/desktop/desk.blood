@@ -41,17 +41,22 @@ pub linear struct Desktop {
 
 /// Notifications waiting to go out: the newest of each pane, and few a second, since a program can
 /// ask for as many as it likes.
-struct NoteQueue { list: Vec<Note> = [], next_ns: u64 = 0 }
+struct NoteQueue { list: Vec<Note> = [], next_ns: u64 = 0, sound_ns: u64 = 0 }
 
 const NOTES_MAX: u64 = 32
 const NOTE_GAP_NS: u64 = 400_000_000
+/// Many programs that finish at once make one sound.
+const SOUND_GAP_NS: u64 = 5_000_000_000
 /// Nothing more goes to a bus this far behind.
 const OUTBOX_MAX: u64 = 256 * 1024
 
 fn NoteQueue.add(mut q: NoteQueue, n: Note) {
+    // One that takes the place of another still makes its sound.
+    let sound = n.sound.clone()
+    for x in q.list { if sound.is_empty() && x.host == n.host && x.block == n.block { sound = x.sound.clone() } }
     q.list.retain({ x => x.host != n.host || x.block != n.block })
     if q.list.len() >= NOTES_MAX { drop_at(mut q.list, 0) }
-    q.list.push(Note { title: cut(n.title, 200), body: cut(n.body, 600), ..n.clone() })
+    q.list.push(Note { title: cut(n.title, 200), body: cut(n.body, 600), sound, ..n.clone() })
 }
 
 /// The next one to show, unless it is too soon. `busy` says which panes have one on its way.
@@ -61,6 +66,7 @@ fn NoteQueue.take(mut q: NoteQueue, now: u64, busy: Vec<(str, str)>) -> Option<N
     let n = q.list[i].clone()
     drop_at(mut q.list, i)
     q.next_ns = now + NOTE_GAP_NS
+    if now < q.sound_ns { n.sound = "" } else if !n.sound.is_empty() { q.sound_ns = now + SOUND_GAP_NS }
     .Some(n)
 }
 
@@ -310,10 +316,8 @@ pub fn Desktop.notify(mut d: Desktop, n: Note) needs { std.sys.Net } {
     w.text("Show")
     w.shut(acts)
     let hints = w.open(8)
-    w.align(8)
-    w.text("desktop-entry")
-    w.sig("s")
-    w.text(APP_ID)
+    w.entry_text("desktop-entry", APP_ID)
+    if n.sound.is_empty() { w.entry_bool("suppress-sound", true) } else { w.entry_text("sound-name", n.sound) }
     w.shut(hints)
     w.u32(0xffff_ffff)
     d.call(.Note { host: n.host.clone(), block: n.block.clone() }, dbus.Target { dest: NOTES, path: "/org/freedesktop/Notifications", iface: NOTES, member: "Notify", sig: "susssasa{sv}i" }, w)

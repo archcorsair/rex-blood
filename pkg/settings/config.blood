@@ -40,6 +40,7 @@ pub struct Config {
     /// The desktop's own title bar above the toolbar, which otherwise is the title bar.
     pub desktop_title_bar: bool = false
     pub notifications: bool = true
+    pub play_sounds: bool = true
     pub confirm_close: Confirm = .Auto
     /// What becomes of a session when its last tab closes, or the program in it ends.
     pub closing_last_tab: LastTab = .CloseSession
@@ -244,6 +245,7 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "pane_headers" => set_bool(mut c.pane_headers, val)
         "desktop_title_bar" => set_bool(mut c.desktop_title_bar, val)
         "notifications" => set_bool(mut c.notifications, val)
+        "play_sounds" => set_bool(mut c.play_sounds, val)
         "programs_may_copy" => set_bool(mut c.programs_may_copy, val)
         "connect_through_tailscale" => set_bool(mut c.connect_through_tailscale, val)
         "copy_on_select" => set_bool(mut c.copy_on_select, val)

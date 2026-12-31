@@ -628,6 +628,7 @@ fn page_behavior(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
 fn page_notifications(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     let c = u.cfg.clone()
     on_off(u, mut v, "notifications", c.notifications, w, p)
+    on_off(u, mut v, "play_sounds", c.play_sounds, w, p)
     on_off(u, mut v, "notify_waiting", c.notify_waiting, w, p)
     on_off(u, mut v, "notify_failed", c.notify_failed, w, p)
     on_off(u, mut v, "notify_finished", c.notify_finished, w, p)

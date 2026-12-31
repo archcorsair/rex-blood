@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 62] = [
+const SETTING_ROWS: [SettingRow; 63] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -47,6 +47,7 @@ const SETTING_ROWS: [SettingRow; 62] = [
     SettingRow { page: .Behavior, group: "Startup", key: "open_at_login", name: "Open at login", note: "Start Rex Blood with the desktop", more: "autostart launch" }
     SettingRow { page: .Behavior, key: "config_file", name: "Config file", more: "config.toml" }
     SettingRow { page: .Notifications, key: "notifications", name: "Desktop notifications", note: "About panes you aren't looking at" }
+    SettingRow { page: .Notifications, key: "play_sounds", name: "Play sounds", note: "With notifications, from your desktop's sound theme", more: "audio chime beep bell alert mute silence volume" }
     SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_waiting", name: "A program needs you", more: "blocked" }
     SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_failed", name: "A program failed", more: "error" }
     SettingRow { page: .Notifications, group: "Tell Me When", key: "notify_finished", name: "A program finished", more: "done" }

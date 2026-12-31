@@ -47,7 +47,13 @@ fn Writer.sig(mut w: Writer, s: str) {
     w.out.push_byte(0)
 }
 
-/// One entry of a dictionary of variants: a number, or yes or no.
+/// One entry of a dictionary of variants: text, a number, or yes or no.
+pub fn Writer.entry_text(mut w: Writer, key: str, v: str) {
+    w.align(8)
+    w.text(key)
+    w.sig("s")
+    w.text(v)
+}
 pub fn Writer.entry_num(mut w: Writer, key: str, v: u32) {
     w.align(8)
     w.text(key)
@@ -64,12 +70,6 @@ pub fn Writer.entry_bool(mut w: Writer, key: str, v: bool) {
 }
 
 /// One with text, and one with a path the way the file chooser takes it: bytes that end with a 0.
-pub fn Writer.entry_text(mut w: Writer, key: str, v: str) {
-    w.align(8)
-    w.text(key)
-    w.sig("s")
-    w.text(v)
-}
 pub fn Writer.entry_path(mut w: Writer, key: str, v: str) {
     w.align(8)
     w.text(key)

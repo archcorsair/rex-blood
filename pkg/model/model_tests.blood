@@ -218,7 +218,7 @@ fn done_ev(msg: str) -> rexapi.Event { block_ev("b1", "program_status_changed", 
 test "a program that finishes first and says what it did later is news twice, unless the pane was looked at" {
     let s = loaded()
     assert s.apply_event("h", done_ev("")).len() == 1
-    assert s.apply_event("h", done_ev("Tests pass")) == [.Attention { host: "h", block: "b1", activity: .Done, msg: "Tests pass" }]
+    assert s.apply_event("h", done_ev("Tests pass")) == [.Attention { host: "h", block: "b1", activity: .Done, msg: "Tests pass", told: true }]
     let t = loaded()
     let _ = t.apply_event("h", done_ev(""))
     assert t.mark_seen("h", "b1")

@@ -398,27 +398,29 @@ fn Live.on_effects(mut l: Live, mut u: Ui, mut w: Wires, move fx: Vec<model.Effe
             .Emptied { host, session } => if u.cfg.closing_last_tab is .CloseSession && l.opened.contains((host.clone(), session.clone())) {
                 l.ask(host, "session.list_blocks", std.json.encode(rexapi.SessionListBlocksRequest { session_id: session.clone() }), .Emptied(session.clone()))
             }
-            .Attention { host, block, activity, msg } => {
+            .Attention { host, block, activity, msg, told } => {
                 let wanted = match activity { .Blocked => u.cfg.notify_waiting, .Error => u.cfg.notify_failed, _ => u.cfg.notify_finished }
-                if wanted { u.notes.push(Note.attention(u, host, block, activity, msg)) }
+                if wanted { u.notes.push(Note.attention(u, host, block, activity, msg, told)) }
             }
             .Notify { host, block, title, body } => {
                 if !u.cfg.notify_messages { continue }
                 let (name, session, pane) = u.place_of(host, block)
                 let from = if session.is_empty() { name } else { "$name in $session" }
-                if title.is_empty() { u.notes.push(Note { host, block, title: from, body: two_lines(pane, body) }) } else {
+                if title.is_empty() { u.notes.push(Note { host, block, title: from, body: two_lines(pane, body), sound: "message-new-instant" }) } else {
                     let place = if session.is_empty() { "" } else if pane.is_empty() { from } else { "$pane in $session" }
-                    u.notes.push(Note { host, block, title, body: two_lines(place, body) })
+                    u.notes.push(Note { host, block, title, body: two_lines(place, body), sound: "message-new-instant" })
                 }
             }
         }
     }
 }
 
-fn Note.attention(u: Ui, host: str, block: str, act: model.Activity, msg: str) -> Note {
+/// Its sounds are names that the themes of Plasma and GNOME both have.
+fn Note.attention(u: Ui, host: str, block: str, act: model.Activity, msg: str, told: bool) -> Note {
     let (name, session, pane) = u.place_of(host, block)
     let what: str = match act { .Blocked => "$name needs you", .Error => "$name failed", .Idle | .Working => name, .Done => "$name finished" }
-    Note { host: host.clone(), block: block.clone(), title: if session.is_empty() { what } else { "$what in $session" }, body: two_lines(pane, msg) }
+    let sound: str = if told { "" } else { match act { .Blocked => "dialog-information", .Error => "dialog-error", .Idle | .Working => "", .Done => "complete-media-burn" } }
+    Note { host: host.clone(), block: block.clone(), title: if session.is_empty() { what } else { "$what in $session" }, body: two_lines(pane, msg), sound }
 }
 
 fn two_lines(a: str, b: str) -> str { if a.is_empty() || a == b { b.clone() } else if b.is_empty() { a.clone() } else { "$a\n$b" } }

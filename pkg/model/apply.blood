@@ -11,8 +11,8 @@ pub enum Effect {
     Closed { pub host: str, pub block: str }
     /// The session's last tab went away because its program ended.
     Emptied { pub host: str, pub session: str }
-    /// A program needs the person, or finished, or failed.
-    Attention { pub host: str, pub block: str, pub activity: Activity, pub msg: str }
+    /// A program needs the person, or finished, or failed. `told` is the same news again, now with its message.
+    Attention { pub host: str, pub block: str, pub activity: Activity, pub msg: str, pub told: bool }
     /// A program asked for a desktop notification.
     Notify { pub host: str, pub block: str, pub title: str, pub body: str }
 }
@@ -479,7 +479,7 @@ priv fn note_terminal_event(mut h: Host, block: str, ev: rexapi.TerminalEvent, m
                 if !told && (state is .Done | .Error) { b.seen = false }
                 let news = if told { state is .Blocked || !b.seen } else { state != before }
                 if news && (state is .Blocked | .Done | .Error) {
-                    out.push(.Attention { host, block: block.clone(), activity: state, msg })
+                    out.push(.Attention { host, block: block.clone(), activity: state, msg, told })
                 }
             }
         }

@@ -361,7 +361,11 @@ pub fn Ui.is_folded(u: Ui, host: str, session: str) -> bool { u.folded.any({ x =
 
 /// Something to tell the person while they look elsewhere.
 @derive(Eq, Show)
-pub struct Note { pub host: str, pub block: str, pub title: str, pub body: str }
+pub struct Note {
+    pub host: str, pub block: str, pub title: str, pub body: str
+    /// What the desktop plays with it, by its name in the sound themes. Empty for nothing.
+    pub sound: str = ""
+}
 
 /// The SSH agents for a choice in Settings, each with its name and socket, and what the one in use said.
 @derive(Eq)
