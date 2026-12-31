@@ -14,7 +14,6 @@ Something looks as if it should work, or another client did something this app c
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
 | Drag files out of a file browser, into one, and between machines | mac/1.0.2 | L | Drag and drop, then `fs.drag`, `fs.drop` and `fs.download_begin`. The file browser itself works |
-| Open a `localhost` link of a remote host through a forwarded port | mac/0.1.0-preview.31 | L | Local listeners and `com.superlogical.tunnel`. The link opens on this computer today, where nothing listens |
 | Open an `ssh://` host, or list the machines of your tailnet, without Tailscale on this computer | iPhone and iPad | L | The server's `/api/tailnet/dial` refuses port 22 and has no list of machines. `https://` hosts work, by their full address |
 
 ## Small additions
@@ -22,12 +21,6 @@ Something looks as if it should work, or another client did something this app c
 | What | Official apps since | Size | What it takes, and what is there now |
 |---|---|---|---|
 | Tabs that bounce while their program waits, with its message in place of the title | mac/0.1.0-preview.34 | S | Only a dot shows it |
-
-## Medium
-
-| What | Official apps since | Size | What it takes, and what is there now |
-|---|---|---|---|
-| List a host's port forwards and close them | mac/1.0.1 | M | The app forwards no ports, see the `localhost` links above |
 
 ## Large
 
@@ -41,12 +34,11 @@ Something looks as if it should work, or another client did something this app c
 
 ## Smaller or rarer
 
-- Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, buttons for back and forward, a filter by host, preview pictures of tabs,
-  shortcut hints while a modifier is held
+- Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, buttons for back and forward, a filter by host, preview pictures of tabs
 - Terminal: selection colors, cursor effects, a font size per pane, copies that a program sends through the server, programs that read the clipboard, touch screens, pinch and
   swipe
 - Windows and desktop: transparent background, tray icon
-- Hosts: proxies, web hosts that need a login, hosts shared with the `rex` command
+- Hosts: forwarding any port without a link, proxies, web hosts that need a login, hosts shared with the `rex` command
 - Other: a box to write long messages in, another shell or a startup command for a tab, links for other apps
   after a question, network and graphics diagnostics, setup of agents,
   microphone and speaker for another device
