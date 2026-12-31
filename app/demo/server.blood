@@ -80,15 +80,24 @@ priv fn point(lead: str, text: str) -> updates.Line { updates.Line { kind: .Poin
 /// What the first versions brought, in short.
 fn demo_notes() -> Vec<updates.Release> {
     [
-        updates.Release { version: "0.0.2", lines: [
+        updates.Release { version: "0.0.3", lines: [
             updates.Line { kind: .Heading, text: "New" }
-            point("Pair your phone with a QR code", "Scan the code in Settings > Server to open your computer's sessions on another device, with Tailscale or without it")
-            point("Select several tabs at once", "Hold Ctrl or Shift and click tabs, then move, mute or close them together")
+            point("Resize panes in both directions at once", "Drag the point where the gaps between panes meet")
+            point("Read what's new in the app", "`What's New` shows what changed in each version. You can open it before you install an update")
+            point("Browse files next to your terminal", "`Open File Browser` starts in the folder of your pane, and opens files in a viewer")
+            point("Get every change before its release", "Choose Tip in `Settings > About > Update channel`")
+            updates.Line { kind: .Heading, text: "Fixed" }
+            point("Pictures keep their shape", "The file viewer no longer stretches them")
+        ] }
+        updates.Release { version: "0.0.2", date: "December 31, 2026", lines: [
+            updates.Line { kind: .Heading, text: "New" }
+            point("Pair your phone with a QR code", "Scan the code in `Settings > Server` to open your computer's sessions on another device, with Tailscale or without it")
+            point("Select several tabs at once", "Hold `Ctrl` or `Shift` and click tabs, then move, mute or close them together")
             point("Icons for many more programs", "Coding agents such as Pi, Amp and GitHub Copilot have their own icon now. So do more languages and terminal tools")
             updates.Line { kind: .Heading, text: "Changed" }
             point("Smoother Activity", "Programs in the sidebar slide to their new place, and rows grow and shrink smoothly")
         ] }
-        updates.Release { version: "0.0.1", lines: [
+        updates.Release { version: "0.0.1", date: "December 30, 2026", lines: [
             updates.Line { kind: .Text, text: "The first public release of Rex Blood, an unofficial Linux client for Rex terminal servers." }
             updates.Line { kind: .Heading, text: "New" }
             point("Connect to your Rex servers", "Open the one on your own computer, or add others over SSH, Tailscale or HTTPS")

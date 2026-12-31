@@ -204,6 +204,9 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .Retry(h) => { if !(u.overlay is .Settings) { u.close_overlay() }; u.reconnect(h) }
         .Page(p) => { u.settings_page = p; u.settings_query = ""; u.lit_setting = ""; u.reveal = true; if p is .Hosts { u.out.push(.CheckAgent) }; if p is .Server { u.out.push(.CheckServer) } }
         .SettingsAt(p) => { u.settings_page = p; u.open(.Settings) }
+        .NotesPage(i) => u.read_notes(i)
+        .NotesRow(key) => u.show_setting(key)
+        .NotesDo(a) => { u.close_overlay(); u.run(a, "") }
         .Seek(q) => u.seek(q)
         .PickLine { level, row } => u.pick_line(level, row)
         .Set { key, val, text } => {

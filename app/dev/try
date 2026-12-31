@@ -20,7 +20,7 @@ cd "$(dirname "$0")/../.."
 if [ -z "${APP:-}" ]; then blood build app -o /tmp/app; export APP=/tmp/app; fi
 SCENES="tabs sidebar buttons-left desktop-title-bar commands commands-search switcher switcher-blocks switcher-search activity activity-sidebar go-to-tab card
   main-menu pane-menu tab-menu host-menu marks disconnected rename confirm paste add-host edit-host offline sized uploads zoom find no-hosts codex nvim
-  settings settings-themes settings-terminal settings-behavior settings-notifications settings-shortcuts settings-record settings-server settings-server-stopped settings-hosts settings-about settings-search melt whats-new"
+  settings settings-themes settings-terminal settings-behavior settings-notifications settings-shortcuts settings-record settings-server settings-server-stopped settings-hosts settings-about settings-search melt whats-new whats-new-before whats-new-update"
 
 in_kwin() { # SCALE STEPS -- COMMAND
   local scale=$1 steps=$2; shift 3

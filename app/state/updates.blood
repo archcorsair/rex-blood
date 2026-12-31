@@ -34,7 +34,14 @@ pub struct Updates {
 
 /// What changed in the version `of` and before it. Without a list or a reason GitHub is still being asked.
 @derive(Eq)
-pub struct Notes { pub of: str = "", pub list: Vec<updates.Release> = [], pub why: str = "" }
+pub struct Notes {
+    pub of: str = ""
+    pub list: Vec<updates.Release> = []
+    pub why: str = ""
+    /// Which of them is open, and since when.
+    pub page: u64 = 0
+    pub from_ns: u64 = 0
+}
 
 /// Somebody waits for GitHub's answer.
 fn Updates.checking(x: Updates) -> bool { x.asked && x.since_ns is .Some(_) }
@@ -119,6 +126,8 @@ fn Ui.open_notes(mut u: Ui) {
     let of = if u.update.step is .Idle { VERSION.clone() } else { u.update.version.clone() }
     if u.whats_new.of != of || !u.whats_new.why.is_empty() { u.whats_new = Notes { of: of.clone() }; u.out.push(.FindNotes(of)) }
     if u.update.step is .Idle && u.update.updated { u.update.shown = false }
+    u.whats_new.page = 0
+    u.whats_new.from_ns = u.now_ns
     u.open(.Notes)
 }
 
@@ -188,7 +197,7 @@ fn Ui.take_update(mut u: Ui, news: updates.News) {
             if u.update.step is .Installed && u.update.version == version { return }
             if updates.is_version(version) && version != VERSION { u.update.step = .Installed; u.update.version = version.clone(); u.show_update() } else if u.update.step is .Installing { u.not_installed("The installation failed.") }
         }
-        .Notes { of, list } => if of == u.whats_new.of { u.whats_new = if list.is_empty() { Notes { of: of.clone(), why: "There are no release notes for this version" } } else { Notes { of: of.clone(), list: list.clone() } } }
+        .Notes { of, list } => if of == u.whats_new.of { u.whats_new = if list.is_empty() { Notes { of: of.clone(), why: "There are no release notes for this version" } } else { Notes { of: of.clone(), list: list.clone(), from_ns: u.now_ns } } }
         .NoNotes { of, why } => if of == u.whats_new.of { u.whats_new = Notes { of: of.clone(), why: plain_end(why) } }
         .Dismissed => u.not_installed("")
         .NotAllowed => { let c = updates.by_hand(u.cfg.update_channel is .Tip); u.not_installed("No password dialog. Copied: $c"); u.out.push(.Copy(c)) }

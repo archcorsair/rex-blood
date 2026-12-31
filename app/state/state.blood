@@ -408,6 +408,10 @@ pub enum Msg {
     Retry(str)
     Page(SettingsPage)
     SettingsAt(SettingsPage)
+    /// In What's New: the page of a version, a setting that the text names, and an action.
+    NotesPage(u64)
+    NotesRow(str)
+    NotesDo(settings.Action)
     /// Search Settings for this.
     Seek(str)
     /// A line of the open menu, or of a submenu that deep.

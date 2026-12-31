@@ -265,6 +265,7 @@ fn Win.tick(mut w: Win, mut u: Ui, now: u64) {
     u.tick_lift(w.scene, now)
     u.tick_folds(now)
     u.tick_glow(now)
+    u.tick_notes(now)
     u.tick_melt(now)
     u.tick_slide(now)
     u.tick_pair(now)

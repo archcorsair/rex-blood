@@ -1,56 +1,329 @@
-/// The dialog that says what changed in each version of the app.
+/// What changed in each version of the app: the versions at the left, and a page for each with a picture that moves.
+/// Settings, actions and keys that the text names in `code` work: a click opens the setting or does the action.
 namespace app
 
 const WHATS_NEW: str = "What's New"
-const NOTES_W: f32 = 560.0
-const NOTES_H: f32 = 620.0
-/// From the dialog's edges to its text, and how high the row of buttons is.
-const NOTES_PAD: f32 = 24.0
-const NOTES_FOOT: f32 = 67.0
+const COVER_H: f32 = 184.0
+/// How long the picture moves after a page has opened. Then it rests.
+const COVER_NS: u64 = 9_000_000_000
+/// The column with New, Changed and Fixed, beside what they are about.
+const KIND_W: f32 = 92.0
+const NOTE_LINE: f32 = 21.0
+const LEAD_PT: f32 = 14.0
 
-/// It is as large while GitHub is being asked, so nothing moves when the text comes.
+/// A piece of a paragraph, and what a click on it does.
+@derive(Copy, Eq)
+priv enum PieceKind { Plain, Key, Code, Page(SettingsPage), Row(u64), Act(settings.Action) }
+priv struct Piece { text: str, kind: PieceKind, x: f32, y: f32, w: f32 }
+
+fn Ui.moves(u: Ui) -> bool { !u.calm && u.cfg.animation }
+
+/// Opens the page of a version.
+fn Ui.read_notes(mut u: Ui, i: u64) {
+    if i >= u.whats_new.list.len() || i == u.whats_new.page { return }
+    u.whats_new.page = i
+    u.whats_new.from_ns = u.now_ns
+    u.dirty = true
+}
+
+fn Ui.tick_notes(mut u: Ui, now: u64) {
+    if u.overlay is .Notes && !u.whats_new.list.is_empty() && u.moves() && now < u.whats_new.from_ns + COVER_NS { u.dirty = true }
+}
+
+/// The seconds since the page opened. Without animations it is as it will end up.
+priv fn Ui.notes_secs(u: Ui) -> f32 {
+    if !u.moves() || u.now_ns >= u.whats_new.from_ns + COVER_NS { return COVER_NS.to_f32() / 1_000_000_000.0 }
+    (u.now_ns - std.num.min(u.now_ns, u.whats_new.from_ns)).to_f32() / 1_000_000_000.0
+}
+
+priv fn part(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+priv fn eased(x: f32) -> f32 { let k = part(x); k * k * (3.0 - 2.0 * k) }
+priv fn landed(x: f32) -> f32 { let k = 1.0 - part(x); 1.0 - k * k * k }
+
+/// It is as large as Settings, and as large while GitHub is being asked, so nothing moves when the text comes.
 fn draw_notes(u: Ui, mut v: ui.View<Msg>) {
-    let p = on_sheet(u.pal)
-    let (w, h) = (std.f32.min(NOTES_W, u.w - 24.0), std.f32.min(NOTES_H, u.h - 24.0))
-    let (x, y) = dialog_place(u, w, h)
-    let room = w - 2.0 - NOTES_PAD * 2.0
+    let p = Palette { sheet: u.pal.pane, ..u.pal }
+    let q = on_sheet(p)
+    let model.Rect { x, y, w, h } = settings_rect(u)
+    let nav = nav_width(u)
     backdrop(u, mut v, true)
-    sheet(u, mut v, x, y, w, h, 14.0) { mut v =>
-        at(mut v, "title", NOTES_PAD, 18.0, room, 24.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", WHATS_NEW, "", room, 15.0, ui.FACE_SEMIBOLD, p.text, p.text_2, p.sheet) }
-        let body = h - NOTES_FOOT - 50.0
-        at(mut v, "body", 0.0, 50.0, w - 2.0, body, v.style(ui.Style { clip_children: true })) { mut v =>
-            if !u.whats_new.list.is_empty() {
-                // Another name each time it opens, so that it starts at the top.
-                v.scroll("scroll${u.opened_ns}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: NOTES_PAD, top: 0.0, right: NOTES_PAD, bottom: 22.0 } }) { mut v =>
-                    for i in 0..u.whats_new.list.len() { draw_release(mut v, "r$i", u.whats_new.list[i], i == 0, room, p) }
-                }
-            } else if u.whats_new.why.is_empty() {
-                center(mut v, "wait") { mut v => spinner(mut v, "s", 26.0, u.calm || !u.cfg.animation, p.text_2) }
+    let base = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(p.ground), radius: 13.0, border: .Some(p.sheet_edge), border_w: 1.0, clip_children: true
+        shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: if p.dark { 0.45 } else { 0.16 }
+    })
+    at(mut v, "sheet", x, y, w, h, base) { mut v =>
+        v.on_click(.Nothing)
+        at(mut v, "title", 20.0, 20.0, nav - 28.0, 23.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", WHATS_NEW, "", nav - 28.0, 15.0, ui.FACE_SEMIBOLD, p.text, p.text_2, p.ground) }
+        draw_versions(u, mut v, nav - 18.0, h, p)
+        let cw = w - nav - GAP
+        let st = v.style(ui.Style { bg: .Some(p.pane), radius: PANE_R, border: .Some(p.pane_edge), border_w: 1.0, clip_children: true })
+        at(mut v, "page", nav, GAP, cw, h - GAP * 2.0, st) { mut v =>
+            let n = u.whats_new
+            if n.page < n.list.len() {
+                // Another name for each page and each time it opens, so that it starts at the top.
+                v.scroll("scroll${n.page}:${u.opened_ns}", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_release(u, mut v, n.list[n.page], cw - 2.0, h - GAP * 2.0 - 2.0, q) }
+            } else if n.why.is_empty() {
+                center(mut v, "wait") { mut v => spinner(mut v, "s", 26.0, !u.moves(), p.text_2) }
             } else {
-                center(mut v, "why") { mut v => txt(mut v, "t", u.whats_new.why, TEXT_PT, ui.FACE_REGULAR, p.text_2) }
+                center(mut v, "why") { mut v => txt(mut v, "t", n.why, TEXT_PT, ui.FACE_REGULAR, p.text_2) }
             }
+            // On a ground of its own, because the picture and the text go under it.
+            at(mut v, "x", cw - 53.0, 20.0, ICON_BTN, ICON_BTN, v.style(ui.Style { bg: .Some(q.hover), corners: .Circle })) { mut v => icon_button(mut v, "b", .Close, "Close What's New", IconLook { size: 12.0, ..quiet(q) }, .Dismiss) }
         }
-        hline(mut v, "hl", 0.0, h - NOTES_FOOT, w - 2.0, p.line)
-        at(mut v, "web", 20.0, h - 50.0, button_width(mut v, "Open GitHub"), 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", "Open GitHub", p, false, .OpenUrl(updates.PAGE)) }
-        let dw = button_width(mut v, "Done")
-        at(mut v, "done", w - 22.0 - dw, h - 50.0, dw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", "Done", p, true, .Dismiss) }
     }
 }
 
-priv fn draw_release(mut v: ui.View<Msg>, key: str, r: updates.Release, first: bool, w: f32, p: Palette) {
-    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: if first { 4.0 } else { 26.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
-        title_line(mut v, "v", r.version, if r.version == VERSION { "Installed" } else { "" }, w, 17.0, ui.FACE_SEMIBOLD, p.text, p.text_3, p.sheet)
+/// The versions at the left, the newest first. As many as there is room for: the rest is on GitHub.
+priv fn draw_versions(u: Ui, mut v: ui.View<Msg>, w: f32, h: f32, p: Palette) {
+    let (row, top): (f32, f32) = (44.0, 56.0)
+    let n = u.whats_new
+    let room = ((h - top - 52.0) / (row + 2.0)).to_u64()
+    for i in 0..std.num.min(room, n.list.len()) {
+        let r = n.list[i].clone()
+        let on = i == n.page
+        let bg = ui.Color.over_srgb(p.ground, p.text, if p.dark { 0.10 } else { 0.08 })
+        at(mut v, "v$i", 10.0, top + i.to_f32() * (row + 2.0), w, row, v.style(ui.Style { bg: .Some(if on { bg } else { p.ground }), hover_bg: .Some(if on { bg } else { ui.Color.over_srgb(p.ground, p.text, 0.05) }), radius: 8.0 })) { mut v =>
+            v.on_click(.NotesPage(i))
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "Version ${r.version}")
+            let under = if r.coming { "Not released yet" } else { r.date.clone() }
+            at(mut v, "n", 10.0, if under.is_empty() { 12.0 } else { 4.0 }, w - 40.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", r.version, "", w - 40.0, TEXT_PT, if on { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, p.text, p.text_2, if on { bg } else { p.ground }) }
+            at(mut v, "d", 10.0, 22.0, w - 20.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", under, "", w - 20.0, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, if on { bg } else { p.ground }) }
+            if r.version == VERSION { at(mut v, "here", w - 24.0, 15.5, 13.0, 13.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Check, 13.0, p.accent, 1.8) } }
+            if u.update.step is .Newer | .Installed && r.version == u.update.version { at(mut v, "newer", w - 24.0, 15.5, 13.0, 13.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .ArrowUp, 13.0, p.accent, 1.8) } }
+        }
+    }
+    let look = on_sheet(Palette { sheet: p.ground, ..p })
+    at(mut v, "web", 14.0, h - 40.0, row_button_w(mut v, "Open GitHub"), CONTROL_H, ui.StyleId.none()) { mut v => row_button(mut v, "b", "Open GitHub", look, false, .OpenUrl(updates.PAGE)) }
+}
+
+/// One version, in a page `w` wide and at least `least` high.
+priv fn draw_release(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, least: f32, p: Palette) {
+    let t = u.notes_secs()
+    let pad: f32 = if w < 480.0 { 20.0 } else { 36.0 }
+    // Beside the text if there is room, and over it if not.
+    let side: f32 = if w - pad * 2.0 < 400.0 { 0.0 } else { KIND_W }
+    let (tx, tw) = (pad + side, w - pad * 2.0 - side)
+    // Where everything goes comes first, because the page needs its height.
+    let bold: Vec<Vec<Piece>> = []
+    let plain: Vec<Vec<Piece>> = []
+    let tops: Vec<f32> = []
+    let state = if r.version == VERSION { "You have this version" } else if r.coming { "Not released yet" } else { "" }
+    let said = if r.date.is_empty() { state } else if state.is_empty() { r.date.clone() } else { "${r.date}. $state" }
+    let y = COVER_H + (if said.is_empty() { 84.0 } else { 104.0 })
+    for i in 0..r.lines.len() {
+        let l = r.lines[i].clone()
+        if l.kind is .Heading { if i > 0 { y += 14.0 }; tops.push(y); bold.push([]); plain.push([]); if side == 0.0 { y += 28.0 }; continue }
+        tops.push(y)
+        let (a, b) = (lay(u, mut v, l.lead, tw, LEAD_PT, ui.FACE_SEMIBOLD), lay(u, mut v, l.text, tw, TEXT_PT, ui.FACE_REGULAR))
+        y += lines_of(a) * NOTE_LINE + lines_of(b) * NOTE_LINE + 17.0
+        bold.push(a)
+        plain.push(b)
+    }
+    v.stack("all", ui.Box.fixed(w, std.f32.max(least, y + 20.0))) { mut v =>
+        at(mut v, "cover", 0.0, 0.0, w, COVER_H, v.style(ui.Style { bg: .Some(p.ground), clip_children: true })) { mut v =>
+            v.decorative()
+            draw_cover(u, mut v, r, w, t, p)
+        }
+        hline(mut v, "under", 0.0, COVER_H, w, p.pane_edge)
+        // The text comes up one after the other.
+        let (up, seen) = rise(t, 0)
+        let offer = u.update_button()
+        let ours = !offer.is_empty() && r.version == u.update.version
+        let bw = if ours { button_width(mut v, offer) } else { 0.0 }
+        at(mut v, "version", pad, COVER_H + 24.0 + up, w - pad * 2.0 - bw, 42.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", r.version, "", w - pad * 2.0 - bw, 28.0, ui.FACE_SEMIBOLD, mixed(p, p.text, seen), p.text_2, p.pane) }
+        if ours { at(mut v, "get", w - pad - bw, COVER_H + 29.0, bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", offer, p, true, .UpdateNext) } }
+        at(mut v, "date", pad, COVER_H + 64.0 + up, w - pad * 2.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", said, "", w - pad * 2.0, TEXT_PT, ui.FACE_REGULAR, mixed(p, p.text_2, seen), p.text_2, p.pane) }
         for i in 0..r.lines.len() {
+            let (up, seen) = rise(t, i + 1)
             let l = r.lines[i].clone()
-            v.col("l$i", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: if l.kind is .Heading { 14.0 } else { 9.0 }, right: 0.0, bottom: 0.0 } }) { mut v =>
-                if l.kind is .Heading { title_line(mut v, "t", l.text, "", w, SMALL_PT, ui.FACE_SEMIBOLD, p.accent, p.text_2, p.sheet); return }
-                if !l.lead.is_empty() { wide_text(mut v, "b", l.lead, ui.FACE_MEDIUM, p.text) }
-                if !l.text.is_empty() { wide_text(mut v, "t", l.text, ui.FACE_REGULAR, if l.lead.is_empty() { p.text } else { p.text_2 }) }
+            if l.kind is .Heading {
+                at(mut v, "k$i", pad, tops[i] + up, if side == 0.0 { tw } else { side - 10.0 }, NOTE_LINE, ui.StyleId.none()) { mut v => title_line(mut v, "t", l.text, "", if side == 0.0 { tw } else { side - 10.0 }, TEXT_PT, ui.FACE_REGULAR, mixed(p, p.text_2, seen), p.text_2, p.pane) }
+                continue
+            }
+            let mid = lines_of(bold[i]) * NOTE_LINE
+            // It starts a little to the left, for the ground of a word that can be clicked.
+            at(mut v, "p$i", tx - 4.0, tops[i] + up, tw + 8.0, mid + lines_of(plain[i]) * NOTE_LINE, ui.StyleId.none()) { mut v =>
+                draw_pieces(mut v, "b", bold[i], 0.0, LEAD_PT, ui.FACE_SEMIBOLD, p.text, seen, p)
+                draw_pieces(mut v, "t", plain[i], mid, TEXT_PT, ui.FACE_REGULAR, if l.lead.is_empty() { p.text } else { p.text_2 }, seen, p)
             }
         }
     }
 }
 
-priv fn wide_text(mut v: ui.View<Msg>, key: str, s: str, face: u8, ink: ui.Color) {
-    v.text_box(key, s, .Fill, .Hug, v.style(ui.Style { font: ui.Font { line_height: std.f32.round(TEXT_PT * 1.5), ..ui.Font.sized(TEXT_PT, face) }, color: .Some(ink) }))
+/// How far below its place the `i`th paragraph still is, and how much of it shows.
+priv fn rise(t: f32, i: u64) -> (f32, f32) { let k = landed((t - 0.05 - std.f32.min(i.to_f32(), 9.0) * 0.035) / 0.32); ((1.0 - k) * 12.0, k) }
+priv fn mixed(p: Palette, ink: ui.Color, k: f32) -> ui.Color { ui.Color.over_srgb(p.pane, ink, k) }
+
+priv fn lines_of(all: Vec<Piece>) -> f32 { if all.is_empty() { 0.0 } else { all[all.len() - 1].y / NOTE_LINE + 1.0 } }
+
+/// What a word in `code` stands for.
+priv fn meant(s: str) -> PieceKind {
+    if s.starts_with("Settings > ") {
+        let parts = s.split(" > ")
+        for i in 0..SETTING_ROWS.len() { if parts.len() == 3 && SETTING_ROWS[i].name == parts[2] && page_name(SETTING_ROWS[i].page) == parts[1] { return .Row(i) } }
+        for page in FOUND_PAGES { if parts.len() == 2 && page_name(page) == parts[1] { return .Page(page) } }
+        return .Code
+    }
+    for a in settings.ACTIONS {
+        // Reading must not close or reset anything.
+        if a.title == s && a.act != .WhatsNew && !["Close", "Clear", "Reset", "Disconnect"].any({ w => s.starts_with(w) }) { return .Act(a.act) }
+    }
+    if ["Ctrl", "Shift", "Alt", "Super", "Esc", "Enter", "Tab", "Space"].any({ k => s == k || s.starts_with("$k+") }) { .Key } else { .Code }
+}
+
+/// Breaks a paragraph into lines `room` wide.
+priv fn lay(u: Ui, mut v: ui.View<Msg>, text: str, room: f32, pt: f32, face: u8) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    if text.is_empty() { return out }
+    let font = ui.Font.sized(pt, face)
+    let space = v.measure_text("a a", font) - v.measure_text("aa", font)
+    let (x, y): (f32, f32) = (0.0, 0.0)
+    let parts = text.split("`")
+    // Whether a space comes before the next piece.
+    let apart = false
+    for i in 0..parts.len() {
+        if i % 2 == 1 {
+            let all: Vec<(str, PieceKind)> = [(parts[i].clone(), meant(parts[i]))]
+            // An action comes with the keys it has now.
+            if all[0].1 is .Act(a) { let keys = u.keys.hint(a); if !keys.is_empty() { all.push((keys, .Key)) } }
+            for (s, kind) in all {
+                let w = piece_width(mut v, s, kind, pt)
+                if apart { x += space }
+                if x > 0.0 && x + w > room { x = 0.0; y += NOTE_LINE }
+                out.push(Piece { text: s.clone(), kind, x, y, w })
+                x += w
+                apart = true
+            }
+            apart = false
+            continue
+        }
+        let words = parts[i].split(" ")
+        for k in 0..words.len() {
+            if k > 0 { apart = true }
+            if words[k].is_empty() { continue }
+            let w = v.measure_text(words[k], font)
+            let gap = if apart && x > 0.0 { space } else { 0.0 }
+            if x > 0.0 && x + gap + w > room && apart { x = 0.0; y += NOTE_LINE; gap = 0.0 }
+            let n = out.len()
+            // Words that follow each other on a line are one piece.
+            if n > 0 && out[n - 1].kind is .Plain && out[n - 1].y == y && x > 0.0 {
+                out[n - 1].text = if gap > 0.0 { "${out[n - 1].text} ${words[k]}" } else { "${out[n - 1].text}${words[k]}" }
+                out[n - 1].w += gap + w
+            } else { out.push(Piece { text: words[k].clone(), kind: .Plain, x: x + gap, y, w }) }
+            x += gap + w
+            apart = false
+        }
+    }
+    out
+}
+
+priv fn piece_width(mut v: ui.View<Msg>, s: str, kind: PieceKind, pt: f32) -> f32 {
+    match kind { .Plain => line_width(mut v, s, pt, ui.FACE_REGULAR), .Key | .Code => line_width(mut v, s, SMALL_PT, ui.FACE_MEDIUM) + 11.0, _ => line_width(mut v, s, TEXT_PT, ui.FACE_MEDIUM) }
+}
+
+priv fn draw_pieces(mut v: ui.View<Msg>, key: str, all: Vec<Piece>, top: f32, pt: f32, face: u8, ink: ui.Color, seen: f32, p: Palette) {
+    for i in 0..all.len() {
+        let s = all[i].text.clone()
+        let (x, y, w) = (all[i].x + 4.0, top + all[i].y, all[i].w)
+        let go: Option<Msg> = match all[i].kind { .Page(page) => .Some(.SettingsAt(page)), .Row(r) => .Some(.NotesRow(SETTING_ROWS[r].key.clone())), .Act(a) => .Some(.NotesDo(a)), _ => .None }
+        if go is .Some(msg) {
+            // The ground reaches past the word, which keeps its place in the line.
+            at(mut v, "$key$i", x - 4.0, y, w + 8.0, NOTE_LINE, ui.StyleId.none()) { mut v =>
+                v.button_box("go", s, .Fill, .Fill, v.style(ui.Style {
+                    font: ui.Font.aligned(TEXT_PT, ui.FACE_MEDIUM, .Center), color: .Some(mixed(p, p.accent, seen)), text_trim: .Cap, bg: .Some(p.pane), hover_bg: .Some(ui.Color.over_srgb(p.pane, p.accent, 0.16)), pressed_bg: .Some(ui.Color.over_srgb(p.pane, p.accent, 0.26))
+                    radius: 5.0, pad: ui.Insets.zero(), focus_for: v.scope_id().child("go")
+                }), msg.clone())
+            }
+            continue
+        }
+        if all[i].kind is .Plain { at(mut v, "$key$i", x, y, w + 2.0, NOTE_LINE, ui.StyleId.none()) { mut v => v.text_box("t", s, .Fill, .Hug, v.style(ui.Style { font: ui.Font { line_height: NOTE_LINE, ..ui.Font.sized(pt, face) }, color: .Some(mixed(p, ink, seen)) })) }; continue }
+        let st = v.style(ui.Style { bg: .Some(mixed(p, p.hover, seen)), radius: 4.5, border: .Some(mixed(p, p.line, seen)), border_w: 1.0 })
+        at(mut v, "$key$i", x, y + 1.5, w, 18.0, st) { mut v => center(mut v, "c") { mut v => v.text_box("t", s, .Fill, .Hug, middle_ink(mut v, SMALL_PT, ui.FACE_MEDIUM, mixed(p, p.text, seen))) } }
+    }
+}
+
+/// The picture over a version, made of what the app draws anyway. A version without one of its own has the app's icon.
+priv fn draw_cover(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, t: f32, p: Palette) {
+    // What comes next has the picture of the next release.
+    match if r.coming { "0.0.3" } else { r.version } {
+        "0.0.3" => cover_panes(mut v, w, t, p)
+        "0.0.2" => cover_programs(mut v, w, t, p)
+        _ => {
+            let size = 92.0 * (0.86 + 0.14 * landed(t / 0.5))
+            at(mut v, "app", (w - size) / 2.0, (COVER_H - size) / 2.0, size, size, ui.StyleId.none()) { mut v => app_picture(u, mut v, u.cfg.app_icon, size) }
+        }
+    }
+}
+
+/// Four panes, and a pointer that drags the point where they meet.
+priv fn cover_panes(mut v: ui.View<Msg>, w: f32, t: f32, p: Palette) {
+    let stops: [(f32, f32); 5] = [(0.5, 0.5), (0.64, 0.36), (0.38, 0.62), (0.57, 0.64), (0.5, 0.5)]
+    let (cx, cy) = stops[0]
+    for i in 1..stops.len() {
+        let k = eased((t - 0.7 - (i - 1).to_f32() * 1.5) / 1.15)
+        cx += (stops[i].0 - stops[i - 1].0) * k
+        cy += (stops[i].1 - stops[i - 1].1) * k
+    }
+    let (m, bottom): (f32, f32) = (16.0, COVER_H + 14.0)
+    let (mx, my) = (std.f32.round((m + (w - m * 2.0) * cx) * 2.0) / 2.0, std.f32.round((m + (bottom - m) * cy) * 2.0) / 2.0)
+    let half = GAP / 2.0
+    let all: [(str, f32, f32, f32, f32); 4] = [("claude", m, m, mx - half, my - half), ("nvim", mx + half, m, w - m, my - half), ("vite", m, my + half, mx - half, bottom), ("lazygit", mx + half, my + half, w - m, bottom)]
+    for i in 0..all.len() {
+        let (program, x0, y0, x1, y1) = all[i]
+        cover_pane(mut v, "pane$i", program, x0, y0, x1 - x0, y1 - y0, i, p)
+    }
+    // It comes in, and leaves when it is done.
+    let shown = part((t - 0.25) / 0.3) * (1.0 - part((t - 7.0) / 0.4))
+    if shown > 0.0 {
+        let ring = 26.0 * (0.7 + 0.3 * shown)
+        at(mut v, "grip", mx - ring / 2.0, my - ring / 2.0, ring, ring, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.ground, p.accent, shown)), corners: .Circle })) { mut v => center(mut v, "c") { mut v => icon(mut v, "g", .Move, 15.0, ui.Color.over_srgb(p.ground, p.on_accent, shown), 1.6) } }
+    }
+}
+
+priv fn cover_pane(mut v: ui.View<Msg>, key: str, program: str, x: f32, y: f32, w: f32, h: f32, n: u64, p: Palette) {
+    at(mut v, key, x, y, w, h, v.style(ui.Style { bg: .Some(if n == 0 { p.pane } else { p.pane_idle }), radius: PANE_R, border: .Some(if n == 0 { p.pane_edge } else { p.pane_edge_idle }), border_w: 1.0, clip_children: true })) { mut v =>
+        tile(mut v, "tile", 9.0, 8.0, TILE_W, TILE_H, badge(program), program, p, p.pane, 1.0)
+        at(mut v, "name", 37.0, 7.0, std.f32.max(1.0, w - 44.0), 21.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", program_name(program), "", std.f32.max(1.0, w - 44.0), TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.pane) }
+        // Lines of text, too small to read.
+        let wide: [f32; 6] = [0.62, 0.38, 0.74, 0.5, 0.3, 0.66]
+        for i in 0..wide.len() {
+            let ink = ui.Color.over_srgb(p.pane, if (i + n) % 4 == 1 { p.accent } else { p.text }, 0.2)
+            at(mut v, "l$i", 11.0, 39.0 + i.to_f32() * 12.0, 220.0 * wide[(i + n * 2) % wide.len()], 5.0, v.style(ui.Style { bg: .Some(ink), corners: .Capsule })) { mut v => v.decorative() }
+        }
+    }
+}
+
+priv fn program_name(program: str) -> str { match program { "claude" => "Claude Code", "nvim" => "Neovim", "vite" => "Vite", _ => "Lazygit" } }
+
+/// Rows of program icons that glide past each other and come to rest.
+priv fn cover_programs(mut v: ui.View<Msg>, w: f32, t: f32, p: Palette) {
+    let rows: [[str; 12]; 3] = [
+        ["pi", "python", "amp", "deno", "copilot", "ruby", "goose", "node", "crush", "swift", "kimi", "lua"]
+        ["claude", "docker", "qwen", "nvim", "ollama", "k9s", "codex", "lazygit", "grok", "btop", "gemini", "vite"]
+        ["java", "droid", "kotlin", "cline", "gh", "kilo", "julia", "openclaw", "elixir", "kiro", "tmux", "cursor-agent"]
+    ]
+    let (size, step): (f32, f32) = (44.0, 60.0)
+    // Fast at first, then slower and slower.
+    let left = (1.0 - landed(t / 8.0)) * 260.0
+    for r in 0..rows.len() {
+        // Enough icons for the whole way. Without the way still to go, they are in the middle.
+        let all = (w / step).to_u64() + 3
+        let from = (w - step * all.to_f32() + step - size) / 2.0 + (if r == 1 { left } else { -left }) - (if r == 1 { 300.0 } else { 0.0 })
+        for i in 0..all + 10 {
+            let x = from + i.to_f32() * step
+            if x < 0.0 || x > w { continue }
+            let b = badge(rows[r][i % 12])
+            at(mut v, "p$r:$i", x, 14.0 + r.to_f32() * 56.0, size, size, v.style(ui.Style { bg: .Some(solid(b.bg)), radius: 11.0, border: .Some(ui.Color.over_srgb(solid(b.bg), if p.dark { solid(0xFFFFFF) } else { solid(0x000000) }, 0.12)), border_w: 1.0 })) { mut v =>
+                center(mut v, "c") { mut v => icon(mut v, "g", b.icon, 27.0, solid(b.ink), 1.4) }
+            }
+        }
+    }
+    // They come out of the ground at one side and go into it at the other.
+    let (plain, soft): (f32, f32) = (size, 56.0)
+    let clear = p.ground.with_alpha(0.0)
+    for i in 0..2u64 {
+        let x = if i == 0 { 0.0 } else { w - plain }
+        at(mut v, "side$i", x, 0.0, plain, COVER_H, v.style(ui.Style { bg: .Some(p.ground) })) { mut v => v.decorative() }
+        at(mut v, "soft$i", if i == 0 { plain } else { w - plain - soft }, 0.0, soft, COVER_H, v.style(ui.Style { gradient: .Some(ui.Gradient { from: if i == 0 { p.ground } else { clear }, to: if i == 0 { clear } else { p.ground }, vertical: false }) })) { mut v => v.decorative() }
+    }
 }

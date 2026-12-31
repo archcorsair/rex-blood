@@ -9,19 +9,26 @@ const COMING: str = "Next"
 @derive(Copy, Eq, Show)
 pub enum LineKind { Heading, Point, Text }
 
-/// A paragraph without its Markdown. `lead` is the bold start of a point.
+/// A paragraph without its Markdown, except for the marks of `code`. `lead` is the bold start of a point.
 @derive(Eq, Show)
 pub struct Line { pub kind: LineKind, pub lead: str = "", pub text: str = "" }
 
 @derive(Eq, Show)
-pub struct Release { pub version: str, pub lines: Vec<Line> = [] }
+pub struct Release {
+    pub version: str
+    /// Such as December 31, 2026. Empty if the changelog has none.
+    pub date: str = ""
+    /// Nobody released it yet. Then `version` is that of the build which has it.
+    pub coming: bool = false
+    pub lines: Vec<Line> = []
+}
 
 /// What changed in `version` and in all before it, the newest first. A build that was never released gets the newest text.
 pub fn notes(version: str) -> Vec<Release> needs { http.Client } fails { Trouble } {
     if is_version(version) && changelog(tag_of(version))? is .Some(text) {
         let list = read_changelog(text)
         // A build of a change or for a new Rex has what was new by then, under no version of its own.
-        if !list.is_empty() && list[0].version == COMING { list[0].version = version.clone() }
+        if !list.is_empty() && list[0].version == COMING { list[0].version = version.clone(); list[0].coming = true }
         return list
     }
     read_changelog(changelog("HEAD")? ?? fail Trouble { why: "GitHub has no release notes." })
@@ -43,7 +50,7 @@ fn read_changelog(text: str) -> Vec<Release> {
     let goes_on = false
     for raw in text.lines() {
         let l = raw.trim()
-        if l.starts_with("## ") { out.push(Release { version: l[3..].trim().clone() }); goes_on = false; continue }
+        if l.starts_with("## ") { let (name, date): (str, str) = (l[3..].trim().clone(), ""); let k = name.find(" - ") ?? name.len(); if k < name.len() { date = day(name[k + 3..].clone()); name = name[..k].clone() }; out.push(Release { version: name, date }); goes_on = false; continue }
         if out.is_empty() { continue }
         let n = out.len() - 1
         if l.is_empty() { goes_on = false; continue }
@@ -66,9 +73,19 @@ fn read_changelog(text: str) -> Vec<Release> {
     out
 }
 
-/// Text without the marks for bold, code and links.
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// 2026-12-31 in words.
+priv fn day(s: str) -> str {
+    let parts = s.split("-")
+    if parts.len() != 3 { return "" }
+    let (y, m, d) = (std.num.parse_u64(parts[0]) ?? 0, std.num.parse_u64(parts[1]) ?? 0, std.num.parse_u64(parts[2]) ?? 0)
+    if y == 0 || m == 0 || m > 12 || d == 0 || d > 31 { "" } else { "${MONTHS[m - 1]} $d, $y" }
+}
+
+/// Text without the marks for bold and links.
 priv fn plain(s: str) -> str {
-    let out = s.replace("**", "").replace("`", "")
+    let out = s.replace("**", "")
     loop {
         let m = out.find("](") ?? break
         let a = out[..m].rfind("[") ?? break
