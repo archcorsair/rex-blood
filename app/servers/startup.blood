@@ -1,0 +1,93 @@
+/// Terminals that run the startup command, until they have shown that they stay. One that can't start, or ends at once, gets
+/// the default shell in its place, so nobody is left without a terminal.
+namespace app
+
+struct Trial {
+    call: u64, host: str, method: str
+    /// The same call for the default shell.
+    plain: str
+    name: str, session: str
+    why: Purpose = .Asked
+    block: str = ""
+    /// Set by the answer. Before it comes, the sessions and panes that ended meanwhile, in case it names one of them.
+    until_ns: u64 = 0
+    ended: Vec<(str, str)> = []
+    /// The default shell was asked for.
+    replaced: bool = false
+}
+
+/// A program that ends sooner than this did not work.
+const TRIAL_NS: u64 = 2_000_000_000
+
+/// Notes that the next call is one for the startup command, if it is.
+fn Live.watch_startup(mut l: Live, u: Ui, host: str, method: str, payload: str) {
+    let part = u.startup_part(host)
+    if part.is_empty() || !payload.contains(part) || l.wire(host) is .None { return }
+    l.trials.push(Trial { call: l.next_call, host: host.clone(), method: method.clone(), plain: without_startup(payload, part), name: model.clean_line(u.startup_words()[0]), session: text_field(payload, "session_id") })
+}
+
+/// Takes the answer to such a call. True when the default shell was asked for instead.
+fn Live.startup_answered(mut l: Live, mut u: Ui, call: u64, result: Result<str, link.CallError>, now: u64) -> bool {
+    let (.Some(i), .Some(k)) = (l.trials.find_index({ t => t.call == call }), l.waiting.find_index({ x => x.call == call })) else { return false }
+    let t = l.trials[i].clone()
+    t.why = l.waiting[k].why.clone()
+    match result {
+        .Ok(text) => {
+            t.until_ns = now + TRIAL_NS
+            if t.method == rexapi.SessionCreateRequest.METHOD { t.session = model.clean_line(text_field(text, "session_id")) } else { t.block = made_block(text) }
+            let early = std.mem.replace(mut t.ended, [])
+            let host = t.host.clone()
+            l.trials[i] = t
+            for e in early { l.startup_ended(mut u, host, e.0, e.1, now) }
+            false
+        }
+        .Err(e) => {
+            drop_at(mut l.trials, i)
+            // Without an answer from the server the terminal may be there.
+            if !(e is .Api(_)) { return false }
+            drop_at(mut l.waiting, k)
+            u.tell_default_shell("Could not open ${t.name}")
+            l.later.insert(0, Later { host: t.host, method: t.method, payload: t.plain, why: t.why }) ?? ()
+            true
+        }
+    }
+}
+
+/// The pane that a new tab or split has.
+priv fn made_block(text: str) -> str {
+    if (try std.json.decode<rexapi.SessionNewSplitResponse>(text)) is .Ok(r) && r.block_ids is .Some(all) && !all.is_empty() && all[0] is .Some(b) { model.clean_line(b) } else { "" }
+}
+
+/// The program of a terminal ended, or a session has no tab. If it was the startup command, the default shell comes in its
+/// place. A quick failure leaves its pane open, so the person can read why.
+fn Live.startup_ended(mut l: Live, mut u: Ui, host: str, session: str, block: str, now: u64) {
+    l.trials.retain({ t => t.until_ns == 0 || now < t.until_ns })
+    // A new session has only this one.
+    let .Some(i) = l.trials.find_index({ t => t.until_ns > 0 && !t.replaced && t.host == host && (if t.block.is_empty() { t.session == session } else { t.block == block }) }) else {
+        for t in mut l.trials { if t.until_ns == 0 && t.host == host { t.ended.push((session.clone(), block.clone())) } }
+        return
+    }
+    l.trials[i].replaced = true
+    let t = l.trials[i].clone()
+    u.tell_default_shell("${t.name} ended right away")
+    let next = Later { host: t.host, method: t.method, payload: t.plain, why: t.why }
+    if next.method == rexapi.SessionCreateRequest.METHOD {
+        // The session is still there, without a tab.
+        let layout: str = if (try std.json.decode<rexapi.SessionCreateRequest>(next.payload)) is .Ok(r) && r.initial_windows is .Some(w) && !w.is_empty() { w[0].layout.clone() } else { "" }
+        next = Later { host: host.clone(), method: rexapi.SessionNewWindowRequest.METHOD, payload: std.json.encode(rexapi.SessionNewWindowRequest { session_id: session.clone(), layout, focus: .Some(true) }), why: .Asked }
+    }
+    l.later.insert(0, move next) ?? ()
+}
+
+/// Whether a session without a tab is about to get one with the default shell.
+fn Live.gets_shell(l: Live, host: str, session: str) -> bool { l.trials.any({ t => t.host == host && t.session == session && (t.replaced || t.until_ns == 0) }) }
+
+/// The terminal whose program an event says has ended, by session and pane. It says something else of a pane that somebody
+/// closes. The first of the two events can be missed: it only goes to those attached to the session.
+fn ended_in(ev: rexapi.Event) -> Option<(str, str)> {
+    match ev {
+        .Session { session_id, event: .Terminal { block_id, event: .ChildExited(_) } } => .Some((session_id.clone(), model.clean_line(block_id)))
+        .Session { session_id, event: .BlockClosed(b) } if (b.reason ?? "") == "exit" => .Some((session_id.clone(), model.clean_line(b.block_id)))
+        _ => .None
+    }
+}

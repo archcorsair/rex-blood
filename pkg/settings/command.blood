@@ -1,0 +1,33 @@
+/// A command as people type it.
+namespace settings
+
+/// The words of a command, split and unquoted as a shell does it, with ~ as the home folder. Nothing else in it means anything:
+/// there are no variables and no pipes. None if a quote or what follows a backslash is missing.
+pub fn command_words(line: str, home: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let word: str = ""
+    // An empty pair of quotes is a word too.
+    let (begun, tilde, single, double, escaped) = (false, false, false, false, false)
+    for c in line.chars() {
+        if escaped {
+            // In double quotes a backslash is an ordinary letter before most others.
+            if double && !(c == '"' || c == '\\' || c == '$' || c == '`') { word.push("\\") }
+            word.push_char(c)
+            escaped = false
+        } else if c == '\\' && !single { escaped = true; begun = true } else if c == '\'' && !double { single = !single; begun = true } else if c == '"' && !single { double = !double; begun = true } else if (c == ' ' || c == '\t') && !single && !double {
+            if begun { out.push(at_home(word, tilde, home)) }
+            word = ""
+            begun = false
+            tilde = false
+        } else {
+            if c == '~' && !begun { tilde = true }
+            word.push_char(c)
+            begun = true
+        }
+    }
+    if escaped || single || double { return .None }
+    if begun { out.push(at_home(word, tilde, home)) }
+    .Some(out)
+}
+
+priv fn at_home(word: str, tilde: bool, home: str) -> str { if tilde && !home.is_empty() && (word == "~" || word.starts_with("~/")) { "$home${word[1..]}" } else { word.clone() } }

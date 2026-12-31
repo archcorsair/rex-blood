@@ -51,6 +51,44 @@ test "a close in another session waits until the server has attached us" {
     }
 }
 
+test "a startup command that can't start or ends at once leaves the default shell" {
+    provide { std.sys.Host } {
+        let u = Ui.new(1240.0, 780.0)
+        load_demo(mut u, 1_000_000_000)
+        u.cfg.startup_command = "\"my shell\" -l"
+        let l = a_live("/none")
+        l.wires.push(Wire { id: "1", num: 1, endpoint: "unix:///none" })
+        for made in [("session.new_window", "{\"window_id\":\"w\",\"block_ids\":[\"b\"],\"revision\":1}"), ("session.create", "{\"session_id\":\"harbor\"}")] {
+            // Refused, ended before and after the answer, and stayed.
+            for how in 0..4 {
+                u.shell_fault = ""
+                l.trials = []
+                l.later = []
+                if made.0 == "session.create" { u.new_session_in("1", "", "/tmp") } else { u.run(.NewTab, "") }
+                assert !u.out.is_empty()
+                let .Call { method, payload, .. } = u.out[u.out.len() - 1].clone() else { assert false; return }
+                assert method == made.0 && payload.contains("\"options\":{\"shell\":\"none\",\"command\":[\"my shell\",\"-l\"],\"cwd\":")
+                l.watch_startup(u, "1", method, payload)
+                l.waiting = [Waiting { call: l.next_call, host: "1", why: .Asked }]
+                if how == 1 { l.startup_ended(mut u, "1", "harbor", "b", 5) }
+                let refused = l.startup_answered(mut u, l.next_call, if how == 0 { .Err(.Api(wire.ApiError { code: "bad_request", message: "not found", status: 400 })) } else { .Ok(made.1.clone()) }, 5)
+                assert refused == (how == 0)
+                l.startup_ended(mut u, "1", "tide", "other", 6)
+                // Its session must not close for want of a tab meanwhile.
+                assert l.gets_shell("1", "harbor") == (how == 1)
+                if how > 1 { l.startup_ended(mut u, "1", "harbor", "b", if how == 2 { 7 } else { 6 + TRIAL_NS }) }
+                assert l.later.len() == (if how == 3 { 0u64 } else { 1u64 }) && u.shell_fault.is_empty() == (how == 3)
+                if how < 3 {
+                    assert l.later[0].method == (if how == 0 { made.0 } else { "session.new_window" }) && l.later[0].payload.contains("\"options\":{\"cwd\":")
+                    assert !l.later[0].payload.contains("my shell") && (how == 0 || l.later[0].payload.contains("\"session_id\":\"harbor\""))
+                }
+            }
+        }
+        // Another computer keeps its own default.
+        assert u.startup_part("2").is_empty()
+    }
+}
+
 fn copies(mut u: Ui) -> Vec<str> {
     let got: Vec<str> = []
     for o in move std.mem.replace(mut u.out, []) { if move o is .Copy(s) { got.push(s) } }

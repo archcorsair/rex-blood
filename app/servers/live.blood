@@ -85,6 +85,8 @@ struct Live {
     waiting: Vec<Waiting> = []
     /// Questions about panes, sent a few at a time.
     later: Vec<Later> = []
+    /// New terminals with the startup command.
+    trials: Vec<Trial> = []
     /// Files for terminals on other machines.
     to_send: Vec<ToSend> = []
     drops: Vec<Delivery> = []
@@ -228,6 +230,7 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
             if event is .TailscaleStatusChanged && id == u.server.host { l.ask_server(u) }
             if event is .KeymapChanged(c) && !u.keymaps.any({ k => k.host == id && c.hash == .Some(k.hash.clone()) }) { l.ask_keymap(id) }
             if event is .Session { event: .BlockOwnerChanged(c), .. } && u.pane_ix(id, c.block_id) is .Some(k) { u.set_owner(k, c.owner.clone() ?? "") }
+            if ended_in(event) is .Some(e) { l.startup_ended(mut u, id, e.0, e.1, now) }
             let fx = u.m.apply_event(id, event)
             l.on_effects(mut u, mut w, move fx)
             l.close_unplaced(mut u, mut w)
@@ -238,7 +241,7 @@ fn Live.on_link(mut l: Live, mut u: Ui, mut w: Wires, move ev: link.Event, now: 
         .Forwarded { forward, port, block, .. } => u.forward_ready(id, forward, port, block)
         .ForwardEnded { forward, fault, .. } => u.forward_over(id, forward, fault)
         .Reply { call, result, .. } => {
-            l.on_reply(mut u, call, move result)
+            if !l.startup_answered(mut u, call, result, now) { l.on_reply(mut u, call, move result) }
             // Before anything opens again: a tab that went to another session has the same blocks there.
             for c in std.mem.replace(mut l.closed, []) {
                 if l.wire(c.0) is .Some(k) { let _ = w.client.send(.CloseTerminal { host: l.wires[k].num, block: c.1.clone() }) }
@@ -355,6 +358,7 @@ fn Want.holds(w: Want, u: Ui) -> bool { w.since == (if w.made { u.moves } else {
 fn Live.forget_calls(mut l: Live, id: str) {
     l.waiting.retain({ x => x.host != id })
     l.later.retain({ x => x.host != id })
+    l.trials.retain({ x => x.host != id })
 }
 
 /// Lets go of the streams of panes no tab shows. The server ends them when a tab closes, and Undo
@@ -421,7 +425,7 @@ fn Live.on_effects(mut l: Live, mut u: Ui, mut w: Wires, move fx: Vec<model.Effe
                 if l.wire(host) is .Some(i) { let _ = w.client.send(.CloseTerminal { host: l.wires[i].num, block: block.clone() }) }
                 u.drop_pane(host, block)
             }
-            .Emptied { host, session } => if u.cfg.closing_last_tab is .CloseSession && l.opened.contains((host.clone(), session.clone())) {
+            .Emptied { host, session } => if u.cfg.closing_last_tab is .CloseSession && !l.gets_shell(host, session) && l.opened.contains((host.clone(), session.clone())) {
                 l.ask(host, "session.list_blocks", std.json.encode(rexapi.SessionListBlocksRequest { session_id: session.clone() }), .Emptied(session.clone()))
             }
             .Attention { host, block, activity, msg, told } => {
@@ -562,6 +566,7 @@ fn Live.on_reply(mut l: Live, mut u: Ui, call: u64, move result: Result<str, lin
             let .Some(h) = u.m.host_ix(host) else { return }
             let sid = model.clean_line(v.session_id ?? "")
             let .Some(s) = u.m.hosts[h].session_ix(sid) else { return }
+            if u.m.hosts[h].sessions[s].tabs.is_empty() { l.startup_ended(mut u, host, sid, "", u.now_ns) }
             for b in model.session_blocks(u.m.hosts[h].sessions[s]) {
                 if !before.contains(b) { l.ask_about(host, sid, b, u.m.hosts[h]) }
                 // Closed and brought back before we saw it go.
@@ -608,9 +613,11 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         // A window apart keeps its focus to itself, also for what it makes.
         .Call { host, method, payload } if u.m.is_apart(host, text_field(payload, "session_id")) && (method.starts_with("session.focus_") || payload.contains("\"focus\":true")) => {
             if method.starts_with("session.focus_") { return }
-            l.call(mut w, host, method, payload.replace("\"focus\":true", "\"focus\":false"), if method.starts_with("session.new_") { .Made } else { .Asked })
+            let quiet = payload.replace("\"focus\":true", "\"focus\":false")
+            l.watch_startup(u, host, method, quiet)
+            l.call(mut w, host, method, quiet, if method.starts_with("session.new_") { .Made } else { .Asked })
         }
-        .Call { host, method, payload } => l.call(mut w, host, method, payload, match method {
+        .Call { host, method, payload } => { l.watch_startup(u, host, method, payload); l.call(mut w, host, method, payload, match method {
             "session.create" | "client.undo_close" => .Show(u.moves)
             "session.focus_window" | "session.focus_block" => {
                 let ses = text_field(payload, "session_id")
@@ -624,7 +631,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             "client.action" => .Acted(text_field(payload, "action"))
             _ if method.starts_with("server.pairing.") => .Pairing
             _ => .Asked
-        })
+        }) }
         .CloseLast(t) => if t is .Tab { host, session, .. } | .Pane { host, session, .. } {
             l.call(mut w, host, "session.list_blocks", std.json.encode(rexapi.SessionListBlocksRequest { session_id: session.clone() }), .Last(t.clone()))
         }

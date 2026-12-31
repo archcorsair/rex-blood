@@ -33,6 +33,7 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
     u.folded = place.was.folded.clone()
     u.muted = place.was.muted.clone()
     u.home = ctx.home.clone()
+    if !o.demo { u.shells = login_shells() }
     if !o.demo { for name in DESKTOP_VARS { if std.sys.Env.var(name) is .Some(val) { u.desk_env.push((name.clone(), val)) } } }
     // Rex's own apps set it too: `rex app` in a terminal starts the program it names.
     if !o.demo && (try std.sys.Fs.resolve("/proc/self/exe")) is .Ok(me) { u.desk_env.push(("REX_APP", me)) }

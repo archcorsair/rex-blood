@@ -277,6 +277,7 @@ fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
     match key {
         "font" => u.font_choices()
         "font_style" => u.style_choices()
+        "startup_command" => u.shell_choices()
         "zoom" => {
             let now = num_text(u.cfg.zoom)
             let all: Vec<(str, str)> = []
@@ -619,6 +620,9 @@ fn page_terminal(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     on_off(u, mut v, "cursor_blink", c.cursor_blink, w, p)
     on_off(u, mut v, "copy_on_select", c.copy_on_select, w, p)
     on_off(u, mut v, "programs_may_copy", c.programs_may_copy, w, p)
+    choice(u, mut v, "startup_command", w, p)
+    let odd = settings.command_words(c.startup_command, "") is .None
+    setting_now(u, mut v, "startup_custom", if odd { "The end of a quote is missing" } else { setting_row("startup_custom").note }, w, p, words_w) { mut v => words(mut v, "startup_command", "Your default shell", c.startup_command, words_w, p) }
     setting(u, mut v, "session_folder", w, p, words_w) { mut v => words(mut v, "session_folder", "Home folder", c.session_folder, words_w, p) }
 }
 

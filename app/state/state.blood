@@ -169,6 +169,8 @@ pub struct Ui {
     pub colors: str = ""
     /// The home folder on this computer.
     pub home: str = ""
+    /// The shells on it, by their paths.
+    pub shells: Vec<str> = []
     /// What other starts of the program asked for, and until when each waits for its host.
     pub errands: Vec<(Errand, Option<u64>)> = []
     pub sidebar_open: bool = true
@@ -333,6 +335,8 @@ pub struct Ui {
     /// Ports of other hosts that lead here, and how many there ever were, which numbers them.
     pub forwards: Vec<Forward> = []
     pub forwarded: u64 = 0
+    /// The last one about a startup command that didn't work.
+    pub shell_fault: str = ""
     pub update: Updates = Updates {}
     pub whats_new: Notes = Notes {}
     pub guide: Guide = Guide {}

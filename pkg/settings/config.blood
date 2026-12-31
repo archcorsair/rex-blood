@@ -73,6 +73,8 @@ pub struct Config {
     pub bold_bright: BoldBright = .Off
     /// Where new sessions start. Empty is the home folder.
     pub session_folder: str = ""
+    /// What new terminals on this computer run, as somebody would type it. Empty is the default shell.
+    pub startup_command: str = ""
     /// The socket of the SSH agent that has the keys, or empty for the one the desktop started.
     pub ssh_agent: str = ""
     /// For how many seconds Undo Close can bring something back. With 0 it ends at once.
@@ -279,6 +281,7 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "improve_contrast" => set_bool(mut c.improve_contrast, val)
         "bold_bright" => { if val == "off" { c.bold_bright = .Off } else if val == "always" { c.bold_bright = .Always } else if val == "light_themes" { c.bold_bright = .LightThemes } else if val == "dark_themes" { c.bold_bright = .DarkThemes } else { return false }; true }
         "session_folder" => { c.session_folder = typed_line(val); true }
+        "startup_command" => { c.startup_command = typed_line(val); true }
         "ssh_agent" => { let path: str = typed_line(val).trim(); if !path.is_empty() && !path.starts_with("/") && !path.starts_with("~/") { return false }; c.ssh_agent = path; true }
         "undo_close" => { let .Some(s) = read_secs(val) else { return false }; c.undo_close = s; true }
         "notify_waiting" => set_bool(mut c.notify_waiting, val)

@@ -9,6 +9,7 @@ priv fn load_state(mut u: Ui, move m: model.State, now: u64) {
     u.m = m
     u.wall = DEMO_NOW
     u.server = demo_server()
+    u.shells = ["/usr/bin/bash", "/usr/bin/fish", "/usr/bin/zsh"]
     u.panes = []
     for h in u.m.hosts {
         for id in h.blocks.keys() {
@@ -248,6 +249,8 @@ fn open_scene(mut u: Ui, name: str) {
         "settings-shortcuts" => u.settings_page = .Shortcuts
         "settings-record" => { u.settings_page = .Shortcuts; u.set_keys([("new_tab", .Some("ctrl+shift+y")), ("close_tab", .Some(""))]); u.apply(.Record(.RenameTab)) }
         "settings-search" => u.apply(.Seek("cursor"))
+        "settings-startup" => { u.cfg.startup_command = "fish --login"; u.settings_page = .Terminal; u.apply(.Seek("shell")) }
+        "startup-failed" => { u.apply(.Dismiss); u.tell_default_shell("Could not open fish"); u.land_toasts() }
         "settings-server" => u.settings_page = .Server
         "settings-pair" => { u.settings_page = .Server; u.apply(.Pair) }
         "settings-pair-middle" => { u.settings_page = .Server; u.apply(.Pair); u.apply(.PairTo(1)); u.pair.from_ns = 0 }

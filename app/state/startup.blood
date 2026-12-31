@@ -1,0 +1,40 @@
+/// What a new terminal on this computer runs: the default shell, another one, or a command of the person's own.
+namespace app
+
+/// The startup command by words. Without any it is the default shell.
+fn Ui.startup_words(u: Ui) -> Vec<str> {
+    let line: str = u.cfg.startup_command.trim()
+    // One that can't be read is no program's name either, so the server refuses it and the person hears of it.
+    settings.command_words(line, u.home) ?? [line]
+}
+
+/// The part of a new terminal's options that says what runs in it. Other computers keep their own default.
+fn Ui.startup_part(u: Ui, host: str) -> str {
+    let here = if u.m.host_ix(host) is .Some(h) { u.m.hosts[h].kind is .Local } else { false }
+    let all = if here { u.startup_words() } else { [] }
+    if all.is_empty() { return "" }
+    // A server that starts again brings back a shell, but not a command.
+    if all.len() == 1 { "\"shell\":${std.json.encode(all[0])}" } else { "\"shell\":\"none\",\"command\":${std.json.encode(all)}" }
+}
+
+/// The same call for the default shell.
+fn without_startup(payload: str, part: str) -> str { payload.replace("$part,", "").replace(part, "") }
+
+/// The choices of the setting: the shells of this computer, by name unless two have the same one.
+fn Ui.shell_choices(u: Ui) -> (str, Vec<(str, str)>) {
+    let now: str = u.cfg.startup_command.trim()
+    let out: Vec<(str, str)> = [("Default", "")]
+    for s in u.shells {
+        let name = split_path(s).1
+        out.push((if u.shells.count({ o => split_path(o).1 == name }) > 1 { s.clone() } else { name }, shell_word(s, "")))
+    }
+    if !out.any({ c => c.1 == now }) { out.push(("Custom", now.clone())) }
+    (now, out)
+}
+
+/// Says that the default shell runs in place of the startup command.
+fn Ui.tell_default_shell(mut u: Ui, what: str) {
+    u.toast = what.clone()
+    u.shell_fault = what.clone()
+    u.dirty = true
+}

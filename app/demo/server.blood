@@ -127,7 +127,8 @@ fn demo_agent(chosen: str) -> hosts.AgentLook {
 fn Demo.new_block(mut d: Demo, mut u: Ui, h: u64, cwd: str) -> str {
     d.made += 1
     let id = "x${d.made}"
-    put(mut u.m.hosts[h], DemoBlock { id: id.clone(), program: "bash", cwd: cwd.clone() })
+    let runs = if u.m.hosts[h].kind is .Local { u.startup_words() } else { [] }
+    put(mut u.m.hosts[h], DemoBlock { id: id.clone(), program: if runs.is_empty() { "bash" } else { split_path(runs[0]).1 }, cwd: cwd.clone() })
     let term = ui.terminal.PaneState.new(24, 80, if u.dark() { .Dark } else { .Light })
     let theme = u.term_theme()
     let dark = u.dark()

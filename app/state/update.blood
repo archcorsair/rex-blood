@@ -144,6 +144,8 @@ fn block_call<T: rexapi.Method + std.Json>(mut u: Ui, host: str, session: str, b
 /// the desktop. A server that started before the desktop did can't tell it.
 fn Ui.shell_layout(u: Ui, host: str, cwd: str) -> str {
     let options: Vec<str> = []
+    let runs = u.startup_part(host)
+    if !runs.is_empty() { options.push(runs) }
     if !cwd.is_empty() { options.push("\"cwd\":${std.json.encode(cwd)}") }
     let here = if u.m.host_ix(host) is .Some(h) { u.m.hosts[h].kind is .Local } else { false }
     if here && !u.desk_env.is_empty() {

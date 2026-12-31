@@ -58,6 +58,17 @@ test "every setting key parses its own default" {
     }
 }
 
+test "a command is split and unquoted as a shell does it" {
+    let all: Vec<(str, Vec<str>)> = [
+        ("  fish  --login ", ["fish", "--login"]), ("'/opt/my shell/fish' -C \"echo \\\"hi  there\\\" it's\"", ["/opt/my shell/fish", "-C", "echo \"hi  there\" it's"])
+        ("a\\ b '' \"\" c''d", ["a b", "", "", "cd"]), ("\"a\\n\\\\\" 'b\\'", ["a\\n\\", "b\\"]), ("~/bin/x ~ '~/y' a~ ~z", ["/home/mira/bin/x", "/home/mira", "~/y", "a~", "~z"]), ("", [])
+    ]
+    for x in all { assert command_words(x.0, "/home/mira") == .Some(x.1.clone()) }
+    for bad in ["fish 'x", "fish \"x", "fish \\", "'a\"b"] { assert command_words(bad, "") is .None }
+    let odd = "fish -C \"echo 'a # b' \\\"c\\\"\""
+    assert Config.parse(edit_key("", "startup_command", odd, true)).config.startup_command == odd
+}
+
 test "theme files of Ghostty and iTerm are read, and bad ones say why" {
     let .Ok(t) = read_theme("# mine\nfont-size = 13\nbackground = \"#fafafa\"\nforeground=#222\npalette = 1=#ff0000\npalette = 200=#nonsense\ncursor-color = cell-foreground\ncursor-text = 0000ff\nselection-background = #232323\n") else { assert false; return }
     assert !t.dark && t.c[0] == 0xFAFAFA && t.c[1] == 0x222222 && t.c[5] == 0xFF0000 && t.cursor_text == .Some(0x0000FF)

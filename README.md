@@ -328,6 +328,7 @@ force_cursor_shape = false  # true: programs can't
 cursor_thickness = 2        # 0.5 to 3
 improve_contrast = false    # true: text that is hard to tell from its background gets lighter or darker
 bold_bright = "off"         # bold text uses the bright colors: "always", "light_themes" or "dark_themes"
+startup_command = "fish --login"  # what new tabs, splits and sessions on this computer run; empty is your default shell
 session_folder = "~/code"   # where new sessions start; ~ works on this computer only
 confirm_close = "auto"      # asks when a program is running; or "always", "never"
 closing_last_tab = "close_session"  # or "keep_session", which leaves it with no tabs
@@ -373,6 +374,7 @@ Changes to the file apply when you save
 - Slanted text needs a font with a real italic, and emoji fonts in the COLRv1 and SVG formats are skipped
 - Arabic letters in a terminal are not joined
 - Shortcuts from `init.lua` don't work in copy mode, and `rex.client.perform` can't reach this app
+- When the Rex server restarts, terminals with a startup command that has arguments come back with your default shell
 - A change to Plasma's title bar buttons shows after you restart the app
 - Notifications make no sound on Plasma before 6.4
 - A port is forwarded only by a click on a link, and links to names such as `app.localhost` open without a forward

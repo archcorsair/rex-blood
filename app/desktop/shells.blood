@@ -1,0 +1,23 @@
+/// The shells of this computer.
+namespace app
+
+/// In the list of login shells, but nobody can type anything there.
+const NO_SHELLS: [str; 4] = ["nologin", "false", "git-shell", "systemd-home-fallback-shell"]
+const SHELLS_MAX: u64 = 32
+
+/// The shells in `/etc/shells` that are there. The same one in /bin and /usr/bin counts once.
+fn login_shells() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let seen: Vec<(str, str)> = []
+    for l in read_file("/etc/shells").lines() {
+        let path: str = l.trim()
+        let name = split_path(path).1
+        if !path.starts_with("/") || model.clean_line(path) != path || NO_SHELLS.any({ n => n == name }) || out.len() >= SHELLS_MAX { continue }
+        let real = std.sys.Fs.resolve(path) ?? continue
+        let st = std.sys.Fs.stat(real) ?? continue
+        if st.mode & 0o170000 != 0o100000 || st.mode & 0o111 == 0 || seen.contains((name.clone(), real.clone())) { continue }
+        seen.push((name, real))
+        out.push(path)
+    }
+    out
+}
