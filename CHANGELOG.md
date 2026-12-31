@@ -7,6 +7,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### New
 
+- **Get shown around:** `Getting Started` in the main menu points out what's worth knowing first. A new install opens with a page that finds your Rex server
 - **Resize panes in both directions at once:** Drag the point where the gaps between panes meet
 - **Read what's new in the app:** `What's New` shows what changed in each version. You can read it before you install an update, and click the settings and actions it names
 - **Browse files next to your terminal:** `Open File Browser` starts in the folder of your pane, and opens files in a viewer. It needs Rex 1.1.0 or newer

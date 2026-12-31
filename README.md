@@ -145,9 +145,9 @@ else made never looks by itself. Adjust how often you want to check in: `Setting
 
 # Connect
 
-Rex Blood opens the server on your own computer. To add another, choose `Add Host` in the main menu at the
-top left. It lists the machines on your tailnet that run Rex, if Tailscale is installed on this computer. You can also type an
-address:
+Rex Blood opens the server on your own computer, and can start it if it isn't running. `Getting Started` in the main menu shows
+you around. To add another server, choose `Add Host` in the main menu at the top left. It lists the machines on your tailnet that
+run Rex, if Tailscale is installed on this computer. You can also type an address:
 
 | Address | Connects over |
 | --- | --- |
