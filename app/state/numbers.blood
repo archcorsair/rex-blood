@@ -1,0 +1,57 @@
+/// The keys that go to each tab, shown on the tabs while the rest of their shortcut is held.
+namespace app
+
+/// How long Alt, or Ctrl and Shift, are held before the keys show. Other shortcuts are typed faster.
+const NUMBERS_NS: u64 = 450_000_000
+
+/// Follows what is held. A key that goes to no tab hides the keys until something else is held.
+fn Ui.hold_mods(mut u: Ui, ev: ui.engine.HostEvent) {
+    let k = ev.kind
+    if k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT {
+        if u.numbers && u.shortcut(ev) is .Some(a) && tab_at(a) is .Some(_) { return }
+        u.hide_numbers()
+        return
+    }
+    if k == ui.engine.EV_BLUR || k == ui.engine.EV_DOWN { u.held = settings.Chord {}; u.hide_numbers(); return }
+    if k != ui.engine.EV_MODS { return }
+    let m = ui.terminal.mods_from_host_for(ev.mods, .Other)
+    let now = settings.Chord { ctrl: m.ctrl, shift: m.shift, alt: m.alt, super_key: m.super_key }
+    if now == u.held { return }
+    u.held = now
+    u.hide_numbers()
+    if u.overlay is .None && u.keys.binds.any({ b => tab_at(b.act) is .Some(_) && b.chord.held_with(now) }) { u.numbers_ns = .Some(u.now_ns + NUMBERS_NS) }
+}
+
+priv fn settings.Chord.held_with(c: settings.Chord, held: settings.Chord) -> bool { settings.Chord { key: 0, ..c } == held }
+
+fn Ui.hide_numbers(mut u: Ui) {
+    u.numbers_ns = .None
+    if u.numbers { u.numbers = false; u.dirty = true }
+}
+
+fn Ui.tick_numbers(mut u: Ui, now: u64) {
+    if !(u.overlay is .None) { u.hide_numbers() }
+    if u.numbers_ns is .Some(at) && now >= at { u.numbers_ns = .None; u.numbers = true; u.dirty = true }
+}
+
+/// The key that goes to tab `i` of a session with `n`, while they show. Empty for one that has none.
+fn Ui.tab_key(u: Ui, host: str, session: str, i: u64, n: u64) -> str {
+    if !u.numbers || host != u.m.host || session != u.m.session { return "" }
+    for last in [false, true] {
+        for b in u.keys.binds {
+            let .Some(at) = tab_at(b.act) else { continue }
+            if (b.act == .LastTab) != last || !b.chord.held_with(u.held) || b.chord.key >= settings.NAMED_BASE { continue }
+            if (if last { n - 1 } else { at }) == i { return std.text.ascii_upper_str(settings.Chord { key: b.chord.key }.show()) }
+        }
+    }
+    ""
+}
+
+/// Which tab an action goes to. For the last one, any number does.
+priv fn tab_at(a: settings.Action) -> Option<u64> {
+    match a {
+        .Tab1 => .Some(0), .Tab2 => .Some(1), .Tab3 => .Some(2), .Tab4 => .Some(3), .Tab5 => .Some(4), .Tab6 => .Some(5), .Tab7 => .Some(6), .Tab8 => .Some(7)
+        .LastTab => .Some(8)
+        _ => .None
+    }
+}

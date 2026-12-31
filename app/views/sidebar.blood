@@ -297,7 +297,7 @@ fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: mode
         v.on_click(Msg.ClickTab { host: h.id.clone(), session: s.id.clone(), tab: t.id.clone() })
         v.describe(if on || picked is .Some(_) { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, title.text())
         let programs = tab_programs(h, t)
-        at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0 + (if programs.len() > 1 { 1.0 } else { 0.0 }), tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, true) }
+        at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0 + (if programs.len() > 1 { 1.0 } else { 0.0 }), tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, true, u.tab_key(h.id, s.id, s.tabs.find_index({ x => x.id == t.id }) ?? s.tabs.len(), s.tabs.len())) }
         let done = h.tab_progress(t)
         let working = act is .Working || done is .Some(_)
         // Titles line up whatever the number of tiles.

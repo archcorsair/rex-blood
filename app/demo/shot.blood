@@ -169,6 +169,7 @@ fn open_scene(mut u: Ui, name: str) {
         "sized" => {
             for p in mut u.panes { if p.block == "a1" || p.block == "a3" { p.owner = "c2"; p.sent = .Some(vt.GridSize { cols: 60, rows: 20 }) } }
         }
+        "tab-numbers" => { u.held = settings.Chord { alt: true }; u.numbers = true }
         "card" => {
             let more = [("", model.Activity.Working, "", "Adding the unsubscribe link"), ("a", .Working, "Find every place that sends a push message", ""), ("b", .Working, "Run the alert tests", "")]
             if u.m.hosts[0].blocks.get_cloned("a1") is .Some(b) {

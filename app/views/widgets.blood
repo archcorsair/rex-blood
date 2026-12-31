@@ -94,8 +94,8 @@ fn tiles_width(n: u64) -> f32 { TILE_W + std.f32.min(n.to_f32(), 2.0) * 5.0 }
 
 /// The program tiles of a tab: the focused pane in front, up to two others behind it, and a status
 /// dot. `ground` is what they sit on; it draws the thin gap between them. The others peek out to
-/// the right in the top bar and upward in the sidebar, where titles must line up.
-fn tiles(mut v: ui.View<Msg>, key: str, programs: [str], act: model.Activity, p: Palette, ground: ui.Color, upward: bool = false) {
+/// the right in the top bar and upward in the sidebar, where titles must line up. `number` covers the front one.
+fn tiles(mut v: ui.View<Msg>, key: str, programs: [str], act: model.Activity, p: Palette, ground: ui.Color, upward: bool = false, number: str = "") {
     let more = if programs.is_empty() { 0u64 } else { std.num.min<u64>(2, programs.len() - 1) }
     let w = tiles_width(if upward { 0 } else { more })
     v.stack(key, ui.Box.fixed(w + 4.0, TILE_H + 8.0)) { mut v =>
@@ -110,7 +110,11 @@ fn tiles(mut v: ui.View<Msg>, key: str, programs: [str], act: model.Activity, p:
             i -= 1
         }
         if !programs.is_empty() { tile(mut v, "front", 0.0, 4.0, TILE_W, TILE_H, badge(programs[0]), programs[0], p, ground, 1.0) }
-        if activity_ink(act, p) is .Some(ink) {
+        if !number.is_empty() {
+            at(mut v, "number", 0.0, 4.0, TILE_W, TILE_H, v.style(ui.Style { bg: .Some(p.accent), radius: 6.0 })) { mut v =>
+                center(mut v, "in") { mut v => v.text_box("l", number, .Fill, .Hug, middle_ink(mut v, 11.0, ui.FACE_SEMIBOLD, p.on_accent)) }
+            }
+        } else if activity_ink(act, p) is .Some(ink) {
             // Centered on the front tile's top right corner.
             at(mut v, "dot", TILE_W - 5.5, 1.5, 9.0, 9.0, v.style(ui.Style { bg: .Some(ground), corners: .Circle })) { mut v => v.decorative() }
             at(mut v, "dot_in", TILE_W - 4.0, 3.0, 6.0, 6.0, v.style(ui.Style { bg: .Some(ink), corners: .Circle })) { mut v => v.decorative() }

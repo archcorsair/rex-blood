@@ -7,6 +7,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### New
 
+- **Tab numbers:** Hold `Alt` or `Ctrl+Shift` and each tab shows the number that takes you there
 - **Drop folders and files into your shell on another computer:** They're copied into the folder you're in and their paths are typed for you, without replacing anything that's already there. Rex 1.1.0 or higher required
 - **Minimize floating panes:** Click the minus in the header or press `Ctrl+Alt+M`, and the pane waits in the lower right corner until you click it. The ones you minimized in Rex on another device show up there too
 - **Answer questions from scripts:** When a Rex script asks for text or a choice with `rex.ui.input` or `rex.ui.pick`, you can answer it right in the app

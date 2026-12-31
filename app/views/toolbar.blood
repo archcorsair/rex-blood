@@ -188,7 +188,7 @@ priv fn draw_tab(u: Ui, mut v: ui.View<Msg>, h: u64, s: u64, i: u64, x: f32, w: 
         let in_h = TAB_H - 4.0
         let show_text = w >= TAB_TEXT_MIN
         let left: f32 = if show_text { 9.0 } else { std.f32.round((w - tw) / 2.0) }
-        at(mut v, "tiles", left, (in_h - TILE_H) / 2.0 - 4.0, tw + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground) }
+        at(mut v, "tiles", left, (in_h - TILE_H) / 2.0 - 4.0, tw + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, false, u.tab_key(host.id, ses.id, i, ses.tabs.len())) }
         if show_text {
             let done = host.tab_progress(tab)
             let working = act is .Working || done is .Some(_)

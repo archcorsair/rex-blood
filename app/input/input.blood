@@ -28,6 +28,7 @@ pub fn Ui.on_event(mut u: Ui, ev: ui.engine.HostEvent, ime: str) -> bool {
     let k = ev.kind
     u.now_ns = std.num.max(u.now_ns, ev.t_ns)
     if k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT || k == ui.engine.EV_COMMIT || k == ui.engine.EV_DOWN { u.stop_glide() }
+    u.hold_mods(ev)
     if k == ui.engine.EV_KEY && (ev.a == ui.engine.HOST_KEY_BACK || ev.a == ui.engine.HOST_KEY_FORWARD) { u.on_side_button(ev); return false }
     if k == ui.engine.EV_KEY || k == ui.engine.EV_TEXT { return u.on_key(ev) }
     if k == ui.engine.EV_PREEDIT || k == ui.engine.EV_COMMIT { return u.on_ime(ev, ime) }

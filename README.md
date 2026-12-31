@@ -187,7 +187,7 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Keys | Action |
 | --- | --- |
 | Ctrl+Shift+T, Ctrl+Alt+W | New tab, close tab |
-| Ctrl+Tab, Ctrl+Shift+1 to 8, Ctrl+Shift+9 | Next tab, go to that tab, go to the last tab. Alt with the number works too |
+| Ctrl+Tab, Ctrl+Shift+1 to 8, Ctrl+Shift+9 | Next tab, go to that tab, go to the last tab. Alt with the number works too. Hold the modifier and the tabs show their numbers |
 | Alt+D, Alt+Shift+D, Ctrl+Shift+D | Split right, split down, split the longer side |
 | Alt+arrow, Alt+], Alt+[ | Move to the pane beside, the next, the previous |
 | Ctrl+Alt+[, Ctrl+Alt+] | Back to the pane you were in before, in any tab, session or host, and forward again. The side buttons of a mouse do the same, unless the program under the pointer uses the mouse. With Shift they always do |

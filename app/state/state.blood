@@ -250,6 +250,10 @@ pub struct Ui {
     /// What scripts ask, the first one first, and the row at the top of its list.
     pub asks: Vec<Question> = []
     pub ask_top: u64 = 0
+    /// The modifiers that are held, when the keys of the tabs show for them, and whether they do.
+    pub held: settings.Chord = settings.Chord {}
+    pub numbers_ns: Option<u64> = .None
+    pub numbers: bool = false
     /// The window should close.
     pub closing: bool = false
     /// The last pointer move went to the drawn controls.

@@ -48,8 +48,8 @@ Something looks as if it should work, or another client did something this app c
 
 ## Smaller or rarer
 
-- Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, buttons for back and forward, a filter by host, preview pictures of tabs, tab
-  numbers and shortcut hints while a modifier is held
+- Tabs and sidebar: tab bar at the bottom or on the right, toolbar hidden until the pointer comes near, buttons for back and forward, a filter by host, preview pictures of tabs,
+  shortcut hints while a modifier is held
 - Terminal: selection colors, cursor effects, a font size per pane, copies that a program sends through the server, programs that read the clipboard, touch screens, pinch and
   swipe
 - Windows and desktop: whole interface zoom, transparent background, tray icon
