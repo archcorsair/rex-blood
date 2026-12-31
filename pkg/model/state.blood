@@ -133,6 +133,8 @@ pub struct State {
     pub hosts: Vec<Host> = []
     pub host: str = ""
     pub session: str = ""
+    /// The one session this window is for, by its label, or empty. Others stay out of the list.
+    pub only: str = ""
     pub apart: Option<Apart> = .None
 }
 
@@ -151,6 +153,9 @@ pub struct Apart {
     pub front: str = ""
     pub held: Vec<str> = []
 }
+
+/// Whether a session with this label is none of this window's business.
+fn State.leaves_out(s: State, label: str) -> bool { !s.only.is_empty() && label != s.only }
 
 pub fn State.host_ix(s: State, id: str) -> Option<u64> { s.hosts.find_index({ h => h.id == id }) }
 pub fn Host.session_ix(h: Host, id: str) -> Option<u64> { h.sessions.find_index({ x => x.id == id }) }

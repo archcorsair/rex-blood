@@ -287,6 +287,13 @@ fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
         }
         "confirm_close" => (match u.cfg.confirm_close { .Auto => "auto", .Always => "always", .Never => "never" }, [("Auto", "auto"), ("Always", "always"), ("Never", "never")])
         "closing_last_tab" => (match u.cfg.closing_last_tab { .CloseSession => "close_session", .KeepSession => "keep_session" }, [("Close session", "close_session"), ("Keep session", "keep_session")])
+        "quick_terminal_edge" => (match u.cfg.quick_terminal_edge { .Top => "top", .Bottom => "bottom", .Left => "left", .Right => "right" }, [("Top", "top"), ("Bottom", "bottom"), ("Left", "left"), ("Right", "right")])
+        "quick_terminal_host" => {
+            let all: Vec<(str, str)> = [("This computer", "")]
+            for h in u.m.hosts { if is_saved(h.id) { all.push((h.name.clone(), h.id.clone())) } }
+            // The host may be gone from the list, and then this computer has it.
+            (if all.any({ a => a.1 == u.cfg.quick_terminal_host }) { u.cfg.quick_terminal_host.clone() } else { "" }, all)
+        }
         "bold_bright" => (match u.cfg.bold_bright { .Off => "off", .Always => "always", .LightThemes => "light_themes", .DarkThemes => "dark_themes" }, [("Off", "off"), ("Always", "always"), ("Light themes", "light_themes"), ("Dark themes", "dark_themes")])
         "undo_close" => (settings.secs_text(u.cfg.undo_close), [("Off", "off"), ("30 s", "30s"), ("1 min", "1m"), ("5 min", "5m")])
         "update_channel" => (match u.cfg.update_channel { .Release => "release", .Tip => "tip" }, [("Releases only", "release"), ("Tip", "tip")])
@@ -621,8 +628,34 @@ fn page_behavior(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     choice(u, mut v, "undo_close", w, p)
     on_off(u, mut v, "focus_follows_mouse", u.cfg.focus_follows_mouse, w, p)
     on_off(u, mut v, "open_at_login", u.cfg.open_at_login, w, p)
+    quick_rows(u, mut v, w, p)
     let bw = row_button_w(mut v, "Open")
     setting_now(u, mut v, "config_file", u.config_path, w, p, bw) { mut v => row_button(mut v, "b", "Open", p, false, .OpenConfig) }
+}
+
+priv fn quick_rows(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
+    let (c, q) = (u.cfg.clone(), u.quick_info.clone())
+    setting_now(u, mut v, "quick_terminal", if q.plain && c.quick_terminal { "On this desktop it is a normal window that comes to the front" } else { setting_row("quick_terminal").note }, w, p, SWITCH_W) { mut v => switch(u, mut v, "quick_terminal", "Quick terminal", c.quick_terminal, p) }
+    // The keys, or a button that helps to get some.
+    let note: str = if !c.quick_terminal { "Turn on the quick terminal first" } else { match q.portal {
+        .Unknown => "Asking the desktop"
+        .Missing => "Give $QUICK_COMMAND a shortcut in the desktop's keyboard settings"
+        .Canceled => "Choose it, or give $QUICK_COMMAND one in the desktop's settings"
+        .Ready => if q.keys.is_empty() { "None yet. Choose it in the desktop's shortcut settings, under Rex Blood" } else { "Change it in the desktop's shortcut settings" }
+    } }
+    let label: str = if !c.quick_terminal { "" } else if q.portal is .Missing { "Copy Command" } else if q.portal is .Canceled { "Choose" } else { q.keys.clone() }
+    let button = c.quick_terminal && q.portal is .Missing | .Canceled
+    let kw = if label.is_empty() { 0.0 } else if button { row_button_w(mut v, label) } else { std.f32.min(line_width(mut v, label, TEXT_PT, ui.FACE_REGULAR) + 2.0, 200.0) }
+    setting_now(u, mut v, "quick_terminal_keys", note, w, p, kw) { mut v =>
+        if button { row_button(mut v, "b", label, p, false, if q.portal is .Missing { .CopyText(QUICK_COMMAND) } else { .QuickKeys }) } else if !label.is_empty() {
+            at(mut v, "k", 0.0, 3.0, kw, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", label, "", kw, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.pane) }
+        }
+    }
+    choice(u, mut v, "quick_terminal_host", w, p)
+    on_off(u, mut v, "quick_terminal_hides", c.quick_terminal_hides, w, p)
+    choice(u, mut v, "quick_terminal_edge", w, p)
+    setting(u, mut v, "quick_terminal_width", w, p, STEPPER_W) { mut v => stepper(mut v, "quick_terminal_width", "quick terminal width", c.quick_terminal_width, 5.0, settings.QUICK_MIN, 100.0, " %", p) }
+    setting(u, mut v, "quick_terminal_height", w, p, STEPPER_W) { mut v => stepper(mut v, "quick_terminal_height", "quick terminal height", c.quick_terminal_height, 5.0, settings.QUICK_MIN, 100.0, " %", p) }
 }
 
 fn page_notifications(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {

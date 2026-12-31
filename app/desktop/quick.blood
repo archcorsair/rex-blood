@@ -1,0 +1,406 @@
+/// The quick terminal's own process. It starts hidden and stays, so its window shows at once, also after the last normal
+/// window closed. Hidden it draws nothing and has no terminal open; only the connection to its host stays.
+/// Its shortcut comes from the desktop's portal. Where there is none, a shortcut of the person's runs `rex-blood --quick`
+/// again, which finds this process by its name on the session bus.
+namespace app
+
+const QUICK_ID: str = "${APP_ID}.Quick"
+const SHORTCUTS: str = "org.freedesktop.portal.GlobalShortcuts"
+/// The shortcut's name for the portal.
+const QUICK_KEY: str = "quick-terminal"
+
+/// Where asking the portal for the shortcut stands.
+@derive(Copy, Eq)
+enum QuickStep { Off, Opening, Asking }
+
+/// What the portal gave us: the session that the shortcut belongs to, and its keys as the desktop writes them.
+struct QuickHold { step: QuickStep = .Off, request: str = "", session: str = "", info: QuickInfo = QuickInfo {} }
+
+/// Says who we are, which the portal wants to hear before anything else, and listens for the shortcut.
+fn Desktop.start_quick(mut d: Desktop) {
+    d.keys = .Some(QuickHold {})
+    let me = dbus.Writer.new()
+    me.text(APP_ID)
+    let none = me.open(8)
+    me.shut(none)
+    d.call(.Quiet, dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: "org.freedesktop.host.portal.Registry", member: "Register", sig: "sa{sv}" }, me)
+    for name in ["Activated", "ShortcutsChanged"] {
+        let w = dbus.Writer.new()
+        w.text("type='signal',interface='$SHORTCUTS',member='$name'")
+        d.call(.Quiet, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "AddMatch", sig: "s" }, w)
+    }
+}
+
+/// Takes the name by which other starts find this one. False when another quick terminal has it, and nothing without a bus.
+fn Desktop.own_quick(mut d: Desktop, mut u: Ui) -> Option<bool> needs { std.sys.Net, std.sys.Clock } {
+    let w = dbus.Writer.new()
+    w.text(QUICK_ID)
+    // Without waiting in line for it.
+    w.u32(4)
+    d.call(.Own, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "RequestName", sig: "su" }, w)
+    d.await_answer(mut u)
+    d.handed
+}
+
+fn Desktop.await_answer(mut d: Desktop, mut u: Ui) needs { std.sys.Net, std.sys.Clock } {
+    d.handed = .None
+    d.send()
+    let until = std.sys.Clock.now() + HAND_OVER_NS
+    while d.handed is .None && d.fd is .Some(_) && std.sys.Clock.now() < until { d.drain(mut u); std.sys.Clock.sleep(std.time.millis(3)) }
+}
+
+/// Lets the quick terminal that runs show or hide itself. False when it doesn't answer.
+fn Desktop.toggle_quick(mut d: Desktop, mut u: Ui, token: str) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let w = dbus.Writer.new()
+    let more = w.open(8)
+    if !token.is_empty() { w.entry_text("activation-token", token) }
+    w.shut(more)
+    d.call(.HandOver, dbus.Target { dest: QUICK_ID, path: APP_PATH, iface: APP_IFACE, member: "Activate", sig: "a{sv}" }, w)
+    d.await_answer(mut u)
+    d.handed == .Some(true)
+}
+
+/// Tells the quick terminal, if one runs, to look at the settings or to ask for its shortcut.
+fn Desktop.tell_quick(mut d: Desktop, what: str) needs { std.sys.Net } {
+    let w = dbus.Writer.new()
+    w.text(what)
+    // No arguments, and nothing about the desktop.
+    w.u32(0)
+    let none = w.open(8)
+    w.shut(none)
+    d.call(.Quiet, dbus.Target { dest: QUICK_ID, path: APP_PATH, iface: APP_IFACE, member: "ActivateAction", sig: "sava{sv}" }, w)
+    d.send()
+}
+
+/// What another process asks the quick terminal for. False when it is nothing we know.
+fn take_quick(mut u: Ui, m: dbus.Message) -> bool {
+    if m.iface != APP_IFACE || m.body.is_empty() { return false }
+    if m.member == "Activate" { u.out.push(.Quick(text_entry(m.body[0], "activation-token"))); return true }
+    if m.member != "ActivateAction" { return false }
+    if m.body[0] == .Text("look") { u.out.push(.QuickLook) } else if m.body[0] == .Text("keys") { u.out.push(.QuickKeys) } else { return false }
+    true
+}
+
+/// Asks the portal for the shortcut. The desktop shows its own dialog when it doesn't know it yet.
+fn Desktop.ask_quick_keys(mut d: Desktop) needs { std.sys.Net } {
+    let w = dbus.Writer.new()
+    let options = w.open(8)
+    w.entry_text("handle_token", "rexblood${d.serial}")
+    w.entry_text("session_handle_token", "rexblood${d.serial}")
+    w.shut(options)
+    d.hold(.Opening, "")
+    d.call(.Keys, dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: SHORTCUTS, member: "CreateSession", sig: "a{sv}" }, w)
+    d.send()
+}
+
+priv fn Desktop.hold(mut d: Desktop, step: QuickStep, request: str) {
+    if move std.mem.replace(mut d.keys, .None) is .Some(k) {
+        k.step = step
+        k.request = request.clone()
+        d.keys = .Some(move k)
+    }
+}
+
+/// What came of asking, for Settings.
+priv fn Desktop.know(mut d: Desktop, portal: QuickPortal, keys: str) {
+    if move std.mem.replace(mut d.keys, .None) is .Some(k) {
+        k.info.portal = portal
+        k.info.keys = cut(model.clean_line(keys), 60)
+        d.keys = .Some(move k)
+    }
+}
+
+/// The portal took a question, and answers at this path. Without one it doesn't know shortcuts.
+fn Desktop.take_keys(mut d: Desktop, request: str) {
+    let .Some(k) = d.keys else { return }
+    let step = k.step
+    if request.is_empty() { d.hold(.Off, ""); d.know(.Missing, "") } else { d.hold(step, request) }
+}
+
+/// A signal about the shortcut. True when it was one.
+fn Desktop.quick_signal(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
+    let .Some(k) = d.keys else { return false }
+    let (step, session) = (k.step, k.session.clone())
+    if m.iface == REQUEST && m.member == "Response" && !k.request.is_empty() && m.path == k.request {
+        d.hold(.Off, "")
+        let fine = m.body.len() == 2 && m.body[0] == .Num(0)
+        if step is .Opening {
+            let path = if fine { text_entry(m.body[1], "session_handle") } else { "" }
+            if path.is_empty() { d.know(.Missing, "") } else { d.bind_quick(path) }
+        } else if fine { d.know(.Ready, keys_in(value_under(m.body[1], "shortcuts"))) } else { d.know(.Canceled, "") }
+        return true
+    }
+    if m.iface != SHORTCUTS { return false }
+    if session.is_empty() || m.body.len() < 2 || m.body[0] != .Text(session) { return true }
+    if m.member == "Activated" && m.body[1] == .Text(QUICK_KEY) { u.out.push(.Quick(if m.body.len() > 3 { text_entry(m.body[3], "activation_token") } else { "" })) }
+    if m.member == "ShortcutsChanged" { d.know(.Ready, keys_in(m.body[1])) }
+    true
+}
+
+priv fn Desktop.bind_quick(mut d: Desktop, session: str) {
+    if move std.mem.replace(mut d.keys, .None) is .Some(k) { k.session = session.clone(); d.keys = .Some(move k) }
+    let w = dbus.Writer.new()
+    w.text(session)
+    let all = w.open(8)
+    w.text(QUICK_KEY)
+    let about = w.open(8)
+    w.entry_text("description", "Show or hide the quick terminal")
+    w.shut(about)
+    w.shut(all)
+    w.text("")
+    let options = w.open(8)
+    w.entry_text("handle_token", "rexblood${d.serial}")
+    w.shut(options)
+    d.hold(.Asking, "")
+    d.call(.Keys, dbus.Target { dest: PORTAL, path: PORTAL_PATH, iface: SHORTCUTS, member: "BindShortcuts", sig: "oa(sa{sv})sa{sv}" }, w)
+}
+
+priv fn value_under(v: dbus.Value, name: str) -> dbus.Value {
+    if v is .List(all) { for x in all { if x is .Entry(kv) && kv.len() == 2 && kv[0] is .Text(k) && k == name { return kv[1].clone() } } }
+    .Nothing
+}
+
+/// The keys of our shortcut in the portal's list, as the desktop writes them.
+priv fn keys_in(v: dbus.Value) -> str {
+    if v is .List(all) { for x in all { if x is .Entry(kv) && kv.len() == 2 && kv[0] == .Text(QUICK_KEY) { return text_entry(kv[1], "trigger_description") } } }
+    ""
+}
+
+/// For a normal window: starts the quick terminal when it is turned on, tells it about its settings, and reads for Settings
+/// what it says about its shortcut.
+struct QuickWatch { path: str, was: Option<(bool, str)> = .None, looked_ns: u64 = 0, stamp: i64 = -1 }
+
+fn QuickWatch.follow(mut q: QuickWatch, mut u: Ui, mut d: Desktop, now: u64) needs { std.sys.Net, std.sys.Process, std.sys.Fs } {
+    let next = (u.cfg.quick_terminal, u.cfg.quick_terminal_host.clone())
+    if q.was != .Some(next.clone()) {
+        let first = q.was is .None
+        q.was = .Some(next)
+        // One that runs already is found by its name, and the new one ends at once.
+        if u.cfg.quick_terminal { let _ = start_app(["--quick-hidden"]) }
+        if !first { d.tell_quick("look") }
+    }
+    if !u.cfg.quick_terminal || !(u.overlay is .Settings || u.on_settings) || now < q.looked_ns + CONFIG_LOOK_NS { return }
+    q.looked_ns = now
+    let stamp = file_stamp(q.path)
+    if stamp == q.stamp { return }
+    q.stamp = stamp
+    u.quick_info = QuickInfo.parse(read_file(q.path))
+    u.dirty = true
+}
+
+/// Opens the window hidden, over the others if the desktop has layers for that, else as a normal one.
+fn Win.open_quick(mut u: Ui) -> Win needs { ui.WindowHost, ui.LinuxHost, ui.WaylandHost } {
+    ui.set_window_defaults(ui.WindowDefaults { app_id: APP_ID, decorations: decorations_for(u), corner_radius: WINDOW_R, shadow: true, quit_chord: false, fullscreen_keys: false })
+    let theme = if u.dark() { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let sh = ui.Window.open_layer(u.w, u.h, "Quick Terminal", theme, QUICK_MODE, layer_for(u.cfg))
+    let plain = !sh.uses_layer_shell()
+    if plain {
+        sh.close()
+        sh = ui.Window.open(u.w, u.h, "Quick Terminal", theme, .Standard { start_hidden: true })
+        let _ = sh.set_min_size(420.0, 260.0)
+    }
+    u.quick = .Some(Quick { plain })
+    let w = Win.on(move sh, u)
+    w.set_up(mut u)
+    w
+}
+
+const QUICK_MODE: ui.SurfaceMode = .FloatingPanel { start_hidden: true }
+
+/// Above everything, full-screen windows too, in the middle of its edge. Panels keep their place.
+priv fn layer_for(c: settings.Config) -> ui.WaylandOptions {
+    let o = ui.WaylandOptions { layer: .Some(.Overlay) }
+    match c.quick_terminal_edge { .Top => o.top = .Some(0), .Bottom => o.bottom = .Some(0), .Left => o.left = .Some(0), .Right => o.right = .Some(0) }
+    o
+}
+
+/// Brings it up, on the screen in use.
+fn Win.show_quick(mut w: Win, mut u: Ui, token: str) needs { ui.WindowHost, ui.LinuxHost, ui.WaylandHost } {
+    let plain = u.quick is .Some(q) && q.plain
+    if !(u.quick is .Some(q) && q.shown) {
+        w.follow(mut u)
+        if plain { w.sh.set_visible(true) } else { w.sh.show_layer(QUICK_MODE, layer_for(u.cfg), u.cfg.quick_terminal_width.to_u32(), u.cfg.quick_terminal_height.to_u32()) }
+        w.first = true
+        // Its size is news by now, and how far it slides depends on it.
+        if !w.turn(mut u, 0) { u.closing = true; return }
+        u.claim = true
+    }
+    if !token.is_empty() || plain { let _ = w.sh.activate(token) }
+    u.slide_quick(true)
+}
+
+/// Takes it off the screen, and lets go of its terminals until it is back. Their last picture stays.
+fn Win.hide_quick(mut w: Win, mut l: Live, mut u: Ui, mut wires: Wires) needs { ui.WindowHost } {
+    w.sh.set_visible(false)
+    if move std.mem.replace(mut u.quick, .None) is .Some(q) { u.quick = .Some(Quick { plain: q.plain, wait_ns: q.wait_ns }) }
+    u.active = false
+    u.close_overlay()
+    u.sync_focus()
+    for i in 0..u.panes.len() {
+        if u.panes[i].sent is .None { continue }
+        if l.wire(u.panes[i].host) is .Some(x) { let _ = wires.client.send(.CloseTerminal { host: l.wires[x].num, block: u.panes[i].block.clone() }) }
+        u.panes[i].forget()
+    }
+}
+
+/// How a process ends that another one takes over from: not, hidden, or on screen. `Again` is hidden too, after
+/// something that can happen to the next one as well.
+@derive(Copy, Eq)
+enum QuickNext { Nothing, Hidden, Shown, Again }
+
+/// After `Again`, a process that ends sooner is not started once more, so that nothing goes around in circles.
+const QUICK_LIFE_NS: u64 = 10_000_000_000
+
+/// Runs the quick terminal, or shows and hides the one that runs. `show` is false for one that waits for its shortcut.
+fn run_quick(ctx: hosts.Context, state_dir: str, mut u: Ui, mut cfg: ConfigFile, show: bool) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix, std.os.Libc } {
+    if !show && !u.cfg.quick_terminal { return 0 }
+    let token = std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? ""
+    let desk = Desktop.open(ctx.uid, true)
+    let mine = desk.own_quick(mut u)
+    if mine == .Some(false) || (mine is .None && !show) {
+        let fine = !show || desk.toggle_quick(mut u, token)
+        desk.close()
+        if !fine { std.sys.Stdio.eprintln("rex-blood: the quick terminal doesn't answer.") }
+        return if fine { 0 } else { 1 }
+    }
+    u.m.only = QUICK_SESSION
+    let win = Win.open_quick(mut u)
+    if !win.sh.is_open() {
+        std.sys.Stdio.eprintln("rex-blood: can't open a window. Is WAYLAND_DISPLAY set?")
+        win.close()
+        desk.close()
+        return 1
+    }
+    // The layout and the session are the quick terminal's own from here on.
+    u.cfg.tabs = .Top
+    u.cfg.closing_last_tab = .CloseSession
+    if show { u.out.push(.Quick(token)) }
+    let since = std.sys.Clock.now()
+    let next = quick_loop(ctx, std.path.join(state_dir, "quick"), mut u, mut win, mut desk, mut cfg)
+    win.close()
+    desk.close()
+    if next is .Hidden | .Shown || (next is .Again && std.sys.Clock.now() > since + QUICK_LIFE_NS) { let _ = start_app([if next is .Shown { "--quick" } else { "--quick-hidden" }]) }
+    0
+}
+
+/// The saved host that its session is on, or this computer.
+priv fn Live.add_quick_host(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {
+    let here = l.ctx.local_endpoint().text()
+    let at: Option<u64> = if u.cfg.quick_terminal_host.is_empty() { .None } else { l.saved.index_of(u.cfg.quick_terminal_host) }
+    if at is .None { at = l.saved.with_endpoint(here) }
+    if at is .Some(i) {
+        let h = l.saved.hosts[i].clone()
+        l.add(mut u, mut w, h.id, h.label, h.endpoint, h.off, h.icon)
+        // Some hosts are only reached through the server on this computer.
+        if u.cfg.connect_through_tailscale { l.add_local(mut u, mut w) }
+    } else { l.add(mut u, mut w, LOCAL_HOST, "This computer", here) }
+    l.find_server(mut u)
+}
+
+priv fn quick_loop(ctx: hosts.Context, info_path: str, mut u: Ui, mut win: Win, mut desk: Desktop, mut cfg: ConfigFile) -> QuickNext needs { Desk, hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix, std.os.Libc } {
+    let client = try { link.start(link.Options { name: "Rex Blood", version: VERSION })? } catch {
+        _ => { std.sys.Stdio.eprintln("rex-blood: can't start the connection worker."); return .Nothing }
+    }
+    let worker = try { hosts.Worker.open(ctx)? } catch {
+        _ => { std.sys.Stdio.eprintln("rex-blood: can't start the host worker."); client.close(); return .Nothing }
+    }
+    let w = Wires { client, worker }
+    let l = Live { ctx: ctx.clone(), saved: hosts.HostList.load(ctx) }
+    l.follow_agent(mut u, mut w)
+    l.add_quick_host(mut u, mut w)
+    let host = u.cfg.quick_terminal_host.clone()
+    let was = QuickInfo.parse(read_file(info_path))
+    // Somebody who said no is asked again only when they want to.
+    if u.cfg.quick_terminal { if was.portal is .Canceled { desk.know(.Canceled, "") } else { desk.ask_quick_keys() } }
+    let wake_link = win.sh.watch_fd(w.client.fd())
+    let wake_hosts = win.sh.watch_fd(w.worker.fd())
+    let wake_desk = win.sh.watch_fd(desk.raw_fd())
+    // There once a login may ask something.
+    let wake_door: Option<ui.FdWake> = .None
+    let files = Files {}
+    let next = QuickNext.Nothing
+    loop {
+        let now = std.sys.Clock.now()
+        if wake_link is .Some(f) { let _ = f.rearm() }
+        if wake_hosts is .Some(f) { let _ = f.rearm() }
+        if wake_door is .None && w.worker.door_fd() is .Some(fd) { wake_door = win.sh.watch_fd(fd) }
+        if wake_door is .Some(f) { let _ = f.rearm() }
+        if desk.fd is .None && move std.mem.replace(mut wake_desk, .None) is .Some(f) { f.close() }
+        if wake_desk is .Some(f) { let _ = f.rearm() }
+        let more = l.drain(mut u, mut w, now)
+        while move w.worker.next() is .Some(e) { l.on_host_event(mut u, mut w, move e, now) }
+        desk.drain(mut u)
+        let up = u.quick is .Some(q) && q.shown
+        if up { let _ = cfg.look(mut u, now) }
+        l.follow_agent(mut u, mut w)
+        files.read_on(mut l, mut u, mut w, mut win)
+        let sending = l.send_drops(mut u, mut w)
+        l.save_downloads(mut u)
+        l.retry(mut u, mut w, now)
+        u.set_wall((std.time.wall_ns() / 1_000_000_000).to_u64())
+        if up { win.tick(mut u, now) } else { u.now_ns = now }
+        if u.quick_left() || u.keep_quick() { u.slide_quick(false) }
+        u.pump()
+        let work = u.next_work(std.VecDeque.new<Out>())
+        while move work.pop_front() is .Some(x) {
+            match move x {
+                .Quick(token) => {
+                    // One behind other windows comes to the front instead of going.
+                    let away = u.quick is .Some(q) && (!q.shown || q.leaving || (q.plain && !u.active))
+                    if !away { u.slide_quick(false); continue }
+                    cfg.looked_ns = 0
+                    let _ = cfg.look(mut u, now)
+                    if u.cfg.quick_terminal_host != host { next = .Shown } else { win.show_quick(mut u, token) }
+                }
+                .QuickLook => { cfg.looked_ns = 0; let _ = cfg.look(mut u, now) }
+                .QuickKeys => desk.ask_quick_keys()
+                .NewWindow => if !start_app([]) { u.toast = "Can't start another window."; u.dirty = true }
+                other => if move win.local(mut u, move other) is .Some(x) {
+                    if move files.local(mut l, mut u, mut win, move x) is .Some(x) {
+                        if move desk.local(mut u, mut cfg, LastPlace { path: "", given: QUICK_SESSION }, win.state, move x) is .Some(x) { l.perform(mut u, mut w, move x) }
+                    }
+                }
+            }
+            u.pump()
+            if !u.out.is_empty() || u.overlay is .Paste { .. } { work = u.next_work(move work) }
+        }
+        // The normal windows tell what programs want.
+        u.notes = []
+        if u.closing { u.closing = false; u.slide_quick(false) }
+        if u.tick_quick(now) { win.hide_quick(mut l, mut u, mut w) }
+        if desk.keys is .Some(k) {
+            let info = k.info.clone()
+            info.plain = u.quick is .Some(q) && q.plain
+            if info != was && !(info.portal is .Unknown) { was = info.clone(); let _ = write_file(info_path, info.text()) }
+        }
+        if !win.sh.is_open() { next = .Again }
+        let up = u.quick is .Some(q) && q.shown
+        if !up && next is .Nothing {
+            if !u.cfg.quick_terminal { break }
+            // Another host, a bus that went away, or a new version on the disk takes a new start.
+            let old = (std.sys.Fs.resolve("/proc/self/exe") ?? "").ends_with(" (deleted)")
+            if u.cfg.quick_terminal_host != host { next = .Hidden } else if old || (desk.has_bus && desk.fd is .None) { next = .Again }
+        }
+        if !(next is .Nothing) { break }
+        if up { win.follow(mut u); l.sync_panes(mut u, mut w, now) }
+        l.ask_more(mut w)
+        if up { win.paint(mut u, now) }
+        let done = std.sys.Clock.now()
+        let rest = std.num.min(if w.worker.is_asked() { std.num.min(l.rest(done), ASKED_MS) } else { l.rest(done) }, desk.rest(done))
+        if up { rest = std.num.min(std.num.min(rest, win.rest(u, done)), 1000) }
+        if u.quick_wake(done) is .Some(at) { rest = std.num.min(rest, (at - std.num.min(at, done)) / 1_000_000) }
+        if more || sending || files.reading is .Some(_) { rest = 0 }
+        if !win.turn(mut u, rest) { next = .Again; break }
+    }
+    files.close()
+    for d in u.downloads { if !d.part.is_empty() { std.sys.Fs.remove(d.part) ?? () } }
+    if move wake_link is .Some(f) { f.close() }
+    if move wake_hosts is .Some(f) { f.close() }
+    if move wake_desk is .Some(f) { f.close() }
+    if move wake_door is .Some(f) { f.close() }
+    win.sh.set_visible(false)
+    let Wires { client, worker } = move w
+    client.close()
+    worker.close()
+    if u.cfg.quick_terminal { next } else { .Nothing }
+}

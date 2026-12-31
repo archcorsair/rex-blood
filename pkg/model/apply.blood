@@ -99,7 +99,7 @@ pub fn State.apply_view(mut s: State, host: str, v: rexapi.SessionViewResponse) 
     let id = line(v.session_id)
     if id.is_empty() { return out }
     let si: u64 = if s.hosts[hi].session_ix(id) is .Some(i) { i } else {
-        if s.hosts[hi].sessions.len() >= MAX_SESSIONS { return out }
+        if s.hosts[hi].sessions.len() >= MAX_SESSIONS || s.leaves_out(line(v.label)) { return out }
         s.hosts[hi].sessions.push(Session { id: id.clone() })
         s.hosts[hi].sessions.len() - 1
     }
@@ -217,7 +217,7 @@ fn State.apply_sessions(mut s: State, host: str, list: rexapi.SessionListRespons
     if list.sessions is .Some(all) {
         for v in all {
             let id = clean_line(v.session_id)
-            if next.len() >= MAX_SESSIONS || id.is_empty() || next.any({ x => x.id == id }) { continue }
+            if next.len() >= MAX_SESSIONS || id.is_empty() || next.any({ x => x.id == id }) || s.leaves_out(clean_line(v.label)) { continue }
             let ses = if s.hosts[hi].session_ix(id) is .Some(k) { s.hosts[hi].sessions[k].clone() } else { Session { id: move id } }
             ses.label = clean_line(v.label)
             next.push(move ses)
@@ -273,7 +273,7 @@ pub fn State.apply_event(mut s: State, host: str, ev: rexapi.Event) -> Vec<Effec
         .SessionCreated(x) => {
             let id = clean_line(x.session_id)
             let known = s.hosts[hi].session_ix(id) is .Some(_)
-            if !id.is_empty() && !known && s.hosts[hi].sessions.len() < MAX_SESSIONS {
+            if !id.is_empty() && !known && s.hosts[hi].sessions.len() < MAX_SESSIONS && !s.leaves_out(clean_line(x.label)) {
                 // The event has no layout, and changes to one we never read are ignored.
                 out.push(.FetchView { host: host.clone(), session: id.clone() })
                 s.hosts[hi].sessions.push(Session { id: move id, label: clean_line(x.label) })

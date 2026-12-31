@@ -20,7 +20,7 @@ UI_LINUX_DEP_LIB("wayland-client");
 typedef struct {
     uint32_t layer, anchors;
     int32_t top, right, bottom, left, zone;
-    uint32_t keyboard, output;
+    uint32_t keyboard, output, share_w, share_h;
 } LayerRequest;
 static _Thread_local LayerRequest staged_layer;
 static _Thread_local bool has_staged_layer;
@@ -50,7 +50,8 @@ uint64_t blood_linux_layer_active(uint64_t handle) {
     BORROW_SHELL(s, handle);
     if (!s || s->dead || s->kind != UI_SURFACE_WAYLAND) return 0;
     WaylandRegistry *reg = wayland_registry(s);
-    return reg && reg->surface;
+    // A hidden one has no layer surface; showing it makes a new one.
+    return reg && reg->manager;
 }
 #endif
 
@@ -1400,6 +1401,58 @@ static void layer_apply(LinuxShell *s, WaylandRegistry *reg) {
     zwlr_layer_surface_v1_set_keyboard_interactivity(surface, keyboard);
 }
 
+// Gives the surface its place on a layer; the caller commits.
+static bool create_layer(LinuxShell *s, WaylandRegistry *reg) {
+    uint32_t index = reg->request.output;
+    struct wl_output *output = index < s->out_n ? s->wl_out[index] : NULL;
+    reg->surface = zwlr_layer_shell_v1_get_layer_surface(reg->manager, s->wl_surf,
+        output, reg->request.layer, reg->app_id);
+    if (!reg->surface || zwlr_layer_surface_v1_add_listener(reg->surface, &layer_l, s) < 0) return false;
+    layer_apply(s, reg);
+    return true;
+}
+
+static void destroy_layer(WaylandRegistry *reg) {
+    if (reg && reg->surface) { zwlr_layer_surface_v1_destroy(reg->surface); reg->surface = NULL; }
+}
+
+// Commits, and waits for the compositor to answer with a size.
+static bool wait_configured(LinuxShell *s) {
+    s->configured = false;
+    wl_surface_commit(s->wl_surf);
+    for (int i = 0; i < 50 && !s->configured; i++) {
+        if (wl_display_roundtrip(s->wl_dpy) < 0 || s->dead) { shell_die(s); return false; }
+    }
+    return s->configured;
+}
+
+// Shows a hidden layer surface afresh, on the output in use now. A share of the screen needs its size, which
+// only a surface anchored to all four edges is told. Nothing is on screen until a buffer is there.
+static bool show_layer(LinuxShell *s, WaylandRegistry *reg) {
+    destroy_layer(reg); // one that opened hidden still has its first
+    if (has_staged_layer) reg->request = staged_layer;
+    LayerRequest want = reg->request;
+    bool share = want.share_w > 0u && want.share_h > 0u;
+    if (share) reg->request.anchors = 15u;
+    bool ok = create_layer(s, reg);
+    reg->request = want;
+    if (!ok || !wait_configured(s)) return false;
+    if (!share) return true;
+    uint32_t w = s->surf_w * want.share_w / 100u, h = s->surf_h * want.share_h / 100u;
+    zwlr_layer_surface_v1_set_anchor(reg->surface, want.anchors);
+    reg->requested_w = w > 0u ? w : 1u;
+    reg->requested_h = h > 0u ? h : 1u;
+    zwlr_layer_surface_v1_set_size(reg->surface, reg->requested_w, reg->requested_h);
+    s->configured = false;
+    wl_surface_commit(s->wl_surf);
+    for (int i = 0; i < 10 && !s->configured; i++) {
+        if (wl_display_roundtrip(s->wl_dpy) < 0 || s->dead) { shell_die(s); return false; }
+    }
+    // Without an answer the first one stands, and the size is ours to choose.
+    if (!s->configured) wayland_set_surface(s, reg->requested_w, reg->requested_h);
+    return s->configured = true;
+}
+
 static void reg_global(void *d, struct wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
     WaylandRegistry *state = d;
     LinuxShell *s = state->shell;
@@ -1552,7 +1605,7 @@ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
     if (s->ti_mgr) { zwp_text_input_manager_v3_destroy(s->ti_mgr); s->ti_mgr = NULL; }
 #endif
     WaylandRegistry *reg = wayland_registry(s);
-    if (reg && reg->surface) zwlr_layer_surface_v1_destroy(reg->surface);
+    destroy_layer(reg);
     if (reg && reg->manager) {
         if (zwlr_layer_shell_v1_get_version(reg->manager) >= ZWLR_LAYER_SHELL_V1_DESTROY_SINCE_VERSION)
             zwlr_layer_shell_v1_destroy(reg->manager);
@@ -1643,12 +1696,7 @@ UI_LINUX_INTERNAL bool open_wayland(LinuxShell *s) {
             .keyboard = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND,
             .output = UINT32_MAX,
         };
-        uint32_t index = reg->request.output;
-        struct wl_output *output = index < s->out_n ? s->wl_out[index] : NULL;
-        reg->surface = zwlr_layer_shell_v1_get_layer_surface(reg->manager, s->wl_surf,
-            output, reg->request.layer, reg->app_id);
-        if (!reg->surface || zwlr_layer_surface_v1_add_listener(reg->surface, &layer_l, s) < 0) goto fail;
-        layer_apply(s, reg);
+        if (!create_layer(s, reg)) goto fail;
     } else if (!create_toplevel(s, reg->app_id)) {
         goto fail;
     }
@@ -1799,26 +1847,22 @@ UI_LINUX_INTERNAL uint64_t wayland_set_visible(LinuxShell *s) {
         // Unmapping resets the toplevel and voids any configure still on its way: acking one would
         // be a fatal error, so drop the object it is addressed to. Showing makes a new one.
         destroy_toplevel(s);
+        destroy_layer(reg);
         wl_surface_attach(s->wl_surf, NULL, 0, 0);
         wl_surface_commit(s->wl_surf);
         if (wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) { shell_die(s); return 0; }
         s->configured = false;
-    } else if (!s->configured) {
-        // Unmapping resets all layer state and hiding destroyed the toplevel. Replay the one or
-        // recreate the other before the empty remap commit.
+    } else if (!s->configured || (reg && reg->manager && has_staged_layer)) {
+        // Hiding destroyed the layer surface or the toplevel. Recreate it before the empty remap commit.
         if (!reg) goto fail;
-        if (reg->surface) layer_apply(s, reg);
-        else if (!create_toplevel(s, reg->app_id)) goto fail;
-        wl_surface_commit(s->wl_surf);
-        for (int i = 0; i < 50 && !s->configured; i++) {
-            if (wl_display_roundtrip(s->wl_dpy) < 0 || s->dead) { shell_die(s); goto fail; }
-        }
-        if (!s->configured) goto fail;
+        if (reg->manager) { if (!show_layer(s, reg)) goto fail; }
+        else if (!create_toplevel(s, reg->app_id) || !wait_configured(s)) goto fail;
     }
     return 1;
 fail:
     ui_shell_core_set_visible(&s->core, false);
     destroy_toplevel(s);
+    destroy_layer(reg);
     if (!s->dead && s->wl_dpy && wl_display_flush(s->wl_dpy) < 0 && errno != EAGAIN) shell_die(s);
     return 0;
 }
@@ -1930,7 +1974,8 @@ UI_LINUX_INTERNAL uint64_t wayland_window_control(LinuxShell *s, uint32_t op, in
 // A token is short. One that doesn't fit a Wayland message would end the connection.
 UI_LINUX_INTERNAL uint64_t wayland_activate(LinuxShell *s, const uint8_t *token, size_t len) {
     char text[512];
-    if (!s->act_mgr || !s->xdg_top || !token || len == 0u || len >= sizeof(text) || memchr(token, 0, len)) return 0u;
+    WaylandRegistry *reg = wayland_registry(s);
+    if (!s->act_mgr || !(s->xdg_top || (reg && reg->surface)) || !token || len == 0u || len >= sizeof(text) || memchr(token, 0, len)) return 0u;
     memcpy(text, token, len);
     text[len] = 0;
     xdg_activation_v1_activate(s->act_mgr, text, s->wl_surf);

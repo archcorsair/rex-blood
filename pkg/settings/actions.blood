@@ -16,7 +16,7 @@ pub enum Action {
     Copy, Paste, PastePrimary, SelectAll, CopyMode, ClearScrollback, ResetTerminal, SendNextKey, RawInput
     PageUp, PageDown, HalfPageUp, HalfPageDown, ScrollTop, ScrollBottom, PreviousPrompt, NextPrompt
     BiggerText, SmallerText, ResetText, BiggerTextAll, SmallerTextAll, ResetTextAll
-    UndoClose, ToggleSidebar, ToggleTabLayout, Settings, FullScreen, ZoomIn, ZoomOut, ResetZoom, NewWindow, CloseWindow
+    UndoClose, ToggleSidebar, ToggleTabLayout, Settings, FullScreen, ZoomIn, ZoomOut, ResetZoom, NewWindow, CloseWindow, QuickTerminal
     About, CheckForUpdates, WhatsNew, GettingStarted, ImportTheme, DismissNotice, CopyVersionInfo, CopyDebugInfo
 }
 
@@ -39,7 +39,7 @@ pub struct ActionInfo { pub act: Action, pub key: str, pub title: str, pub chord
 
 // The shortcuts of the Windows app, except where Linux has another use for the keys: programs get plain Ctrl+C, Ctrl+V and
 // Alt+Enter, desktops open a terminal with Ctrl+Alt+T, Ctrl+PgUp and Ctrl+PgDn change tabs, and Shift+Ins pastes the selection.
-pub const ACTIONS: [ActionInfo; 114] = [
+pub const ACTIONS: [ActionInfo; 115] = [
     ActionInfo { act: .NewTab, key: "new_tab", title: "New Tab", chords: "ctrl+shift+t" }
     ActionInfo { act: .CloseTab, key: "close_tab", title: "Close Tab", chords: "ctrl+alt+w" }
     ActionInfo { act: .CloseOtherTabs, key: "close_other_tabs", title: "Close Other Tabs", chords: "" }
@@ -153,6 +153,7 @@ pub const ACTIONS: [ActionInfo; 114] = [
     ActionInfo { act: .ToggleFavorite, key: "toggle_favorite", title: "Toggle Favorite Folder", chords: "" }
     ActionInfo { act: .NewWindow, key: "new_window", title: "New Window", chords: "alt+n" }
     ActionInfo { act: .CloseWindow, key: "close_window", title: "Close Window", chords: "" }
+    ActionInfo { act: .QuickTerminal, key: "quick_terminal", title: "Toggle Quick Terminal", chords: "" }
     ActionInfo { act: .Tab1, key: "", title: "", chords: "" }
 ]
 

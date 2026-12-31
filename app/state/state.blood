@@ -337,6 +337,9 @@ pub struct Ui {
     pub whats_new: Notes = Notes {}
     pub guide: Guide = Guide {}
     pub server: ServerView = ServerView {}
+    /// Set in the quick terminal's own window, and for the others what is known of its shortcut.
+    pub quick: Option<Quick> = .None
+    pub quick_info: QuickInfo = QuickInfo {}
     /// Start the program again once this window is closed.
     pub restart: bool = false
     pub past: KeysPast = .None
@@ -503,6 +506,8 @@ pub enum Msg {
     /// Give the panes on screen this window's sizes.
     TakeOver
     CopyText(str)
+    /// Let the person choose the quick terminal's shortcut.
+    QuickKeys
     CancelUpload(u64)
     ClearUploads(str)
     CancelDownload(u64)
@@ -706,6 +711,7 @@ pub fn Ui.geo(u: Ui) -> Geo {
         let top = if u.cfg.pane_headers { GAP } else { CORNER_H }
         return Geo { bar: model.Rect {}, side: model.Rect {}, panes: model.Rect.new(GAP, top, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - top - GAP)) }
     }
+    if u.bare() { return Geo { bar: model.Rect {}, side: model.Rect {}, panes: model.Rect.new(GAP, GAP, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - GAP * 2.0)) } }
     Geo {
         bar: model.Rect.new(0.0, 0.0, u.w, BAR_H), side: model.Rect {}
         panes: model.Rect.new(GAP, BAR_H, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - BAR_H - GAP))

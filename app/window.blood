@@ -49,13 +49,17 @@ fn Win.open(mut u: Ui, title: str) -> Win needs { ui.WindowHost, ui.LinuxHost } 
     let sh = ui.Window.open(u.w, u.h, title, if u.dark() { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, .Standard {})
     let _ = sh.set_min_size(420.0, 260.0)
     let w = Win.on(move sh, u)
+    w.set_up(mut u)
+    w
+}
+
+fn Win.set_up(mut w: Win, mut u: Ui) needs { ui.WindowHost, ui.LinuxHost } {
     w.scale = if w.sh.window_display() is .Some(d) { d.scale } else { 1.0 }
     // Without a GPU every frame costs several cores.
     if ui.draws_in_software() { u.drift_ns = 200_000_000 }
     w.look.title_bar = u.cfg.desktop_title_bar
     w.follow(mut u)
     w.read_state(mut u)
-    w
 }
 
 /// The state for a window that is open, on a screen or off it.

@@ -2,8 +2,19 @@
 namespace app
 
 pub fn draw(u: Ui, mut v: ui.View<Msg>) {
+    let off = u.quick_off()
+    if off == 0.0 { draw_window(u, mut v); return }
+    // On its way in or out. What is around it is see-through. Padding can't be less than nothing, so toward the top and the
+    // left it is held at its other end.
+    let e = u.cfg.quick_terminal_edge
+    let pad = ui.Insets { left: if e is .Right { off } else { 0.0 }, top: if e is .Bottom { off } else { 0.0 }, right: if e is .Left { off } else { 0.0 }, bottom: if e is .Top { off } else { 0.0 } }
+    let b = ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: u.h }, pad, justify: if e is .Top | .Left { .End } else { .Start }, style: v.style(ui.Style { clip_children: true }) }
+    if e is .Top | .Bottom { v.col("quick", b) { mut v => draw_window(u, mut v) } } else { v.row("quick", b) { mut v => draw_window(u, mut v) } }
+}
+
+priv fn draw_window(u: Ui, mut v: ui.View<Msg>) {
     let p = u.pal
-    v.stack("root", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: u.h }, style: v.style(ui.Style { bg: .Some(p.ground), clip_children: true }) }) { mut v =>
+    v.stack("root", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: u.h }, style: v.style(ui.Style { bg: .Some(p.ground), radii: u.quick_radii(), clip_children: true }) }) { mut v =>
         if u.guide.welcome { draw_welcome(u, mut v) } else if u.guide.left_ns is .Some(_) { draw_leaving(u, mut v, draw_app) } else { draw_app(u, mut v) }
         draw_overlay(u, mut v)
         draw_mark(u, mut v)
@@ -15,12 +26,13 @@ pub fn draw(u: Ui, mut v: ui.View<Msg>) {
         if u.chrome.client && !u.chrome.square {
             at(mut v, "rim", 0.0, 0.0, u.w, u.h, v.style(ui.Style { overlay: true, blocks_input: false, radius: WINDOW_R, border: .Some(p.rim), border_w: 1.0 })) { mut v => v.decorative() }
         }
+        if u.quick_radii() is .Some(r) { at(mut v, "rim", 0.0, 0.0, u.w, u.h, v.style(ui.Style { overlay: true, blocks_input: false, radii: .Some(r), border: .Some(p.rim), border_w: 1.0 })) { mut v => v.decorative() } }
     }
 }
 
 /// The window without what lies over it.
 priv fn draw_app(u: Ui, mut v: ui.View<Msg>) {
-    if !(u.cfg.tabs is .Side) { draw_toolbar(u, mut v) } else if u.side_edge() > 0.0 { draw_sidebar(u, mut v) }
+    if u.bare() {} else if !(u.cfg.tabs is .Side) { draw_toolbar(u, mut v) } else if u.side_edge() > 0.0 { draw_sidebar(u, mut v) }
     draw_panes(u, mut v)
     draw_melt(u, mut v)
     if u.cfg.tabs is .Side { draw_lead(u, mut v) }

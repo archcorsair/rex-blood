@@ -1201,3 +1201,32 @@ test "a link from a web page shows what is there, and does nothing else" {
     assert errand_at("rex://session/${"a".repeat(3000)}") is .None && errand_at("https://example.com") is .None && errand_at("file://evil/etc") is .None
     assert errand_at(Errand.Folder("/tmp/a b/50%#?ü").uri()) == .Some(.Folder("/tmp/a b/50%#?ü"))
 }
+
+test "the quick terminal makes its own session and never goes to another one" {
+    let r = Rig.open(false)
+    let h = r.u.m.host_ix(r.u.m.host) ?? 0
+    r.u.m.only = QUICK_SESSION
+    r.u.m.hosts[h].sessions = []
+    r.u.m.settle_session()
+    r.u.quick = .Some(Quick { shown: true })
+    assert !r.u.keep_quick()
+    r.settle()
+    assert r.d.calls.contains("session.create")
+    assert r.u.m.hosts[h].sessions.len() == 1 && r.u.m.hosts[h].sessions[0].label == QUICK_SESSION
+    assert !r.u.keep_quick()
+    assert r.u.m.session == r.u.m.hosts[h].sessions[0].id
+    // Somebody else's session is not even in the list.
+    let host = r.u.m.host.clone()
+    let _ = r.u.m.apply_event(host, .SessionCreated(rexapi.SessionInfo { session_id: "other", label: "web" }))
+    assert r.u.m.hosts[h].sessions.len() == 1
+    // Its shell ends: it hides, and makes no new session until it is shown again.
+    r.d.calls = []
+    r.u.m.hosts[h].sessions = []
+    r.u.m.settle_session()
+    assert r.u.keep_quick()
+    r.u.slide_quick(false)
+    assert !r.u.keep_quick()
+    r.settle()
+    assert !r.d.calls.contains("session.create")
+    r.close()
+}

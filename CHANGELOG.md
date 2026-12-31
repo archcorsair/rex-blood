@@ -7,6 +7,7 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### New
 
+- **Quick terminal:** Press a shortcut anywhere and a terminal slides over your other windows, press it again and it's gone. Turn it on in `Settings > Behavior`
 - **Import color themes:** Add a theme from Ghostty or iTerm in `Settings > Themes`, or drop its file into `~/.config/rex-blood/themes`. Edit the file and the colors change right away
 - **Tab numbers:** Hold `Alt` or `Ctrl+Shift` and each tab shows the number that takes you there
 - **Drop folders and files into your shell on another computer:** They're copied into the folder you're in and their paths are typed for you, without replacing anything that's already there. Rex 1.1.0 or higher required

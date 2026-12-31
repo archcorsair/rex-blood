@@ -18,6 +18,10 @@ pub enum AppIcon { Sunset, Crimson }
 @derive(Copy, Eq, Show)
 pub enum Checks { Hourly, Daily, Weekly, Never }
 
+/// The edge of the screen that the quick terminal comes from.
+@derive(Copy, Eq, Show)
+pub enum Edge { Top, Bottom, Left, Right }
+
 /// Which versions of the app people get: those that were released, or a build of every change.
 @derive(Copy, Eq, Show)
 pub enum Channel { Release, Tip }
@@ -48,6 +52,15 @@ pub struct Config {
     /// Moving the pointer onto a pane gives it the keyboard, without a click.
     pub focus_follows_mouse: bool = false
     pub open_at_login: bool = false
+    /// A terminal over the other windows, which a shortcut of the desktop shows and hides. See `app/desktop/quick.blood`.
+    pub quick_terminal: bool = false
+    /// The saved host its session is on, by its ID. Empty is this computer.
+    pub quick_terminal_host: str = ""
+    pub quick_terminal_hides: bool = true
+    pub quick_terminal_edge: Edge = .Top
+    /// How much of the screen it takes, in percent.
+    pub quick_terminal_width: f32 = 100.0
+    pub quick_terminal_height: f32 = 50.0
     pub count_on_icon: bool = true
     pub programs_may_copy: bool = true
     pub connect_through_tailscale: bool = false
@@ -98,6 +111,7 @@ pub const FONT_MIN: f32 = 6.0
 pub const FONT_MAX: f32 = 48.0
 pub const CURSOR_MIN: f32 = 0.5
 pub const CURSOR_MAX: f32 = 3.0
+pub const QUICK_MIN: f32 = 20.0
 
 /// The next larger or smaller zoom, or the same at the end.
 pub fn zoom_beside(now: f32, larger: bool) -> f32 {
@@ -252,6 +266,12 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "focus_follows_mouse" => set_bool(mut c.focus_follows_mouse, val)
         "count_on_icon" => set_bool(mut c.count_on_icon, val)
         "open_at_login" => set_bool(mut c.open_at_login, val)
+        "quick_terminal" => set_bool(mut c.quick_terminal, val)
+        "quick_terminal_host" => { if model.clean_line(val) != val { return false }; c.quick_terminal_host = val.clone(); true }
+        "quick_terminal_hides" => set_bool(mut c.quick_terminal_hides, val)
+        "quick_terminal_edge" => { if val == "top" { c.quick_terminal_edge = .Top } else if val == "bottom" { c.quick_terminal_edge = .Bottom } else if val == "left" { c.quick_terminal_edge = .Left } else if val == "right" { c.quick_terminal_edge = .Right } else { return false }; true }
+        "quick_terminal_width" => set_num(mut c.quick_terminal_width, val, QUICK_MIN, 100.0)
+        "quick_terminal_height" => set_num(mut c.quick_terminal_height, val, QUICK_MIN, 100.0)
         "cursor_blink" => set_bool(mut c.cursor_blink, val)
         "cursor_shape" => { if val == "block" { c.cursor_shape = .Block } else if val == "bar" { c.cursor_shape = .Bar } else if val == "underline" { c.cursor_shape = .Underline } else { return false }; true }
         "force_cursor_shape" => set_bool(mut c.force_cursor_shape, val)

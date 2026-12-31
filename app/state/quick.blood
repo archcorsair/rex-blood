@@ -1,0 +1,157 @@
+/// The quick terminal: a window over the others that a shortcut of the desktop shows and hides. It has a process of its own,
+/// see `app/desktop/quick.blood`, and shows one session, which nothing in it leaves.
+namespace app
+
+/// The label its session has, as in the Rex apps.
+const QUICK_SESSION: str = "quick-terminal"
+/// The command that shows and hides it, for a shortcut the person makes.
+const QUICK_COMMAND: str = "rex-blood --quick"
+/// How long its session has to come back with a server that was away.
+const QUICK_WAIT_NS: u64 = 2_000_000_000
+
+pub struct Quick {
+    /// A normal window, where the desktop has no layers for windows like this.
+    plain: bool = false
+    shown: bool = false
+    /// It is on its way out.
+    leaving: bool = false
+    /// How far it is from its place, as `at.x`.
+    slide: Spring = Spring.still(model.Rect {})
+    last_ns: u64 = 0
+    /// It had the keyboard, so losing it can hide it.
+    lit: bool = false
+    /// Its session was there since it showed, or was asked for.
+    had: bool = false
+    asked: bool = false
+    /// Its session may still come back until then.
+    wait_ns: u64 = 0
+}
+
+/// What the desktop said about the shortcut, for Settings in the other windows.
+@derive(Copy, Eq, Show)
+pub enum QuickPortal { Unknown, Missing, Canceled, Ready }
+
+@derive(Eq, Show)
+pub struct QuickInfo { keys: str = "", portal: QuickPortal = .Unknown, plain: bool = false }
+
+fn QuickInfo.parse(text: str) -> QuickInfo {
+    let q = QuickInfo {}
+    for l in text.lines() {
+        if l.starts_with("keys=") { q.keys = cut(model.clean_line(l[5..]), 60) }
+        if l == "portal=missing" { q.portal = .Missing } else if l == "portal=canceled" { q.portal = .Canceled } else if l == "portal=ready" { q.portal = .Ready }
+        if l == "plain=true" { q.plain = true }
+    }
+    q
+}
+
+fn QuickInfo.text(q: QuickInfo) -> str {
+    let portal: str = match q.portal { .Unknown => "unknown", .Missing => "missing", .Canceled => "canceled", .Ready => "ready" }
+    "keys=${model.clean_line(q.keys)}\nportal=$portal\nplain=${q.plain}\n"
+}
+
+/// What the quick terminal has no use for: other sessions and hosts, the window's layout, and what belongs to the whole app.
+fn Ui.leaves_out(u: Ui, a: settings.Action) -> bool {
+    u.quick is .Some(_) && a is .NewSession | .RenameSession | .NextSession | .PreviousSession | .SwitchSession | .MoveTabToSession | .MoveTabToNextSession | .MoveTabToPreviousSession | .MoveTabToNewWindow | .AddHost | .Disconnect | .PairDevice
+        | .ToggleSidebar | .ToggleTabLayout | .FullScreen | .Settings | .About | .CheckForUpdates | .WhatsNew | .GettingStarted | .ImportTheme
+}
+
+/// Whether it shows its panes and nothing else: over the other windows it needs no title bar, and one tab needs no tab bar.
+fn Ui.bare(u: Ui) -> bool {
+    let .Some(q) = u.quick else { return false }
+    !q.plain && (if u.m.current() is .Some((h, s)) { u.m.hosts[h].sessions[s].tabs.len() < 2 } else { true })
+}
+
+/// How far it is from its place now, toward its edge.
+fn Ui.quick_off(u: Ui) -> f32 { if u.quick is .Some(q) { std.f32.round(q.slide.at.x) } else { 0.0 } }
+
+/// Its corners: round where they are away from the edges of the screen. Nothing for a normal window, which has its own.
+fn Ui.quick_radii(u: Ui) -> Option<ui.CornerRadii> {
+    let .Some(q) = u.quick else { return .None }
+    if q.plain { return .None }
+    let r: f32 = if u.cfg.quick_terminal_width < 100.0 && u.cfg.quick_terminal_height < 100.0 { WINDOW_R } else { 0.0 }
+    .Some(match u.cfg.quick_terminal_edge {
+        .Top => ui.CornerRadii.new(0.0, 0.0, r, r)
+        .Bottom => ui.CornerRadii.new(r, r, 0.0, 0.0)
+        .Left => ui.CornerRadii.new(0.0, r, r, 0.0)
+        .Right => ui.CornerRadii.new(r, 0.0, 0.0, r)
+    })
+}
+
+/// How far it goes to be out of sight.
+fn Ui.quick_way(u: Ui) -> f32 { if u.cfg.quick_terminal_edge is .Top | .Bottom { u.h } else { u.w } }
+
+/// Starts it on its way in, or out. A normal window is just there, and so is one without animations.
+fn Ui.slide_quick(mut u: Ui, show: bool) {
+    let way = u.quick_way()
+    let jump = u.calm || !u.cfg.animation
+    let .Some(q) = move std.mem.replace(mut u.quick, .None) else { return }
+    if show && !q.shown { q.slide = Spring.still(model.Rect.new(way, 0.0, 0.0, 0.0)); q.had = false; q.asked = false; q.lit = false }
+    q.shown = true
+    q.leaving = !show
+    q.slide.to = model.Rect.new(if show { 0.0 } else { way }, 0.0, 0.0, 0.0)
+    if jump || q.plain { q.slide = Spring.still(q.slide.to) }
+    q.last_ns = 0
+    u.quick = .Some(move q)
+    u.dirty = true
+}
+
+/// Moves it on. True when it is out of sight and can go.
+fn Ui.tick_quick(mut u: Ui, now: u64) -> bool {
+    let .Some(q) = move std.mem.replace(mut u.quick, .None) else { return false }
+    if !q.slide.rests() {
+        let secs = if q.last_ns > 0 { std.num.min(now - std.num.min(now, q.last_ns), STEP_MAX_NS).to_f32() / 1_000_000_000.0 } else { 0.0 }
+        q.last_ns = now
+        q.slide = q.slide.step(secs)
+        u.dirty = true
+    }
+    let gone = q.shown && q.leaving && q.slide.rests()
+    u.quick = .Some(move q)
+    gone
+}
+
+/// Whether it should go because another window took the keyboard.
+fn Ui.quick_left(mut u: Ui) -> bool {
+    let active = u.active
+    let .Some(q) = move std.mem.replace(mut u.quick, .None) else { return false }
+    let left = q.shown && !q.leaving && q.lit && !active && u.cfg.quick_terminal_hides
+    q.lit = active
+    u.quick = .Some(move q)
+    left
+}
+
+/// Shows its session, or makes it when the host has none. True once the session has ended, which hides the window.
+fn Ui.keep_quick(mut u: Ui) -> bool {
+    let .Some(h) = u.m.host_ix(u.m.host) else { return false }
+    let host = u.m.host.clone()
+    let now = u.now_ns
+    let online = u.m.hosts[h].conn is .Online
+    let .Some(q) = move std.mem.replace(mut u.quick, .None) else { return false }
+    if !online {
+        // A server that starts again brings its sessions back.
+        if q.had { q.wait_ns = std.u64.MAX }
+        q.had = false
+        q.asked = false
+    }
+    if !online || !q.shown || q.leaving { u.quick = .Some(move q); return false }
+    if q.wait_ns == std.u64.MAX { q.wait_ns = now + QUICK_WAIT_NS }
+    let (id, loaded, tabs): (str, bool, u64) = if u.m.hosts[h].sessions.is_empty() { ("", true, 0) } else { (u.m.hosts[h].sessions[0].id.clone(), u.m.hosts[h].sessions[0].loaded, u.m.hosts[h].sessions[0].tabs.len()) }
+    let fresh = loaded && tabs > 0 && !q.had
+    let ended = loaded && tabs == 0 && q.had
+    let make = loaded && tabs == 0 && !q.had && !q.asked && now >= q.wait_ns
+    if loaded { q.had = tabs > 0 }
+    if fresh || make { q.asked = make }
+    u.quick = .Some(move q)
+    if fresh { u.m.show(host, id); u.attach(host, id) }
+    if make && id.is_empty() { u.new_session(host, "") } else if make {
+        let dir = u.first_folder(host)
+        call<rexapi.SessionNewWindowRequest>(mut u, host, rexapi.SessionNewWindowRequest { session_id: id, layout: u.shell_layout(host, dir), focus: .Some(true) })
+    }
+    ended
+}
+
+/// When it has to be looked at next.
+fn Ui.quick_wake(u: Ui, now: u64) -> Option<u64> {
+    let .Some(q) = u.quick else { return .None }
+    if !q.slide.rests() { return .Some(now + FRAME_NS) }
+    if q.shown && !q.had && !q.asked && q.wait_ns > now && q.wait_ns < std.u64.MAX { .Some(q.wait_ns) } else { .None }
+}

@@ -286,6 +286,20 @@ rex.action{ name="run_checks", title="Run Checks", category="Harbor", run=functi
 | y or Enter, Shift+D | Copy the selection, or up to the end of the line, and leave |
 | q or Esc | Leave |
 
+# Quick terminal
+
+A terminal that slides over your other windows and hides again with the same shortcut. Turn it on in `Settings > Behavior`, and your
+desktop asks you for the keys. If it doesn't ask, give this command a shortcut in the desktop's keyboard settings:
+
+```sh
+rex-blood --quick
+```
+
+It has a session of its own, `quick-terminal`, on this computer or a host you pick. `exit` ends it. The shortcut works once Rex Blood
+has started, also after you close its windows. Turn on `Open at login` to have it right away
+
+On GNOME and X11 it is a normal window that comes to the front
+
 # Settings
 
 Settings are kept in `~/.config/rex-blood/config.toml`. You can also edit that file; changes apply when you save.
@@ -326,6 +340,12 @@ hide_buttons = ["new_tab"]  # or "activity", "commands", "switch_session", "spli
                             # "float_pane", "minimize_pane", "zoom_pane", "close_pane"
 copy_on_select = false      # a middle click pastes the selection either way
 open_at_login = false       # true: starts with the desktop
+quick_terminal = false      # true: a terminal over your other windows, see above
+quick_terminal_host = ""    # a saved host's ID from hosts.json. Empty is this computer
+quick_terminal_hides = true # hides when you click another window
+quick_terminal_edge = "top" # or "bottom", "left", "right"
+quick_terminal_width = 100  # percent of the screen, from 20
+quick_terminal_height = 50
 focus_follows_mouse = false # true: the pane the pointer moves onto gets the keyboard, without a click
 programs_may_copy = true    # the program in the focused pane can set the clipboard
 connect_through_tailscale = false # true: the Rex server on this computer connects you to your tailnet

@@ -226,7 +226,7 @@ fn Demo.call(mut d: Demo, mut u: Ui, host: str, method: str, payload: str) {
         "session.create" => {
             let b = d.new_block(mut u, h, "/home/mira")
             let id = "s${d.made}"
-            u.m.hosts[h].sessions.push(model.Session { id: id.clone(), label: "session ${d.made}", loaded: true, active_tab: "w${d.made}", tabs: [single("w${d.made}", b)] })
+            u.m.hosts[h].sessions.push(model.Session { id: id.clone(), label: if label.is_empty() { "session ${d.made}" } else { label }, loaded: true, active_tab: "w${d.made}", tabs: [single("w${d.made}", b)] })
         }
         "session.destroy" => { u.m.hosts[h].sessions.retain({ x => x.id != sid }); u.m.settle_session() }
         "session.close_window" => {

@@ -8,6 +8,8 @@ A FOLDER opens in a new tab, in the window that is already there if there is one
 
   --host ENDPOINT      Show only this server, and don't save it. An endpoint is
                        /path/to/server.sock, ssh://user@machine or https://machine
+  --quick              Show the quick terminal over the other windows, or hide it. Give
+                       this command a shortcut if the desktop can't ask you for one
   --demo               Show made-up content. No server is contacted.
   --theme light|dark   Use this appearance instead of the desktop's
   --size WxH           The window's size
@@ -17,7 +19,7 @@ A FOLDER opens in a new tab, in the window that is already there if there is one
 "
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.LinuxHost, std.sys.Host, std.sys.Threads.Live, std.os.Libc, hosts.Tools.Live, hosts.Prober.Live } {
+    provide { ui.WindowHost, ui.LinuxHost, ui.WaylandHost, std.sys.Host, std.sys.Threads.Live, std.os.Libc, hosts.Tools.Live, hosts.Prober.Live } {
         let args = std.os.args()
         // `ssh` runs this program too, to ask for a password.
         if hosts.ask_for_ssh(args) is .Some(code) { return code }
@@ -39,6 +41,9 @@ fn start(args: Vec<str>) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.Io
             "--update" => return update_here(i < args.len() && args[i] == "--tip")
             "--help" | "-h" => { say(HELP); return 0 }
             "--demo" => { o.demo = true; continue }
+            "--quick" => { o.quick = .Some(true); continue }
+            // How a normal window starts it, to wait for its shortcut. `--help` is silent about it.
+            "--quick-hidden" => { o.quick = .Some(false); continue }
             _ => {}
         }
         if !a.is_empty() && !a.starts_with("-") && o.errand is .None {

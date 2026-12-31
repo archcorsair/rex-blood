@@ -369,7 +369,10 @@ fn draw_empty(u: Ui, mut v: ui.View<Msg>) {
     } else if host is .Some(h) && !(u.m.hosts[h].conn is .Online) {
         (conn_line(u.m.hosts[h], u.now_ns), if u.m.hosts[h].conn is .Locked { "Its sessions appear here after that." } else { "Its sessions appear here once it answers." }, .Reconnect, retry_word(u.m.hosts[h]))
     } else { ("No tabs open.", "", .NewTab, "New Tab") }
+    // The quick terminal's shell is on its way.
+    let coming = u.quick is .Some(_) && host is .Some(h) && u.m.hosts[h].conn is .Online
     at(mut v, "empty", g.x, g.y, g.w, g.h, v.style(ui.Style { bg: .Some(p.pane_idle), radius: PANE_R, border: .Some(p.pane_edge_idle), border_w: 1.0 })) { mut v =>
+        if coming { return }
         center(mut v, "c") { mut v =>
             v.col("in", ui.Box { w: .Fixed { pt: std.f32.min(320.0, std.f32.max(80.0, g.w - 40.0)) }, gap: 8.0 }) { mut v =>
                 txt(mut v, "l", line, 15.0, ui.FACE_MEDIUM, p.text)

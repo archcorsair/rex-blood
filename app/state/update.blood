@@ -102,6 +102,12 @@ pub enum Out {
     TabWindow { pub host: str, pub session: str, pub tab: str, pub token: str }
     /// Another window, with made-up content.
     TryDemo
+    /// Show or hide the quick terminal, with the desktop's token to come to the front. Its own window gets these from the bus.
+    Quick(str)
+    /// Look at the settings again.
+    QuickLook
+    /// Ask the desktop for its shortcut.
+    QuickKeys
     /// Ask GitHub for the newest version of the app, and install it.
     FindUpdate
     InstallUpdate
@@ -270,6 +276,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .TakeOver => u.claim = true
         .ToHere => u.way_back = .Some(WayBack {})
         .CopyText(s) => u.out.push(.Copy(s))
+        .QuickKeys => u.out.push(.QuickKeys)
         .CancelUpload(call) => u.cancel_upload(call)
         .CloseForward(id) => { u.close_overlay(); u.close_forward(id) }
         .CloseForwards(host) => { u.close_overlay(); u.close_forwards(host) }
@@ -538,7 +545,7 @@ pub fn Ui.focus_pane(mut u: Ui, block: str) {
 }
 
 /// Makes a session. Without a name the server picks one.
-fn Ui.new_session(mut u: Ui, host: str, name: str) { let dir = u.first_folder(host); u.new_session_in(host, name, dir) }
+fn Ui.new_session(mut u: Ui, host: str, name: str) { let dir = u.first_folder(host); u.new_session_in(host, if u.quick is .Some(_) { QUICK_SESSION } else { name }, dir) }
 
 fn Ui.new_session_in(mut u: Ui, host: str, name: str, dir: str) {
     call<rexapi.SessionCreateRequest>(mut u, host, rexapi.SessionCreateRequest {
@@ -772,6 +779,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
     let block = if on.is_empty() { u.m.focused_block() } else { on.clone() }
     let host = u.m.host.clone()
     let session = u.m.session.clone()
+    if u.leaves_out(act) { u.close_overlay(); u.toast = "Not available in the quick terminal"; u.dirty = true; return }
     match act {
         .NewTab => {
             if u.m.current() is .None { if !host.is_empty() { u.new_session(host, "") }; return }
@@ -852,6 +860,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .InsertPath => u.open_paths(.Insert), .GoToFolder => u.open_paths(.Go), .GoToFavorite => u.open_paths(.Favorite), .ToggleFavorite => u.toggle_favorite()
         .NewWindow => { u.close_overlay(); u.out.push(.NewWindow) }
         .CloseWindow => u.out.push(.Win(.Close))
+        .QuickTerminal => { u.close_overlay(); u.out.push(.Quick("")) }
         .ToggleSidebar => {
             if u.cfg.tabs is .Side { u.sidebar_open = !u.sidebar_open } else { u.apply(.Set { key: "tabs", val: "sidebar", text: true }) }
             u.dirty = true
@@ -1314,7 +1323,7 @@ pub fn Ui.command_rows(u: Ui, q: str) -> Vec<CommandRow> {
     let first: Vec<CommandRow> = []
     let rest: Vec<CommandRow> = []
     for a in settings.ACTIONS {
-        if a.key.is_empty() || a.act == .Commands || (a.key.starts_with("tab_") && want.is_empty()) { continue }
+        if a.key.is_empty() || a.act == .Commands || u.leaves_out(a.act) || (a.key.starts_with("tab_") && want.is_empty()) { continue }
         // By what it says now, and by its usual name.
         let t = std.text.ascii_lower_str("${u.title_of(a.act)} ${a.title}")
         if !has_words(t, want) { continue }
@@ -1322,7 +1331,7 @@ pub fn Ui.command_rows(u: Ui, q: str) -> Vec<CommandRow> {
     }
     first.append_move(move rest)
     first.append_move(u.script_rows(want))
-    if !want.is_empty() { for r in SETTING_ROWS { if u.has_row(r, want, false) { first.push(.Setting(r.clone())) } } }
+    if !want.is_empty() && u.quick is .None { for r in SETTING_ROWS { if u.has_row(r, want, false) { first.push(.Setting(r.clone())) } } }
     first
 }
 

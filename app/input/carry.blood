@@ -149,7 +149,7 @@ fn Ui.aim(mut u: Ui, scene: ui.Scene<Msg>, x: f32, y: f32) {
     let .Some(c) = u.carry.clone() else { return }
     let float = u.float_to(c, x, y)
     // A floating pane stops at the edges, unless Ctrl takes it out of the layer.
-    let out = (c.float is .None || c.dock) && u.leaves(c, x, y)
+    let out = (c.float is .None || c.dock) && u.quick is .None && u.leaves(c, x, y)
     let row: Option<RowSpot> = if u.lift is .Some(l) && l.land is .None { .Some(if out { l.from.clone() } else { aim_row(scene, u, l, x, y) }) } else { .None }
     if row is .Some(to) { let drop = u.make_room(to); u.carry = .Some(Carry { drop: if out { .Window } else { drop }, ..c }); return }
     let (drop, mark) = if float is .Some(to) { (Drop.Float(to), model.Rect {}) } else if out { (Drop.Window, model.Rect {}) } else if c.load is .Session | .Host { NO_DROP } else { aim_tab(scene, u, c, x, y) }

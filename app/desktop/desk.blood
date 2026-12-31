@@ -3,7 +3,7 @@
 /// Without a bus the app works the same, with its own defaults.
 namespace app
 
-enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Theme, Quiet }
+enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Theme, Own, Keys, Quiet }
 
 struct Asked { serial: u32, what: BusAsk }
 
@@ -37,6 +37,8 @@ pub linear struct Desktop {
     named: Option<bool> = .None
     /// The answer of the window that got our errand.
     handed: Option<bool> = .None
+    /// The shortcut of the quick terminal, in its own process only.
+    keys: Option<QuickHold> = .None
 }
 
 /// Notifications waiting to go out: the newest of each pane, and few a second, since a program can
@@ -83,7 +85,7 @@ const APP_PATH: str = "/io/github/archcorsair/RexBlood"
 /// How long a window that already runs has to answer before we open one of our own.
 const HAND_OVER_NS: u64 = 3_000_000_000
 
-pub fn Desktop.open(uid: u32) -> Desktop needs { std.sys.Env, std.sys.Net, std.os.Libc } {
+pub fn Desktop.open(uid: u32, quick: bool = false) -> Desktop needs { std.sys.Env, std.sys.Net, std.os.Libc } {
     let path = dbus.socket_path(std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "")
     let fd: Option<std.os.Fd> = if path.is_empty() { .None } else { try std.os.unix_connect_nonblocking(path) }
     let gnome = (std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? "").split(":").contains("GNOME")
@@ -94,6 +96,7 @@ pub fn Desktop.open(uid: u32) -> Desktop needs { std.sys.Env, std.sys.Net, std.o
     d.outbox.push_str(std.enc.hex_str(std.bytes.of_str("$uid")))
     d.outbox.push_str("\r\n")
     d.call(.Hello, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "Hello" }, dbus.Writer.new())
+    if quick { d.start_quick() }
     for rule in [
         "type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'"
         "type='signal',interface='$REQUEST',member='Response'"
@@ -196,6 +199,8 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
                 .Theme => if failed { u.no_chooser() } else if m.body.len() > 0 && m.body[0] is .Text(path) { d.choosers.push(path.clone()) }
                 .Link(url) => if failed { u.out.push(.RunOpener(url.clone())) }
                 .HandOver => d.handed = .Some(!failed)
+                .Own => d.handed = .Some(!failed && m.body == [dbus.Value.Num(1)])
+                .Keys => d.take_keys(if !failed && m.body.len() > 0 && m.body[0] is .Text(path) { path.clone() } else { "" })
                 _ => {}
             }
             drop_at(mut d.asked, i)
@@ -205,6 +210,7 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
                 d.look.take(space, key, m.body[2])
                 d.show_look(mut u)
             }
+            if d.quick_signal(mut u, m) { return }
             if m.iface == REQUEST && m.member == "Response" {
                 let .Some(i) = d.choosers.find_index({ c => c == m.path }) else { return }
                 drop_at(mut d.choosers, i)
@@ -225,6 +231,7 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
             // Without the name nobody has a reason to call.
             let ours = d.named is .Some(_) && m.iface == APP_IFACE && m.member == "Open" && m.body.len() == 2
             if ours { take_errands(mut u, m.body) }
+            let ours = ours || (d.keys is .Some(_) && take_quick(mut u, m))
             d.serial += 1
             if d.outbox.len() < OUTBOX_MAX { d.outbox.push_bytes(dbus.answer(d.serial, m, if ours { "" } else { "org.freedesktop.DBus.Error.UnknownMethod" }).view_of()) }
         }
@@ -236,11 +243,15 @@ fn take_errands(mut u: Ui, body: Vec<dbus.Value>) {
     if body[0] is .List(all) {
         for x in all { if x is .Text(uri) && u.errands.len() < ERRANDS_MAX && errand_at(uri) is .Some(e) { u.errands.push((e, .None)) } }
     }
-    let token: str = ""
-    if body[1] is .List(more) {
-        for x in more { if x is .Entry(kv) && kv.len() == 2 && kv[0] == .Text("activation-token") && kv[1] is .Text(t) { token = t.clone() } }
+    u.out.push(.Raise(text_entry(body[1], "activation-token")))
+}
+
+/// The text under a name in a dictionary, or empty.
+fn text_entry(v: dbus.Value, name: str) -> str {
+    if v is .List(all) {
+        for x in all { if x is .Entry(kv) && kv.len() == 2 && kv[0] is .Text(k) && k == name && kv[1] is .Text(t) { return t.clone() } }
     }
-    u.out.push(.Raise(token))
+    ""
 }
 
 /// Takes the app's name on the bus, where other starts of the program find this window. The one in use has it, and the
@@ -416,7 +427,7 @@ fn chosen_file(body: Vec<dbus.Value>) -> Option<str> {
 }
 
 pub fn Desktop.close(move d: Desktop) needs { std.sys.Net } {
-    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, icon: _, named: _, handed: _ } = move d
+    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, icon: _, named: _, handed: _, keys: _ } = move d
     if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
 }
 
@@ -498,6 +509,9 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
         }
         .SaveKey { key, val, text } => cfg.save_key(mut u, key, val, text)
         .SaveKeys(all) => cfg.save_shortcuts(mut u, all)
+        .Quick(_) => if !start_app(["--quick"]) { u.toast = "Can't start the quick terminal."; u.dirty = true }
+        .QuickLook => d.tell_quick("look")
+        .QuickKeys => d.tell_quick("keys")
         other => return .Some(other)
     }
     .None

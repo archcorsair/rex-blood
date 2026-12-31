@@ -1,12 +1,14 @@
 /// The program with a window: the event loop over real servers.
 namespace app
 
-pub bundle Desk = { ui.WindowHost, ui.LinuxHost, std.sys.Env, std.sys.Stdio }
+pub bundle Desk = { ui.WindowHost, ui.LinuxHost, ui.WaylandHost, std.sys.Env, std.sys.Stdio }
 
 pub struct Options {
     pub demo: bool = false, pub host: str = "", pub w: f32 = 0.0, pub h: f32 = 0.0, pub scheme: Option<settings.Scheme> = .None, pub errand: Option<Errand> = .None
     /// Show only this tab, as host, session and tab. See `model.Apart`.
     pub tab: Option<(str, str, str)> = .None
+    /// Run the quick terminal: show or hide it, or only have it wait for its shortcut.
+    pub quick: Option<bool> = .None
 }
 
 /// What programs need to open windows on this desktop and to look like the others there.
@@ -42,6 +44,7 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
     u.chrome.left = left
     u.chrome.right = right
     if o.scheme is .Some(s) { u.cfg.scheme = s }
+    if o.quick is .Some(show) { return run_quick(ctx, state_dir, mut u, mut cfg, show) }
     let desk = Desktop.open(ctx.uid)
     if o.errand is .Some(e) {
         // Somebody who says what the window should be like wants a window of its own.
@@ -162,6 +165,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
     let wake_door: Option<ui.FdWake> = .None
     let desk_again = 0u64
     let files = Files {}
+    let quick = QuickWatch { path: std.path.join(state_dir, "quick") }
     let guided = (u.guide.welcome, u.guide.list, u.guide.learned.len())
     loop {
         let now = std.sys.Clock.now()
@@ -195,7 +199,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         u.set_wall((std.time.wall_ns() / 1_000_000_000).to_u64())
         win.tick(mut u, now)
         up.tick(mut u, now)
-        if place.given.is_empty() { desk.take_name(u.active) }
+        if place.given.is_empty() { desk.take_name(u.active); quick.follow(mut u, mut desk, now) }
         u.do_errands()
         // Signing out can end the app without a last word, and the first page comes only once.
         let next = (u.guide.welcome, u.guide.list, u.guide.learned.len())
@@ -284,6 +288,8 @@ fn host_name(endpoint: str) -> str {
 fn Ui.take_config(mut u: Ui, text: str) {
     let got = settings.Config.parse(text)
     u.cfg = got.config.clone()
+    // The quick terminal's window has a layout of its own, and its session goes with its last tab.
+    if u.quick is .Some(_) { u.cfg.tabs = .Top; u.cfg.closing_last_tab = .CloseSession }
     u.keys = settings.Keymap.build(u.cfg.keys)
     u.problems = got.problems.clone()
     u.problems.append_move(u.keys.problems.clone())

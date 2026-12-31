@@ -156,4 +156,8 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   larger. A window that would go below its smallest size grows, unless it is maximized, fullscreen or tiled. The pointer's place is reported
   again, and the input method's. `x11_rescale` is what `x11_follow_scale` did, for both. `frame_linux.h` draws the shadow again when the
   corners get another radius. Checked in `linux_shell_tests.blood`.
+- **Layer surfaces that hide and come back.** `Window.show_layer` (`ui/window/wayland.blood`) shows a hidden layer surface at a share of the
+  screen in use, for the quick terminal. Hiding now destroys the layer surface and showing makes a new one (`create_layer`, `show_layer` in
+  `wayland_linux.c`), so it can move to another screen and edge. `uses_layer_shell` is true for a hidden one too, and `wayland_activate`
+  takes a layer surface. Normal windows go the way they went.
 - `ui/examples` is ours, not upstream's: a window with a text field and an echoing terminal pane, to look at in KWin.

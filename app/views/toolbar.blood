@@ -50,6 +50,8 @@ fn place_label(u: Ui) -> (str, str, Icon, bool) {
 fn session_name(s: model.Session) -> str { if s.label.is_empty() { "Session" } else { s.label.clone() } }
 
 fn place_width(u: Ui, mut v: ui.View<Msg>) -> f32 {
+    // The quick terminal has no other session to go to.
+    if u.quick is .Some(_) { return 0.0 }
     let (ses, host, _, _) = place_label(u)
     let w = std.f32.max(line_width(mut v, ses, TEXT_PT, ui.FACE_SEMIBOLD), line_width(mut v, host, 10.5, ui.FACE_REGULAR))
     std.f32.min(w, std.f32.max(70.0, u.w * 0.2)) + 44.0
@@ -61,7 +63,7 @@ fn draw_toolbar(u: Ui, mut v: ui.View<Msg>) {
     v.stack("bar", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: BAR_H } }) { mut v =>
         if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left) }
         at(mut v, "menu", plan.menu_x, (BAR_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => menu_button(mut v, quiet(p)) }
-        at(mut v, "place", plan.place_x, 4.0, plan.place_w, BAR_H - 8.0, ui.StyleId.none()) { mut v => draw_place(u, mut v, plan.place_w) }
+        if plan.place_w > 0.0 { at(mut v, "place", plan.place_x, 4.0, plan.place_w, BAR_H - 8.0, ui.StyleId.none()) { mut v => draw_place(u, mut v, plan.place_w) } }
         if plan.count > 0 {
             let st = v.style(ui.Style { bg: .Some(p.strip), corners: .Capsule })
             at(mut v, "strip", plan.strip_x, (BAR_H - TAB_H) / 2.0, plan.strip_w, TAB_H, st) { mut v => draw_strip(u, mut v, plan) }
