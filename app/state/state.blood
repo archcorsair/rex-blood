@@ -325,6 +325,8 @@ pub struct Ui {
     pub notes: Vec<Note> = []
     pub problems: Vec<str> = []
     pub font_missing: bool = false
+    /// The fixed-width fonts on this computer, once Settings had to show them.
+    pub font_list: Option<FontList> = .None
     pub settings_page: SettingsPage = .Look
     /// What is typed into the search of Settings, which shows what it finds in place of the page.
     pub settings_query: str = ""

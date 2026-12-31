@@ -2657,7 +2657,9 @@ uint64_t blood_ui_ime_commit(uint64_t host, uint8_t *out, uint64_t out_cap) {
 #endif
 }
 uint64_t blood_ui_font_features(uint64_t host, uint64_t face, const uint8_t *features, uint64_t features_len) {
-    (void)host; (void)face; (void)features; (void)features_len; return 0uLL;
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu || face > 255u) return 0uLL;
+    return ui_gpu_set_features(s->gpu, (uint32_t)face, features, features_len) ? 1uLL : 0uLL;
 }
 void blood_ui_wait(uint64_t wait_ms) {
     if (wait_ms == 0uLL || tl_linux_in_live_cb) return;

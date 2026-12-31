@@ -5,6 +5,8 @@ const MENU_ROW: f32 = 29.0
 const MENU_W: f32 = 232.0
 /// Room for the main menu's search field.
 const MENU_HEAD: f32 = 40.0
+/// A menu whose lines scroll.
+const LONG_W: f32 = 300.0
 /// How long the pointer rests on a line before its submenu opens, and before an open one gives way. The
 /// second is longer, because the way into a submenu can cross other lines.
 const SUB_OPEN_NS: u64 = 80_000_000
@@ -18,6 +20,7 @@ struct Item {
     kids: Vec<Item> = []
     /// The submenu it is in, for a line the search found.
     from: str = ""
+    face: u8 = ui.FACE_REGULAR
 }
 
 /// What an action is called right now. Two of them turn something on and off again, and some are about all selected tabs.
@@ -91,7 +94,13 @@ fn menu_items(u: Ui, of: MenuFor) -> Vec<Item> {
             out.push(Item { title: "Close Session", msg: .CloseAsk(t), danger: true })
             out
         }
-        .Choice(key) => { let (now, all) = u.setting_choices(key); choices(key, now, all.view_of()) }
+        .Choice(key) => {
+            let (now, all) = u.setting_choices(key)
+            let out = choices(key, now, all.view_of())
+            // Every font writes its own name.
+            if key == "font" && u.font_list is .Some(l) { for i in 1..out.len() { out[i].face = l.all[i - 1].face ?? ui.FACE_REGULAR } }
+            out
+        }
         .Host(id) => {
             let off = u.m.host_ix(id) is .Some(h) && u.m.hosts[h].conn is .Off
             let out: Vec<Item> = []
@@ -239,6 +248,14 @@ fn favorite_items(u: Ui) -> Vec<Item> {
 /// What a menu's sheets are in. One over Settings is drawn apart from it.
 priv fn menu_root(u: Ui) -> ui.Id { if u.on_settings { root_id().child("over") } else { root_id() } }
 
+/// A setting with more choices than this has a search over them, and they scroll.
+const CHOICE_ROWS: u64 = 10
+
+fn Ui.has_long(u: Ui, of: MenuFor) -> bool { of is .Choice(key) && u.setting_choices(key).1.len() > CHOICE_ROWS }
+
+/// Where the lines of the first sheet are.
+fn menu_list(u: Ui) -> ui.Id { menu_root(u).child("sheet").child("box").child("body").child("box").child("list") }
+
 fn choices(key: str, now: str, all: [(str, str)]) -> Vec<Item> {
     let out: Vec<Item> = []
     for c in all { out.push(Item { title: c.0.clone(), on: c.1 == now, msg: .Set { key: key.clone(), val: c.1.clone(), text: true } }) }
@@ -316,6 +333,8 @@ fn line_under(scene: ui.Scene<Msg>, u: Ui, of: MenuFor, path: [u64], query: str)
         let box = menu_root(u).child(sheet_key(level)).child("box")
         if !inside(scene, box, u.px, u.py) { continue }
         let list = box.child("body").child("box").child("list")
+        // Lines that scrolled away are under the search.
+        if !inside(scene, list, u.px, u.py) { return .None }
         let n = menu_level(u, of, path[..level], query).len()
         for i in 0..n { if hit(scene, list.child("it$i"), u.px, u.py) is .Some(_) { return .Some((level, i)) } }
         return .None
@@ -361,12 +380,13 @@ fn draw_menu(u: Ui, mut v: ui.View<Msg>, of: MenuFor, px: f32, py: f32, sel: i64
     for level in 0..path.len() + 1 {
         let items = menu_level(u, of, path[..level], query)
         let lit: i64 = if level < path.len() { path[level].to_i64() } else { sel }
-        let head: f32 = if level == 0 && of is .Main { MENU_HEAD } else { 0.0 }
+        let long = u.has_long(of)
+        let head: f32 = if level == 0 && (of is .Main || long) { MENU_HEAD } else { 0.0 }
         let marks = items.any({ it => it.icon is .Some(_) || it.on })
         let inset: f32 = if marks { 34.0 } else { 10.0 }
         // A search can find more than fits. The arrow keys bring the rest into view.
         let fit = std.num.max<u64>(1, ((u.h - 28.0 - head) / MENU_ROW).to_u64())
-        let (top, end): (u64, u64) = if query.trim().is_empty() || items.len() <= fit { (0, items.len()) } else { let t = list_top(if sel < 0 { 0 } else { sel.to_u64() }, fit, items.len()); (t, t + fit) }
+        let (top, end): (u64, u64) = if long || query.trim().is_empty() || items.len() <= fit { (0, items.len()) } else { let t = list_top(if sel < 0 { 0 } else { sel.to_u64() }, fit, items.len()); (t, t + fit) }
         let h: f32 = 12.0 + head + (if items.is_empty() { MENU_ROW } else { 0.0 })
         let w: f32 = if of is .Choice(_) { 124.0 } else { MENU_W }
         let line_at: f32 = 0.0
@@ -376,8 +396,10 @@ fn draw_menu(u: Ui, mut v: ui.View<Msg>, of: MenuFor, px: f32, py: f32, sel: i64
             if i.to_i64() == lit { line_at = h }
             h += if it.title.is_empty() { 9.0 } else { MENU_ROW }
             let extra = (if it.from.is_empty() { 0.0 } else { line_width(mut v, "${it.from} ›", TEXT_PT, ui.FACE_REGULAR) + 5.0 }) + (if it.kids.is_empty() { 0.0 } else { 16.0 })
-            w = std.f32.max(w, line_width(mut v, it.title, TEXT_PT, ui.FACE_REGULAR) + line_width(mut v, it.hint, SMALL_PT, ui.FACE_REGULAR) + extra + inset + 52.0)
+            w = std.f32.max(w, line_width(mut v, it.title, TEXT_PT, it.face) + line_width(mut v, it.hint, SMALL_PT, ui.FACE_REGULAR) + extra + inset + 52.0)
         }
+        // It keeps its size while a search leaves out lines, and the half line says that there are more.
+        if long { w = LONG_W; h = 12.0 + head + (CHOICE_ROWS.to_f32() + 0.5) * MENU_ROW }
         w = std.f32.min(w, std.f32.min(560.0, u.w - 12.0))
         h = std.f32.min(h, u.h - 14.0)
         // The choices of a setting end where its button does.
@@ -388,7 +410,7 @@ fn draw_menu(u: Ui, mut v: ui.View<Msg>, of: MenuFor, px: f32, py: f32, sel: i64
             if head > 0.0 { field_box(u, mut v, 6.0, 6.0, w - 14.0, 30.0, "Search", query, TEXT_PT, true) }
             at(mut v, "body", 0.0, head, w - 2.0, h - head - 2.0, ui.StyleId.none()) { mut v =>
                 v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 5.0, top: 5.0, right: 5.0, bottom: 0.0 } }) { mut v =>
-                    if items.is_empty() { v.stack("none", ui.Box.fixed(w - 12.0, MENU_ROW)) { mut v => at(mut v, "t", 10.0, 5.0, w - 32.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "l", "No command matches.", TEXT_PT, ui.FACE_REGULAR, p.text_2) } } }
+                    if items.is_empty() { v.stack("none", ui.Box.fixed(w - 12.0, MENU_ROW)) { mut v => at(mut v, "t", 10.0, 5.0, w - 32.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "l", if long { "Nothing matches." } else { "No command matches." }, TEXT_PT, ui.FACE_REGULAR, p.text_2) } } }
                     for i in top..end {
                         let it = items.get_view(i)
                         let .Some(it) = it else { break }
@@ -412,7 +434,7 @@ fn menu_line(mut v: ui.View<Msg>, p: Palette, level: u64, i: u64, it: Item, lit:
         if mark is .Some(ic) { at(mut v, "ic", 10.0, 7.0, 15.0, 15.0, ui.StyleId.none()) { mut v => icon(mut v, "g", ic, 15.0, if it.on { p.text } else { p.text_2 }) } }
         v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 5.0, pad: ui.Insets { left: inset, top: 0.0, right: 10.0, bottom: 0.0 } }) { mut v =>
             if !it.from.is_empty() { txt(mut v, "f", "${it.from} ›", TEXT_PT, ui.FACE_REGULAR, p.text_2) }
-            txt(mut v, "t", it.title, TEXT_PT, ui.FACE_REGULAR, if it.danger { p.danger } else { p.text })
+            if it.face == ui.FACE_REGULAR { txt(mut v, "t", it.title, TEXT_PT, it.face, if it.danger { p.danger } else { p.text }) } else { title_line(mut v, "t", it.title, "", w - inset - 20.0, TEXT_PT, it.face, p.text, p.text_2, p.sheet) }
             v.spacer("s", .Fill, .Fixed { pt: 1.0 })
             if it.kids.is_empty() { txt(mut v, "k", it.hint, SMALL_PT, ui.FACE_REGULAR, p.text_3) } else { icon(mut v, "more", .ChevronRight, 13.0, p.text_2) }
         }

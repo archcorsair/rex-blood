@@ -18,6 +18,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Ctrl+J and Ctrl+K in lists:** Move down and up without leaving the letters
 - **Full screen stays:** Close the window in full screen and it opens that way again
 - **Scroll by half pages:** `Scroll Half Page Up` and `Scroll Half Page Down`. Give them a shortcut in `Settings > Shortcuts`
+- **Font picker, font styles and ligatures:** Pick from the fixed-width fonts on your computer in `Settings > Terminal`, with a style like Light. Ligatures can be turned off
 
 ## 0.0.3 - 2026-12-31
 

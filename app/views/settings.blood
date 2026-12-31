@@ -245,17 +245,21 @@ fn row_button(mut v: ui.View<Msg>, key: str, label: str, p: Palette, main: bool,
 }
 
 /// A setting whose choices are in a menu. The one in use is on its button.
-fn choice(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, p: Palette) {
+fn choice(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, p: Palette) { choice_now(u, mut v, key, setting_row(key).note, w, p) }
+
+/// The same with a note that depends on how things are.
+fn choice_now(u: Ui, mut v: ui.View<Msg>, key: str, note: str, w: f32, p: Palette) {
     let word = u.choice_word(key)
-    let bw = line_width(mut v, word, TEXT_PT, ui.FACE_REGULAR) + 42.0
+    let full = line_width(mut v, word, TEXT_PT, ui.FACE_REGULAR)
+    let bw = std.f32.min(full + 42.0, 260.0)
     // The arrows are flush with the switches, and the button's ground shows around them under the pointer.
-    setting(u, mut v, key, w, p, bw) { mut v =>
+    setting_now(u, mut v, key, note, w, p, bw) { mut v =>
         at(mut v, "pick", 5.0, 0.0, bw, CONTROL_H, ui.StyleId.none()) { mut v =>
             let open = u.overlay is .Menu { of: .Choice(k), .. } && k == key
             v.button_box("b", "${setting_row(key).name}: $word", .Fill, .Fill, v.style(ui.Style {
                 font: ui.Font.sized(0.0, 0), bg: .Some(if open { p.hover } else { p.pane }), hover_bg: .Some(p.hover), pressed_bg: .Some(p.press), corners: .Capsule, pad: ui.Insets.zero(), focus_for: v.scope_id().child("b")
             }), .Open(.Menu { of: .Choice(key.clone()), x: 0.0, y: 0.0 }))
-            at(mut v, "t", 10.0, 0.0, bw - 40.0, 26.0, ui.StyleId.none()) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => txt(mut v, "l", word, TEXT_PT, ui.FACE_REGULAR, p.text) } }
+            at(mut v, "t", 10.0, 0.0, bw - 40.0, 26.0, ui.StyleId.none()) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => if full + 42.0 <= bw { txt(mut v, "l", word, TEXT_PT, ui.FACE_REGULAR, p.text) } else { title_line(mut v, "l", word, "", bw - 40.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, if open { p.hover } else { p.pane }) } } }
             at(mut v, "i", bw - 23.0, 4.0, 18.0, 18.0, v.style(ui.Style { bg: .Some(p.hover), corners: .Circle })) { mut v => v.decorative(); center(mut v, "c") { mut v => icon(mut v, "g", .UpDown, 14.0, p.text, 1.4) } }
         }
     }
@@ -271,6 +275,8 @@ fn Ui.choice_word(u: Ui, key: str) -> str {
 /// What a setting is set to, and its choices by name and value.
 fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
     match key {
+        "font" => u.font_choices()
+        "font_style" => u.style_choices()
         "confirm_close" => (match u.cfg.confirm_close { .Auto => "auto", .Always => "always", .Never => "never" }, [("Auto", "auto"), ("Always", "always"), ("Never", "never")])
         "closing_last_tab" => (match u.cfg.closing_last_tab { .CloseSession => "close_session", .KeepSession => "keep_session" }, [("Close session", "close_session"), ("Keep session", "keep_session")])
         "bold_bright" => (match u.cfg.bold_bright { .Off => "off", .Always => "always", .LightThemes => "light_themes", .DarkThemes => "dark_themes" }, [("Off", "off"), ("Always", "always"), ("Light themes", "light_themes"), ("Dark themes", "dark_themes")])
@@ -572,9 +578,11 @@ priv fn theme_picture(mut v: ui.View<Msg>, t: ui.terminal.Theme, w: f32, h: f32,
 fn page_terminal(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     let c = u.cfg.clone()
     let (words_w, cursor_w) = (std.f32.min(230.0, w - CARD_PAD * 2.0), std.f32.min(270.0, w - CARD_PAD * 2.0))
-    setting_now(u, mut v, "font", if u.font_missing { "Not installed. Using the desktop's font" } else { setting_row("font").note }, w, p, words_w) { mut v => words(mut v, "font", "Desktop font", c.font, words_w, p) }
+    choice_now(u, mut v, "font", if u.font_missing { "Not installed. Using the desktop's font" } else { setting_row("font").note }, w, p)
+    choice(u, mut v, "font_style", w, p)
     setting(u, mut v, "font_size", w, p, STEPPER_W) { mut v => stepper(mut v, "font_size", "font size", c.font_size, 1.0, settings.FONT_MIN, settings.FONT_MAX, " pt", p) }
     setting(u, mut v, "line_height", w, p, STEPPER_W) { mut v => stepper(mut v, "line_height", "line height", c.line_height, 0.1, 0.8, 2.0, "", p) }
+    on_off(u, mut v, "ligatures", c.ligatures, w, p)
     if !u.seeks() { font_preview(u, mut v, w, p) }
     setting(u, mut v, "padding", w, p, STEPPER_W) { mut v => stepper(mut v, "padding", "padding", c.padding, 2.0, 0.0, 64.0, " pt", p) }
     on_off(u, mut v, "improve_contrast", c.improve_contrast, w, p)

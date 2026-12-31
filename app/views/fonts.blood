@@ -1,4 +1,4 @@
-/// Terminal fonts: the family's four styles, and the cell size they give.
+/// Terminal fonts: the family's four styles, the cell size they give, and the list to choose one from.
 namespace app
 
 const FACE_TERM: u8 = ui.FACE_USER
@@ -6,23 +6,145 @@ const FACE_TERM_BOLD: u8 = ui.FACE_USER + 1
 const FACE_TERM_ITALIC: u8 = ui.FACE_USER + 2
 const FACE_TERM_BOLD_ITALIC: u8 = ui.FACE_USER + 3
 
-/// Binds `family`, or the desktop's fixed-width font when it is empty or missing: `desk` if the
+/// Binds the font of the config, or the desktop's fixed-width font when it is empty or missing: `desk` if the
 /// desktop's settings name one, else Fontconfig's. A style the family lacks falls back to its regular
 /// face, never to another family.
-fn bind_fonts(mut sh: ui.Window, family: str, desk: str) -> Fonts needs { ui.WindowHost } {
+fn bind_fonts(mut sh: ui.Window, cfg: settings.Config, desk: str) -> Fonts needs { ui.WindowHost } {
     let want: str = "monospace"
+    let (family, style): (str, str) = (cfg.font.trim(), cfg.font_style.trim())
     let f = Fonts {}
-    for name in [family.trim(), desk.clone(), "monospace", "DejaVu Sans Mono"] {
-        if name.is_empty() || !sh.font(FACE_TERM, name, 0) { continue }
+    for name in [family.clone(), desk.clone(), "monospace", "DejaVu Sans Mono"] {
+        if name.is_empty() || !((!style.is_empty() && sh.font(FACE_TERM, font_spec(name, style, false), 0)) || sh.font(FACE_TERM, name, 0)) { continue }
         want = name.clone()
         f.mono = FACE_TERM
         break
     }
-    f.fallback = want != family.trim()
-    f.bold = if sh.font(FACE_TERM_BOLD, want, 3) || sh.font(FACE_TERM_BOLD, "DejaVu Sans Mono", 3) { FACE_TERM_BOLD } else { f.mono }
-    f.italic = if sh.font(FACE_TERM_ITALIC, "$want:italic", 0) { FACE_TERM_ITALIC } else { f.mono }
-    f.bold_italic = if sh.font(FACE_TERM_BOLD_ITALIC, "$want:italic", 3) { FACE_TERM_BOLD_ITALIC } else { f.bold }
+    f.fallback = want != family
+    f.bold = if (!style.is_empty() && sh.font(FACE_TERM_BOLD, font_spec(want, "$style Bold", false), 3)) || sh.font(FACE_TERM_BOLD, want, 3) || sh.font(FACE_TERM_BOLD, "DejaVu Sans Mono", 3) { FACE_TERM_BOLD } else { f.mono }
+    f.italic = if sh.font(FACE_TERM_ITALIC, font_spec(want, if style.is_empty() { "" } else { "$style Italic" }, true), 0) { FACE_TERM_ITALIC } else { f.mono }
+    f.bold_italic = if sh.font(FACE_TERM_BOLD_ITALIC, font_spec(want, if style.is_empty() { "" } else { "$style Bold Italic" }, true), 3) { FACE_TERM_BOLD_ITALIC } else { f.bold }
+    // Terminal fonts join characters with `calt`, and a few with the others.
+    for face in [FACE_TERM, FACE_TERM_BOLD, FACE_TERM_ITALIC, FACE_TERM_BOLD_ITALIC] { let _ = sh.font_features(face, if cfg.ligatures { "" } else { "-calt,-liga,-clig" }) }
     f
+}
+
+/// A family and one of its styles for Fontconfig, which takes the nearest one if there is no such style. A name with a
+/// colon is a pattern the person wrote.
+fn font_spec(family: str, style: str, italic: bool) -> str {
+    let out = if family.contains(":") { family.clone() } else { literal(family) }
+    if !style.is_empty() { out.push(":style="); out.push(literal(style)) }
+    if italic { out.push(":italic") }
+    out
+}
+
+/// `s` with the signs escaped that mean something in a Fontconfig pattern.
+priv fn literal(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        if c == '\\' || c == '-' || c == ':' || c == ',' || c == '=' || c == '_' { out.push("\\") }
+        out.push_char(c)
+    }
+    out
+}
+
+/// A style of a font, with Fontconfig's numbers for how bold and how wide it is, and the file it is in.
+@derive(Eq)
+pub struct FontStyle { pub name: str, pub weight: i64, pub width: i64, pub file: str }
+
+/// An installed fixed-width font. `face` draws its name in the list, once that was on screen.
+pub struct FontFamily { pub name: str, pub styles: Vec<FontStyle> = [], pub face: Option<u8> = .None }
+
+/// `usual` is the one Fontconfig takes when nobody names one.
+pub struct FontList { pub usual: str = "", pub all: Vec<FontFamily> = [] }
+
+/// Fontconfig's regular weight and normal width.
+const REGULAR: i64 = 80
+const NORMAL: i64 = 100
+
+/// Reads what `ui.fixed_fonts` says, and puts it in order. A font with an odd name is left out.
+fn read_fonts(text: str) -> FontList {
+    let out = FontList {}
+    let at: Map<str, u64> = Map.new()
+    for line in text.lines() {
+        let parts = line.split("\t")
+        if parts.len() == 1 { out.usual = model.clean_line(line); continue }
+        if parts.len() != 5 || parts[0].is_empty() || model.clean_line(parts[0]) != parts[0] || model.clean_line(parts[1]) != parts[1] { continue }
+        let one = FontStyle { name: parts[1].clone(), weight: std.num.parse_i64(parts[2]) ?? REGULAR, width: std.num.parse_i64(parts[3]) ?? NORMAL, file: parts[4].clone() }
+        let i = at.lookup(parts[0]) ?? out.all.len()
+        if i == out.all.len() { at.insert(parts[0].clone(), i); out.all.push(FontFamily { name: parts[0].clone() }) }
+        if !out.all[i].styles.any({ s => s.name == one.name }) { out.all[i].styles.push(move one) }
+    }
+    // Those of the usual width first, from thin to black.
+    for f in mut out.all { f.styles.sort_by_key({ s => (if s.width == NORMAL { 0 } else { s.width }) * 1000 + s.weight }) }
+    out.all.sort_by_key({ f => f.name.lower() })
+    out
+}
+
+fn FontList.find(l: FontList, name: str) -> Option<u64> { let want = name.lower(); l.all.find_index({ f => f.name.lower() == want }) }
+
+/// The style a family has when nobody asks for one.
+fn FontFamily.regular(f: FontFamily) -> u64 {
+    let best: u64 = 0
+    for i in 0..f.styles.len() { if off_regular(f.styles[i]) < off_regular(f.styles[best]) { best = i } }
+    best
+}
+
+priv fn off_regular(s: FontStyle) -> i64 { std.num.max(s.weight - REGULAR, REGULAR - s.weight) + std.num.max(s.width - NORMAL, NORMAL - s.width) }
+
+/// The font in use and the ones to choose from, the desktop's first.
+fn Ui.font_choices(u: Ui) -> (str, Vec<(str, str)>) {
+    let out: Vec<(str, str)> = [("Desktop font", "")]
+    let now: str = u.cfg.font.trim()
+    if u.font_list is .Some(l) {
+        for f in l.all { out.push((f.name.clone(), f.name.clone())) }
+        if l.find(now) is .Some(i) { now = l.all[i].name.clone() }
+    }
+    (now, out)
+}
+
+/// The styles of the font in use, and which of them it has.
+fn Ui.style_choices(u: Ui) -> (str, Vec<(str, str)>) {
+    let none: (str, Vec<(str, str)>) = ("", [("Regular", "")])
+    let .Some(l) = u.font_list else { return none }
+    let own = !u.cfg.font.trim().is_empty() && !u.font_missing
+    let at: Option<u64> = if own { l.find(u.cfg.font.trim()) } else if l.find(u.desk_mono) is .Some(i) { .Some(i) } else { l.find(l.usual) }
+    let .Some(i) = at else { return none }
+    let usual = l.all[i].regular()
+    let (now, want): (str, str) = ("", u.cfg.font_style.trim().lower())
+    let out: Vec<(str, str)> = []
+    for k in 0..l.all[i].styles.len() {
+        let name = l.all[i].styles[k].name.clone()
+        if k != usual && name.lower() == want { now = name.clone() }
+        out.push((name.clone(), if k == usual { "" } else { name.clone() }))
+    }
+    (now, out)
+}
+
+/// The faces after the terminal's own, which draw the names in the list.
+const FACE_NAMES: u64 = 20
+
+/// Finds the installed fonts when Settings first show them, and binds those whose names are on screen in the list. All of
+/// them at once would take too long.
+fn show_fonts(mut sh: ui.Window, scene: ui.Scene<Msg>, mut u: Ui) needs { ui.WindowHost, ui.LinuxHost } {
+    if !(u.overlay is .Settings || u.on_settings) || !(u.settings_page is .Terminal || u.seeks()) { return }
+    if u.font_list is .None { u.font_list = .Some(read_fonts(ui.fixed_fonts())); u.dirty = true }
+    let .Menu { of, sel, query, .. } = u.overlay.clone() else { return }
+    if !(of is .Choice(k) && k == "font") { return }
+    let items = menu_level(u, of, [], query)
+    let .Some(list) = std.mem.take(mut u.font_list) else { return }
+    let top = (scene.scroll_of(menu_list(u)) / MENU_ROW).to_u64()
+    for i in 0..items.len() {
+        // The list is about to scroll to the chosen one.
+        let near = (i + 2 >= top && i < top + CHOICE_ROWS + 2) || (sel >= 0 && i + CHOICE_ROWS >= sel.to_u64() && i < sel.to_u64() + CHOICE_ROWS)
+        if !near { continue }
+        let .Some(k) = list.find(items[i].title) else { continue }
+        if list.all[k].face is .Some(_) { continue }
+        let face = if FACE_NAMES + k < 256 { (FACE_NAMES + k).to_u8() } else { ui.FACE_REGULAR }
+        if face != ui.FACE_REGULAR && !sh.font(face, list.all[k].styles[list.all[k].regular()].file, 0) { face = ui.FACE_REGULAR }
+        list.all[k].face = .Some(face)
+        u.dirty = true
+    }
+    u.font_list = .Some(move list)
 }
 
 /// The cell at this size, with rows snapped to whole device pixels. Columns keep the font's own

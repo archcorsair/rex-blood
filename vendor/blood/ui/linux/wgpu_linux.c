@@ -23,6 +23,7 @@
 
 #if UI_LINUX_HAS_WGPU && UI_LINUX_MEASURE_DIRECT_HB
 static void ui_measure_note_face(const UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight, bool registered);
+static void ui_measure_note_features(const UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len);
 static void ui_measure_forget_text(const UiText *t);
 #endif
 
@@ -990,6 +991,14 @@ bool ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t
     ui_measure_note_face(g->text, face, spec, spec_len, weight, ok);
 #endif
     return ok;
+}
+
+bool ui_gpu_set_features(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len) {
+    if (!g || !ui_text_set_features(g->text, face, spec, spec_len)) return false;
+#if UI_LINUX_MEASURE_DIRECT_HB
+    ui_measure_note_features(g->text, face, spec, spec_len);
+#endif
+    return true;
 }
 
 static void drop_image(Image *im) {
@@ -2157,6 +2166,12 @@ bool ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t
     return false;
 }
 
+bool ui_gpu_set_features(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len) {
+    (void)g; (void)face; (void)spec; (void)spec_len;
+    errno = ENOSYS;
+    return false;
+}
+
 uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
     (void)g; (void)image; (void)rgba; (void)len; (void)w; (void)h;
     errno = ENOSYS;
@@ -2335,6 +2350,7 @@ typedef struct {
     uint8_t         face;
     bool            used;
     MeasureFaceFile file;
+    UiFeatures      features;
 } MeasureRegFace;
 
 typedef struct {
@@ -2376,12 +2392,7 @@ static int ui_measure_fc_weight(uint32_t w) {
 
 static bool ui_measure_resolve_spec(FT_Library ft, const char *name, size_t len, uint32_t weight, MeasureFaceFile *out) {
     memset(out, 0, sizeof(*out));
-    if (memchr(name, '/', len) != NULL) {
-        FT_Face probe = NULL;
-        if (FT_New_Face(ft, name, 0, &probe) != 0) return false;
-        FT_Done_Face(probe);
-        return ui_font_set_file(out, name, 0);
-    }
+    if (memchr(name, '/', len) != NULL) return ui_font_open_file(ft, name, out);
     return ui_fc_find_spec(name, ui_measure_fc_weight(weight == UI_FACE_LIGHT ? UI_FACE_LIGHT : (weight > 3u ? 3u : weight)), out);
 }
 
@@ -2520,6 +2531,17 @@ static void ui_measure_note_face(const UiText *t, uint32_t face, const uint8_t *
     pthread_mutex_unlock(&g_measure_mu);
 }
 
+static void ui_measure_note_features(const UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len) {
+    pthread_mutex_lock(&g_measure_mu);
+    for (uint32_t i = 0; i < MEASURE_REG_CAP; i++) {
+        MeasureRegFace *r = &g_measure.reg_faces[i];
+        if (!r->used || r->owner != t || r->face != (uint8_t)face) continue;
+        (void)ui_features_parse(spec, spec_len, &r->features);
+        ui_measure_clear_widths_for_locked(g_measure.widths, r->id);
+    }
+    pthread_mutex_unlock(&g_measure_mu);
+}
+
 static void ui_measure_forget_text(const UiText *t) {
     if (!t) return;
     pthread_mutex_lock(&g_measure_mu);
@@ -2622,7 +2644,7 @@ float ui_text_measure(
             f->last_use = ++g_measure.clock;
         }
         const MeasureSizedFont *with = other ? other : f;
-        ui_shape_run(with->hb, with == f && cell > 0.0f, g_measure.buf, text, len, at, end);
+        ui_shape_run(with->hb, with == f && cell > 0.0f, with == f && reg && ff == &reg->file ? &reg->features : NULL, g_measure.buf, text, len, at, end);
         unsigned int count = 0;
         const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
         for (unsigned int i = 0; i < count; i++) w_px += (double)ui_advance_px(pos[i].x_advance, cell > 0.0f, with->zoom);
@@ -2639,7 +2661,17 @@ float ui_text_measure(
     return out_pt;
 }
 
+uint64_t blood_linux_fixed_fonts(uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0uLL) return 0uLL;
+    pthread_mutex_lock(&g_measure_mu);
+    uint64_t n = ui_measure_ensure_init_locked() ? ui_fc_fixed_fonts(g_measure.ft, (char *)out, cap) : 0uLL;
+    pthread_mutex_unlock(&g_measure_mu);
+    return n;
+}
+
 #else
+uint64_t blood_linux_fixed_fonts(uint8_t *out, uint64_t cap) { (void)out; (void)cap; return 0uLL; }
+
 // Test-only headerless fallback compiled when -DUI_LINUX_HAS_TEXT=1 is forced without HarfBuzz/
 // FreeType/Fontconfig headers (e.g. mock ui_text_shape outside-judge tests), or when
 // -DUI_LINUX_MEASURE_DIRECT_HB=0 is explicitly defined. Real desktop builds always use the direct
@@ -2794,6 +2826,8 @@ float ui_text_measure(
 #endif
 #else
 #include <errno.h>
+
+uint64_t blood_linux_fixed_fonts(uint8_t *out, uint64_t cap) { (void)out; (void)cap; return 0uLL; }
 
 float ui_text_measure(
     UiText *t, float scale, const uint8_t *text, uint64_t text_len,

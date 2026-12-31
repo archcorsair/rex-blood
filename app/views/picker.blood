@@ -276,6 +276,7 @@ fn Ui.set_wall(mut u: Ui, now: u64) {
 fn pick_tick(mut u: Ui, mut scene: ui.Scene<Msg>) {
     if !u.reveal { return }
     if u.overlay is .Settings { u.reveal = false; settings_tick(mut u, mut scene); return }
+    let (id, row): (ui.Id, f32) = if u.overlay is .Menu { .. } { (menu_list(u), MENU_ROW) } else { (pick_list_id(), PICK_ROW) }
     let (first, sel): (u64, u64) = match u.overlay {
         .Switcher { query, sel, list } => {
             let rows = pick_rows(u, list, query)
@@ -285,12 +286,13 @@ fn pick_tick(mut u: Ui, mut scene: ui.Scene<Msg>) {
         }
         .Paths { sel, .. } => (sel, sel)
         .Ask if !u.asks.is_empty() => (u.asks[0].sel, u.asks[0].sel)
+        .Menu { of, sel, .. } => { if sel < 0 || !u.has_long(of) { u.reveal = false; return }; (sel.to_u64(), sel.to_u64()) }
         _ => { u.reveal = false; return }
     }
-    let .Some(r) = scene.rect_of(pick_list_id()) else { return }
+    let .Some(r) = scene.rect_of(id) else { return }
     u.reveal = false
-    let top = scene.scroll_of(pick_list_id())
-    let (from, to) = (first.to_f32() * PICK_ROW, (sel + 1).to_f32() * PICK_ROW + PICK_PAD * 2.0)
+    let top = scene.scroll_of(id)
+    let (from, to) = (first.to_f32() * row, (sel + 1).to_f32() * row + PICK_PAD * 2.0)
     let dy = if from < top { from - top } else if to > top + r.h { to - top - r.h } else { return }
     scene.input_with(mut u, .Wheel { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, dy }, draw, on_msg)
     u.dirty = true

@@ -256,7 +256,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
 
 pub fn Ui.open(mut u: Ui, move o: Overlay) {
     if o is .Commands { .. } { u.learned(.Commands) } else if o is .Switcher { list: .Activity, .. } { u.learned(.Activity) } else if o is .Pair { u.learned(.Phone) }
-    let field = o is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Rename { .. } | .AddHost { .. } | .EditHost { .. } | .Ask | .Menu { of: .Main, .. }
+    let field = o is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Rename { .. } | .AddHost { .. } | .EditHost { .. } | .Ask | .Menu { of: .Main, .. } || (o is .Menu { of, .. } && u.has_long(of))
     let was_there = u.overlay is .Settings || u.on_settings
     if o is .Settings && !was_there {
         u.settings_query = ""
@@ -270,7 +270,11 @@ pub fn Ui.open(mut u: Ui, move o: Overlay) {
     if u.overlay is .Pair { u.drop_link() }
     u.overlay = match move o {
         // A menu opened by a button hangs from the pointer that pressed it.
-        .Menu { of, x, y, .. } => if x == 0.0 && y == 0.0 { .Menu { of, x: u.px, y: u.py + 12.0 } } else { .Menu { of, x, y } }
+        // One that scrolls begins at the choice in use.
+        .Menu { of, x, y, .. } => {
+            let sel = if u.has_long(of) && menu_items(u, of).find_index({ it => it.on }) is .Some(i) { i.to_i64() } else { -1 }
+            if x == 0.0 && y == 0.0 { .Menu { of, x: u.px, y: u.py + 12.0, sel } } else { .Menu { of, x, y, sel } }
+        }
         other => other
     }
     u.on_button = false
@@ -305,7 +309,7 @@ fn Ui.set_query(mut u: Ui, q: str) {
         .Commands { .. } => .Commands { query: q.clone(), sel: 0 }
         .Switcher { list, .. } => { u.reveal = true; u.pick(list, q) }
         .Paths { what, .. } => { u.reveal = true; .Paths { what, query: q.clone(), sel: 0 } }
-        .Menu { of, x, y, .. } => .Menu { of: of.clone(), x, y, sel: if q.trim().is_empty() { -1 } else { 0 }, query: q.clone() }
+        .Menu { of, x, y, .. } => { u.reveal = true; .Menu { of: of.clone(), x, y, sel: if q.trim().is_empty() { -1 } else { 0 }, query: q.clone() } }
         .Rename { what, .. } => .Rename { what: what.clone(), text: q.clone() }
         .AddHost { .. } => .AddHost { url: q.clone(), problem: "" }
         .Ask => { u.reveal = true; if !u.asks.is_empty() { u.asks[0].text = q.clone(); u.asks[0].sel = 0 }; .Ask }
@@ -342,6 +346,7 @@ fn Ui.move_sel(mut u: Ui, d: i64) {
         }
         let next: Overlay = .Menu { of: of.clone(), x, y, sel: to, path: path.clone(), query: query.clone() }
         u.overlay = next
+        u.reveal = true
         return
     }
     if u.overlay.clone() is .Switcher { query, sel, list } {

@@ -7,6 +7,7 @@
 
 #ifndef __linux__
 uint64_t blood_linux_draws_in_software(void) { return 0; }
+uint64_t blood_linux_fixed_fonts(uint8_t *out, uint64_t cap) { (void)out; (void)cap; return 0; }
 #endif
 
 #if !defined(UI_LINUX_HAS_SHELL) || !UI_LINUX_HAS_SHELL

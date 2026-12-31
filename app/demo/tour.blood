@@ -25,7 +25,7 @@ priv struct Stop { dark: bool, by: Vec<Press>, sight: Sight }
 /// without it.
 /// View 7 is 7.png. A menu or a dialog is only drawn once for each tab, without the panes behind it: 7-black.png and
 /// 7-white.png show it on these two colors, which tells how much shines through it.
-pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, std.sys.Fs } {
+pub fn run_tour(o: TourOptions) -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Fs } {
     let sh = ui.Window.open(o.w, o.h, "Rex", ui.tokens.Theme.Dark, .Headless { scale: .Retina2x })
     defer sh.close()
     if !sh.is_open() { return 1 }
@@ -92,7 +92,7 @@ priv fn replay(mut sh: ui.Window, o: TourOptions, icons: AppIcons, dark: bool, b
     let u = Ui.new(o.w, o.h)
     u.cfg.scheme = if dark { .Dark } else { .Light }
     u.config_path = "~/.config/rex-blood/config.toml"
-    u.fonts = bind_fonts(mut sh, u.cfg.font, "")
+    u.fonts = bind_fonts(mut sh, u.cfg, "")
     u.app_icons = icons
     // A picture shows where things end up, not the first moment of their way there.
     u.calm = true

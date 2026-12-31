@@ -50,6 +50,29 @@ static inline bool ui_font_same(const UiFontFile *a, const char *path, uint64_t 
     return a->face_ix == face_ix && a->path_hash == path_hash && strcmp(a->path, path) == 0;
 }
 
+// Opens the face a spec with a slash names, which is a font file. "#3" after it is the face in the
+// file, as Fontconfig counts them. It counts only when FreeType opens it.
+static inline bool ui_font_open_file(FT_Library ft, const char *name, UiFontFile *out) {
+    char path[UI_FONT_PATH_CAP];
+    int n = snprintf(path, sizeof(path), "%s", name);
+    if (n <= 0 || (size_t)n >= sizeof(path)) return false;
+    FT_Face probe = NULL;
+    int index = 0;
+    char *mark = strrchr(path, '#');
+    if (FT_New_Face(ft, path, 0, &probe) != 0) {
+        if (!mark) return false;
+        // Without sscanf or strtol, which need a newer glibc than the app does.
+        for (const char *c = mark + 1; *c; c++) {
+            if (*c < '0' || *c > '9' || index > 0x7FFFFFF) return false;
+            index = index * 10 + (*c - '0');
+        }
+        *mark = 0;
+        if (FT_New_Face(ft, path, index, &probe) != 0) return false;
+    }
+    FT_Done_Face(probe);
+    return ui_font_set_file(out, path, index);
+}
+
 // ---- A face spec's file
 
 static inline bool ui_fc_names(FcPattern *m, const char *object, const char *want) {
@@ -168,6 +191,89 @@ static inline float ui_ft_cell(FT_Face ft) {
         else if (ft->glyph->metrics.horiAdvance != first) return 0.0f;
     }
     return (float)FT_MulFix((FT_Long)first, ft->size->metrics.x_scale) / 64.0f;
+}
+
+// ---- The installed fixed-width fonts
+
+// Fonts that Fontconfig doesn't call fixed-width are looked into when their name says they are.
+#define UI_FIXED_PROBES 64u
+
+static inline bool ui_fc_says_fixed(const char *family) {
+    static const char *const k_words[] = { "mono", "code", "term", "console", "courier" };
+    for (size_t i = 0; i < sizeof(k_words) / sizeof(k_words[0]); i++) {
+        for (const char *c = family; *c; c++) if (strncasecmp(c, k_words[i], strlen(k_words[i])) == 0) return true;
+    }
+    return false;
+}
+
+// Whether every ASCII character of the face is as wide as the next. CJK fonts with wide characters
+// and fonts with added symbols are fixed-width in a terminal, and not for Fontconfig.
+static inline bool ui_fc_probe_fixed(FT_Library ft, const char *file, int index) {
+    FT_Face face = NULL;
+    if (FT_New_Face(ft, file, index, &face) != 0) return false;
+    bool fixed = FT_Set_Char_Size(face, 0, 12 * 64, 72, 72) == 0 && ui_ft_cell(face) > 0.0f;
+    FT_Done_Face(face);
+    return fixed;
+}
+
+// The name in 'object' in English, or the first one.
+static inline const char *ui_fc_english(FcPattern *p, const char *object, const char *lang_object) {
+    FcChar8 *name = NULL, *lang = NULL, *first = NULL;
+    for (int i = 0; FcPatternGetString(p, object, i, &name) == FcResultMatch; i++) {
+        if (i == 0) first = name;
+        if (FcPatternGetString(p, lang_object, i, &lang) == FcResultMatch && strcmp((const char *)lang, "en") == 0) return (const char *)name;
+    }
+    return (const char *)first;
+}
+
+// Writes the family that "monospace" stands for on a line, then one for each upright face of the
+// fixed-width fonts with Latin letters: family, style, weight, width and file spec, with tabs between
+// them. Answers the bytes written, whole lines only.
+static inline uint64_t ui_fc_fixed_fonts(FT_Library ft, char *out, uint64_t cap) {
+    FcPattern *pat = FcPatternBuild(NULL, FC_SCALABLE, FcTypeBool, FcTrue, (char *)NULL);
+    FcObjectSet *want = FcObjectSetBuild(FC_FAMILY, FC_FAMILYLANG, FC_STYLE, FC_STYLELANG, FC_WEIGHT, FC_WIDTH, FC_SLANT,
+                                         FC_SPACING, FC_VARIABLE, FC_CHARSET, FC_FILE, FC_INDEX, (char *)NULL);
+    FcFontSet *set = pat && want ? FcFontList(NULL, pat, want) : NULL;
+    uint64_t at = 0;
+    uint32_t probes = 0;
+    FcPattern *mono = FcPatternBuild(NULL, FC_FAMILY, FcTypeString, (const FcChar8 *)"monospace", (char *)NULL), *found = NULL;
+    if (mono) {
+        FcResult res = FcResultNoMatch;
+        FcConfigSubstitute(NULL, mono, FcMatchPattern);
+        FcDefaultSubstitute(mono);
+        found = FcFontMatch(NULL, mono, &res);
+        FcPatternDestroy(mono);
+    }
+    const char *usual = found ? ui_fc_english(found, FC_FAMILY, FC_FAMILYLANG) : NULL;
+    int first = snprintf(out, (size_t)cap, "%s\n", usual ? usual : "");
+    if (first > 0 && (uint64_t)first < cap) at = (uint64_t)first;
+    if (found) FcPatternDestroy(found);
+    for (int i = 0; set && i < set->nfont; i++) {
+        FcPattern *p = set->fonts[i];
+        int spacing = FC_PROPORTIONAL, slant = FC_SLANT_ROMAN, weight = FC_WEIGHT_REGULAR, width = FC_WIDTH_NORMAL, index = 0;
+        FcBool variable = FcFalse;
+        FcCharSet *cs = NULL;
+        FcChar8 *file = NULL;
+        // A variable font is listed as a whole too, besides its styles.
+        if (FcPatternGetBool(p, FC_VARIABLE, 0, &variable) == FcResultMatch && variable == FcTrue) continue;
+        if (FcPatternGetInteger(p, FC_SLANT, 0, &slant) == FcResultMatch && slant != FC_SLANT_ROMAN) continue;
+        if (FcPatternGetCharSet(p, FC_CHARSET, 0, &cs) != FcResultMatch || !FcCharSetHasChar(cs, 'M') || !FcCharSetHasChar(cs, 'i')) continue;
+        if (FcPatternGetString(p, FC_FILE, 0, &file) != FcResultMatch) continue;
+        const char *family = ui_fc_english(p, FC_FAMILY, FC_FAMILYLANG), *style = ui_fc_english(p, FC_STYLE, FC_STYLELANG);
+        if (!family) continue;
+        (void)FcPatternGetInteger(p, FC_SPACING, 0, &spacing);
+        (void)FcPatternGetInteger(p, FC_WEIGHT, 0, &weight);
+        (void)FcPatternGetInteger(p, FC_WIDTH, 0, &width);
+        (void)FcPatternGetInteger(p, FC_INDEX, 0, &index);
+        if (spacing < FC_DUAL && !(ui_fc_says_fixed(family) && probes++ < UI_FIXED_PROBES && ui_fc_probe_fixed(ft, (const char *)file, index))) continue;
+        int n = snprintf(out + at, (size_t)(cap - at), "%s\t%s\t%d\t%d\t%s#%d\n", family, style ? style : "Regular", weight, width, (const char *)file, index);
+        if (n < 0 || (uint64_t)n >= cap - at) break;
+        at += (uint64_t)n;
+    }
+    if (set) FcFontSetDestroy(set);
+    if (want) FcObjectSetDestroy(want);
+    if (pat) FcPatternDestroy(pat);
+    return at;
 }
 
 // ---- Fallback fonts
@@ -403,18 +509,49 @@ static inline uint32_t ui_font_run(
     return end;
 }
 
+// The OpenType features an app asks of a face.
+#define UI_FEATURES_CAP 16u
+typedef struct {
+    hb_feature_t list[UI_FEATURES_CAP];
+    uint32_t     count;
+} UiFeatures;
+
+// Reads a list with commas, such as "-calt,ss01=1"; an empty one asks for nothing. False, with 'out' as
+// it was, when HarfBuzz can't read an entry or there are too many.
+static inline bool ui_features_parse(const uint8_t *s, uint64_t len, UiFeatures *out) {
+    UiFeatures got = { .count = 0u };
+    for (uint64_t at = 0; at < len;) {
+        uint64_t end = at;
+        while (end < len && s[end] != ',') end++;
+        if (got.count == UI_FEATURES_CAP || end - at > 64u) return false;
+        if (!hb_feature_from_string((const char *)s + at, (int)(end - at), &got.list[got.count])) return false;
+        got.count++;
+        at = end + 1u;
+    }
+    *out = got;
+    return true;
+}
+
 // Shapes s[at..end] into 'buf', with the text around it for context; clusters are offsets into s.
-static inline void ui_shape_run(hb_font_t *hb, bool fixed, hb_buffer_t *buf, const uint8_t *s, uint32_t len, uint32_t at, uint32_t end) {
+// 'asked' are the features of the run's own face, NULL for a fallback font.
+static inline void ui_shape_run(
+    hb_font_t *hb, bool fixed, const UiFeatures *asked, hb_buffer_t *buf, const uint8_t *s, uint32_t len, uint32_t at, uint32_t end
+) {
     // Fixed-width fonts such as Nimbus Mono PS fold "fi" into one cell. Programming ligatures are
-    // calt, and stay.
-    static const hb_feature_t k_fixed[2] = {
+    // calt, and stay unless the app turns them off.
+    hb_feature_t use[2u + UI_FEATURES_CAP] = {
         { HB_TAG('l', 'i', 'g', 'a'), 0u, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
         { HB_TAG('c', 'l', 'i', 'g'), 0u, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END },
     };
+    uint32_t n = fixed ? 2u : 0u;
+    if (asked && asked->count > 0u) {
+        memcpy(use + n, asked->list, asked->count * sizeof(hb_feature_t));
+        n += asked->count;
+    }
     hb_buffer_clear_contents(buf);
     hb_buffer_add_utf8(buf, (const char *)s, len > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)len, at, (int)(end - at));
     hb_buffer_guess_segment_properties(buf);
-    hb_shape(hb, buf, fixed ? k_fixed : NULL, fixed ? 2u : 0u);
+    hb_shape(hb, buf, n > 0u ? use : NULL, n);
 }
 
 // A glyph's advance. A fixed-width face's are whole pixels, as terminal cells are, so a run lies on

@@ -260,7 +260,9 @@ sidebar_font_size = 13      # 11 to 16
 pane_headers = true         # each pane's program and folder, above it
 desktop_title_bar = false   # true: the desktop's own title bar above the toolbar
 font = "JetBrains Mono"
+font_style = ""             # one of the font's styles, such as "Light"
 font_size = 13
+ligatures = true            # join characters like -> and != into one symbol
 line_height = 1.0           # 0.8 to 2
 padding = 10                # around the text in a pane
 cursor_blink = true

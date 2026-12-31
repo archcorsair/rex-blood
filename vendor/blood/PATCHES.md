@@ -82,6 +82,11 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   upstream) or a Fontconfig pattern such as `JetBrains Mono:italic`, refused when the family has no slanted face.
   `field/offsets.blood`: a prefix cut inside an Arabic word is measured joined, so the caret has a place of its own after
   each letter whichever font draws it.
+- **Font features and the list of fonts.** `Window.font_features` works on Linux for the faces an app registers
+  (`ui_features_parse` in `fonts_linux.h`, `ui_text_set_features`, `ui_gpu_set_features`), in what is drawn and what is
+  measured. The features go to the run's own font only, not to a fallback font. `ui.fixed_fonts` (`ui/window/linux.blood`,
+  `blood_linux_fixed_fonts`) lists the installed fixed-width fonts with their styles. A font file in a face spec can have
+  a `#3` at its end, the face in the file or its named style as Fontconfig counts them.
 - **Scrolling both ways.** `wayland_linux.c` takes both axes of a `wl_pointer` frame in one `EV_SCROLL` (upstream drops the
   horizontal one), a wheel by `axis_value120` (seat version 8) at 40 points a notch, and fingers point for point with
   `UI_WHEEL_PRECISE` and a beginning and end. `x11_linux.c` maps buttons 6 and 7. `ui.terminal`: `PaneInput.Scroll` gains

@@ -54,7 +54,7 @@ rm -f "$HOME/pasted"; printf 'echo yes > ~/pasted' | wl-copy; sleep 0.3
 kill -STOP "$P"; kwinctl key ctrl+shift+v key enter; kill -CONT "$P"; sleep 1
 [ -s "$HOME/pasted" ] && say ok "Enter right after a paste comes after it" || say FAIL "Enter right after a paste comes after it"
 
-# Every text field takes text: Rename, the list of tabs, the palette, Find and the font in Settings. Add Host is last.
+# Every text field takes text: Rename, the list of tabs, the palette, Find and the list of fonts in Settings. Add Host is last.
 commands() { kwinctl key ctrl+shift+p; sleep 0.5; kwinctl type "$1"; sleep 0.3; kwinctl key enter; sleep 1; }
 go_to() { commands "go to tab"; kwinctl type "$1"; sleep 0.3; kwinctl key enter; sleep 1; }
 pixels() { convert "$1" -alpha off -depth 8 -fill black +opaque "#$2" -fill white -opaque "#$2" -format '%[fx:round(mean*w*h)]' info:; }
@@ -74,13 +74,13 @@ kwinctl type "clear; printf '\\n\\n\\n\\npicked\\npicked\\n'"; kwinctl key enter
 kwinctl key ctrl+shift+f; sleep 0.5; kwinctl type picked; sleep 0.7; kwinctl shot "$OUT/live-find.png"; kwinctl key esc; sleep 0.3
 [ "$(pixels "$OUT/live-find.png" 4e411e)" -gt 100 ] && say ok "Find takes text and marks it" || say FAIL "Find takes text and marks it"
 kwinctl key ctrl+shift+w; sleep 1
-# The font field, at its place in a window of the usual size in the middle of the screen.
+# The button of the font, at its place in a window of the usual size in the middle of the screen.
 commands settings
 IFS=x read -r sw sh <<<"$SIZE"; ox=$(awk "BEGIN { print int($sw / ${SCALE:-1.5} / 2 - 620) }") oy=$(awk "BEGIN { print int($sh / ${SCALE:-1.5} / 2 - 390) }")
 kwinctl move $((ox + 324)) $((oy + 294)) click left; sleep 0.4
-kwinctl move $((ox + 847)) $((oy + 200)) click left; sleep 0.3
-kwinctl type Hack; sleep 0.7; kwinctl shot "$OUT/live-font.png"
-grep -q '^font = "Hack"' "$conf/config.toml" 2>/dev/null && say ok "the font field takes text" || say FAIL "the font field takes text"
+kwinctl move $((ox + 938)) $((oy + 189)) click left; sleep 0.5
+kwinctl type jetbrains; sleep 0.3; kwinctl key enter; sleep 0.7; kwinctl shot "$OUT/live-font.png"
+grep -q '^font = "JetBrains Mono"' "$conf/config.toml" 2>/dev/null && say ok "the list of fonts takes text" || say FAIL "the list of fonts takes text"
 kwinctl key esc; rm -f "$conf/config.toml"; sleep 1.5
 typed "the terminal has the keyboard again" again 'tty > ~/again'
 

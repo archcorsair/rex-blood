@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 58] = [
+const SETTING_ROWS: [SettingRow; 60] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
@@ -23,9 +23,11 @@ const SETTING_ROWS: [SettingRow; 58] = [
     SettingRow { page: .Look, group: "Panes", key: "animation", name: "Animations", note: "Panes move to their place, and pop in and out", more: "motion" }
     SettingRow { page: .Themes, group: "Dark Mode", key: "dark_theme", name: "Dark theme", more: "colors" }
     SettingRow { page: .Themes, group: "Light Mode", key: "light_theme", name: "Light theme", more: "colors" }
-    SettingRow { page: .Terminal, group: "Text", key: "font", name: "Font", note: "Empty uses the desktop's fixed-width font" }
+    SettingRow { page: .Terminal, group: "Text", key: "font", name: "Font", note: "The fixed-width fonts on this computer", more: "typeface family monospace" }
+    SettingRow { page: .Terminal, group: "Text", key: "font_style", name: "Font style", note: "Such as Light or Medium", more: "weight thin bold condensed" }
     SettingRow { page: .Terminal, group: "Text", key: "font_size", name: "Font size", more: "text" }
     SettingRow { page: .Terminal, group: "Text", key: "line_height", name: "Line height", more: "spacing" }
+    SettingRow { page: .Terminal, group: "Text", key: "ligatures", name: "Ligatures", note: "Joins characters like -> and != into one symbol", more: "font arrows operators calt" }
     SettingRow { page: .Terminal, group: "Text", key: "padding", name: "Padding", more: "margin" }
     SettingRow { page: .Terminal, group: "Text", key: "improve_contrast", name: "Improve text contrast", note: "Text that is hard to tell from its background gets lighter or darker", more: "colors" }
     SettingRow { page: .Terminal, group: "Text", key: "bold_bright", name: "Bold text uses bright colors", more: "ansi theme" }

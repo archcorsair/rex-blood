@@ -119,6 +119,7 @@ struct UiText {
     FT_Library   ft;
     float        scale;
     UiFontFile   faces[UI_FACE_SLOTS];
+    UiFeatures   features[UI_FACE_SLOTS];
     UiFallback   fallback;
     SizedFont    fonts[FONT_CACHE];
     uint64_t     clock;
@@ -234,12 +235,7 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
     name[spec_len] = 0;
     UiFontFile found = { .set = false };
     if (memchr(name, '/', (size_t)spec_len)) {
-        // A spec with a slash is a font file; it counts only when FreeType opens a face in it.
-        FT_Face probe = NULL;
-        if (FT_New_Face(t->ft, name, 0, &probe) == 0) {
-            FT_Done_Face(probe);
-            ui_font_set_file(&found, name, 0);
-        }
+        ui_font_open_file(t->ft, name, &found);
     } else {
         ui_fc_find_spec(name, fc_weight(weight > 3 ? 3 : weight), &found);
     }
@@ -250,7 +246,16 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
     t->atlas_full = true;
     forget_shapes(t);
     t->faces[face] = found;
+    if (!found.set) t->features[face].count = 0u;
     return found.set;
+}
+
+bool ui_text_set_features(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len) {
+    if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS || !t->faces[face].set || (!spec && spec_len > 0uLL)) return false;
+    if (!ui_features_parse(spec, spec_len, &t->features[face])) return false;
+    t->atlas_full = true;
+    forget_shapes(t);
+    return true;
 }
 
 // The size a run asks for in quarter pixels, never under 6 points.
@@ -568,7 +573,7 @@ static uint32_t shape(UiText *t, SizedFont *f, const uint8_t *s, uint32_t len, f
         uint16_t face = UI_FACE_OWN;
         uint32_t end = ui_font_run(&t->fallback, t->ft, f->ft, f->style, s, whole, at, &face);
         SizedFont *g = fallback_font(t, f, face);
-        ui_shape_run(g->hb, g == f && f->cell > 0.0f, t->buf, s, whole, at, end);
+        ui_shape_run(g->hb, g == f && f->cell > 0.0f, g == f ? &t->features[f->key >> 16] : NULL, t->buf, s, whole, at, end);
         hb_segment_properties_t seg;
         hb_buffer_get_segment_properties(t->buf, &seg);
         unsigned int count = 0;
@@ -950,6 +955,12 @@ bool ui_text_begin_frame(UiText *t) {
 
 bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
     (void)t; (void)face; (void)spec; (void)spec_len; (void)weight;
+    errno = ENOSYS;
+    return false;
+}
+
+bool ui_text_set_features(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len) {
+    (void)t; (void)face; (void)spec; (void)spec_len;
     errno = ENOSYS;
     return false;
 }

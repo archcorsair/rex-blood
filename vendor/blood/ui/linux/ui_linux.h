@@ -167,6 +167,8 @@ void           ui_text_set_scale(UiText *t, float scale);
 // since the last call; every glyph shaped before it must be shaped again.
 bool           ui_text_begin_frame(UiText *t);
 bool           ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+// The OpenType features of a registered face, which stay when it is registered again.
+bool           ui_text_set_features(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len);
 // Shapes the runs of one layer into glyphs from out[start], each glyph clipped by a rect this
 // appends to clips; answers how many glyphs it wrote.
 uint32_t       ui_text_shape(
@@ -226,6 +228,8 @@ void     ui_gpu_enable_transparency(UiGpu *g);
 // see-through: its corners stay square.
 bool     ui_gpu_set_corners(UiGpu *g, float radius_pt);
 uint64_t blood_linux_draws_in_software(void);
+// Lines about the installed fixed-width fonts, as ui_fc_fixed_fonts (fonts_linux.h) writes them.
+uint64_t blood_linux_fixed_fonts(uint8_t *out, uint64_t cap);
 // Sets the opaque background clear theme (false = dark, true = light), matching macOS content_bg.
 void     ui_gpu_set_theme(UiGpu *g, bool light);
 void     ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale);
@@ -261,6 +265,7 @@ uint64_t ui_gpu_render_scene(
 // before caller glyphs within each layer and draw band. Consumed even on early return.
 void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
 bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+bool     ui_gpu_set_features(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len);
 uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
 void     ui_gpu_release_image(UiGpu *g, uint32_t image);
 // Headless only: the last frame as an 8-bit straight-alpha sRGB PNG.

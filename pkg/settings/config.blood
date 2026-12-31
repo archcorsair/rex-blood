@@ -30,8 +30,11 @@ pub struct Config {
     pub light_theme: str = "Default"
     pub app_icon: AppIcon = .Sunset
     pub font: str = ""
+    /// One of the font's styles, such as `Light`. Empty is its regular one.
+    pub font_style: str = ""
     pub font_size: f32 = 13.0
     pub line_height: f32 = 1.0
+    pub ligatures: bool = true
     pub padding: f32 = 10.0
     pub pane_headers: bool = true
     /// The desktop's own title bar above the toolbar, which otherwise is the title bar.
@@ -212,6 +215,8 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "app_icon" => { if val == "sunset" { c.app_icon = .Sunset } else if val == "crimson" { c.app_icon = .Crimson } else { return false }; true }
         "animation" => set_bool(mut c.animation, val)
         "font" => { c.font = typed_line(val); true }
+        "font_style" => { c.font_style = typed_line(val); true }
+        "ligatures" => set_bool(mut c.ligatures, val)
         "font_size" => set_num(mut c.font_size, val, FONT_MIN, FONT_MAX)
         "line_height" => set_num(mut c.line_height, val, 0.8, 2.0)
         "padding" => set_num(mut c.padding, val, 0.0, 64.0)

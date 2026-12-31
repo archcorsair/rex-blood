@@ -909,7 +909,8 @@ pub fn Window.font(mut sh: ui.Window, face: u8, spec: str, weight: u8) -> bool n
 /// entries, and values in `0..=65535`. Features persist across successful `Window.font` rebinds of
 /// the same slot, are cleared when `Window.font` fails (resetting the slot to the system face),
 /// and persist across `Window.adopt` (pass `""` to clear). Returns `false` on an invalid/closed
-/// host, rejected slot/syntax/limit, or when unsupported (e.g. Linux/Windows).
+/// host, rejected slot/syntax/limit, or when unsupported (e.g. Windows). Linux takes user slots that
+/// `Window.font` has filled only, and at most `16` entries.
 pub fn Window.font_features(mut sh: ui.Window, face: u8, features: str) -> bool needs { ui.WindowHost } {
     if sh.core.host_handle() == 0u64 { return false }
     let bytes = ui.engine.shell_bytes(features)

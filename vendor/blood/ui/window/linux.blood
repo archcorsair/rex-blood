@@ -14,6 +14,7 @@ pub extern service LinuxHost {
     priv fn offered_text(host: u64, what: u32, mut out: [u8]) -> u64 = "blood_linux_offered_text"
     priv fn drag_answer(host: u64, answer: u32) = "blood_linux_drag_answer"
     priv fn draws_in_software() -> u64 = "blood_linux_draws_in_software"
+    priv fn fixed_fonts(mut out: [u8]) -> u64 = "blood_linux_fixed_fonts"
 }
 
 /// Who draws a window's title bar and borders.
@@ -271,6 +272,19 @@ pub fn drag_of(ev: ui.engine.HostEvent) -> Option<ui.DragOver> {
 
 /// Whether there is no GPU, so the processor draws every frame. Known once the first window is open.
 pub fn draws_in_software() -> bool needs { ui.LinuxHost } { ui.LinuxHost.draws_in_software() != 0 }
+
+priv const FONT_LIST_MAX: u64 = 1048576
+
+/// The family that `monospace` stands for, on a line of its own, and the installed fixed-width fonts with Latin
+/// letters: for each upright style a line with family, style, Fontconfig's weight and width, and what
+/// `Window.font` takes for exactly this one, with tabs between them. In no order.
+pub fn fixed_fonts() -> str needs { ui.LinuxHost } {
+    provide { std.mem.Arena } {
+        let out: [u8] = std.slice.new<u8>(FONT_LIST_MAX, 0)
+        let n = ui.LinuxHost.fixed_fonts(mut out)
+        std.text.from_utf8_lossy(out[..n])
+    }
+}
 
 /// Says whether what is dragged can be dropped where it is now. The other program shows it at the pointer.
 pub fn Window.take_drag(sh: ui.Window, takes: bool) needs { ui.LinuxHost } {

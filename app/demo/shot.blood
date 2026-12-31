@@ -66,7 +66,7 @@ pub fn fit_panes(mut u: Ui, now: u64) -> Vec<(u64, vt.GridSize)> {
     out
 }
 
-pub fn run_shot(move o: ShotOptions) -> u8 needs { ui.WindowHost } {
+pub fn run_shot(move o: ShotOptions) -> u8 needs { ui.WindowHost, ui.LinuxHost } {
     let mode = ui.SurfaceMode.Headless { scale: if o.scale >= 2.0 { .Retina2x } else { .Scale1x } }
     let sh = ui.Window.open(o.w, o.h, "Rex", if o.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, mode)
     defer sh.close()
@@ -74,7 +74,7 @@ pub fn run_shot(move o: ShotOptions) -> u8 needs { ui.WindowHost } {
     if o.scale > 1.0 && o.scale < 2.0 { let ok = sh.set_ui_scale(std.f32.round(o.scale * 1000.0).to_u64()); if !ok { return 1 } }
     let u = Ui.new(o.w, o.h)
     u.cfg.scheme = if o.dark { .Dark } else { .Light }
-    u.fonts = bind_fonts(mut sh, u.cfg.font, "")
+    u.fonts = bind_fonts(mut sh, u.cfg, "")
     u.app_icons = load_app_icons(mut sh)
     u.fonts.cell = measure_cell(sh, u.cfg, u.fonts.mono, o.scale)
     u.scale = o.scale
@@ -96,12 +96,13 @@ fn Ui.land_toasts(mut u: Ui) {
 }
 
 /// Draws the window with `paint` until nothing moves, and writes its picture.
-fn shoot(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut u: Ui, paint: |Ui, mut ui.View<Msg>| -> (), path: str) -> bool needs { ui.WindowHost } {
+fn shoot(mut sh: ui.Window, mut scene: ui.Scene<Msg>, mut u: Ui, paint: |Ui, mut ui.View<Msg>| -> (), path: str) -> bool needs { ui.WindowHost, ui.LinuxHost } {
     scene.prefer(.Instant)
     u.land_toasts()
     for i in 0..3 {
         u.tick_welcome(u.now_ns)
         guide_tick(mut u, scene, u.now_ns)
+        show_fonts(mut sh, scene, mut u)
         for p in mut u.panes { p.term.flush_snapshot(); if p.term.has_pending_media_sync() { p.term.sync_gpu_media(mut sh) } }
         scene.invalidate()
         let kind = scene.step_host_with(u, mut sh, paint)
@@ -198,6 +199,7 @@ fn open_scene(mut u: Ui, name: str) {
         "settings" => u.settings_page = .Look
         "settings-themes" => u.settings_page = .Themes
         "settings-terminal" => u.settings_page = .Terminal
+        "settings-fonts" => { u.settings_page = .Terminal; u.px = 700.0; u.py = 200.0; u.apply(.Open(.Menu { of: .Choice("font"), x: 0.0, y: 0.0 })) }
         "settings-behavior" => { u.settings_page = .Behavior; u.config_path = "~/.config/rex-blood/config.toml" }
         "settings-notifications" => u.settings_page = .Notifications
         "settings-shortcuts" => u.settings_page = .Shortcuts
