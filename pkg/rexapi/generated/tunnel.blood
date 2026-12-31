@@ -58,3 +58,28 @@ pub struct TunnelInfoResponse {
     /// How many connections the tunnel is relaying now.
     pub connections: i64
 }
+
+/// List what a person can do in the block now, and which actions are checked or disabled. The keys
+/// are those of the block's owner. To get your own, call client.keymap.
+///
+/// - Call it as `com.superlogical.tunnel.shortcuts` with `session_id`, `block_id`, and this
+///   method's own arguments under `args`.
+///
+/// Block method `com.superlogical.tunnel.shortcuts`. This is its `args`: send it in a
+/// [[BlockCall]].
+@derive(Copy, std.Json)
+pub struct TunnelShortcutsRequest {}
+
+pub const TunnelShortcutsRequest.METHOD: str = "com.superlogical.tunnel.shortcuts"
+
+impl Method for TunnelShortcutsRequest {
+    fn method() -> str { "com.superlogical.tunnel.shortcuts" }
+}
+
+/// The result of [[TunnelShortcutsRequest]].
+@derive(std.Json)
+pub struct TunnelShortcutsResponse {
+    /// What a person can do in the block now. An action can be listed more than once, with
+    /// different arguments.
+    pub actions: Option<Vec<ShortcutAction>>
+}
