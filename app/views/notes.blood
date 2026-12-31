@@ -246,6 +246,7 @@ fn draw_pieces(mut v: ui.View<Msg>, key: str, all: Vec<Piece>, top: f32, pt: f32
 priv fn draw_cover(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, t: f32, p: Palette) {
     // What comes next has the picture of the next release, once there is one.
     match if r.coming { "" } else { r.version } {
+        "0.0.4" => cover_windows(mut v, w, t, p)
         "0.0.3" => cover_panes(mut v, w, t, p)
         "0.0.2" => cover_programs(mut v, w, t, p)
         _ => {
@@ -253,6 +254,87 @@ priv fn draw_cover(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, t: f3
             at(mut v, "app", (w - size) / 2.0, (COVER_H - size) / 2.0, size, size, ui.StyleId.none()) { mut v => app_picture(u, mut v, u.cfg.app_icon, size) }
         }
     }
+}
+
+/// Two windows. A pane goes from one into the other, and where there is room, another one gets a window of its own.
+priv fn cover_windows(mut v: ui.View<Msg>, w: f32, t: f32, p: Palette) {
+    let three = w >= 520.0
+    let (m, gap): (f32, f32) = if three { (16.0, 20.0) } else { (12.0, 12.0) }
+    let side = std.f32.round(if three { (w - m * 2.0 - gap * 2.0) * 0.27 } else { (w - m * 2.0 - gap) / 2.0 })
+    let (step, h) = (side + gap, COVER_H - 24.0)
+    let bx = m + step * (if three { 2.0 } else { 1.0 })
+    let (a, own, b) = (model.Rect.new(m, 12.0, side, h), model.Rect.new(m + step, 12.0, side, h), model.Rect.new(bx, 12.0, std.f32.round(w - m) - bx, h))
+    let (in_a, in_b) = (framed(a, -1.0), framed(b, -1.0))
+    // The pane arrives in this column, under the one that is there.
+    let half = std.f32.floor((in_b.w - COVER_GAP) / 2.0)
+    let col = if three { model.Rect.new(in_b.x + half + COVER_GAP, in_b.y, in_b.w - half - COVER_GAP, in_b.h) } else { in_b }
+    let (up, down) = (eased((t - 0.9) / 0.5), eased((t - 3.0) / 0.5))
+    let (up2, down2): (f32, f32) = if three { (eased((t - 4.6) / 0.5), eased((t - 6.2) / 0.55)) } else { (0.0, 0.0) }
+    // The others take the room once the card is on its way.
+    let (room, room2) = (eased((t - 1.2) / 0.6), if three { eased((t - 5.0) / 0.6) } else { 0.0 })
+    // For each pane that is dragged: the card, and the pane on its way into the card and out of it.
+    let (card, nvim) = carried(mut v, "nvim", row_of(in_a, 1.0), row_of(col, 1.0), up, eased((t - 1.15) / 1.5), down)
+    let (card2, vite) = carried(mut v, "vite", model.Rect.new(in_b.x, in_b.y, half, in_b.h), framed(own, -1.0), up2, eased((t - 4.85) / 1.1), down2)
+
+    cover_window(mut v, "a", a, 1.0, p)
+    cover_window(mut v, "b", b, 1.0, p)
+    // The new window grows around its pane.
+    if down2 > 0.0 { cover_window(mut v, "own", framed(vite, down2), down2, p) }
+    cover_card(mut v, "claude", between(row_of(in_a, 0.0), in_a, room), 0, 0.0, p)
+    cover_card(mut v, if three { "lazygit" } else { "vite" }, between(between(col, row_of(col, 0.0), down), row_of(in_b, 0.0), room2), if three { 3 } else { 2 }, 0.0, p)
+    // The pane that is dragged is in front of the other one.
+    let late = t > 4.0
+    if three && !late { cover_card(mut v, "vite", vite, 2, 0.0, p) }
+    let seen = part((t - 2.25) / 0.25) * (1.0 - part((t - 3.0) / 0.3))
+    if seen > 0.0 {
+        let r = row_of(col, 1.0)
+        let st = v.style(ui.Style { bg: .Some(p.accent.with_alpha((if p.dark { 0.09 } else { 0.28 }) * seen)), radius: PANE_R - 3.0, border: .Some(p.accent.with_alpha(seen)), border_w: 2.0 })
+        at(mut v, "mark", r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0, st) { mut v => v.decorative() }
+    }
+    cover_card(mut v, "nvim", between(nvim, row_of(in_b, 1.0), room2), 1, up * (1.0 - down), p)
+    if three && late { cover_card(mut v, "vite", vite, 2, up2 * (1.0 - down2), p) }
+    // The pointer holds a card by its lower right corner, and goes from the first to the second.
+    let shown = part((t - 0.3) / 0.3) * (1.0 - part((t - (if three { 7.0 } else { 3.8 })) / 0.4))
+    if shown > 0.0 {
+        let hold = between(card, card2, if three { eased((t - 3.65) / 0.8) } else { 0.0 })
+        cover_grip(mut v, hold.x + hold.w - 8.0, hold.y + hold.h - 1.0, shown, p)
+    }
+}
+
+/// The space between panes in the small windows, and around them. Over them is a bar with tabs.
+priv const COVER_GAP: f32 = 6.0
+priv const COVER_BAR: f32 = 24.0
+
+/// `r` with `k` of what a window has around its panes. With -1 it is the room for panes in the window `r`.
+priv fn framed(r: model.Rect, k: f32) -> model.Rect { model.Rect.new(r.x - COVER_GAP * k, r.y - COVER_BAR * k, r.w + COVER_GAP * 2.0 * k, r.h + (COVER_BAR + COVER_GAP) * k) }
+/// The upper half of `r`, or with 1 the lower one.
+priv fn row_of(r: model.Rect, i: f32) -> model.Rect { let h = (r.h - COVER_GAP) / 2.0; model.Rect.new(r.x, r.y + (h + COVER_GAP) * i, r.w, h) }
+priv fn between(a: model.Rect, b: model.Rect, k: f32) -> model.Rect { model.Rect.new(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.w + (b.w - a.w) * k, a.h + (b.h - a.h) * k) }
+
+/// A pane that shrinks to the card the app drags, goes the way in a slight arc and fills its new place: where the card is, and the pane.
+priv fn carried(mut v: ui.View<Msg>, program: str, from: model.Rect, to: model.Rect, up: f32, way: f32, down: f32) -> (model.Rect, model.Rect) {
+    let w = 37.0 + line_width(mut v, program_name(program), TEXT_PT, ui.FACE_MEDIUM) + 14.0
+    let card = between(model.Rect.new(from.x, from.y, w, SIDE_ROW), model.Rect.new(to.x + (to.w - w) / 2.0, to.y + (to.h - SIDE_ROW) / 2.0, w, SIDE_ROW), way)
+    card.y -= 14.0 * std.f32.sin(way * std.f32.PI)
+    (card, between(between(from, card, up), to, down))
+}
+
+priv fn cover_window(mut v: ui.View<Msg>, key: str, r: model.Rect, k: f32, p: Palette) {
+    at(mut v, key, half_px(r.x), half_px(r.y), half_px(r.w), half_px(r.h), v.style(ui.Style { bg: .Some(p.ground), radius: WINDOW_R, border: .Some(ui.Color.over_srgb(p.ground, p.rim, k)), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: (if p.dark { 0.45 } else { 0.14 }) * k, clip_children: true })) { mut v =>
+        let tab = std.f32.round(std.f32.min(64.0, r.w * 0.4))
+        at(mut v, "tab", COVER_GAP, 5.0, tab, 14.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.ground, p.raised, k)), corners: .Capsule, border: .Some(ui.Color.over_srgb(p.ground, p.raised_edge, k)), border_w: 1.0 })) { mut v => v.decorative() }
+        for i in 0..2u64 { at(mut v, "name$i", COVER_GAP + 9.0 + i.to_f32() * tab, 10.0, tab - 24.0, 4.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.ground, p.text, (if i == 0 { 0.4 } else { 0.2 }) * k)), corners: .Capsule })) { mut v => v.decorative() } }
+    }
+}
+
+/// A pane at `r`, which is `up` of the way to a card at the pointer. Its lines end before its edge.
+priv fn cover_card(mut v: ui.View<Msg>, program: str, r: model.Rect, n: u64, up: f32, p: Palette) { cover_pane(mut v, program, program, half_px(r.x), half_px(r.y), half_px(r.w), half_px(r.h), n, p, up, std.f32.min(220.0, (r.w - 22.0) / 0.74)) }
+priv fn half_px(x: f32) -> f32 { std.f32.round(x * 2.0) / 2.0 }
+
+/// The pointer, which has `shown` of its color.
+priv fn cover_grip(mut v: ui.View<Msg>, x: f32, y: f32, shown: f32, p: Palette) {
+    let ring = 26.0 * (0.7 + 0.3 * shown)
+    at(mut v, "grip", x - ring / 2.0, y - ring / 2.0, ring, ring, v.style(ui.Style { bg: .Some(p.accent.with_alpha(shown)), corners: .Circle })) { mut v => center(mut v, "c") { mut v => icon(mut v, "g", .Move, 15.0, p.on_accent.with_alpha(shown), 1.6) } }
 }
 
 /// Four panes, and a pointer that drags the point where they meet.
@@ -280,15 +362,20 @@ priv fn cover_panes(mut v: ui.View<Msg>, w: f32, t: f32, p: Palette) {
     }
 }
 
-priv fn cover_pane(mut v: ui.View<Msg>, key: str, program: str, x: f32, y: f32, w: f32, h: f32, n: u64, p: Palette) {
-    at(mut v, key, x, y, w, h, v.style(ui.Style { bg: .Some(if n == 0 { p.pane } else { p.pane_idle }), radius: PANE_R, border: .Some(if n == 0 { p.pane_edge } else { p.pane_edge_idle }), border_w: 1.0, clip_children: true })) { mut v =>
-        tile(mut v, "tile", 9.0, 8.0, TILE_W, TILE_H, badge(program), program, p, p.pane, 1.0)
-        at(mut v, "name", 37.0, 7.0, std.f32.max(1.0, w - 44.0), 21.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", program_name(program), "", std.f32.max(1.0, w - 44.0), TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.pane) }
+priv fn cover_pane(mut v: ui.View<Msg>, key: str, program: str, x: f32, y: f32, w: f32, h: f32, n: u64, p: Palette, up: f32 = 0.0, line: f32 = 220.0) {
+    let ground = ui.Color.over_srgb(if n == 0 { p.pane } else { p.pane_idle }, p.raised, up)
+    let st = v.style(ui.Style {
+        bg: .Some(ground), radius: PANE_R + (SIDE_ROW / 2.0 - PANE_R) * up, border: .Some(ui.Color.over_srgb(if n == 0 { p.pane_edge } else { p.pane_edge_idle }, p.raised_edge, up)), border_w: 1.0, clip_children: true
+        shadow_blur: 14.0 * up, shadow_dy: 4.0 * up, shadow_alpha: (if p.dark { 0.45 } else { 0.2 }) * up
+    })
+    at(mut v, key, x, y, w, h, st) { mut v =>
+        tile(mut v, "tile", 9.0, 8.0, TILE_W, TILE_H, badge(program), program, p, ground, 1.0)
+        at(mut v, "name", 37.0, 7.0, std.f32.max(1.0, w - 44.0), 21.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", program_name(program), "", std.f32.max(1.0, w - 44.0), TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, ground) }
         // Lines of text, too small to read.
         let wide: [f32; 6] = [0.62, 0.38, 0.74, 0.5, 0.3, 0.66]
         for i in 0..wide.len() {
             let ink = ui.Color.over_srgb(p.pane, if (i + n) % 4 == 1 { p.accent } else { p.text }, 0.2)
-            at(mut v, "l$i", 11.0, 39.0 + i.to_f32() * 12.0, 220.0 * wide[(i + n * 2) % wide.len()], 5.0, v.style(ui.Style { bg: .Some(ink), corners: .Capsule })) { mut v => v.decorative() }
+            at(mut v, "l$i", 11.0, 39.0 + i.to_f32() * 12.0, line * wide[(i + n * 2) % wide.len()], 5.0, v.style(ui.Style { bg: .Some(ink), corners: .Capsule })) { mut v => v.decorative() }
         }
     }
 }
