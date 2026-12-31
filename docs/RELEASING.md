@@ -111,6 +111,16 @@ without you only if nothing else changed since the last release. Otherwise its d
 
 The Arch package is signed if the repository has a `PACKAGE_SIGNING_KEY` secret with an armored GPG private key.
 
+### Builds of every change
+
+A push to `master` starts `tip.yml`. It runs the tests, builds the packages and installs them on one distribution of each kind. Then
+`packaging/release/tip` puts them into the prerelease `tip`, in place of those before. People who chose Tip in Settings get them as an
+update. The version is that of the last release with a fourth number from 1000 on, as in 0.0.2.1036, so the next release is newer.
+Packages you build to try something stay below: use 0.0.2.900 and up.
+
+Nobody tries these builds first, and they don't run against Rex servers. Push to `master` only what you would use yourself. If one is
+bad, push the fix. Changes to documents and workflows alone make no build.
+
 ### Take a release back
 
 Start Publish from the Actions tab. Enter the last good release as the version, and the bad one as the one to take back. Or:

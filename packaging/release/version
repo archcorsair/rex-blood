@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Prints the version of a release: packaging/release/version TAG|RUN
+# Prints the version of a release: packaging/release/version TAG|RUN|tip
 # TAG is a tag such as v0.0.2 and must be what packaging/VERSION says. RUN is a number that becomes the fourth one of the
-# version people have now. Such a release has no news of its own: it follows new Rex builds.
+# version people have now. Such a release has no news of its own: it follows new Rex builds. "tip" is the build of a change
+# on master. Its fourth number is 1000 and the number of commits, so it goes up with each one, and above that of any run.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 fail() { echo "version: $*" >&2; exit 1; }
@@ -14,7 +15,8 @@ if [[ $1 == v* ]]; then
     [[ $version == "$(cat packaging/VERSION)" ]] || fail "the tag is $1, but packaging/VERSION says $(cat packaging/VERSION)"
 else
     [[ -n $now ]] || fail "nothing is released yet, and the first release needs a tag"
-    version=$(cut -d. -f1-3 <<<"$now").$1
+    last=$1; if [[ $1 == tip ]]; then last=$((1000 + $(git rev-list --count HEAD))); fi
+    version=$(cut -d. -f1-3 <<<"$now").$last
 fi
 # Package managers only go up.
 [[ $version != "$now" && $(printf '%s\n' "$now" "$version" | sort -V | tail -n 1) == "$version" ]] || fail "$version is not newer than $now"

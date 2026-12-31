@@ -1,0 +1,96 @@
+# Tests every change on master and builds packages of it, for people who chose Tip in Settings. They are in one prerelease
+# that is always the last build. A release has nothing to do with it: release.yml and publish.yml make those.
+name: Tip
+on:
+  push:
+    branches: [master]
+permissions:
+  contents: read
+# A build that has started gets to its end. Of those that wait, only the newest stays.
+concurrency:
+  group: tip
+  cancel-in-progress: false
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      wanted: ${{ steps.v.outputs.wanted }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: v
+        run: |
+          echo "version=$(packaging/release/version tip)" >> "$GITHUB_OUTPUT"
+          # Nobody needs an update for a change in the documents.
+          if git rev-parse -q --verify refs/tags/tip >/dev/null && git diff --quiet tip HEAD -- . ':!*.md' ':!docs' ':!.github' ':!.agents' ':!packaging/nix'; then
+            echo "wanted=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "wanted=true" >> "$GITHUB_OUTPUT"
+          fi
+  build:
+    needs: start
+    if: needs.start.outputs.wanted == 'true'
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            deb: debian:12-slim
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            deb: debian:13-slim
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.start.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/dev/dev build
+      - run: |
+          epoch=$(git log -1 --format=%ct)
+          tools/dev/dev sh "blood pkg fetch && VERSION=$VERSION COMMIT=$GITHUB_SHA SOURCE_DATE_EPOCH=$epoch packaging/build-tarball"
+          tools/dev/dev sh "VERSION=$VERSION SOURCE_DATE_EPOCH=$epoch packaging/deb/build"
+          tools/dev/dev sh "VERSION=$VERSION SOURCE_DATE_EPOCH=$epoch packaging/rpm/build"
+      - run: docker run --rm -v "$PWD:/src:ro" ${{ matrix.deb }} /src/packaging/deb/check
+      - run: docker run --rm -v "$PWD:/src:ro" registry.fedoraproject.org/fedora:latest /src/packaging/rpm/check
+      - if: matrix.arch == 'x86_64'
+        run: |
+          docker run --rm -v "$PWD:/src" -e VERSION archlinux:base-devel /src/packaging/arch/build
+          docker run --rm -v "$PWD:/src:ro" archlinux:base-devel /src/packaging/arch/check
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages-${{ matrix.arch }}
+          path: |
+            dist/deb/*.deb
+            dist/rpm/*.rpm
+            dist/arch/*.pkg.tar.zst
+          retention-days: 7
+  publish:
+    needs: [test, start, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: in
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.start.outputs.version }}
+        run: |
+          mkdir files
+          find in -type f -exec mv -t files {} +
+          packaging/release/tip "$VERSION" "$GITHUB_SHA" files

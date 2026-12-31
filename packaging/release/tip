@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Puts the build of a change where the app finds it: packaging/release/tip VERSION COMMIT FOLDER
+#
+# There is one prerelease for all of them, "tip". It holds the packages of the last build, their checksums, and a file with
+# the version. tip.yml runs this with GH_TOKEN and GH_REPO set.
+set -euo pipefail
+fail() { echo "tip: $*" >&2; exit 1; }
+version=${1:-} commit=${2:-} folder=${3:-}
+[[ $version =~ ^[0-9]+(\.[0-9]+){3}$ && -n $commit && -d $folder ]] || fail "which version, commit and folder?"
+cd "$folder"
+for f in "rex-blood_${version}_"{amd64,arm64}.deb "rex-blood-$version-1."{x86_64,aarch64}.rpm "rex-blood-$version-1-x86_64.pkg.tar.zst"; do
+    [[ -s $f ]] || fail "no $f"
+done
+files=(*"$version"*)
+sha256sum -- "${files[@]}" > SHA256SUMS
+echo "$version" > VERSION
+
+notes="The build of the last change on \`master\`, for people who want to try it before it is released. It passed the tests, but nobody has used it yet.
+
+In versions newer than 0.0.2, choose Tip in Settings > About > Update channel to get each new one. This is $version, from $commit."
+if gh release view tip >/dev/null 2>&1; then
+    # The changelog that the app shows is read at this tag.
+    gh api --silent -X PATCH "repos/$GH_REPO/git/refs/tags/tip" -f sha="$commit" -F force=true
+else
+    gh release create tip --prerelease --latest=false --target "$commit" --title "Tip" --notes "$notes"
+fi
+# The version comes last, so the app never hears of a build before its files are there.
+gh release upload tip "${files[@]}" --clobber
+gh release upload tip SHA256SUMS --clobber
+gh release upload tip VERSION --clobber
+gh release edit tip --prerelease --title "Tip ($version)" --notes "$notes"
+gh release view tip --json assets --jq '.assets[].name' | while read -r f; do
+    case $f in SHA256SUMS | VERSION | *"$version"*) ;; *) gh release delete-asset tip "$f" --yes ;; esac
+done

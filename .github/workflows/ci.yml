@@ -1,7 +1,6 @@
+# For pull requests. A push to master runs this from tip.yml, and a release from release.yml.
 name: CI
 on:
-  push:
-    branches: [master]
   pull_request:
   workflow_call:
 permissions:
