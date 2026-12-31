@@ -27,7 +27,7 @@ const SETTING_ROWS: [SettingRow; 63] = [
     SettingRow { page: .Themes, group: "Light Mode", key: "light_theme", name: "Light theme", more: "colors" }
     SettingRow { page: .Terminal, group: "Text", key: "font", name: "Font", note: "The fixed-width fonts on this computer", more: "typeface family monospace" }
     SettingRow { page: .Terminal, group: "Text", key: "font_style", name: "Font style", note: "Such as Light or Medium", more: "weight thin bold condensed" }
-    SettingRow { page: .Terminal, group: "Text", key: "font_size", name: "Font size", more: "text" }
+    SettingRow { page: .Terminal, group: "Text", key: "font_size", name: "Font size", note: "The size panes start at. Increase Font Size changes just one of them", more: "text" }
     SettingRow { page: .Terminal, group: "Text", key: "line_height", name: "Line height", more: "spacing" }
     SettingRow { page: .Terminal, group: "Text", key: "ligatures", name: "Ligatures", note: "Joins characters like -> and != into one symbol", more: "font arrows operators calt" }
     SettingRow { page: .Terminal, group: "Text", key: "padding", name: "Padding", more: "margin" }
@@ -139,7 +139,7 @@ fn action_group(a: settings.Action) -> str {
         .NewSession | .RenameSession | .CloseSession | .NextSession | .PreviousSession | .SwitchSession => "Sessions"
         .AddHost | .Reconnect | .Disconnect | .ClosePortForward | .PairDevice => "Hosts"
         .Find | .FindNext | .FindPrevious | .Copy | .Paste | .PastePrimary | .SelectAll | .ClearScrollback | .CopyMode | .ResetTerminal | .SendNextKey | .RawInput => "Terminal"
-        .PageUp | .PageDown | .HalfPageUp | .HalfPageDown | .ScrollTop | .ScrollBottom | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .ResetText => "Terminal"
+        .PageUp | .PageDown | .HalfPageUp | .HalfPageDown | .ScrollTop | .ScrollBottom | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .ResetText | .BiggerTextAll | .SmallerTextAll | .ResetTextAll => "Terminal"
         .InsertPath | .OpenFileBrowser | .GoToFolder | .GoToFavorite | .ToggleFavorite => "Folders"
         .ToggleSidebar | .ToggleTabLayout | .FullScreen | .ZoomIn | .ZoomOut | .ResetZoom | .NewWindow | .CloseWindow => "Window"
         _ => "App"

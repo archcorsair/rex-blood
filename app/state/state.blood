@@ -128,9 +128,10 @@ pub struct Chrome {
     pub right: Vec<WinButton> = [.Minimize, .Maximize, .Close]
 }
 
-@derive(Copy)
 pub struct Fonts {
     pub cell: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
+    /// The cells of the other sizes that panes have.
+    pub cells: Vec<(f32, ui.terminal.CellMetrics)> = []
     pub mono: u8 = ui.FACE_MONO
     pub bold: u8 = ui.FACE_MONO
     pub italic: u8 = ui.FACE_MONO
@@ -301,6 +302,8 @@ pub struct Ui {
     pub pick_by: PickBy = .One
     /// The divider pressed last, and when, for a double click.
     pub divider_click: Option<(str, u64)> = .None
+    /// The panes with a font size of their own, each with its host, and by how much it differs from the setting. The latest are last.
+    pub own_text: Vec<(str, str, f32)> = []
     /// How much of a step the wheel has turned with Ctrl held.
     pub zoom_left: f32 = 0.0
     /// The picker's choice may be out of sight.
@@ -542,7 +545,7 @@ pub fn Ui.repaint(mut u: Ui) {
     let dark = u.dark()
     let t = u.term_theme()
     u.pal = u.pal_for(dark)
-    for p in mut u.panes { style_pane(mut p.term, t, dark, u.cfg, u.fonts) }
+    for p in mut u.panes { style_pane(mut p.term, t, dark, u.cfg, u.fonts, text_pt(u.own_text, u.cfg, p.host, p.block)) }
     u.colors = colors_text(t, dark)
     u.dirty = true
 }
@@ -588,10 +591,30 @@ pub fn Ui.left_sized(u: Ui, i: u64, fits: vt.GridSize) -> bool {
     p.owner.is_empty() && p.live && (p.left || (u.claim && (u.active || u.by_pointer))) && (p.term.term.cols() != fits.cols || p.term.term.rows() != fits.rows)
 }
 
-/// Applies the look to one terminal.
-pub fn style_pane(mut t: ui.terminal.PaneState, theme: ui.terminal.Theme, dark: bool, cfg: settings.Config, fonts: Fonts) {
+/// How many panes with a font size of their own are remembered.
+const OWN_TEXT_MAX: u64 = 200
+
+/// The font size of a pane. `own` is `Ui.own_text`.
+pub fn text_pt(own: Vec<(str, str, f32)>, cfg: settings.Config, host: str, block: str) -> f32 {
+    let by: f32 = if own.find_index({ x => x.1 == block && x.0 == host }) is .Some(i) { own[i].2 } else { 0.0 }
+    std.num.clamp(cfg.font_size + by, settings.FONT_MIN, settings.FONT_MAX)
+}
+
+/// Gives a pane a font size of its own, until the app is closed. The setting's own size takes that back.
+pub fn Ui.set_text_pt(mut u: Ui, host: str, block: str, pt: f32) {
+    u.own_text.retain({ x => x.1 != block || x.0 != host })
+    if pt != u.cfg.font_size { u.own_text.push((host.clone(), block.clone(), pt - u.cfg.font_size)) }
+    while u.own_text.len() > OWN_TEXT_MAX { drop_at(mut u.own_text, 0) }
+    u.dirty = true
+}
+
+/// The cell at a font size. The window measures the ones in use.
+fn Fonts.cell_at(f: Fonts, pt: f32) -> ui.terminal.CellMetrics { if f.cells.find_index({ x => x.0 == pt }) is .Some(i) { f.cells[i].1 } else { f.cell } }
+
+/// Applies the look to one terminal, with its font size.
+pub fn style_pane(mut t: ui.terminal.PaneState, theme: ui.terminal.Theme, dark: bool, cfg: settings.Config, fonts: Fonts, pt: f32) {
     set_colors(mut t, theme, if dark { .Dark } else { .Light })
-    t.set_metrics(fonts.cell, cfg.font_size)
+    t.set_metrics(fonts.cell_at(pt), pt)
     t.mono_face = fonts.mono
     t.bold_face = fonts.bold
     t.italic_face = fonts.italic

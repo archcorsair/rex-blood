@@ -76,7 +76,7 @@ fn Ui.tick_welcome(mut u: Ui, now: u64) {
 priv fn Ui.on_stage(u: Ui, move s: Stage) -> Ui {
     let Stage { m, panes, motion, w, h, cfg, desk_dark, desk_accent } = move s
     let d = Ui {
-        m: move m, panes: move panes, motion: move motion, cfg: move cfg, desk_dark, desk_accent, fonts: u.fonts, app_icons: u.app_icons, keys: u.keys.clone()
+        m: move m, panes: move panes, motion: move motion, cfg: move cfg, desk_dark, desk_accent, fonts: u.fonts.clone(), app_icons: u.app_icons, keys: u.keys.clone()
         chrome: Chrome { client: true, left: u.chrome.left.clone(), right: u.chrome.right.clone() }, active: true, calm: u.calm, now_ns: u.now_ns, wall: DEMO_NOW, ..Ui.new(w, h)
     }
     d.repaint()

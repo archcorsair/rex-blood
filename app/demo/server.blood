@@ -131,7 +131,7 @@ fn Demo.new_block(mut d: Demo, mut u: Ui, h: u64, cwd: str) -> str {
     let term = ui.terminal.PaneState.new(24, 80, if u.dark() { .Dark } else { .Light })
     let theme = u.term_theme()
     let dark = u.dark()
-    style_pane(mut term, theme, dark, u.cfg, u.fonts)
+    style_pane(mut term, theme, dark, u.cfg, u.fonts, u.cfg.font_size)
     let acts: Vec<ui.terminal.PaneAction> = []
     term.feed(std.bytes.of_str(prompt_in(cwd)).view_of(), u.now_ns, mut acts)
     u.panes.push(Pane { host: u.m.hosts[h].id.clone(), block: id.clone(), term: move term, tracker: ui.terminal.InputTracker.new() })

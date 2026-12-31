@@ -180,7 +180,8 @@ fn main_menu(u: Ui) -> Vec<Item> {
     ])))
     let look = act_lines(u, [
         .Some(.Commands), .Some(.Activity), .None, .Some(.ToggleSidebar), .Some(.FullScreen), .None
-        .Some(.BiggerText), .Some(.SmallerText), .Some(.ResetText), .None, .Some(.ZoomIn), .Some(.ZoomOut), .Some(.ResetZoom), .None, .Some(.PreviousPrompt), .Some(.NextPrompt), .None
+        .Some(.BiggerText), .Some(.SmallerText), .Some(.ResetText), .None
+        .Some(.BiggerTextAll), .Some(.SmallerTextAll), .Some(.ResetTextAll), .None, .Some(.ZoomIn), .Some(.ZoomOut), .Some(.ResetZoom), .None, .Some(.PreviousPrompt), .Some(.NextPrompt), .None
     ])
     look.push(sub("Customize View", customize(u)))
     out.push(sub("View", move look))

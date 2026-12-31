@@ -27,6 +27,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Tabs in their own window:** Drag a tab or a pane out of the window, or pick `Move Tab to New Window` in the tab's menu. Close that window and the tab is still in its session
 - **Notification sounds:** Hear when a program needs you, fails or finishes while you look elsewhere. Turn them off in `Settings > Notifications`
 - **Zoom the whole app:** Make everything bigger or smaller, from 80% to 200%, in `Settings > Appearance` or with `Zoom In` and `Zoom Out`. Give them a shortcut in `Settings > Shortcuts`
+- **Font size for each pane:** `Ctrl+Plus`, `Ctrl+Minus` and `Ctrl+wheel` only change the pane you're in or point at, and `Ctrl+0` puts it back. For every pane at once there's `Increase Font Size in All Panes`
 - **Shortcuts and actions from `init.lua`:** Key sequences like `Ctrl+A C`, key modes and your own actions work here too. The actions are in the command palette
 
 ## 0.0.3 - 2026-12-31

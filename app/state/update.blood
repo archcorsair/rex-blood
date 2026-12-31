@@ -857,8 +857,15 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
             u.dirty = true
         }
         .ToggleTabLayout => { u.sidebar_open = true; u.apply(.Set { key: "tabs", val: if u.cfg.tabs is .Side { "top" } else { "sidebar" }, text: true }) }
-        .BiggerText | .SmallerText | .ResetText => {
-            let to: f32 = if act == .ResetText { settings.Config {}.font_size } else if act == .BiggerText { u.cfg.font_size + 1.0 } else { u.cfg.font_size - 1.0 }
+        .BiggerText | .SmallerText | .ResetText => if u.pane_ix(host, block) is .Some(_) {
+            let now = text_pt(u.own_text, u.cfg, host, block)
+            let to = if act == .ResetText { u.cfg.font_size } else if act == .BiggerText { now + 1.0 } else { now - 1.0 }
+            if to >= settings.FONT_MIN && to <= settings.FONT_MAX { u.set_text_pt(host, block, to) }
+        }
+        // A pane with a size of its own keeps its distance to the others, until all are reset.
+        .BiggerTextAll | .SmallerTextAll | .ResetTextAll => {
+            if act == .ResetTextAll { u.own_text = [] }
+            let to: f32 = if act == .ResetTextAll { settings.Config {}.font_size } else if act == .BiggerTextAll { u.cfg.font_size + 1.0 } else { u.cfg.font_size - 1.0 }
             if to >= settings.FONT_MIN && to <= settings.FONT_MAX { u.apply(.Set { key: "font_size", val: num_text(to), text: false }) }
         }
         .ZoomIn | .ZoomOut | .ResetZoom => {

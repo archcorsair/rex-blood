@@ -138,7 +138,7 @@ fn Ui.type_key(mut u: Ui, i: u64, ev: ui.engine.HostEvent, ke: vt.KeyEvent) {
 }
 
 fn repeats(a: settings.Action) -> bool {
-    a is .NextTab | .PreviousTab | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane | .NavigateBack | .NavigateForward | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .FindNext | .FindPrevious | .PageUp | .PageDown | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .ZoomIn | .ZoomOut | .Paste | .PastePrimary
+    a is .NextTab | .PreviousTab | .FocusLeft | .FocusRight | .FocusUp | .FocusDown | .NextPane | .PreviousPane | .NavigateBack | .NavigateForward | .ResizePaneLeft | .ResizePaneRight | .ResizePaneUp | .ResizePaneDown | .FindNext | .FindPrevious | .PageUp | .PageDown | .PreviousPrompt | .NextPrompt | .BiggerText | .SmallerText | .BiggerTextAll | .SmallerTextAll | .ZoomIn | .ZoomOut | .Paste | .PastePrimary
 }
 
 /// Which way a key moves in a list: the arrows, or Ctrl+J and Ctrl+K for hands that stay on the letters.
@@ -641,22 +641,22 @@ fn Ui.on_wheel(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     let m = ui.terminal.mods_from_host_for(ev.mods, .Other)
     if !m.ctrl && phase is .Began | .Changed { u.on_fingers(p.block, ev); return false }
     u.stop_glide()
-    if m.ctrl && !m.shift && !m.alt && !m.super_key { u.wheel_zoom(ev) } else { u.to_pane(p.block, ev) }
+    if m.ctrl && !m.shift && !m.alt && !m.super_key { u.wheel_zoom(p.block, ev) } else { u.to_pane(p.block, ev) }
     false
 }
 
 /// How far one notch of a wheel scrolls, in points.
 const NOTCH_PT: f32 = 40.0
 
-/// Changes the font size by a point for every notch, or as much movement on a touchpad.
-fn Ui.wheel_zoom(mut u: Ui, ev: ui.engine.HostEvent) {
+/// Changes a pane's font size by a point for every notch, or as much movement on a touchpad.
+fn Ui.wheel_zoom(mut u: Ui, block: str, ev: ui.engine.HostEvent) {
     let by = std.f32.max(-4.0, std.f32.min(4.0, ev.b.to_f32() / 16.0 / NOTCH_PT))
     // A wheel that doesn't count its notches only comes close to a whole one.
     if !ui.engine.wheel_precise(ev.mods) && std.f32.abs(by) > 0.5 { by = std.f32.round(by) }
     if ui.engine.wheel_phase(ev.mods) is .Began || by * u.zoom_left < 0.0 { u.zoom_left = 0.0 }
     u.zoom_left += by
-    while u.zoom_left > 0.99 { u.zoom_left -= 1.0; u.run(.BiggerText, "") }
-    while u.zoom_left < -0.99 { u.zoom_left += 1.0; u.run(.SmallerText, "") }
+    while u.zoom_left > 0.99 { u.zoom_left -= 1.0; u.run(.BiggerText, block) }
+    while u.zoom_left < -0.99 { u.zoom_left += 1.0; u.run(.SmallerText, block) }
 }
 
 /// How long a file that isn't there stays unasked for.

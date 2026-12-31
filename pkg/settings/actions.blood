@@ -15,7 +15,7 @@ pub enum Action {
     Commands, Activity, ViewActivity, Find, FindNext, FindPrevious
     Copy, Paste, PastePrimary, SelectAll, CopyMode, ClearScrollback, ResetTerminal, SendNextKey, RawInput
     PageUp, PageDown, HalfPageUp, HalfPageDown, ScrollTop, ScrollBottom, PreviousPrompt, NextPrompt
-    BiggerText, SmallerText, ResetText
+    BiggerText, SmallerText, ResetText, BiggerTextAll, SmallerTextAll, ResetTextAll
     UndoClose, ToggleSidebar, ToggleTabLayout, Settings, FullScreen, ZoomIn, ZoomOut, ResetZoom, NewWindow, CloseWindow
     About, CheckForUpdates, WhatsNew, GettingStarted, ImportTheme, DismissNotice, CopyVersionInfo, CopyDebugInfo
 }
@@ -39,7 +39,7 @@ pub struct ActionInfo { pub act: Action, pub key: str, pub title: str, pub chord
 
 // The shortcuts of the Windows app, except where Linux has another use for the keys: programs get plain Ctrl+C, Ctrl+V and
 // Alt+Enter, desktops open a terminal with Ctrl+Alt+T, Ctrl+PgUp and Ctrl+PgDn change tabs, and Shift+Ins pastes the selection.
-pub const ACTIONS: [ActionInfo; 111] = [
+pub const ACTIONS: [ActionInfo; 114] = [
     ActionInfo { act: .NewTab, key: "new_tab", title: "New Tab", chords: "ctrl+shift+t" }
     ActionInfo { act: .CloseTab, key: "close_tab", title: "Close Tab", chords: "ctrl+alt+w" }
     ActionInfo { act: .CloseOtherTabs, key: "close_other_tabs", title: "Close Other Tabs", chords: "" }
@@ -128,6 +128,9 @@ pub const ACTIONS: [ActionInfo; 111] = [
     ActionInfo { act: .BiggerText, key: "bigger_text", title: "Increase Font Size", chords: "ctrl+plus ctrl+equal" }
     ActionInfo { act: .SmallerText, key: "smaller_text", title: "Decrease Font Size", chords: "ctrl+minus" }
     ActionInfo { act: .ResetText, key: "reset_text", title: "Reset Font Size", chords: "ctrl+0" }
+    ActionInfo { act: .BiggerTextAll, key: "bigger_text_all", title: "Increase Font Size in All Panes", chords: "" }
+    ActionInfo { act: .SmallerTextAll, key: "smaller_text_all", title: "Decrease Font Size in All Panes", chords: "" }
+    ActionInfo { act: .ResetTextAll, key: "reset_text_all", title: "Reset Font Size in All Panes", chords: "" }
     ActionInfo { act: .ZoomIn, key: "zoom_in", title: "Zoom In", chords: "" }
     ActionInfo { act: .ZoomOut, key: "zoom_out", title: "Zoom Out", chords: "" }
     ActionInfo { act: .ResetZoom, key: "reset_zoom", title: "Reset Zoom", chords: "" }

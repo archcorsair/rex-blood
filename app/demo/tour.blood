@@ -96,7 +96,7 @@ priv fn replay(mut sh: ui.Window, o: TourOptions, icons: AppIcons, dark: bool, b
     u.app_icons = icons
     // A picture shows where things end up, not the first moment of their way there.
     u.calm = true
-    u.fonts.cell = measure_cell(sh, u.cfg, u.fonts.mono, 2.0)
+    u.fonts.cell = measure_cell(sh, u.cfg, u.cfg.font_size, u.fonts.mono, 2.0)
     u.keys = settings.Keymap.build([])
     u.chrome.client = true
     // The page cuts the round corners.

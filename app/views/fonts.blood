@@ -149,12 +149,12 @@ fn show_fonts(mut sh: ui.Window, scene: ui.Scene<Msg>, mut u: Ui) needs { ui.Win
 
 /// The cell at this size, with rows snapped to whole device pixels. Columns keep the font's own
 /// advance, because a run of text is drawn in one piece.
-fn measure_cell(sh: ui.Window, cfg: settings.Config, face: u8, scale: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+fn measure_cell(sh: ui.Window, cfg: settings.Config, pt: f32, face: u8, scale: f32) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
     let d = ui.terminal.CellMetrics.default_mono()
-    let k = cfg.font_size / 13.0
-    let w = sh.measure_text("MMMMMMMMMM", cfg.font_size, face, "") / 10.0
+    let k = pt / 13.0
+    let w = sh.measure_text("MMMMMMMMMM", pt, face, "") / 10.0
     let cell_w = if std.f32.is_finite(w) && w > 2.0 { w } else { d.cell_w * k }
-    let (ascent, descent, h) = match sh.font_metrics(cfg.font_size, face) {
+    let (ascent, descent, h) = match sh.font_metrics(pt, face) {
         .Some(m) => if m.valid() { (m.ascent, m.descent, m.line_h()) } else { (d.ascent * k, d.descent * k, d.cell_h * k) }
         .None => (d.ascent * k, d.descent * k, d.cell_h * k)
     }

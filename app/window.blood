@@ -30,10 +30,10 @@ struct Win {
 
 /// What the window was set up with: the fonts from the config and the desktop, and whose title bar.
 @derive(Eq)
-struct WinLook { font: str = "", style: str = "", desk: str = "", size: f32 = 0.0, line: f32 = 0.0, ligatures: bool = true, title_bar: bool = false, zoom: f32 = 100.0 }
+struct WinLook { font: str = "", style: str = "", desk: str = "", size: f32 = 0.0, own: Vec<(str, str, f32)> = [], line: f32 = 0.0, ligatures: bool = true, title_bar: bool = false, zoom: f32 = 100.0 }
 
 fn WinLook.of(u: Ui) -> WinLook {
-    WinLook { font: u.cfg.font.clone(), style: u.cfg.font_style.clone(), desk: u.desk_mono.clone(), size: u.cfg.font_size, line: u.cfg.line_height, ligatures: u.cfg.ligatures, title_bar: u.cfg.desktop_title_bar, zoom: u.cfg.zoom }
+    WinLook { font: u.cfg.font.clone(), style: u.cfg.font_style.clone(), desk: u.desk_mono.clone(), size: u.cfg.font_size, own: u.own_text.clone(), line: u.cfg.line_height, ligatures: u.cfg.ligatures, title_bar: u.cfg.desktop_title_bar, zoom: u.cfg.zoom }
 }
 
 /// Goes around the panes' own corners at the gap's distance.
@@ -68,7 +68,7 @@ fn Win.on(move sh: ui.Window, u: Ui) -> Win {
     }
 }
 
-/// Binds the configured font and measures a cell. Needed again when the font, its size, the zoom or the
+/// Binds the configured font and measures a cell for each size. Needed again when the font, a size, the zoom or the
 /// screen's scale changes.
 fn Win.load_fonts(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
     w.look = WinLook.of(u)
@@ -76,7 +76,11 @@ fn Win.load_fonts(mut w: Win, mut u: Ui) needs { ui.WindowHost } {
     u.fonts = bind_fonts(mut w.sh, u.cfg, u.desk_mono)
     u.font_missing = !u.cfg.font.trim().is_empty() && u.fonts.fallback
     u.scale = w.scale * w.sh.ui_scale()
-    u.fonts.cell = measure_cell(w.sh, u.cfg, u.fonts.mono, u.scale)
+    u.fonts.cell = measure_cell(w.sh, u.cfg, u.cfg.font_size, u.fonts.mono, u.scale)
+    for x in u.own_text {
+        let pt = text_pt(u.own_text, u.cfg, x.0, x.1)
+        if !u.fonts.cells.any({ c => c.0 == pt }) { u.fonts.cells.push((pt, measure_cell(w.sh, u.cfg, pt, u.fonts.mono, u.scale))) }
+    }
     u.repaint()
 }
 

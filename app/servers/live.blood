@@ -297,7 +297,8 @@ fn restore(mut u: Ui, k: u64, move t: vt.Terminal, password: bool) {
     u.panes[k].term.set_password_input(password)
     let theme = u.term_theme()
     let dark = u.dark()
-    style_pane(mut u.panes[k].term, theme, dark, u.cfg, u.fonts)
+    let pt = text_pt(u.own_text, u.cfg, u.panes[k].host, u.panes[k].block)
+    style_pane(mut u.panes[k].term, theme, dark, u.cfg, u.fonts, pt)
     u.panes[k].term.snap_dirty = true
     u.panes[k].term.flush_snapshot()
     u.panes[k].live = true
@@ -763,7 +764,7 @@ fn Live.sync_panes(mut l: Live, mut u: Ui, mut w: Wires, now: u64) {
             let term = ui.terminal.PaneState.new(24, 80, if u.dark() { .Dark } else { .Light })
             let theme = u.term_theme()
             let dark = u.dark()
-            style_pane(mut term, theme, dark, u.cfg, u.fonts)
+            style_pane(mut term, theme, dark, u.cfg, u.fonts, text_pt(u.own_text, u.cfg, host, pr.block))
             u.panes.push(Pane { host: host.clone(), block: pr.block.clone(), term: move term, tracker: ui.terminal.InputTracker.new(), live: false })
             u.panes.len() - 1
         }

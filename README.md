@@ -226,7 +226,7 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Ctrl+Shift+E | Open Rex's file browser beside the pane, in the pane's folder. Enter opens a file in a viewer. It needs Rex 1.1.0 or newer |
 | Ctrl+Shift+G, Alt+G | Open a tab in a folder, or in a favorite one. Toggle Favorite Folder in the Favorites menu adds the pane's folder |
 | Ctrl+Shift+Up, Ctrl+Shift+Down | Previous prompt, next prompt |
-| Ctrl+Plus, Ctrl+Minus, Ctrl+wheel | Font size |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Bigger or smaller text in this pane, and back to the size from the settings. Ctrl+wheel does it for the pane under the pointer. Increase Font Size in All Panes changes every pane and the setting |
 | Ctrl+Shift+F, F3, Shift+F3 | Find, next match, previous match |
 | Ctrl+click | Open a link or a file. A file on another host is downloaded to `Downloads/Rex` first |
 | Ctrl+Insert, Ctrl+Shift+Insert | Send the next key to the program, or all of them until pressed again |
@@ -304,7 +304,7 @@ pane_headers = true         # each pane's program and folder, above it
 desktop_title_bar = false   # true: the desktop's own title bar above the toolbar
 font = "JetBrains Mono"
 font_style = ""             # one of the font's styles, such as "Light"
-font_size = 13
+font_size = 13              # what panes start at; 6 to 48
 ligatures = true            # join characters like -> and != into one symbol
 line_height = 1.0           # 0.8 to 2
 padding = 10                # around the text in a pane

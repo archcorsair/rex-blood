@@ -49,10 +49,11 @@ pub fn fit_panes(mut u: Ui, now: u64) -> Vec<(u64, vt.GridSize)> {
     for pr in u.placement().panes {
         let .Some(i) = u.pane_ix(host, pr.block) else { continue }
         let body = u.body_of(pr.rect)
-        let size = u.fonts.cell.grid_for(body.w, body.h)
+        let m = u.panes[i].term.metrics
+        let size = m.grid_for(body.w, body.h)
         if u.panes[i].term.term.size() != size {
             u.panes[i].term.term.resize(size.rows, size.cols)
-            let files: Option<str> = if u.m.host_ix(host) is .Some(h) && u.m.hosts[h].blocks.get_cloned(pr.block) is .Some(b) { files_page(b, size, u.fonts.cell.cell_w / u.fonts.cell.cell_h) } else { .None }
+            let files: Option<str> = if u.m.host_ix(host) is .Some(h) && u.m.hosts[h].blocks.get_cloned(pr.block) is .Some(b) { files_page(b, size, m.cell_w / m.cell_h) } else { .None }
             let page = if files is .Some(_) { files } else { full_screen(pr.block, demo_theme(u), size.cols, size.rows) }
             if page is .Some(s) {
                 let acts: Vec<ui.terminal.PaneAction> = []
@@ -77,7 +78,7 @@ pub fn run_shot(move o: ShotOptions) -> u8 needs { ui.WindowHost, ui.LinuxHost }
     u.cfg.scheme = if o.dark { .Dark } else { .Light }
     u.fonts = bind_fonts(mut sh, u.cfg, "")
     u.app_icons = load_app_icons(mut sh)
-    u.fonts.cell = measure_cell(sh, u.cfg, u.fonts.mono, o.scale)
+    u.fonts.cell = measure_cell(sh, u.cfg, u.cfg.font_size, u.fonts.mono, o.scale)
     u.scale = o.scale
     u.keys = settings.Keymap.build([])
     set_scene(mut u, o.scene)
