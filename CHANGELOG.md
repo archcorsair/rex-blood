@@ -5,33 +5,67 @@ What people who use the app notice. Each section becomes the text of its release
 
 ## 0.0.4 - 2027-01-01
 
-Happy New Year! Thank you for using Rex Blood
+This is a big one!
+
+Enjoy and Happy New Year 🎆! Thank you for using Rex Blood
 
 ### New
 
-- **Quick terminal:** Press a shortcut anywhere and a terminal slides over your other windows, press it again and it's gone. Turn it on in `Settings > Behavior`
-- **Tabs in their own window:** Drag a tab or pane out of the window and drop it anywhere, or drag it into another Rex Blood window and place it beside a pane there. `Restore to Main Window` brings a tab back. On Wayland, dragging panes between windows needs KDE Plasma
-- **Drag and drop files:** Drop files into your shell, even on another computer, or drag them out into your file manager, browser or chat. Rex 1.1.0 or higher required
-- **Open links and files from other computers:** `Ctrl+click` a `localhost` link or a file path and it opens right here. Pick `Forward Port` for ports without a link
-- **Themes:** Import themes from Ghostty and iTerm, or make your own in the new theme editor in `Settings > Themes`
-- **Transparent background:** Let your desktop show through the window, with or without blur, in `Settings > Appearance`
-- **Notification sounds:** Hear when a program needs you, fails or finishes. Keep your desktop's sound or pick Wood, Chime, Glass or Arcade in `Settings > Notifications`
-- **Compose Input:** Write a longer message in a box over your terminal and send it in one go
-- **Tab previews:** Rest your pointer on a tab to see a live picture of its panes
-- **SSH passwords and passphrases:** Connect to hosts that ask for a password, passphrase, security key PIN or code
-- **Font picker:** Pick any fixed-width font on your computer in `Settings > Terminal`, choose a style like Light, and turn ligatures on or off
-- **Zoom:** Make the whole app bigger or smaller, or change the font size of just one pane
-- **Go back and forward between panes:** Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or use the side buttons on your mouse
-- **Tab numbers:** Hold `Alt` or `Ctrl+Shift` to see which number takes you to which tab
-- **Minimize floating panes:** Click the minus in the header or press `Ctrl+Alt+M`
-- **Clipboard access for programs:** Programs can read your clipboard with OSC 52 once you allow it
-- **Startup command:** Pick another shell or your own command for new tabs in `Settings > Terminal`
-- **Scripts and `init.lua`:** Your own shortcuts and actions work here now, scripts can ask you questions, and `rex open` and `rex do` can control the app
+- **Quick terminal**
+  - Press a shortcut anywhere and a terminal slides over your other windows, press it again and it's gone
+  - Turn it on in `Settings > Behavior`
+- **Tabs in their own window**
+  - Drag a tab or pane out of the window and drop it anywhere
+  - `Restore to Main Window` brings a tab back to the original window
+- **Drag between windows**
+  - Drag a tab or pane into another Rex Blood window and place it beside a pane there
+  - On Wayland, dragging panes between windows needs KDE Plasma
+- **Drag and drop files**
+  - Drop files into your shell, even on another computer, or drag them out into your file manager, browser or chat
+  - ℹ️ Rex 1.1.0 or higher required
+- **Open links and files from other computers**
+  - `Ctrl+click` a `localhost` link or a file path and it opens right here
+  - Pick `Forward Port` for ports without a link
+- **Themes**
+  - Import themes from Ghostty and iTerm, or make your own in the **new theme editor** in `Settings > Themes`
+- **Transparent background (I _needed_ this)**
+  - Let your desktop show through the window, with or without blur, in `Settings > Appearance`
+  - Adjust transparency to your heart's desire
+- **Font picker**
+  - Pick any fixed-width font on your computer in `Settings > Terminal`, choose a style like Light, and turn ligatures on or off
+- **Zoom**
+  - Make the whole app bigger or smaller, or change the font size of just one pane
+  - Before, it was changing for every pane
+- **Notification sounds 🔔**
+  - Hear when a program needs you, fails or finishes
+  - Keep your desktop's sound or pick from our new curated sounds: Wood, Chime, Glass or Arcade in `Settings > Notifications`
+- **Compose Input**
+  - Write a longer message in a box over your terminal and send it in one go (just like iOS)
+- **Tab previews**
+  - Hover your pointer on a tab to see a live preview of its panes
+- **Tab numbers**
+  - Hold `Alt` or `Ctrl+Shift` to see which number takes you to which tab
+- **Go back and forward between panes**
+  - Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or use the side buttons on your mouse
+- **Minimize floating panes**
+  - Click the minus in the header or press `Ctrl+Alt+M`
+- **SSH passwords and passphrases 🔐**
+  - Connect to hosts that ask for a password, passphrase, security key PIN or code
+- **Startup command**
+  - Pick another shell or your own command for new tabs in `Settings > Terminal`
+- **Clipboard access for programs**
+  - Programs can read your clipboard with OSC 52, after you allow it
+- **Lua scripts**
+  - Your own shortcuts and actions from `init.lua` work here now, scripts can ask you questions, and `rex open` and `rex do` can control the app
 
 ### Fixed
 
-- **Installing an update no longer loads forever:** On desktops without a password dialog the app kept waiting for a password. Now it opens a tab where you type it and see the update install. `Settings > About` says how to get a password window next time
-- **Update channel in the terminal:** `rex-blood --update` ignored your update channel and only looked for releases, now it follows `Settings > About > Update channel`
+- **Installing an update no longer gets stuck**
+  - On desktops without a password dialog the app kept waiting for a password
+  - Now it opens a tab where you type it and see the update install
+  - `Settings > About` shows you how to get a password window next time
+- **Update channel in the terminal**
+  - `rex-blood --update` ignored your update channel and only looked for releases, we now follow `Settings > About > Update channel`
 
 ## 0.0.3 - 2026-12-31
 
