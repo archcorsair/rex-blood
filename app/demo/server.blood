@@ -477,9 +477,9 @@ fn echo(mut u: Ui, host: str, block: str, input: Typed) {
 }
 
 /// `--demo` with a window.
-pub fn run_demo(mut u: Ui, mut win: Win) needs { ui.WindowHost, ui.LinuxHost, std.sys.Clock, std.sys.Unix, updates.Io } {
+pub fn run_demo(mut u: Ui, mut win: Win) needs { ui.WindowHost, ui.LinuxHost, std.sys.Clock, std.sys.Unix, std.sys.Stdio, updates.Io } {
     // Only the animations in What's New are from outside.
-    let reels = try { Reels.open(mut win)? } catch { _ => return }
+    let reels = try { Reels.open(mut win)? } catch { _ => { std.sys.Stdio.eprintln("rex-blood: can't start the worker for animations."); return } }
     defer reels.close()
     let d = Demo {}
     load_demo(mut u, std.sys.Clock.now())
