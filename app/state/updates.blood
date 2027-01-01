@@ -53,6 +53,8 @@ pub struct Notes {
     /// Which of them is open, and since when.
     pub page: u64 = 0
     pub from_ns: u64 = 0
+    /// The lines whose picture is in sight, and since when.
+    pub seen: Vec<(u64, u64)> = []
 }
 
 /// Somebody waits for GitHub's answer.
@@ -145,6 +147,7 @@ fn Ui.open_notes(mut u: Ui) {
     if u.update.step is .Idle && u.update.updated { u.update.shown = false }
     u.whats_new.page = 0
     u.whats_new.from_ns = u.now_ns
+    u.whats_new.seen = []
     u.open(.Notes)
 }
 

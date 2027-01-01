@@ -7,9 +7,10 @@ priv const TEXT_MAX: u64 = 1_048_576
 const COMING: str = "Next"
 
 @derive(Copy, Eq, Show)
-pub enum LineKind { Heading, Point, Item, Text }
+pub enum LineKind { Heading, Point, Item, Text, Picture }
 
 /// A paragraph without its Markdown, except for the marks of `code`. `lead` is the bold start of a point. An item belongs to the point before it.
+/// A picture has its name in `text`, and in `lead` what it shows.
 @derive(Eq, Show)
 pub struct Line { pub kind: LineKind, pub lead: str = "", pub text: str = "" }
 
@@ -53,7 +54,9 @@ fn read_changelog(text: str) -> Vec<Release> {
         if l.starts_with("## ") { let (name, date): (str, str) = (l[3..].trim().clone(), ""); let k = name.find(" - ") ?? name.len(); if k < name.len() { date = day(name[k + 3..].clone()); name = name[..k].clone() }; out.push(Release { version: name, date }); goes_on = false; continue }
         if out.is_empty() { continue }
         let n = out.len() - 1
-        if l.is_empty() { goes_on = false; continue }
+        // HTML says nothing here.
+        if l.is_empty() || l.starts_with("<") { goes_on = false; continue }
+        if picture(l) is .Some(line) { out[n].lines.push(line); goes_on = false; continue }
         if l.starts_with("### ") { out[n].lines.push(Line { kind: .Heading, text: l[4..].clone() }); goes_on = false; continue }
         if l.starts_with("- ") { out[n].lines.push(Line { kind: if raw.starts_with(" ") { .Item } else { .Point }, text: l[2..].clone() }); goes_on = true; continue }
         let last = out[n].lines.len()
@@ -73,6 +76,15 @@ fn read_changelog(text: str) -> Vec<Release> {
     out
 }
 
+/// A line such as `[](quick "A terminal slides down")`. It is a link without words, so GitHub and versions that don't know pictures show
+/// nothing there.
+priv fn picture(l: str) -> Option<Line> {
+    if !l.starts_with("[](") || !l.ends_with("\")") { return .None }
+    let all = l[3..l.len() - 2]
+    let k = all.find(" \"") ?? return .None
+    .Some(Line { kind: .Picture, lead: all[k + 2..].clone(), text: all[..k].clone() })
+}
+
 priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
 /// 2026-12-31 in words.
@@ -83,14 +95,14 @@ priv fn day(s: str) -> str {
     if y == 0 || m == 0 || m > 12 || d == 0 || d > 31 { "" } else { "${MONTHS[m - 1]} $d, $y" }
 }
 
-/// Text without the marks for bold, _stress_ and links.
+/// Text without the marks for bold, _stress_ and links, and without pictures from elsewhere.
 priv fn plain(s: str) -> str {
     let out = s.replace("**", "").replace(" _", " ").replace("_ ", " ")
     loop {
         let m = out.find("](") ?? break
         let a = out[..m].rfind("[") ?? break
         let end = out[m..].find(")") ?? break
-        out = "${out[..a]}${out[a + 1..m]}${out[m + end + 1..]}"
+        out = if out[..a].ends_with("!") { "${out[..a - 1]}${out[m + end + 1..]}" } else { "${out[..a]}${out[a + 1..m]}${out[m + end + 1..]}" }
     }
     out
 }

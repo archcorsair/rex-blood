@@ -51,6 +51,9 @@ fn pick_list_id() -> ui.Id { root_id().child("sheet").child("box").child("body")
 
 /// The page of the open Settings, whose rows are in here.
 fn settings_page() -> ui.Id { root_id().child("sheet").child("box").child("page").child("box").child("body").child("box").child("scroll") }
+/// The page of a version in What's New. It has another name for each page and each time it opens, so that it starts at the top.
+fn notes_key(u: Ui) -> str { "scroll${u.whats_new.page}:${u.opened_ns}" }
+fn notes_page(u: Ui) -> ui.Id { menu_root(u).child("sheet").child("box").child("page").child("box").child(notes_key(u)) }
 /// The field to search them.
 fn seek_field() -> ui.Id { root_id().child("sheet").child("box").child("seek").child("box").child("text").child("box").child("field") }
 /// A host's row there, and what it is dragged by.

@@ -5,6 +5,7 @@ What changed comes from the version's section in CHANGELOG.md. A point that ends
 its author. A merged pull request that no line names is added below, so nobody is left out. PULLS is a file with
 the output of `gh pr list --state merged --json number,title,author,mergeCommit`.
 """
+import html
 import json
 import os
 import re
@@ -61,13 +62,24 @@ def thank(text, pulls):
     return re.sub(r"\.? \(((?:#\d+(?:, )?)+)\)$", one, text, flags=re.M)
 
 
-def page(text):
-    """The points the way GitHub shows a release: a heading for each, over its items."""
+def picture(line, version):
+    """A line such as [](quick "What it shows") as the picture from the branch media, dark and light."""
+    found = re.fullmatch(r'\[\]\(([a-z0-9-]+) "([^")]+)"\)', line)
+    if not found:
+        fail("a picture is written as [](name \"What it shows\"), without other quotes or brackets: " + line)
+    at = f"https://raw.githubusercontent.com/{REPO}/media/{version}/{found.group(1)}"
+    return ["", "<picture>", f'  <source media="(prefers-color-scheme: dark)" srcset="{at}-dark.webp">', f'  <img alt="{html.escape(found.group(2))}" src="{at}-light.webp">', "</picture>", ""]
+
+
+def page(text, version):
+    """The points the way GitHub shows a release: a heading for each, over its items. Only a `version` has pictures."""
     out = []
     for line in text.split("\n"):
         point = re.match(r"- \*\*(.+?)[:.]?\*\*(.*)$", line)
         if point:
             out += ["", "### " + point.group(1).strip(), ""] + (["- " + point.group(2).strip()] if point.group(2).strip() else [])
+        elif line.strip().startswith("[]("):
+            out += picture(line.strip(), version) if version else []
         elif line.startswith("- "):
             fail("a point needs a bold title: " + line)
         elif line.startswith("### "):
@@ -98,7 +110,7 @@ def main():
     if re.search(r"^### .*\n+(?=### |\Z)", text + "\n", re.M):
         fail("a heading has nothing below it")
     named = {int(n) for n in re.findall(r"#(\d+)", text)}
-    out = [thank(page(text) + "\n", pulls).strip()]
+    out = [thank(page(text, base if version == base else None) + "\n", pulls).strip()]
     rest = [f"- {title} (#{n})" for n, (title, _) in sorted(pulls.items()) if n not in named]
     if rest:
         out.append("# Also in this release\n\n" + thank("\n".join(rest) + "\n", pulls).strip())

@@ -60,6 +60,21 @@ test "a setting with a menu takes the choice, and Settings stay open under it" {
     assert r.u.overlay is .Settings && settings.secs_text(r.u.cfg.undo_close) == "5m"
 }
 
+test "the animations in What's New play over Settings as they do without them" {
+    let r = Rig.open(false)
+    defer r.close()
+    for over in [false, true] {
+        if over { r.u.apply(.SettingsAt(.About)) }
+        r.u.apply(.Do(.WhatsNew))
+        r.settle()
+        // The list comes with the answer, and is drawn after it.
+        r.settle()
+        r.u.tick_notes(r.scene, r.t)
+        assert r.u.on_settings == over && !r.u.whats_new.seen.is_empty()
+        r.u.apply(.Dismiss)
+    }
+}
+
 test "each kind of notification plays its own sound in Settings, as often as asked, and its switch stays" {
     let r = Rig.open(false)
     defer r.close()

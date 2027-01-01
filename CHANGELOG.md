@@ -3,6 +3,13 @@
 What people who use the app notice. Each section becomes the text of its release, so
 [docs/RELEASING.md](docs/RELEASING.md#write-what-changed) says how to write one.
 
+## Next
+
+### Changed
+
+- **Animations in What's New**
+  - See new features in action, right below their description
+
 ## 0.0.4 - 2027-01-01
 
 This is a big one!
@@ -14,23 +21,28 @@ Enjoy and Happy New Year 🎆! Thank you for using Rex Blood
 - **Quick terminal**
   - Press a shortcut anywhere and a terminal slides over your other windows, press it again and it's gone
   - Turn it on in `Settings > Behavior`
+  [](quick "A terminal slides down over two other windows, runs git status and slides away again")
 - **Tabs in their own window**
   - Drag a tab or pane out of the window and drop it anywhere
   - `Restore to Main Window` brings a tab back to the original window
 - **Drag between windows**
   - Drag a tab or pane into another Rex Blood window and place it beside a pane there
   - On Wayland, dragging panes between windows needs KDE Plasma
+  [](windows "Neovim is dragged from one window into another, then Vite is pulled out into a window of its own")
 - **Drag and drop files**
   - Drop files into your shell, even on another computer, or drag them out into your file manager, browser or chat
   - ℹ️ Rex 1.1.0 or higher required
+  [](files "A picture is dragged from the file manager into a shell, which types its path")
 - **Open links and files from other computers**
   - `Ctrl+click` a `localhost` link or a file path and it opens right here
   - Pick `Forward Port` for ports without a link
 - **Themes**
   - Import themes from Ghostty and iTerm, or make your own in the **new theme editor** in `Settings > Themes`
+  [](themes "A click on each theme changes the colors of the window")
 - **Transparent background (I _needed_ this)**
   - Let your desktop show through the window, with or without blur, in `Settings > Appearance`
   - Adjust transparency to your heart's desire
+  [](clear "The desktop shows through the window while Window transparency goes up to 40%")
 - **Font picker**
   - Pick any fixed-width font on your computer in `Settings > Terminal`, choose a style like Light, and turn ligatures on or off
 - **Zoom**
@@ -41,10 +53,13 @@ Enjoy and Happy New Year 🎆! Thank you for using Rex Blood
   - Keep your desktop's sound or pick from our new curated sounds: Wood, Chime, Glass or Arcade in `Settings > Notifications`
 - **Compose Input**
   - Write a longer message in a box over your terminal and send it in one go (just like iOS)
+  [](compose "Three lines are written in a box over the terminal and sent at once")
 - **Tab previews**
   - Hover your pointer on a tab to see a live preview of its panes
+  [](preview "The pointer rests on a tab and a small live picture of its panes shows")
 - **Tab numbers**
   - Hold `Alt` or `Ctrl+Shift` to see which number takes you to which tab
+  [](numbers "Alt is held down, each tab shows its number, and 3 opens the third one")
 - **Go back and forward between panes**
   - Press `Ctrl+Alt+[` and `Ctrl+Alt+]`, or use the side buttons on your mouse
 - **Minimize floating panes**

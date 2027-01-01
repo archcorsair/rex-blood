@@ -93,6 +93,23 @@ The text of a release is its section in [CHANGELOG.md](../CHANGELOG.md). Collect
 
 On GitHub each bold title becomes a heading with its items below it. What's New shows the same.
 
+Whatever can be shown gets a short animation below its items, in every release:
+
+```md
+- **Quick terminal**
+  - Turn it on in `Settings > Behavior`
+  [](quick "A terminal slides down over two other windows and slides away again")
+```
+
+1. Draw `quick` in `app/views/pictures.blood` and add it to `PICTURES` there. It moves the way the app does, and ends as it starts. What's New
+   plays it from that code. The words in quotes are for people who can't see it
+2. Film it for GitHub, dark and light: `--film DIR --take note-quick --theme dark --every 2`
+3. Turn each into a lossless animated WebP with 30 frames a second: `ffmpeg -framerate 30 -pattern_type glob -i 'DIR/f*.png' -c:v libwebp_anim
+   -lossless 1 -quality 90 -compression_level 6 -loop 0 -pix_fmt bgra quick-dark.webp`
+4. Before the tag, push `quick-dark.webp` and `quick-light.webp` to the branch `media`, in a folder with the version as its name
+
+A version of the app that doesn't have an animation leaves it out, and so does GitHub's view of the changelog.
+
 - The headings are New, Changed and Fixed, in this order. Leave out the ones with nothing below them
 - A point is a bold title, which is the name people already use for the feature. One to three items follow, one fact each: what people can do
   now, where to turn it on, what it needs. A title has no colon, and neither a title nor an item ends with a period
@@ -108,13 +125,11 @@ The downloads and the link to every change are added too. `packaging/release/not
 ### Make a release
 
 1. In one commit, rename `## Next` to the version and the day in UTC, as in `## 0.0.2 - 2026-12-31`, and put the same version into
-   `packaging/VERSION`. What's New shows a picture above the version: draw one in `draw_cover` in `app/views/notes.blood`, or give
-   `coming` there no version, and it shows the app's icon.
+   `packaging/VERSION`. Look at What's New once. With two or more animations in the text it starts with the version. With fewer it has
+   a picture on top: draw one in `draw_cover` in `app/views/notes.blood`, or it shows the app's icon.
 2. Push it to `master`, then its tag: `git tag -m 0.0.2 v0.0.2 && git push origin v0.0.2`
-3. When the Release run is green, open the draft on the releases page. Install its package and use it. A feature that is easier to
-   show than to describe gets a short loop below its points, dark and light: draw it in `app/demo/pictures.blood`, film it with
-   `--film DIR --take note-NAME --theme dark --every 2` and turn the files into a lossless animated WebP with 30 frames a second.
-   They are in the branch `media`, in a folder for each version, and the release text links to them there.
+3. When the Release run is green, open the draft on the releases page. Install its package and use it. See that the
+   animations play.
 4. Press Publish release. The Publish run takes about ten minutes. Wait until it is green.
 
 If a run fails before step 4, nobody has noticed anything. Delete the tag, fix the cause and start again with the same version:

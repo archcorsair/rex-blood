@@ -1,4 +1,4 @@
-/// What changed in each version of the app: the versions at the left, and a page for each with a picture that moves.
+/// What changed in each version of the app: the versions at the left, and a page for each with pictures that move.
 /// Settings, actions and keys that the text names in `code` work: a click opens the setting or does the action.
 namespace app
 
@@ -23,11 +23,41 @@ fn Ui.read_notes(mut u: Ui, i: u64) {
     if i >= u.whats_new.list.len() || i == u.whats_new.page { return }
     u.whats_new.page = i
     u.whats_new.from_ns = u.now_ns
+    u.whats_new.seen = []
     u.dirty = true
 }
 
-fn Ui.tick_notes(mut u: Ui, now: u64) {
-    if u.overlay is .Notes && !u.whats_new.list.is_empty() && u.moves() && now < u.whats_new.from_ns + COVER_NS { u.dirty = true }
+/// The picture over a version moves for a while, and the ones in its text as long as they are in sight.
+fn Ui.tick_notes(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
+    if !(u.overlay is .Notes) || u.whats_new.page >= u.whats_new.list.len() || !u.moves() { return }
+    if now < u.whats_new.from_ns + COVER_NS { u.dirty = true }
+    let id = notes_page(u)
+    let .Some(page) = scene.rect_of(id) else { return }
+    let seen: Vec<(u64, u64)> = []
+    for i in picture_lines(u.whats_new.list[u.whats_new.page]) {
+        let .Some(r) = scene.rect_of(id.child("all").child("pic$i").child("box")) else { continue }
+        if r.y >= page.y + page.h || r.y + r.h <= page.y { continue }
+        let since = now
+        for s in u.whats_new.seen { if s.0 == i { since = s.1 } }
+        seen.push((i, since))
+    }
+    if !seen.is_empty() { u.dirty = true }
+    u.whats_new.seen = seen
+}
+
+/// The lines with a picture that this version can draw.
+priv fn picture_lines(r: updates.Release) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..r.lines.len() { if r.lines[i].kind is .Picture && picture_secs(r.lines[i].text) is .Some(_) { out.push(i) } }
+    out
+}
+
+/// The second at which the picture in line `i` is.
+priv fn Ui.picture_at(u: Ui, i: u64, name: str) -> f32 {
+    let (secs, rest) = picture_secs(name) ?? (1.0, 0.0)
+    if !u.moves() { return rest }
+    for s in u.whats_new.seen { if s.0 == i { return ((u.now_ns - std.num.min(u.now_ns, s.1)) % (secs * 1_000_000_000.0).to_u64()).to_f32() / 1_000_000_000.0 } }
+    0.0
 }
 
 /// The seconds since the page opened. Without animations it is as it will end up.
@@ -60,8 +90,7 @@ fn draw_notes(u: Ui, mut v: ui.View<Msg>) {
         at(mut v, "page", nav, GAP, cw, h - GAP * 2.0, st) { mut v =>
             let n = u.whats_new
             if n.page < n.list.len() {
-                // Another name for each page and each time it opens, so that it starts at the top.
-                v.scroll("scroll${n.page}:${u.opened_ns}", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_release(u, mut v, n.list[n.page], cw - 2.0, h - GAP * 2.0 - 2.0, q) }
+                v.scroll(notes_key(u), ui.Box { w: .Fill, h: .Fill }) { mut v => draw_release(u, mut v, n.list[n.page], cw - 2.0, h - GAP * 2.0 - 2.0, q) }
             } else if n.why.is_empty() {
                 center(mut v, "wait") { mut v => spinner(mut v, "s", 26.0, !u.moves(), p.text_2) }
             } else {
@@ -96,7 +125,7 @@ priv fn draw_versions(u: Ui, mut v: ui.View<Msg>, w: f32, h: f32, p: Palette) {
     at(mut v, "web", 14.0, h - 40.0, row_button_w(mut v, "Open GitHub"), CONTROL_H, ui.StyleId.none()) { mut v => row_button(mut v, "b", "Open GitHub", look, false, .OpenUrl(updates.PAGE)) }
 }
 
-/// One version, in a page `w` wide and at least `least` high.
+/// One version, in a page `w` wide and at least `least` high. Several pictures in its text leave none for the top.
 priv fn draw_release(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, least: f32, p: Palette) {
     let t = u.notes_secs()
     let pad: f32 = if w < 480.0 { 20.0 } else { 36.0 }
@@ -109,35 +138,47 @@ priv fn draw_release(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, lea
     let tops: Vec<f32> = []
     let state = if r.version == VERSION { "You have this version" } else if r.coming { "Not released yet" } else { "" }
     let said = if r.date.is_empty() { state } else if state.is_empty() { r.date.clone() } else { "${r.date}. $state" }
-    let y = COVER_H + (if said.is_empty() { 84.0 } else { 104.0 })
+    let pictures = picture_lines(r)
+    let top: f32 = if pictures.len() > 1 { 0.0 } else { COVER_H }
+    let scale = (w - pad * 2.0) / NOTE_W
+    let y = top + (if said.is_empty() { 84.0 } else { 104.0 })
     for i in 0..r.lines.len() {
         let l = r.lines[i].clone()
         if l.kind is .Heading { if i > 0 { y += 14.0 }; tops.push(y); bold.push([]); plain.push([]); if side == 0.0 { y += 28.0 }; continue }
         tops.push(y)
+        if l.kind is .Picture { bold.push([]); plain.push([]); if pictures.contains(i) { y += NOTE_H * scale + 22.0 }; continue }
         let (a, b) = (lay(u, mut v, l.lead, tw, LEAD_PT, ui.FACE_SEMIBOLD), lay(u, mut v, l.text, tw - inset(l), TEXT_PT, ui.FACE_REGULAR))
         y += lines_of(a) * NOTE_LINE + lines_of(b) * NOTE_LINE + (if i + 1 < r.lines.len() && r.lines[i + 1].kind is .Item { 3.0 } else { 17.0 })
         bold.push(a)
         plain.push(b)
     }
     v.stack("all", ui.Box.fixed(w, std.f32.max(least, y + 20.0))) { mut v =>
-        at(mut v, "cover", 0.0, 0.0, w, COVER_H, v.style(ui.Style { bg: .Some(p.ground), clip_children: true })) { mut v =>
-            v.decorative()
-            draw_cover(u, mut v, r, w, t, p)
+        if top > 0.0 {
+            at(mut v, "cover", 0.0, 0.0, w, COVER_H, v.style(ui.Style { bg: .Some(p.ground), clip_children: true })) { mut v =>
+                v.decorative()
+                draw_cover(u, mut v, r, w, t, p)
+            }
+            hline(mut v, "under", 0.0, COVER_H, w, p.pane_edge)
         }
-        hline(mut v, "under", 0.0, COVER_H, w, p.pane_edge)
         // The text comes up one after the other.
         let (up, seen) = rise(t, 0)
         let offer = u.update_button()
         let ours = !offer.is_empty() && r.version == u.update.version
         let bw = if ours { button_width(mut v, offer) } else { 0.0 }
-        at(mut v, "version", pad, COVER_H + 24.0 + up, w - pad * 2.0 - bw, 42.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", r.version, "", w - pad * 2.0 - bw, 28.0, ui.FACE_SEMIBOLD, mixed(p, p.text, seen), p.text_2, p.pane) }
-        if ours { at(mut v, "get", w - pad - bw, COVER_H + 29.0, bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", offer, p, true, .UpdateNext) } }
-        at(mut v, "date", pad, COVER_H + 64.0 + up, w - pad * 2.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", said, "", w - pad * 2.0, TEXT_PT, ui.FACE_REGULAR, mixed(p, p.text_2, seen), p.text_2, p.pane) }
+        // Without a picture the button to close is beside it.
+        let end = w - (if top > 0.0 { pad } else { std.f32.max(pad, 64.0) })
+        at(mut v, "version", pad, top + 24.0 + up, end - pad - bw, 42.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", r.version, "", end - pad - bw, 28.0, ui.FACE_SEMIBOLD, mixed(p, p.text, seen), p.text_2, p.pane) }
+        if ours { at(mut v, "get", end - bw, top + (if top > 0.0 { 29.0 } else { 17.0 }), bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", offer, p, true, .UpdateNext) } }
+        at(mut v, "date", pad, top + 64.0 + up, w - pad * 2.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", said, "", w - pad * 2.0, TEXT_PT, ui.FACE_REGULAR, mixed(p, p.text_2, seen), p.text_2, p.pane) }
         for i in 0..r.lines.len() {
             let (up, seen) = rise(t, i + 1)
             let l = r.lines[i].clone()
             if l.kind is .Heading {
                 at(mut v, "k$i", pad, tops[i] + up, if side == 0.0 { tw } else { side - 10.0 }, NOTE_LINE, ui.StyleId.none()) { mut v => title_line(mut v, "t", l.text, "", if side == 0.0 { tw } else { side - 10.0 }, TEXT_PT, ui.FACE_REGULAR, mixed(p, p.text_2, seen), p.text_2, p.pane) }
+                continue
+            }
+            if l.kind is .Picture {
+                if pictures.contains(i) { draw_picture_line(u, mut v, i, l, model.Rect.new(pad, tops[i] + up, w - pad * 2.0, NOTE_H * scale), scale, seen, p) }
                 continue
             }
             let mid = lines_of(bold[i]) * NOTE_LINE
@@ -149,6 +190,18 @@ priv fn draw_release(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, lea
                 draw_pieces(mut v, "t", plain[i], mid, TEXT_PT, ui.FACE_REGULAR, if l.lead.is_empty() && !(l.kind is .Item) { p.text } else { p.text_2 }, seen, p)
             }
         }
+    }
+}
+
+/// A picture in the text, as wide as the page lets it be.
+priv fn draw_picture_line(u: Ui, mut v: ui.View<Msg>, i: u64, l: updates.Line, r: model.Rect, scale: f32, seen: f32, p: Palette) {
+    at(mut v, "pic$i", r.x, r.y, r.w, r.h, v.style(ui.Style { radius: 9.0, clip_children: true, opacity: seen, group_opacity: true })) { mut v =>
+        v.describe_image(l.lead)
+        v.stack("all", ui.Box { w: .Fixed { pt: NOTE_W }, h: .Fixed { pt: NOTE_H }, style: v.style(ui.Style { scale, anchor_x: 0.0, anchor_y: 0.0 }) }) { mut v =>
+            v.decorative()
+            draw_note(u, mut v, l.text, u.picture_at(i, l.text))
+        }
+        at(mut v, "edge", 0.0, 0.0, r.w, r.h, v.style(ui.Style { radius: 9.0, border: .Some(p.pane_edge), border_w: 1.0 })) { mut v => v.decorative() }
     }
 }
 

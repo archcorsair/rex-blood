@@ -109,6 +109,8 @@ priv fn point(lead: str, text: str) -> updates.Line { updates.Line { kind: .Poin
 
 priv fn item(text: str) -> updates.Line { updates.Line { kind: .Item, text: text.clone() } }
 
+priv fn shown(name: str, what: str) -> updates.Line { updates.Line { kind: .Picture, lead: what.clone(), text: name.clone() } }
+
 /// What the first versions brought, in short.
 fn demo_notes() -> Vec<updates.Release> {
     [
@@ -118,9 +120,29 @@ fn demo_notes() -> Vec<updates.Release> {
             point("Quick terminal", "")
             item("Press a shortcut anywhere and a terminal slides over your other windows, press it again and it's gone")
             item("Turn it on in `Settings > Behavior`")
+            shown("quick", "A terminal slides down over two other windows, runs git status and slides away again")
             point("Tabs in their own window", "")
             item("Drag a tab or pane out of the window and drop it anywhere")
             item("`Restore to Main Window` brings a tab back to the original window")
+            shown("windows", "Neovim is dragged from one window into another, then Vite is pulled out into a window of its own")
+            point("Drag and drop files", "")
+            item("Drop files into your shell, even on another computer, or drag them out into your file manager, browser or chat")
+            shown("files", "A picture is dragged from the file manager into a shell, which types its path")
+            point("Themes", "")
+            item("Import themes from Ghostty and iTerm, or make your own in `Settings > Themes`")
+            shown("themes", "A click on each theme changes the colors of the window")
+            point("Transparent background", "")
+            item("Let your desktop show through the window, with or without blur, in `Settings > Appearance`")
+            shown("clear", "The desktop shows through the window while Window transparency goes up to 40%")
+            point("Compose Input", "")
+            item("Write a longer message in a box over your terminal and send it in one go")
+            shown("compose", "Three lines are written in a box over the terminal and sent at once")
+            point("Tab previews", "")
+            item("Hover your pointer on a tab to see a live preview of its panes")
+            shown("preview", "The pointer rests on a tab and a small live picture of its panes shows")
+            point("Tab numbers", "")
+            item("Hold `Alt` or `Ctrl+Shift` to see which number takes you to which tab")
+            shown("numbers", "Alt is held down, each tab shows its number, and 3 opens the third one")
             point("Notification sounds 🔔", "")
             item("Hear when a program needs you, fails or finishes")
             item("Keep your desktop's sound or pick from our new curated sounds: Wood, Chime, Glass or Arcade in `Settings > Notifications`")

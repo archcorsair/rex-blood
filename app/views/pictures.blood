@@ -1,54 +1,33 @@
-/// The moving pictures in the text of a release on GitHub, for `--film DIR --take note-NAME`: one thing the app does in each, in
-/// the way of the covers in What's New. Each ends as it starts, so it can go on forever.
+/// The moving pictures in the text of a release: one thing the app does in each, in the way of the covers in What's New. What's New
+/// draws them below what they are about, and `--film DIR --take note-NAME` films them for GitHub. Each ends as it starts, so it can
+/// go on forever.
 namespace app
 
-priv const NOTE_W: f32 = 720.0
-priv const NOTE_H: f32 = 240.0
-/// The takes, and how many seconds each has.
-priv const PICTURES: [(str, f32); 8] = [
-    ("note-quick", 6.4), ("note-windows", 9.0), ("note-files", 6.6), ("note-themes", 8.4), ("note-clear", 6.4), ("note-compose", 7.4), ("note-preview", 7.0), ("note-numbers", 6.0)
+const NOTE_W: f32 = 720.0
+const NOTE_H: f32 = 240.0
+/// Their names, how many seconds each has, and the second that shows best what it is about, for somebody without animations.
+priv const PICTURES: [(str, f32, f32); 8] = [
+    ("quick", 6.4, 4.0), ("windows", 9.0, 8.0), ("files", 6.6, 2.8), ("themes", 8.4, 2.6), ("clear", 6.4, 3.2), ("compose", 7.4, 4.0), ("preview", 7.0, 2.6), ("numbers", 6.0, 2.8)
 ]
 
-fn picture_secs(take: str) -> Option<f32> {
-    for c in PICTURES { if c.0 == take { return .Some(c.1) } }
+/// How long the picture `name` goes on, and where it rests. Nothing for one this version doesn't have.
+fn picture_secs(name: str) -> Option<(f32, f32)> {
+    for c in PICTURES { if c.0 == name { return .Some((c.1, c.2)) } }
     .None
 }
 
-fn film_picture(o: FilmOptions, secs: f32) -> u8 needs { ui.WindowHost, ui.LinuxHost } {
-    let sh = ui.Window.open(NOTE_W, NOTE_H, "Rex", if o.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, .Headless { scale: .Retina2x })
-    defer sh.close()
-    if !sh.is_open() { return 1 }
-    let u = Ui.new(NOTE_W, NOTE_H)
-    u.cfg.scheme = if o.dark { .Dark } else { .Light }
-    u.fonts = bind_fonts(mut sh, u.cfg, "")
-    u.fonts.cell = measure_cell(sh, u.cfg, u.cfg.font_size, u.fonts.mono, 2.0)
-    u.scale = 2.0
-    u.keys = settings.Keymap.build([])
-    load_demo(mut u, 1_000_000_000)
-    let scene: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, NOTE_W, NOTE_H)
-    defer scene.close()
-    let take = o.take.clone()
-    for n in 0..(secs * 60.0).to_u64() {
-        let shot = n / o.every
-        if n % o.every != 0 || shot % o.parts != o.part { continue }
-        let t = n.to_f32() / 60.0
-        let name = "${100_000 + shot}"
-        if !shoot(mut sh, mut scene, mut u, { u, mut v => draw_note(u, mut v, take, t) }, "${o.dir}/f${name[1..]}.png") { return 1 }
-    }
-    0
-}
-
-priv fn draw_note(u: Ui, mut v: ui.View<Msg>, take: str, t: f32) {
+/// The picture `name` at the second `t`, `NOTE_W` by `NOTE_H`.
+fn draw_note(u: Ui, mut v: ui.View<Msg>, name: str, t: f32) {
     let p = u.pal
     at(mut v, "page", 0.0, 0.0, NOTE_W, NOTE_H, v.style(ui.Style { bg: .Some(p.ground), clip_children: true })) { mut v =>
-        match take {
-            "note-quick" => note_quick(u, mut v, t, p)
-            "note-files" => note_files(u, mut v, t, p)
-            "note-themes" => note_themes(u, mut v, t, p)
-            "note-clear" => note_clear(u, mut v, t, p)
-            "note-compose" => note_compose(u, mut v, t, p)
-            "note-preview" => note_preview(u, mut v, t, p)
-            "note-numbers" => note_numbers(u, mut v, t, p)
+        match name {
+            "quick" => note_quick(u, mut v, t, p)
+            "files" => note_files(u, mut v, t, p)
+            "themes" => note_themes(u, mut v, t, p)
+            "clear" => note_clear(u, mut v, t, p)
+            "compose" => note_compose(u, mut v, t, p)
+            "preview" => note_preview(u, mut v, t, p)
+            "numbers" => note_numbers(u, mut v, t, p)
             _ => {
                 at(mut v, "cover", 0.0, (NOTE_H - COVER_H) / 2.0, NOTE_W, COVER_H, ui.StyleId.none()) { mut v => cover_windows(mut v, NOTE_W, if t > 8.7 { 0.0 } else { t }, p) }
                 // This one ends elsewhere, so it goes, and the start comes.
