@@ -125,8 +125,8 @@ The downloads and the link to every change are added too. `packaging/release/not
 ### Make a release
 
 1. In one commit, rename `## Next` to the version and the day in UTC, as in `## 0.0.2 - 2026-12-31`, and put the same version into
-   `packaging/VERSION`. Look at What's New once. With two or more animations in the text it starts with the version. With fewer it has
-   a picture on top: draw one in `draw_cover` in `app/views/notes.blood`, or it shows the app's icon.
+   `packaging/VERSION`. Look at What's New once. Every version has an animation on top, of its biggest change or the one that
+   is the nicest to look at: draw it in `draw_cover` in `app/views/notes.blood`. Without one the page shows the app's icon.
 2. Push it to `master`, then its tag: `git tag -m 0.0.2 v0.0.2 && git push origin v0.0.2`
 3. When the Release run is green, open the draft on the releases page. Install its package and use it. See that the
    animations play.
