@@ -322,7 +322,7 @@ fn open_scene(mut u: Ui, name: str) {
         "just-updated" => u.say_updated()
         "whats-new" => { u.calm = true; u.apply(.Do(.WhatsNew)); u.take_update(.Notes { of: VERSION, list: demo_notes() }) }
         "whats-new-before" => { open_scene(mut u, "whats-new"); u.read_notes(1) }
-        "whats-new-update" => { u.update = Updates { own: true }; u.take_update(.Newest { version: "0.0.3", way: .Install }); u.calm = true; u.apply(.Do(.WhatsNew)); u.take_update(.Notes { of: "0.0.3", list: demo_notes() }); u.apply(.CloseUpdate) }
+        "whats-new-update" => { u.update = Updates { own: true }; u.take_update(.Newest { version: "0.0.4", way: .Install }); u.calm = true; u.apply(.Do(.WhatsNew)); u.take_update(.Notes { of: "0.0.4", list: demo_notes() }); u.apply(.CloseUpdate) }
         "welcome" => { u.calm = true; u.open_welcome() }
         "welcome-side" => { u.cfg.tabs = .Side; open_scene(mut u, "welcome") }
         "welcome-stopped" => { u.server.looked = true; u.server.installed = "1.1.0"; for h in mut u.m.hosts { h.conn = .Off }; open_scene(mut u, "welcome") }

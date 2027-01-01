@@ -81,19 +81,26 @@ The text of a release is its section in [CHANGELOG.md](../CHANGELOG.md). Collect
 ```md
 ### New
 
-- **Record a shortcut:** Click one in Settings and press the keys you want (#12)
+- **Shortcut recorder**
+  - Click a shortcut in `Settings > Shortcuts` and press the keys you want
+  - `Esc` keeps the one you had (#12)
 
 ### Fixed
 
-- **Links in long lines:** A link that wraps opens as a whole
+- **Links in long lines**
+  - A link that wraps now opens as a whole
 ```
 
+On GitHub each bold title becomes a heading with its items below it. What's New shows the same.
+
 - The headings are New, Changed and Fixed, in this order. Leave out the ones with nothing below them
-- A point starts with a few bold words and a colon. One or two sentences follow, about what people can do now, without a period at the end
+- A point is a bold title, which is the name people already use for the feature. One to three items follow, one fact each: what people can do
+  now, where to turn it on, what it needs. A title has no colon, and neither a title nor an item ends with a period
 - Put the names of actions, settings and keys in backticks, exactly as the app has them: `` `Open File Browser` ``,
   `` `Settings > About > Update channel` ``, `` `Ctrl+Shift+E` ``. In What's New a click on them does the action or opens the setting
 - Leave out what only developers notice
-- End the point with the pull request if there is one, as in `(#12)`, or `(#12, #15)`. The release then thanks its author. Merged pull
+- A few words above `### New` are fine, such as a greeting. Write an emoji as itself, because What's New doesn't know `:bell:`
+- End the last item with the pull request if there is one, as in `(#12)`, or `(#12, #15)`. The release then thanks its author. Merged pull
   requests that no point names are added by themselves
 
 The downloads and the link to every change are added too. `packaging/release/notes VERSION` prints the whole text.

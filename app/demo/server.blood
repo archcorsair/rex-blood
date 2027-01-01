@@ -107,9 +107,27 @@ const DEMO_AGENT: str = "~/.1password/agent.sock"
 
 priv fn point(lead: str, text: str) -> updates.Line { updates.Line { kind: .Point, lead: lead.clone(), text: text.clone() } }
 
+priv fn item(text: str) -> updates.Line { updates.Line { kind: .Item, text: text.clone() } }
+
 /// What the first versions brought, in short.
 fn demo_notes() -> Vec<updates.Release> {
     [
+        updates.Release { version: "0.0.4", date: "January 1, 2027", lines: [
+            updates.Line { kind: .Text, text: "Enjoy and Happy New Year 🎆! Thank you for using Rex Blood" }
+            updates.Line { kind: .Heading, text: "New" }
+            point("Quick terminal", "")
+            item("Press a shortcut anywhere and a terminal slides over your other windows, press it again and it's gone")
+            item("Turn it on in `Settings > Behavior`")
+            point("Tabs in their own window", "")
+            item("Drag a tab or pane out of the window and drop it anywhere")
+            item("`Restore to Main Window` brings a tab back to the original window")
+            point("Notification sounds 🔔", "")
+            item("Hear when a program needs you, fails or finishes")
+            item("Keep your desktop's sound or pick from our new curated sounds: Wood, Chime, Glass or Arcade in `Settings > Notifications`")
+            updates.Line { kind: .Heading, text: "Fixed" }
+            point("Update channel in the terminal", "")
+            item("`rex-blood --update` ignored your update channel and only looked for releases, we now follow `Settings > About > Update channel`")
+        ] }
         updates.Release { version: "0.0.3", date: "December 31, 2026", lines: [
             updates.Line { kind: .Heading, text: "New" }
             point("Onboarding experience", "`Getting Started` in the main menu points out what's worth knowing first. A new install opens with a page that finds your Rex server")

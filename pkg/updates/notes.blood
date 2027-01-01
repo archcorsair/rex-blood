@@ -7,9 +7,9 @@ priv const TEXT_MAX: u64 = 1_048_576
 const COMING: str = "Next"
 
 @derive(Copy, Eq, Show)
-pub enum LineKind { Heading, Point, Text }
+pub enum LineKind { Heading, Point, Item, Text }
 
-/// A paragraph without its Markdown, except for the marks of `code`. `lead` is the bold start of a point.
+/// A paragraph without its Markdown, except for the marks of `code`. `lead` is the bold start of a point. An item belongs to the point before it.
 @derive(Eq, Show)
 pub struct Line { pub kind: LineKind, pub lead: str = "", pub text: str = "" }
 
@@ -55,7 +55,7 @@ fn read_changelog(text: str) -> Vec<Release> {
         let n = out.len() - 1
         if l.is_empty() { goes_on = false; continue }
         if l.starts_with("### ") { out[n].lines.push(Line { kind: .Heading, text: l[4..].clone() }); goes_on = false; continue }
-        if l.starts_with("- ") { out[n].lines.push(Line { kind: .Point, text: l[2..].clone() }); goes_on = true; continue }
+        if l.starts_with("- ") { out[n].lines.push(Line { kind: if raw.starts_with(" ") { .Item } else { .Point }, text: l[2..].clone() }); goes_on = true; continue }
         let last = out[n].lines.len()
         if goes_on && last > 0 { out[n].lines[last - 1].text = "${out[n].lines[last - 1].text} $l" } else { out[n].lines.push(Line { kind: .Text, text: l.clone() }) }
         goes_on = true
@@ -83,9 +83,9 @@ priv fn day(s: str) -> str {
     if y == 0 || m == 0 || m > 12 || d == 0 || d > 31 { "" } else { "${MONTHS[m - 1]} $d, $y" }
 }
 
-/// Text without the marks for bold and links.
+/// Text without the marks for bold, _stress_ and links.
 priv fn plain(s: str) -> str {
-    let out = s.replace("**", "")
+    let out = s.replace("**", "").replace(" _", " ").replace("_ ", " ")
     loop {
         let m = out.find("](") ?? break
         let a = out[..m].rfind("[") ?? break

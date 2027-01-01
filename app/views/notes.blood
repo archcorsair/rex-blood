@@ -114,8 +114,8 @@ priv fn draw_release(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, lea
         let l = r.lines[i].clone()
         if l.kind is .Heading { if i > 0 { y += 14.0 }; tops.push(y); bold.push([]); plain.push([]); if side == 0.0 { y += 28.0 }; continue }
         tops.push(y)
-        let (a, b) = (lay(u, mut v, l.lead, tw, LEAD_PT, ui.FACE_SEMIBOLD), lay(u, mut v, l.text, tw, TEXT_PT, ui.FACE_REGULAR))
-        y += lines_of(a) * NOTE_LINE + lines_of(b) * NOTE_LINE + 17.0
+        let (a, b) = (lay(u, mut v, l.lead, tw, LEAD_PT, ui.FACE_SEMIBOLD), lay(u, mut v, l.text, tw - inset(l), TEXT_PT, ui.FACE_REGULAR))
+        y += lines_of(a) * NOTE_LINE + lines_of(b) * NOTE_LINE + (if i + 1 < r.lines.len() && r.lines[i + 1].kind is .Item { 3.0 } else { 17.0 })
         bold.push(a)
         plain.push(b)
     }
@@ -141,14 +141,19 @@ priv fn draw_release(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, lea
                 continue
             }
             let mid = lines_of(bold[i]) * NOTE_LINE
+            let x = tx + inset(l)
+            if l.kind is .Item { at(mut v, "dot$i", tx + 2.0, tops[i] + up + 9.0, 4.0, 4.0, v.style(ui.Style { bg: .Some(mixed(p, p.text_2, seen)), corners: .Circle })) { mut v => v.decorative() } }
             // It starts a little to the left, for the ground of a word that can be clicked.
-            at(mut v, "p$i", tx - 4.0, tops[i] + up, tw + 8.0, mid + lines_of(plain[i]) * NOTE_LINE, ui.StyleId.none()) { mut v =>
+            at(mut v, "p$i", x - 4.0, tops[i] + up, tw - inset(l) + 8.0, mid + lines_of(plain[i]) * NOTE_LINE, ui.StyleId.none()) { mut v =>
                 draw_pieces(mut v, "b", bold[i], 0.0, LEAD_PT, ui.FACE_SEMIBOLD, p.text, seen, p)
-                draw_pieces(mut v, "t", plain[i], mid, TEXT_PT, ui.FACE_REGULAR, if l.lead.is_empty() { p.text } else { p.text_2 }, seen, p)
+                draw_pieces(mut v, "t", plain[i], mid, TEXT_PT, ui.FACE_REGULAR, if l.lead.is_empty() && !(l.kind is .Item) { p.text } else { p.text_2 }, seen, p)
             }
         }
     }
 }
+
+/// The room for the dot before an item.
+priv fn inset(l: updates.Line) -> f32 { if l.kind is .Item { 14.0 } else { 0.0 } }
 
 /// How far below its place the `i`th paragraph still is, and how much of it shows.
 priv fn rise(t: f32, i: u64) -> (f32, f32) { let k = landed((t - 0.05 - std.f32.min(i.to_f32(), 9.0) * 0.035) / 0.32); ((1.0 - k) * 12.0, k) }

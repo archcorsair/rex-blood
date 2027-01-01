@@ -54,7 +54,7 @@ test "the line that says what went wrong is found in a package manager's output"
 }
 
 test "a changelog is read without its marks, and a line that goes on is one paragraph" {
-    let text = "# Changelog\n\nHow to write [one](docs/x.md)\n\n## Next\n\n## 0.0.2 - 2026-12-31\n\n### New\n\n- **Pair your phone:** Scan the code in `Settings > Server`,\n  or type it\n- Plain point (#12)\n\n## 0.0.1\n\nExpect bugs. The README lists the\n[known limits](https://example.com/a#b).\n"
+    let text = "# Changelog\n\nHow to write [one](docs/x.md)\n\n## Next\n\n## 0.0.2 - 2026-12-31\n\n### New\n\n- **Pair your phone:** Scan the code in `Settings > Server`,\n  or type it\n- Plain point (#12)\n- **Zoom (I _needed_ this)**\n  - Make the whole app\n    bigger\n  - Press `Ctrl+Plus`\n\n## 0.0.1\n\nExpect bugs. The README lists the\n[known limits](https://example.com/a#b).\n"
     let got = read_changelog(text)
     assert got.len() == 2 && got[0].version == "0.0.2" && got[1].version == "0.0.1"
     assert got[0].date == "December 31, 2026" && got[1].date == ""
@@ -62,6 +62,9 @@ test "a changelog is read without its marks, and a line that goes on is one para
         Line { kind: .Heading, text: "New" }
         Line { kind: .Point, lead: "Pair your phone", text: "Scan the code in `Settings > Server`, or type it" }
         Line { kind: .Point, text: "Plain point (#12)" }
+        Line { kind: .Point, lead: "Zoom (I needed this)" }
+        Line { kind: .Item, text: "Make the whole app bigger" }
+        Line { kind: .Item, text: "Press `Ctrl+Plus`" }
     ]
     assert got[1].lines == [Line { kind: .Text, text: "Expect bugs. The README lists the known limits." }]
 }

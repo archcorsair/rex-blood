@@ -61,6 +61,22 @@ def thank(text, pulls):
     return re.sub(r"\.? \(((?:#\d+(?:, )?)+)\)$", one, text, flags=re.M)
 
 
+def page(text):
+    """The points the way GitHub shows a release: a heading for each, over its items."""
+    out = []
+    for line in text.split("\n"):
+        point = re.match(r"- \*\*(.+?)[:.]?\*\*(.*)$", line)
+        if point:
+            out += ["", "### " + point.group(1).strip(), ""] + (["- " + point.group(2).strip()] if point.group(2).strip() else [])
+        elif line.startswith("- "):
+            fail("a point needs a bold title: " + line)
+        elif line.startswith("### "):
+            out += ["", line[2:], ""]
+        else:
+            out.append(line[2:] if re.match(r"  (- |  )", line) else line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
 def main():
     if len(sys.argv) not in (2, 3) or not re.fullmatch(r"\d+(\.\d+){2,3}", sys.argv[1]):
         fail("which version?")
@@ -82,12 +98,12 @@ def main():
     if re.search(r"^### .*\n+(?=### |\Z)", text + "\n", re.M):
         fail("a heading has nothing below it")
     named = {int(n) for n in re.findall(r"#(\d+)", text)}
-    out = [thank(text + "\n", pulls).strip()]
+    out = [thank(page(text) + "\n", pulls).strip()]
     rest = [f"- {title} (#{n})" for n, (title, _) in sorted(pulls.items()) if n not in named]
     if rest:
-        out.append("### Also in this release\n\n" + thank("\n".join(rest) + "\n", pulls).strip())
+        out.append("# Also in this release\n\n" + thank("\n".join(rest) + "\n", pulls).strip())
     get = f"{URL}/releases/download/v{version}/"
-    out.append(f"""### Download
+    out.append(f"""# Download
 
 | | x86-64 | 64-bit ARM |
 |---|---|---|
