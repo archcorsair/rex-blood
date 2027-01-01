@@ -13,6 +13,7 @@ Package {
         Dep { name: "link", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "snap" }
         Dep { name: "qr" }
+        Dep { name: "reel" }
         Dep { name: "updates", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "hosts", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "ui", allow_ffi: true }

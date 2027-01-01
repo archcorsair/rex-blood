@@ -1,0 +1,8 @@
+/// `reel`: animated WebP pictures, a frame at a time. Pure: no I/O, no clock, no randomness.
+Package {
+    name: "reel"
+    src: "."
+    deps: [Dep { name: "image", source: .Blood }]
+    caps: []
+    test_caps: [.Clock, .Env, .Fs, .Stdio]
+}

@@ -53,9 +53,16 @@ pub struct Notes {
     /// Which of them is open, and since when.
     pub page: u64 = 0
     pub from_ns: u64 = 0
-    /// The lines whose picture is in sight, and since when.
+    /// The lines whose animation is in sight, and since when.
     pub seen: Vec<(u64, u64)> = []
+    /// The animations that came from GitHub, and when one of them goes on.
+    pub films: Vec<NoteFilm> = []
+    pub film_ns: u64 = 0
 }
+
+/// An animation in What's New: the picture it shows now, and since when. Without a picture there is none to be had.
+@derive(Eq)
+pub struct NoteFilm { pub at: str, pub image: ui.ImageId = ui.ImageId.none(), pub from_ns: u64 = 0 }
 
 /// Somebody waits for GitHub's answer.
 fn Updates.checking(x: Updates) -> bool { x.asked && x.since_ns is .Some(_) }
@@ -301,6 +308,8 @@ fn Ui.take_update(mut u: Ui, news: updates.News) {
             } else if u.update.step is .Installing { u.not_installed("The installation failed.") }
         }
         .Notes { of, list } => if of == u.whats_new.of { u.whats_new = if list.is_empty() { Notes { of: of.clone(), why: "There are no release notes for this version" } } else { Notes { of: of.clone(), list: list.clone(), from_ns: u.now_ns } } }
+        // Those are for `Reels`.
+        .Picture { .. } | .NoPicture(_) => {}
         .NoNotes { of, why } => if of == u.whats_new.of { u.whats_new = Notes { of: of.clone(), why: plain_end(why) } }
         .Dismissed => { u.password_window(true); u.not_installed("") }
         .NotAllowed => { u.password_window(true); u.copy_update("Not allowed") }

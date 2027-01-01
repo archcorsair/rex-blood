@@ -1,0 +1,38 @@
+namespace reel
+
+/// 8x4, red. After 100 ms two by two pixels at (4, 2) turn blue, 50 ms later two by two at the corner green, for 150 ms.
+const TINY: str = "UklGRqIAAABXRUJQVlA4WAoAAAACAAAABwAAAwAAQU5JTQYAAAAAAAAAAABBTk1GIgAAAAAAAAAAAAcAAAMAAGQAAAJWUDhMCgAAAC8HwAAAiP5H/wNBTk1GIgAAAAIAAAEAAAEAAAEAADIAAABWUDhMCgAAAC8BQAAAiOh//wNBTk1GIgAAAAAAAAAAAAEAAAEAAJYAAABWUDhMCgAAAC8BQAAA6H9E/wM="
+
+fn tiny() -> Vec<u8> { std.enc.base64_decode_vec(TINY, .Standard) ?? [] }
+
+fn at(r: Reel, x: u64, y: u64) -> (u8, u8, u8, u8) { let p = r.pixels(); let i = (y * 8 + x) * 4; (p[i], p[i + 1], p[i + 2], p[i + 3]) }
+
+test "each frame of an animation is the one before with its part over it, also after it starts again" {
+    let .Some(r) = read(tiny()) else { assert false; return }
+    assert r.w == 8 && r.h == 4 && r.ms == 300
+    assert r.frame_at(0) == 0 && r.frame_at(99) == 0 && r.frame_at(100) == 1 && r.frame_at(150) == 2 && r.frame_at(299) == 2 && r.frame_at(300) == 0
+    assert r.end_of(0) == 100 && r.end_of(2) == 300
+    let (red, green, blue): ((u8, u8, u8, u8), (u8, u8, u8, u8), (u8, u8, u8, u8)) = ((255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 255))
+    assert r.show(2) && at(r, 0, 0) == green && at(r, 4, 2) == blue && at(r, 7, 3) == red
+    assert r.show(0) && at(r, 0, 0) == red && at(r, 4, 2) == red
+}
+
+test "an animation can start at a later frame that covers all of it" {
+    // The first frame, which is one of those, twice.
+    let d = tiny()
+    let twice: Vec<u8> = d.slice(0, 86)
+    twice.append_copy(d.slice(44, 86))
+    let .Some(r) = read(move twice) else { assert false; return }
+    assert r.show(1) && at(r, 7, 3) == (255, 0, 0, 255)
+}
+
+test "a file that is cut off or changed on its way is no animation, or ends at the frame that is broken" {
+    let whole = tiny()
+    for n in 0..whole.len() { if read(whole.slice(0, n)) is .Some(r) { for i in 0..r.frames.len() { let _ = r.show(i) } } }
+    for n in 0..whole.len() {
+        let bad = whole.clone()
+        bad[n] = bad[n] ^ 0xff
+        if read(move bad) is .Some(r) { for i in 0..r.frames.len() { let _ = r.show(i) } }
+    }
+    assert read([]) is .None
+}

@@ -23,7 +23,7 @@ const FILM_SHIFT: u32 = 2
 linear struct Film { u: Ui, d: Demo, w: Win, o: FilmOptions, now: u64, n: u64 = 0, x: f32, y: f32, down: bool = false, held: f32 = 0.0, feeds: Vec<Feed> = [], hide: bool = false, quiet: bool = false, first: u64 = 0, marks: Vec<str> = [], bad: Vec<str> = [] }
 
 pub fn run_film(move o: FilmOptions) -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
-    if o.take.starts_with("note-") { let (secs, _) = picture_secs(o.take["note-".len()..]) ?? return 1; return film_picture(o, secs) }
+    if o.take.starts_with("note-") { let (secs, h) = picture_size(o.take["note-".len()..]) ?? return 1; return film_picture(o, secs, h) }
     let clip = clip_of(o.take)
     let (width, height, side, tab): (f32, f32, bool, str) = if clip is .Some(c) { (c.0, c.1, c.2, c.3.clone()) } else { (1280.0, 720.0, true, "") }
     let u = Ui.new(width, height)
@@ -504,18 +504,18 @@ fn draw_ptr(mut v: ui.View<Msg>, p: Ptr) {
 }
 
 /// Films a picture from the text of a release.
-priv fn film_picture(o: FilmOptions, secs: f32) -> u8 needs { ui.WindowHost, ui.LinuxHost } {
-    let sh = ui.Window.open(NOTE_W, NOTE_H, "Rex", if o.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, .Headless { scale: .Retina2x })
+priv fn film_picture(o: FilmOptions, secs: f32, h: f32) -> u8 needs { ui.WindowHost, ui.LinuxHost } {
+    let sh = ui.Window.open(NOTE_W, h, "Rex", if o.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, .Headless { scale: .Retina2x })
     defer sh.close()
     if !sh.is_open() { return 1 }
-    let u = Ui.new(NOTE_W, NOTE_H)
+    let u = Ui.new(NOTE_W, h)
     u.cfg.scheme = if o.dark { .Dark } else { .Light }
     u.fonts = bind_fonts(mut sh, u.cfg, "")
     u.fonts.cell = measure_cell(sh, u.cfg, u.cfg.font_size, u.fonts.mono, 2.0)
     u.scale = 2.0
     u.keys = settings.Keymap.build([])
     load_demo(mut u, 1_000_000_000)
-    let scene: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, NOTE_W, NOTE_H)
+    let scene: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, NOTE_W, h)
     defer scene.close()
     let name = o.take["note-".len()..].clone()
     for n in 0..(secs * 60.0).to_u64() {
@@ -523,7 +523,7 @@ priv fn film_picture(o: FilmOptions, secs: f32) -> u8 needs { ui.WindowHost, ui.
         if n % o.every != 0 || shot % o.parts != o.part { continue }
         let t = n.to_f32() / 60.0
         let no = "${100_000 + shot}"
-        if !shoot(mut sh, mut scene, mut u, { u, mut v => draw_note(u, mut v, name, t) }, "${o.dir}/f${no[1..]}.png") { return 1 }
+        if !shoot(mut sh, mut scene, mut u, { u, mut v => draw_note(u, mut v, name, t, h) }, "${o.dir}/f${no[1..]}.png") { return 1 }
     }
     0
 }

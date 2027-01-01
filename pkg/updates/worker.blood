@@ -11,6 +11,9 @@ pub enum News {
     /// What changed in the version `of` and before it, or why that can't be told, as a sentence.
     Notes { of: str, list: Vec<Release> }
     NoNotes { of: str, why: str }
+    /// The file of an animation, or that it isn't to be had.
+    Picture { at: str, data: Vec<u8> }
+    NoPicture(str)
     /// The version of the program's file, which may be newer than the one that runs.
     OnDisk(str)
     /// The person closed the question for the password.
@@ -23,7 +26,7 @@ pub enum News {
     NotInstalled(str)
 }
 
-priv enum Task { Look { tip: bool }, Install { tip: bool }, ReadDisk, Notes(str) }
+priv enum Task { Look { tip: bool }, Install { tip: bool }, ReadDisk, Notes(str), Picture(str) }
 
 priv linear struct Order { task: Task, program: str, stop: std.tasks.CancelSource, ring: std.sync.Shared<std.sync.Mutex<std.os.Fd>> }
 
@@ -56,6 +59,9 @@ pub fn Worker.install(mut w: Worker, tip: bool) needs { Io } { w.begin(.Install 
 
 /// Asks GitHub what changed in this version and before it.
 pub fn Worker.read_notes(mut w: Worker, version: str) needs { Io } { w.begin(.Notes(version.clone())) }
+
+/// Asks GitHub for an animation, such as `0.0.4/quick-dark`.
+pub fn Worker.read_picture(mut w: Worker, at: str) needs { Io } { w.begin(.Picture(at.clone())) }
 
 /// Asks the program's file for its version.
 pub fn Worker.read_disk(mut w: Worker) needs { Io } { w.begin(.ReadDisk) }
@@ -93,6 +99,7 @@ priv fn run_order(move o: Order) -> News needs { Io } {
         .Install { tip } => ask_and_install(program, stop, tip)
         .ReadDisk => read_disk(program)
         .Notes(version) => read_notes(version)
+        .Picture(at) => read_picture(at)
     }
     // The last thing it does, so whoever hears it has nothing to wait for.
     let one: [u8; 1] = [1]
@@ -111,6 +118,11 @@ priv fn look(program: str, tip: bool) -> News needs { Io } {
 priv fn read_notes(version: str) -> News needs { Io } {
     let got: Result<Vec<Release>, Trouble> = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { try notes(version) }
     match move got { .Ok(list) => .Notes { of: version.clone(), list }, .Err(e) => .NoNotes { of: version.clone(), why: e.why.clone() } }
+}
+
+priv fn read_picture(at: str) -> News needs { Io } {
+    let got: Result<Vec<u8>, Trouble> = provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { try picture_file(at) }
+    match move got { .Ok(data) => .Picture { at: at.clone(), data: move data }, .Err(_) => .NoPicture(at.clone()) }
 }
 
 priv fn read_disk(program: str) -> News needs { std.sys.Process } {

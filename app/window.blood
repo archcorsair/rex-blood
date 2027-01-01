@@ -483,6 +483,7 @@ fn Win.rest(w: Win, u: Ui, now: u64) -> u64 {
     if u.menu_due > 0 { until = std.num.min(until, u.menu_due) }
     if u.counting_down() { until = std.num.min(until, (now / 1_000_000_000 + 1) * 1_000_000_000) }
     if u.download_wake() is .Some(at) { until = std.num.min(until, at) }
+    if u.overlay is .Notes && u.whats_new.film_ns > 0 { until = std.num.min(until, u.whats_new.film_ns) }
     if u.toast != u.toast_seen { until = now } else if !u.toast.is_empty() { until = std.num.min(until, u.toast_end_ns) }
     if until <= now { 0 } else { (until - now + 999_999) / 1_000_000 }
 }

@@ -140,6 +140,9 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
     let up = try { Updater.open(mut u, state_dir)? } catch {
         _ => { std.sys.Stdio.eprintln("rex-blood: can't start the update worker."); client.close(); worker.close(); return 1 }
     }
+    let reels = try { Reels.open(mut win)? } catch {
+        _ => { std.sys.Stdio.eprintln("rex-blood: can't start the worker for animations."); client.close(); worker.close(); up.close(); return 1 }
+    }
     let w = Wires { client, worker }
     let l = Live { ctx: ctx.clone(), saved: hosts.HostList.load(ctx) }
     u.hosts_note = l.saved.note.clone()
@@ -201,6 +204,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         win.tick(mut u, now)
         win.follow_card(mut u)
         up.tick(mut u, now)
+        reels.tick(mut u, mut win, now)
         if place.given.is_empty() { desk.take_name(APP_ID, u.active) }
         if u.m.apart is .None { desk.take_name(desk.main_name(), u.active) }
         desk.follow_wanted(mut u, now)
@@ -254,6 +258,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
     if move wake_desk is .Some(f) { f.close() }
     if move wake_updates is .Some(f) { f.close() }
     if move wake_door is .Some(f) { f.close() }
+    reels.close()
     // Gone from the screen before the workers wind down, and for the other windows too.
     win.sh.set_visible(false)
     u.closing = true

@@ -12,6 +12,8 @@ What people who use the app notice. Each section becomes the text of its release
 
 ## 0.0.4 - 2027-01-01
 
+[](fireworks "Fireworks over a row of windows")
+
 This is a big one!
 
 Enjoy and Happy New Year 🎆! Thank you for using Rex Blood
@@ -84,6 +86,8 @@ Enjoy and Happy New Year 🎆! Thank you for using Rex Blood
 
 ## 0.0.3 - 2026-12-31
 
+[](panes "The pointer drags the point where four panes meet, and all four change their size")
+
 ### New
 
 - **Onboarding experience:** `Getting Started` in the main menu points out what's worth knowing first. A new install opens with a page that finds your Rex server
@@ -98,6 +102,8 @@ Enjoy and Happy New Year 🎆! Thank you for using Rex Blood
 - **Pictures keep their shape:** The file viewer no longer stretches them out
 
 ## 0.0.2 - 2026-12-31
+
+[](programs "Three rows of program icons glide past each other")
 
 ### New
 

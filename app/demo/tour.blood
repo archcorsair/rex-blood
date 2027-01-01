@@ -110,6 +110,8 @@ priv fn replay(mut sh: ui.Window, o: TourOptions, icons: AppIcons, dark: bool, b
         u.py = p.y
         u.apply(p.msg.clone())
         alone = d.answer(mut u).all({ x => x is .FocusField | .SaveKey { .. } | .CancelAdd })
+        // What's New would wait for its animations forever here.
+        for r in mut u.whats_new.list { r.lines.retain({ l => !(l.kind is .Picture) }) }
     }
     u.repaint()
     let (sized, now) = (fit_panes(mut u, u.now_ns), u.now_ns)

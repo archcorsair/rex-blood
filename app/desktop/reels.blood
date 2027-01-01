@@ -1,0 +1,75 @@
+/// Plays the animations in What's New. They come from GitHub while it is open, those in sight first, and are gone when it closes.
+namespace app
+
+linear struct Reels { worker: updates.Worker, wake: Option<ui.FdWake>, list: Vec<Held> = [] }
+
+/// An animation that came, or that isn't to be had. `shown` is the frame in `image`, which the window holds.
+struct Held { at: str, reel: Option<reel.Reel>, image: ui.ImageId = ui.ImageId.none(), shown: u64 = 0, from_ns: u64 = 0 }
+
+fn Reels.open(mut win: Win) -> Reels needs { ui.WindowHost, std.sys.Unix } fails { std.sys.IoError } {
+    let worker = updates.Worker.open("")?
+    let wake = win.sh.watch_fd(worker.fd())
+    Reels { worker, wake }
+}
+
+fn Reels.tick(mut rs: Reels, mut u: Ui, mut win: Win, now: u64) needs { ui.WindowHost, updates.Io } {
+    if rs.wake is .Some(f) { let _ = f.rearm() }
+    let due = u.films_due()
+    while rs.worker.next() is .Some(news) {
+        match news {
+            .Picture { at, data } => rs.list.push(Held { at: at.clone(), reel: reel.read(data.clone()) })
+            .NoPicture(at) => rs.list.push(Held { at: at.clone(), reel: .None })
+            _ => {}
+        }
+        u.dirty = true
+    }
+    if !(u.overlay is .Notes) {
+        if rs.list.is_empty() && u.whats_new.films.is_empty() { return }
+        for h in rs.list { win.sh.release_image(h.image) }
+        rs.list = []
+        u.whats_new.films = []
+        u.whats_new.film_ns = 0
+        return
+    }
+    if !rs.worker.is_busy() && due.find_index({ d => !rs.list.any({ h => h.at == d.0 }) }) is .Some(i) { rs.worker.read_picture(due[i].0) }
+    u.whats_new.film_ns = 0
+    for (at, since) in due {
+        let .Some(since_ns) = since else { continue }
+        let .Some(i) = rs.list.find_index({ h => h.at == at }) else { continue }
+        let (drawn, next) = rs.list[i].play(mut win, since_ns, u.moves(), now)
+        if drawn { u.dirty = true }
+        // Without a GPU every frame costs several cores.
+        if next is .Some(ns) { let at_ns = if u.drift_ns > 33_000_000 { std.num.max(ns, now + u.drift_ns) } else { ns }; u.whats_new.film_ns = if u.whats_new.film_ns == 0 { at_ns } else { std.num.min(u.whats_new.film_ns, at_ns) } }
+    }
+    u.whats_new.films = rs.list.map({ h => NoteFilm { at: h.at.clone(), image: h.image, from_ns: h.from_ns } })
+}
+
+/// Shows the frame for `now`. Says whether that is another one than before, and when the next one is due. Without `moves` it stays
+/// halfway through.
+fn Held.play(mut h: Held, mut win: Win, since_ns: u64, moves: bool, now: u64) -> (bool, Option<u64>) needs { ui.WindowHost } {
+    if h.from_ns == 0 { h.from_ns = now }
+    if move std.mem.replace(mut h.reel, .None) is .Some(r) {
+        let start = std.num.max(since_ns, h.from_ns)
+        let ms = if moves { (now - std.num.min(now, start)) / 1_000_000 } else { r.ms / 2 }
+        let i = r.frame_at(ms)
+        let next: Option<u64> = if moves { .Some(start + (ms / r.ms * r.ms + r.end_of(i)) * 1_000_000) } else { .None }
+        let same = !h.image.is_none() && h.shown == i
+        if same || r.show(i) {
+            if !same { h.image = win.sh.replace_image(h.image, r.pixels(), r.w.to_u64(), r.h.to_u64()) }
+            h.shown = i
+            h.reel = .Some(move r)
+            return (!same, next)
+        }
+        // The file is broken there, so the animation goes.
+        win.sh.release_image(h.image)
+        h.image = ui.ImageId.none()
+        return (true, .None)
+    }
+    (false, .None)
+}
+
+fn Reels.close(move rs: Reels) needs { ui.WindowHost, std.sys.Net } {
+    let Reels { worker, wake, list: _ } = move rs
+    if move wake is .Some(f) { f.close() }
+    worker.close()
+}

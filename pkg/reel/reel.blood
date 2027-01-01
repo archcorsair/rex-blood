@@ -1,0 +1,135 @@
+/// Animated WebP: finds the frames in a file, and puts them over each other up to the one to show. The frames themselves are
+/// ordinary WebP pictures, which `image` reads.
+namespace reel
+
+/// More than this is no picture for What's New.
+const MAX_SIDE: u32 = 4096
+const MAX_FRAMES: u64 = 2000
+
+/// A frame, and where its picture is in the file. It changes only its own part of the whole.
+@derive(Copy)
+struct Frame {
+    x: u32, y: u32, w: u32, h: u32
+    /// When it is over, in milliseconds from the start.
+    until: u64
+    /// It lies over what was there, which shows where it is clear. Otherwise it takes the place.
+    over: bool
+    /// Its part is empty again after it.
+    clears: bool
+    from: u64, to: u64
+}
+
+pub struct Reel {
+    pub w: u32, pub h: u32
+    /// How long it takes from the start to the end.
+    pub ms: u64
+    priv data: Vec<u8>
+    priv frames: Vec<Frame>
+    /// What the frame `on` looks like, four bytes for each point.
+    priv canvas: Vec<u8>
+    priv on: Option<u64>
+}
+
+priv fn u24(d: [u8], at: u64) -> u32 { d[at].to_u32() | (d[at + 1].to_u32() << 8) | (d[at + 2].to_u32() << 16) }
+priv fn u32_at(d: [u8], at: u64) -> u32 { u24(d, at) | (d[at + 3].to_u32() << 24) }
+priv fn is_tag(d: [u8], at: u64, tag: str) -> bool { for i in 0..4u64 { if d[at + i] != tag.byte(i) { return false } }; true }
+
+/// The animation in a file, or nothing if it isn't one.
+pub fn read(move data: Vec<u8>) -> Option<Reel> {
+    let (w, h): (u32, u32) = (0, 0)
+    let frames: Vec<Frame> = []
+    let ms: u64 = 0
+    {
+        let d = data.view_of()
+        if d.len() < 12 || !is_tag(d, 0, "RIFF") || !is_tag(d, 8, "WEBP") { return .None }
+        let at: u64 = 12
+        while at + 8 <= d.len() {
+            let size = u32_at(d, at + 4).to_u64()
+            let (from, to) = (at + 8, at + 8 + size)
+            if to > d.len() { return .None }
+            if is_tag(d, at, "VP8X") && size >= 10 {
+                w = u24(d, from + 4) + 1
+                h = u24(d, from + 7) + 1
+                if w > MAX_SIDE || h > MAX_SIDE { return .None }
+            }
+            // A frame has its place, its time and how it goes over the one before. Its picture comes after that.
+            if is_tag(d, at, "ANMF") && size > 24 {
+                let flags = d[from + 15]
+                let f = Frame { x: u24(d, from) * 2, y: u24(d, from + 3) * 2, w: u24(d, from + 6) + 1, h: u24(d, from + 9) + 1, until: 0, over: flags & 2 == 0, clears: flags & 1 == 1, from: from + 16, to }
+                if f.x + f.w > w || f.y + f.h > h || frames.len() >= MAX_FRAMES { return .None }
+                ms += u24(d, from + 12).to_u64()
+                f.until = ms
+                frames.push(f)
+            }
+            at = to + size % 2
+        }
+    }
+    if frames.is_empty() || ms == 0 { return .None }
+    .Some(Reel { w, h, ms, data: move data, frames, canvas: [], on: .None })
+}
+
+/// The frame to show at a time, which starts over when the animation has ended.
+pub fn Reel.frame_at(r: Reel, ms: u64) -> u64 {
+    let t = ms % r.ms
+    r.frames.find_index({ f => t < f.until }) ?? 0
+}
+
+/// When the frame `i` is over, in milliseconds from the start.
+pub fn Reel.end_of(r: Reel, i: u64) -> u64 { r.frames[i].until }
+
+/// How the picture looks now: four bytes for each point, row by row.
+pub fn Reel.pixels(r: Reel) -> [u8] { r.canvas.view_of() }
+
+/// Makes the picture look like the frame `i`. False if the file is broken there.
+pub fn Reel.show(mut r: Reel, i: u64) -> bool {
+    if r.on is .Some(on) && on == i { return true }
+    // It goes on from the frame that shows, or from one that needs nothing before it.
+    let start: u64 = if r.on is .Some(on) && on < i { on + 1 } else { 0 }
+    for k in start..i + 1 { if k > start && r.is_whole(k) { start = k } }
+    if start == 0 || r.canvas.is_empty() {
+        r.canvas = std.Vec.filled<u8>(r.w.to_u64() * r.h.to_u64() * 4, 0)
+        r.on = .None
+    }
+    for k in start..i + 1 {
+        if r.on is .Some(on) && r.frames[on].clears { r.wipe(r.frames[on]) }
+        if !r.put(r.frames[k]) { return false }
+        r.on = .Some(k)
+    }
+    true
+}
+
+priv fn Reel.is_whole(r: Reel, i: u64) -> bool { let f = r.frames[i]; !f.over && f.w == r.w && f.h == r.h }
+
+priv fn Reel.wipe(mut r: Reel, f: Frame) {
+    for y in 0..f.h.to_u64() {
+        let at = ((f.y.to_u64() + y) * r.w.to_u64() + f.x.to_u64()) * 4
+        for k in at..at + f.w.to_u64() * 4 { r.canvas[k] = 0 }
+    }
+}
+
+/// Puts a frame in its place.
+priv fn Reel.put(mut r: Reel, f: Frame) -> bool {
+    let size = f.to - f.from
+    let one = std.bytes.of_str("RIFF")
+    for k in 0..4u64 { one.push((((size + 4) >> (k * 8)) & 255).to_u8()) }
+    one.append_move(std.bytes.of_str("WEBP"))
+    one.append_copy(r.data.slice(f.from, f.to))
+    let .Ok(im) = (try image.decode(one.view_of(), image.Caps {})) else { return false }
+    if im.w != f.w || im.h != f.h { return false }
+    let from = im.pixels.view_of()
+    let (w, line) = (f.w.to_u64(), r.w.to_u64())
+    for y in 0..f.h.to_u64() {
+        let (a, b) = (y * w * 4, ((f.y.to_u64() + y) * line + f.x.to_u64()) * 4)
+        for x in 0..w {
+            let (s, t) = (a + x * 4, b + x * 4)
+            let alpha = from[s + 3].to_u32()
+            if !f.over || alpha == 255 { for c in 0..4u64 { r.canvas[t + c] = from[s + c] }; continue }
+            if alpha == 0 { continue }
+            let under = r.canvas[t + 3].to_u32() * (255 - alpha) / 255
+            let all = alpha + under
+            for c in 0..3u64 { r.canvas[t + c] = ((from[s + c].to_u32() * alpha + r.canvas[t + c].to_u32() * under) / all).to_u8() }
+            r.canvas[t + 3] = all.to_u8()
+        }
+    }
+    true
+}

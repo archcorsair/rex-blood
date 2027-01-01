@@ -93,22 +93,36 @@ The text of a release is its section in [CHANGELOG.md](../CHANGELOG.md). Collect
 
 On GitHub each bold title becomes a heading with its items below it. What's New shows the same.
 
-Whatever can be shown gets a short animation below its items, in every release:
+Whatever can be shown gets a short animation below its items, in every release. One more goes over all of it, as the first line below the
+version: the biggest change, the one that is the nicest to look at, or something for the season. Without that one What's New shows the app's
+icon on top.
 
 ```md
+## 0.0.4 - 2027-01-01
+
+[](fireworks "Fireworks over a row of windows")
+
+### New
+
 - **Quick terminal**
   - Turn it on in `Settings > Behavior`
   [](quick "A terminal slides down over two other windows and slides away again")
 ```
 
-1. Draw `quick` in `app/views/pictures.blood` and add it to `PICTURES` there. It moves the way the app does, and ends as it starts. What's New
-   plays it from that code. The words in quotes are for people who can't see it
-2. Film it for GitHub, dark and light: `--film DIR --take note-quick --theme dark --every 2`
+The app and GitHub's page load them from the branch `media`. None of them is in the app.
+
+1. Draw `quick` in `app/demo/pictures.blood` and add it to `PICTURES` there, 720 by 240, or 720 by 210 for the one on top. It moves the way
+   the app does, and ends as it starts. Who has animations off sees the frame halfway through. The words in quotes show when it can't be
+   loaded, and are for people who can't see it
+2. Film it, dark and light: `--film DIR --take note-quick --theme dark --every 2`
 3. Turn each into a lossless animated WebP with 30 frames a second: `ffmpeg -framerate 30 -pattern_type glob -i 'DIR/f*.png' -c:v libwebp_anim
    -lossless 1 -quality 90 -compression_level 6 -loop 0 -pix_fmt bgra quick-dark.webp`
-4. Before the tag, push `quick-dark.webp` and `quick-light.webp` to the branch `media`, in a folder with the version as its name
+   Aim for 1 MB, and stay below 4. Lossy frames or a width of 1080 help with one that is bigger
+4. Before the tag, push `quick-dark.webp` and `quick-light.webp` to the branch `media`, in a folder with the version as its name. Until the
+   version has its number the app looks for them in the folder `next`
+5. Remove the drawing again once its files are out. The one of `quick` stays as an example
 
-A version of the app that doesn't have an animation leaves it out, and so does GitHub's view of the changelog.
+Files that are out stay where they are, because every version of the app and the releases on GitHub load them from there.
 
 - The headings are New, Changed and Fixed, in this order. Leave out the ones with nothing below them
 - A point is a bold title, which is the name people already use for the feature. One to three items follow, one fact each: what people can do
@@ -125,8 +139,7 @@ The downloads and the link to every change are added too. `packaging/release/not
 ### Make a release
 
 1. In one commit, rename `## Next` to the version and the day in UTC, as in `## 0.0.2 - 2026-12-31`, and put the same version into
-   `packaging/VERSION`. Look at What's New once. Every version has an animation on top, of its biggest change or the one that
-   is the nicest to look at: draw it in `draw_cover` in `app/views/notes.blood`. Without one the page shows the app's icon.
+   `packaging/VERSION`. Look at What's New once, with its animations from the branch `media`.
 2. Push it to `master`, then its tag: `git tag -m 0.0.2 v0.0.2 && git push origin v0.0.2`
 3. When the Release run is green, open the draft on the releases page. Install its package and use it. See that the
    animations play.

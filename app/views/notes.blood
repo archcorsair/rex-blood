@@ -1,11 +1,15 @@
-/// What changed in each version of the app: the versions at the left, and a page for each with pictures that move.
+/// What changed in each version of the app: the versions at the left, and a page for each with animations, which `Reels` gets from GitHub.
 /// Settings, actions and keys that the text names in `code` work: a click opens the setting or does the action.
 namespace app
 
 const WHATS_NEW: str = "What's New"
-const COVER_H: f32 = 184.0
-/// How long the picture moves after a page has opened. Then it rests.
-const COVER_NS: u64 = 9_000_000_000
+/// How wide an animation is for its height, over a version and in its text. They have their room before they come.
+const TOP_SHAPE: f32 = 24.0 / 7.0
+const FILM_SHAPE: f32 = 3.0
+/// How long the text comes up after a page has opened.
+const RISE_NS: u64 = 1_000_000_000
+/// An animation that came takes this long to show.
+const FILM_IN_NS: u64 = 250_000_000
 /// The column with New, Changed and Fixed, beside what they are about.
 const KIND_W: f32 = 92.0
 const NOTE_LINE: f32 = 21.0
@@ -27,42 +31,53 @@ fn Ui.read_notes(mut u: Ui, i: u64) {
     u.dirty = true
 }
 
-/// The picture over a version moves for a while, and the ones in its text as long as they are in sight.
+/// Finds out which animations are in sight. Those play, and come first.
 fn Ui.tick_notes(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
-    if !(u.overlay is .Notes) || u.whats_new.page >= u.whats_new.list.len() || !u.moves() { return }
-    if now < u.whats_new.from_ns + COVER_NS { u.dirty = true }
+    if !(u.overlay is .Notes) || u.whats_new.page >= u.whats_new.list.len() { return }
+    if now < u.whats_new.from_ns + RISE_NS || u.whats_new.films.any({ f => now < f.from_ns + FILM_IN_NS }) { u.dirty = true }
     let id = notes_page(u)
     let .Some(page) = scene.rect_of(id) else { return }
     let seen: Vec<(u64, u64)> = []
     for i in picture_lines(u.whats_new.list[u.whats_new.page]) {
-        let .Some(r) = scene.rect_of(id.child("all").child("pic$i").child("box")) else { continue }
+        let .Some(r) = scene.rect_of(id.child("all").child("film$i").child("box")) else { continue }
         if r.y >= page.y + page.h || r.y + r.h <= page.y { continue }
         let since = now
         for s in u.whats_new.seen { if s.0 == i { since = s.1 } }
         seen.push((i, since))
     }
-    if !seen.is_empty() { u.dirty = true }
     u.whats_new.seen = seen
 }
 
-/// The lines with a picture that this version can draw.
 priv fn picture_lines(r: updates.Release) -> Vec<u64> {
     let out: Vec<u64> = []
-    for i in 0..r.lines.len() { if r.lines[i].kind is .Picture && picture_secs(r.lines[i].text) is .Some(_) { out.push(i) } }
+    for i in 0..r.lines.len() { if r.lines[i].kind is .Picture { out.push(i) } }
     out
 }
 
-/// The second at which the picture in line `i` is.
-priv fn Ui.picture_at(u: Ui, i: u64, name: str) -> f32 {
-    let (secs, rest) = picture_secs(name) ?? (1.0, 0.0)
-    if !u.moves() { return rest }
-    for s in u.whats_new.seen { if s.0 == i { return ((u.now_ns - std.num.min(u.now_ns, s.1)) % (secs * 1_000_000_000.0).to_u64()).to_f32() / 1_000_000_000.0 } }
-    0.0
+/// Whether a version has an animation over it. That one comes before its text.
+priv fn has_top(r: updates.Release) -> bool { !r.lines.is_empty() && r.lines[0].kind is .Picture }
+
+/// The animation in line `i` of the open page, as the branch has it. What has no version yet is in a folder `next`.
+priv fn Ui.film_name(u: Ui, i: u64) -> str {
+    let r = u.whats_new.list[u.whats_new.page].clone()
+    "${if r.coming { "next" } else { r.version }}/${r.lines[i].text}-${if u.dark() { "dark" } else { "light" }}"
+}
+
+/// Whether the animation in line `i` isn't to be had.
+priv fn Ui.is_lost(u: Ui, i: u64) -> bool { let name = u.film_name(i); u.whats_new.films.any({ f => f.at == name && f.image.is_none() }) }
+
+/// The animations of the open page, with those in sight first and since when they are.
+fn Ui.films_due(u: Ui) -> Vec<(str, Option<u64>)> {
+    let out: Vec<(str, Option<u64>)> = []
+    if !(u.overlay is .Notes) || u.whats_new.page >= u.whats_new.list.len() { return out }
+    for s in u.whats_new.seen { out.push((u.film_name(s.0), .Some(s.1))) }
+    for i in picture_lines(u.whats_new.list[u.whats_new.page]) { if !u.whats_new.seen.any({ s => s.0 == i }) { out.push((u.film_name(i), .None)) } }
+    out
 }
 
 /// The seconds since the page opened. Without animations it is as it will end up.
 priv fn Ui.notes_secs(u: Ui) -> f32 {
-    if !u.moves() || u.now_ns >= u.whats_new.from_ns + COVER_NS { return COVER_NS.to_f32() / 1_000_000_000.0 }
+    if !u.moves() || u.now_ns >= u.whats_new.from_ns + RISE_NS { return RISE_NS.to_f32() / 1_000_000_000.0 }
     (u.now_ns - std.num.min(u.now_ns, u.whats_new.from_ns)).to_f32() / 1_000_000_000.0
 }
 
@@ -138,34 +153,39 @@ priv fn draw_release(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, lea
     let tops: Vec<f32> = []
     let state = if r.version == VERSION { "You have this version" } else if r.coming { "Not released yet" } else { "" }
     let said = if r.date.is_empty() { state } else if state.is_empty() { r.date.clone() } else { "${r.date}. $state" }
-    let pictures = picture_lines(r)
-    let scale = (w - pad * 2.0) / NOTE_W
-    let y = COVER_H + (if said.is_empty() { 84.0 } else { 104.0 })
+    let top = has_top(r)
+    let first: u64 = if top { 1 } else { 0 }
+    let (high, film_h) = (half_px(w / TOP_SHAPE), half_px((w - pad * 2.0) / FILM_SHAPE))
+    let y = high + (if said.is_empty() { 84.0 } else { 104.0 })
     for i in 0..r.lines.len() {
         let l = r.lines[i].clone()
-        if l.kind is .Heading { if i > 0 { y += 14.0 }; tops.push(y); bold.push([]); plain.push([]); if side == 0.0 { y += 28.0 }; continue }
+        if l.kind is .Heading { if i > first { y += 14.0 }; tops.push(y); bold.push([]); plain.push([]); if side == 0.0 { y += 28.0 }; continue }
         tops.push(y)
-        if l.kind is .Picture { bold.push([]); plain.push([]); if pictures.contains(i) { y += NOTE_H * scale + 22.0 }; continue }
+        if l.kind is .Picture { bold.push([]); plain.push([]); if i >= first { y += film_h + 22.0 }; continue }
         let (a, b) = (lay(u, mut v, l.lead, tw, LEAD_PT, ui.FACE_SEMIBOLD), lay(u, mut v, l.text, tw - inset(l), TEXT_PT, ui.FACE_REGULAR))
         y += lines_of(a) * NOTE_LINE + lines_of(b) * NOTE_LINE + (if i + 1 < r.lines.len() && r.lines[i + 1].kind is .Item { 3.0 } else { 17.0 })
         bold.push(a)
         plain.push(b)
     }
     v.stack("all", ui.Box.fixed(w, std.f32.max(least, y + 20.0))) { mut v =>
-        at(mut v, "cover", 0.0, 0.0, w, COVER_H, v.style(ui.Style { bg: .Some(p.ground), clip_children: true })) { mut v =>
-            v.decorative()
-            draw_cover(u, mut v, r, w, t, p)
+        if top && !u.is_lost(0) { draw_film(u, mut v, 0, r.lines[0], model.Rect.new(0.0, 0.0, w, high), 0.0, 1.0, p) } else {
+            // A version without one has the app's icon.
+            at(mut v, "cover", 0.0, 0.0, w, high, v.style(ui.Style { bg: .Some(p.ground) })) { mut v =>
+                v.decorative()
+                let size = 92.0 * (0.86 + 0.14 * landed(t / 0.5))
+                at(mut v, "app", (w - size) / 2.0, (high - size) / 2.0, size, size, ui.StyleId.none()) { mut v => app_picture(u, mut v, u.cfg.app_icon, size) }
+            }
         }
-        hline(mut v, "under", 0.0, COVER_H, w, p.pane_edge)
+        hline(mut v, "under", 0.0, high, w, p.pane_edge)
         // The text comes up one after the other.
         let (up, seen) = rise(t, 0)
         let offer = u.update_button()
         let ours = !offer.is_empty() && r.version == u.update.version
         let bw = if ours { button_width(mut v, offer) } else { 0.0 }
         let end = w - pad
-        at(mut v, "version", pad, COVER_H + 24.0 + up, end - pad - bw, 42.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", r.version, "", end - pad - bw, 28.0, ui.FACE_SEMIBOLD, mixed(p, p.text, seen), p.text_2, p.pane) }
-        if ours { at(mut v, "get", end - bw, COVER_H + 29.0, bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", offer, p, true, .UpdateNext) } }
-        at(mut v, "date", pad, COVER_H + 64.0 + up, w - pad * 2.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", said, "", w - pad * 2.0, TEXT_PT, ui.FACE_REGULAR, mixed(p, p.text_2, seen), p.text_2, p.pane) }
+        at(mut v, "version", pad, high + 24.0 + up, end - pad - bw, 42.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", r.version, "", end - pad - bw, 28.0, ui.FACE_SEMIBOLD, mixed(p, p.text, seen), p.text_2, p.pane) }
+        if ours { at(mut v, "get", end - bw, high + 29.0, bw, 32.0, ui.StyleId.none()) { mut v => push_button(mut v, "b", offer, p, true, .UpdateNext) } }
+        at(mut v, "date", pad, high + 64.0 + up, w - pad * 2.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", said, "", w - pad * 2.0, TEXT_PT, ui.FACE_REGULAR, mixed(p, p.text_2, seen), p.text_2, p.pane) }
         for i in 0..r.lines.len() {
             let (up, seen) = rise(t, i + 1)
             let l = r.lines[i].clone()
@@ -174,7 +194,7 @@ priv fn draw_release(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, lea
                 continue
             }
             if l.kind is .Picture {
-                if pictures.contains(i) { draw_picture_line(u, mut v, i, l, model.Rect.new(pad, tops[i] + up, w - pad * 2.0, NOTE_H * scale), scale, seen, p) }
+                if i >= first { draw_film(u, mut v, i, l, model.Rect.new(pad, tops[i] + up, w - pad * 2.0, film_h), 9.0, seen, p) }
                 continue
             }
             let mid = lines_of(bold[i]) * NOTE_LINE
@@ -189,17 +209,26 @@ priv fn draw_release(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, lea
     }
 }
 
-/// A picture in the text, as wide as the page lets it be.
-priv fn draw_picture_line(u: Ui, mut v: ui.View<Msg>, i: u64, l: updates.Line, r: model.Rect, scale: f32, seen: f32, p: Palette) {
-    at(mut v, "pic$i", r.x, r.y, r.w, r.h, v.style(ui.Style { radius: 9.0, clip_children: true, opacity: seen, group_opacity: true })) { mut v =>
+/// An animation in its place. Until it is there its ground shows, and if it doesn't come, what one would see.
+priv fn draw_film(u: Ui, mut v: ui.View<Msg>, i: u64, l: updates.Line, r: model.Rect, radius: f32, seen: f32, p: Palette) {
+    at(mut v, "film$i", r.x, r.y, r.w, r.h, v.style(ui.Style { bg: .Some(mixed(p, p.ground, seen)), radius, clip_children: true })) { mut v =>
         v.describe_image(l.lead)
-        v.stack("all", ui.Box { w: .Fixed { pt: NOTE_W }, h: .Fixed { pt: NOTE_H }, style: v.style(ui.Style { scale, anchor_x: 0.0, anchor_y: 0.0 }) }) { mut v =>
-            v.decorative()
-            draw_note(u, mut v, l.text, u.picture_at(i, l.text))
+        let name = u.film_name(i)
+        if u.whats_new.films.find_index({ f => f.at == name }) is .Some(k) {
+            let f = u.whats_new.films[k].clone()
+            if f.image.is_none() {
+                let room = std.f32.min(r.w - 40.0, 420.0)
+                center(mut v, "why") { mut v => v.text_box("t", l.lead, .Fixed { pt: room }, .Hug, v.style(ui.Style { font: ui.Font.aligned(SMALL_PT, ui.FACE_REGULAR, .Center), color: .Some(p.text_2) })) }
+            } else {
+                let k = if u.moves() { part((u.now_ns - std.num.min(u.now_ns, f.from_ns)).to_f32() / FILM_IN_NS.to_f32()) } else { 1.0 }
+                v.image_styled("i", ui.Size { w: r.w, h: r.h }, f.image, v.style(ui.Style { opacity: k }))
+            }
         }
-        at(mut v, "edge", 0.0, 0.0, r.w, r.h, v.style(ui.Style { radius: 9.0, border: .Some(p.pane_edge), border_w: 1.0 })) { mut v => v.decorative() }
+        if radius > 0.0 { at(mut v, "edge", 0.0, 0.0, r.w, r.h, v.style(ui.Style { radius, border: .Some(mixed(p, p.pane_edge, seen)), border_w: 1.0 })) { mut v => v.decorative() } }
     }
 }
+
+fn half_px(x: f32) -> f32 { std.f32.round(x * 2.0) / 2.0 }
 
 /// The room for the dot before an item.
 priv fn inset(l: updates.Line) -> f32 { if l.kind is .Item { 14.0 } else { 0.0 } }
@@ -293,244 +322,5 @@ fn draw_pieces(mut v: ui.View<Msg>, key: str, all: Vec<Piece>, top: f32, pt: f32
         if all[i].kind is .Plain { at(mut v, "$key$i", x, y, w + 2.0, NOTE_LINE, ui.StyleId.none()) { mut v => v.text_box("t", s, .Fill, .Hug, v.style(ui.Style { font: ui.Font { line_height: NOTE_LINE, ..ui.Font.sized(pt, face) }, color: .Some(mixed(p, ink, seen)) })) }; continue }
         let st = v.style(ui.Style { bg: .Some(mixed(p, p.hover, seen)), radius: 4.5, border: .Some(mixed(p, p.line, seen)), border_w: 1.0 })
         at(mut v, "$key$i", x, y + 1.5, w, 18.0, st) { mut v => center(mut v, "c") { mut v => v.text_box("t", s, .Fill, .Hug, middle_ink(mut v, SMALL_PT, ui.FACE_MEDIUM, mixed(p, p.text, seen))) } }
-    }
-}
-
-/// The picture over a version, made of what the app draws anyway. A version without one of its own has the app's icon.
-priv fn draw_cover(u: Ui, mut v: ui.View<Msg>, r: updates.Release, w: f32, t: f32, p: Palette) {
-    // What comes next has the picture of the next release, once there is one. Until then it is New Year.
-    if r.coming { cover_fireworks(mut v, w, t, p); return }
-    match r.version {
-        "0.0.4" => cover_windows(mut v, w, t, p)
-        "0.0.3" => cover_panes(mut v, w, t, p)
-        "0.0.2" => cover_programs(mut v, w, t, p)
-        _ => {
-            let size = 92.0 * (0.86 + 0.14 * landed(t / 0.5))
-            at(mut v, "app", (w - size) / 2.0, (COVER_H - size) / 2.0, size, size, ui.StyleId.none()) { mut v => app_picture(u, mut v, u.cfg.app_icon, size) }
-        }
-    }
-}
-
-/// Fireworks over a row of windows. The last ones stay.
-priv fn cover_fireworks(mut v: ui.View<Msg>, w: f32, t: f32, p: Palette) {
-    // Where each opens and when, how wide it gets, and its color.
-    let all: [(f32, f32, f32, f32, u32); 9] = [
-        (0.28, 64.0, 0.9, 54.0, 0xF59E0B), (0.66, 54.0, 1.7, 58.0, 0xEC4899), (0.45, 74.0, 2.6, 46.0, 0x38BDF8), (0.83, 70.0, 3.3, 48.0, 0xA78BFA), (0.15, 60.0, 4.0, 50.0, 0x34D399), (0.56, 52.0, 4.8, 60.0, 0xF59E0B)
-        (0.22, 66.0, 6.0, 54.0, 0xEC4899), (0.78, 62.0, 6.5, 56.0, 0x38BDF8), (0.50, 58.0, 7.1, 64.0, 0xF59E0B)
-    ]
-    for i in 0..all.len() {
-        let (x, y, at_s, wide, rgb) = all[i]
-        let age = t - at_s
-        if age < -0.8 { continue }
-        if age < 0.0 {
-            // On its way up it gets slower.
-            for k in 0..4u64 {
-                let way = landed(part((age + 0.8 - k.to_f32() * 0.03) / 0.8))
-                spark(mut v, "up$i:$k", x * w, COVER_H - (COVER_H - y) * way, 3.5 - k.to_f32() * 0.6, solid(rgb).with_alpha(0.9 - k.to_f32() * 0.2), w)
-            }
-            continue
-        }
-        let stays = i >= 6
-        let seen = if stays { 1.0 } else { 1.0 - part((age - 0.8) / 1.1) }
-        if seen <= 0.0 { continue }
-        // The ones that stay slow down until they hang there.
-        let flown = if stays { 0.9 * (1.0 - std.f32.exp(-age / 0.6)) } else { age }
-        let flash = 1.0 - part(age / 0.3)
-        if flash > 0.0 { spark(mut v, "flash$i", x * w, y, 30.0 * (1.3 - flash * 0.5), solid(rgb).with_alpha(0.5 * flash), w) }
-        for ring in 0..2u64 {
-            let n: u64 = if ring == 0 { 20 } else { 10 }
-            let ink = if ring == 0 { solid(rgb) } else { ui.Color.over_srgb(solid(rgb), solid(0xFFFFFF), if p.dark { 0.35 } else { 0.25 }) }
-            for s in 0..n {
-                let turn = (s.to_f32() + 0.5 * ring.to_f32()) / n.to_f32() * 2.0 * std.f32.PI + x * 7.0
-                // Every other one goes a little less far.
-                let far = wide * (if ring == 1 { 0.52 } else if s % 2 == 0 { 1.0 } else { 0.86 })
-                // They fly apart and sink, each with a streak behind it.
-                for k in 0..(if ring == 0 { 6u64 } else { 4 }) {
-                    let back = k.to_f32()
-                    let out = far * (1.0 - std.f32.exp(-3.4 * flown)) * (1.0 - back * 0.06)
-                    let drop = flown * (1.0 - back * 0.1)
-                    spark(mut v, "s$i:$ring:$s:$k", x * w + out * std.f32.cos(turn), y + out * std.f32.sin(turn) + 11.0 * drop * drop, 3.6 - back * 0.45, ink.with_alpha(seen * (1.0 - back * 0.16)), w)
-                }
-            }
-        }
-    }
-    // The windows are in front.
-    let tall: [f32; 9] = [34.0, 50.0, 28.0, 42.0, 24.0, 38.0, 54.0, 30.0, 44.0]
-    let long: [f32; 4] = [0.5, 0.3, 0.62, 0.42]
-    let n = std.num.min(9u64, (w / 62.0).to_u64() + 1)
-    let step = w / n.to_f32()
-    for i in 0..n {
-        let h = tall[i % tall.len()]
-        at(mut v, "w$i", half_px(i.to_f32() * step + 3.0), COVER_H - h, half_px(step - 6.0), h + 12.0, v.style(ui.Style { bg: .Some(p.pane), radius: 7.0, border: .Some(p.pane_edge), border_w: 1.0, clip_children: true })) { mut v =>
-            for l in 0..4u64 {
-                at(mut v, "l$l", 8.0, 9.0 + l.to_f32() * 10.0, (step - 22.0) * long[(l + i) % 4], 4.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.pane, if (l + i * 2) % 5 == 1 { p.accent } else { p.text }, 0.22)), corners: .Capsule })) { mut v => v.decorative() }
-            }
-        }
-    }
-}
-
-/// A dot of light around a point, if it is in the picture.
-priv fn spark(mut v: ui.View<Msg>, key: str, x: f32, y: f32, size: f32, ink: ui.Color, w: f32) {
-    let r = size / 2.0
-    if x < r || y < r || x > w || y > COVER_H { return }
-    at(mut v, key, x - r, y - r, size, size, v.style(ui.Style { bg: .Some(ink), corners: .Circle })) { mut v => v.decorative() }
-}
-
-/// Two windows. A pane goes from one into the other, and where there is room, another one gets a window of its own.
-priv fn cover_windows(mut v: ui.View<Msg>, w: f32, t: f32, p: Palette) {
-    let three = w >= 520.0
-    let (m, gap): (f32, f32) = if three { (16.0, 20.0) } else { (12.0, 12.0) }
-    let side = std.f32.round(if three { (w - m * 2.0 - gap * 2.0) * 0.27 } else { (w - m * 2.0 - gap) / 2.0 })
-    let (step, h) = (side + gap, COVER_H - 24.0)
-    let bx = m + step * (if three { 2.0 } else { 1.0 })
-    let (a, own, b) = (model.Rect.new(m, 12.0, side, h), model.Rect.new(m + step, 12.0, side, h), model.Rect.new(bx, 12.0, std.f32.round(w - m) - bx, h))
-    let (in_a, in_b) = (framed(a, -1.0), framed(b, -1.0))
-    // The pane arrives in this column, under the one that is there.
-    let half = std.f32.floor((in_b.w - COVER_GAP) / 2.0)
-    let col = if three { model.Rect.new(in_b.x + half + COVER_GAP, in_b.y, in_b.w - half - COVER_GAP, in_b.h) } else { in_b }
-    let (up, down) = (eased((t - 0.9) / 0.5), eased((t - 3.0) / 0.5))
-    let (up2, down2): (f32, f32) = if three { (eased((t - 4.6) / 0.5), eased((t - 6.2) / 0.55)) } else { (0.0, 0.0) }
-    // The others take the room once the card is on its way.
-    let (room, room2) = (eased((t - 1.2) / 0.6), if three { eased((t - 5.0) / 0.6) } else { 0.0 })
-    // For each pane that is dragged: the card, and the pane on its way into the card and out of it.
-    let (card, nvim) = carried(mut v, "nvim", row_of(in_a, 1.0), row_of(col, 1.0), up, eased((t - 1.15) / 1.5), down)
-    let (card2, vite) = carried(mut v, "vite", model.Rect.new(in_b.x, in_b.y, half, in_b.h), framed(own, -1.0), up2, eased((t - 4.85) / 1.1), down2)
-
-    cover_window(mut v, "a", a, 1.0, p)
-    cover_window(mut v, "b", b, 1.0, p)
-    // The new window grows around its pane.
-    if down2 > 0.0 { cover_window(mut v, "own", framed(vite, down2), down2, p) }
-    cover_card(mut v, "claude", between(row_of(in_a, 0.0), in_a, room), 0, 0.0, p)
-    cover_card(mut v, if three { "lazygit" } else { "vite" }, between(between(col, row_of(col, 0.0), down), row_of(in_b, 0.0), room2), if three { 3 } else { 2 }, 0.0, p)
-    // The pane that is dragged is in front of the other one.
-    let late = t > 4.0
-    if three && !late { cover_card(mut v, "vite", vite, 2, 0.0, p) }
-    let seen = part((t - 2.25) / 0.25) * (1.0 - part((t - 3.0) / 0.3))
-    if seen > 0.0 {
-        let r = row_of(col, 1.0)
-        let st = v.style(ui.Style { bg: .Some(p.accent.with_alpha((if p.dark { 0.09 } else { 0.28 }) * seen)), radius: PANE_R - 3.0, border: .Some(p.accent.with_alpha(seen)), border_w: 2.0 })
-        at(mut v, "mark", r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0, st) { mut v => v.decorative() }
-    }
-    cover_card(mut v, "nvim", between(nvim, row_of(in_b, 1.0), room2), 1, up * (1.0 - down), p)
-    if three && late { cover_card(mut v, "vite", vite, 2, up2 * (1.0 - down2), p) }
-    // The pointer holds a card by its lower right corner, and goes from the first to the second.
-    let shown = part((t - 0.3) / 0.3) * (1.0 - part((t - (if three { 7.0 } else { 3.8 })) / 0.4))
-    if shown > 0.0 {
-        let hold = between(card, card2, if three { eased((t - 3.65) / 0.8) } else { 0.0 })
-        cover_grip(mut v, hold.x + hold.w - 8.0, hold.y + hold.h - 1.0, shown, p)
-    }
-}
-
-/// The space between panes in the small windows, and around them. Over them is a bar with tabs.
-priv const COVER_GAP: f32 = 6.0
-priv const COVER_BAR: f32 = 24.0
-
-/// `r` with `k` of what a window has around its panes. With -1 it is the room for panes in the window `r`.
-priv fn framed(r: model.Rect, k: f32) -> model.Rect { model.Rect.new(r.x - COVER_GAP * k, r.y - COVER_BAR * k, r.w + COVER_GAP * 2.0 * k, r.h + (COVER_BAR + COVER_GAP) * k) }
-/// The upper half of `r`, or with 1 the lower one.
-priv fn row_of(r: model.Rect, i: f32) -> model.Rect { let h = (r.h - COVER_GAP) / 2.0; model.Rect.new(r.x, r.y + (h + COVER_GAP) * i, r.w, h) }
-priv fn between(a: model.Rect, b: model.Rect, k: f32) -> model.Rect { model.Rect.new(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.w + (b.w - a.w) * k, a.h + (b.h - a.h) * k) }
-
-/// A pane that shrinks to the card the app drags, goes the way in a slight arc and fills its new place: where the card is, and the pane.
-priv fn carried(mut v: ui.View<Msg>, program: str, from: model.Rect, to: model.Rect, up: f32, way: f32, down: f32) -> (model.Rect, model.Rect) {
-    let w = 37.0 + line_width(mut v, program_name(program), TEXT_PT, ui.FACE_MEDIUM) + 14.0
-    let card = between(model.Rect.new(from.x, from.y, w, SIDE_ROW), model.Rect.new(to.x + (to.w - w) / 2.0, to.y + (to.h - SIDE_ROW) / 2.0, w, SIDE_ROW), way)
-    card.y -= 14.0 * std.f32.sin(way * std.f32.PI)
-    (card, between(between(from, card, up), to, down))
-}
-
-priv fn cover_window(mut v: ui.View<Msg>, key: str, r: model.Rect, k: f32, p: Palette) {
-    at(mut v, key, half_px(r.x), half_px(r.y), half_px(r.w), half_px(r.h), v.style(ui.Style { bg: .Some(p.ground), radius: WINDOW_R, border: .Some(ui.Color.over_srgb(p.ground, p.rim, k)), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: (if p.dark { 0.45 } else { 0.14 }) * k, clip_children: true })) { mut v =>
-        let tab = std.f32.round(std.f32.min(64.0, r.w * 0.4))
-        at(mut v, "tab", COVER_GAP, 5.0, tab, 14.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.ground, p.raised, k)), corners: .Capsule, border: .Some(ui.Color.over_srgb(p.ground, p.raised_edge, k)), border_w: 1.0 })) { mut v => v.decorative() }
-        for i in 0..2u64 { at(mut v, "name$i", COVER_GAP + 9.0 + i.to_f32() * tab, 10.0, tab - 24.0, 4.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.ground, p.text, (if i == 0 { 0.4 } else { 0.2 }) * k)), corners: .Capsule })) { mut v => v.decorative() } }
-    }
-}
-
-/// A pane at `r`, which is `up` of the way to a card at the pointer. Its lines end before its edge.
-priv fn cover_card(mut v: ui.View<Msg>, program: str, r: model.Rect, n: u64, up: f32, p: Palette) { cover_pane(mut v, program, program, half_px(r.x), half_px(r.y), half_px(r.w), half_px(r.h), n, p, up, std.f32.min(220.0, (r.w - 22.0) / 0.74)) }
-priv fn half_px(x: f32) -> f32 { std.f32.round(x * 2.0) / 2.0 }
-
-/// The pointer, which has `shown` of its color.
-priv fn cover_grip(mut v: ui.View<Msg>, x: f32, y: f32, shown: f32, p: Palette) {
-    let ring = 26.0 * (0.7 + 0.3 * shown)
-    at(mut v, "grip", x - ring / 2.0, y - ring / 2.0, ring, ring, v.style(ui.Style { bg: .Some(p.accent.with_alpha(shown)), corners: .Circle })) { mut v => center(mut v, "c") { mut v => icon(mut v, "g", .Move, 15.0, p.on_accent.with_alpha(shown), 1.6) } }
-}
-
-/// Four panes, and a pointer that drags the point where they meet.
-priv fn cover_panes(mut v: ui.View<Msg>, w: f32, t: f32, p: Palette) {
-    let stops: [(f32, f32); 5] = [(0.5, 0.5), (0.64, 0.36), (0.38, 0.62), (0.57, 0.64), (0.5, 0.5)]
-    let (cx, cy) = stops[0]
-    for i in 1..stops.len() {
-        let k = eased((t - 0.7 - (i - 1).to_f32() * 1.5) / 1.15)
-        cx += (stops[i].0 - stops[i - 1].0) * k
-        cy += (stops[i].1 - stops[i - 1].1) * k
-    }
-    let (m, bottom): (f32, f32) = (16.0, COVER_H + 14.0)
-    let (mx, my) = (std.f32.round((m + (w - m * 2.0) * cx) * 2.0) / 2.0, std.f32.round((m + (bottom - m) * cy) * 2.0) / 2.0)
-    let half = GAP / 2.0
-    let all: [(str, f32, f32, f32, f32); 4] = [("claude", m, m, mx - half, my - half), ("nvim", mx + half, m, w - m, my - half), ("vite", m, my + half, mx - half, bottom), ("lazygit", mx + half, my + half, w - m, bottom)]
-    for i in 0..all.len() {
-        let (program, x0, y0, x1, y1) = all[i]
-        cover_pane(mut v, "pane$i", program, x0, y0, x1 - x0, y1 - y0, i, p)
-    }
-    // It comes in, and leaves when it is done.
-    let shown = part((t - 0.25) / 0.3) * (1.0 - part((t - 7.0) / 0.4))
-    if shown > 0.0 {
-        let ring = 26.0 * (0.7 + 0.3 * shown)
-        at(mut v, "grip", mx - ring / 2.0, my - ring / 2.0, ring, ring, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.ground, p.accent, shown)), corners: .Circle })) { mut v => center(mut v, "c") { mut v => icon(mut v, "g", .Move, 15.0, ui.Color.over_srgb(p.ground, p.on_accent, shown), 1.6) } }
-    }
-}
-
-priv fn cover_pane(mut v: ui.View<Msg>, key: str, program: str, x: f32, y: f32, w: f32, h: f32, n: u64, p: Palette, up: f32 = 0.0, line: f32 = 220.0) {
-    let ground = ui.Color.over_srgb(if n == 0 { p.pane } else { p.pane_idle }, p.raised, up)
-    let st = v.style(ui.Style {
-        bg: .Some(ground), radius: PANE_R + (SIDE_ROW / 2.0 - PANE_R) * up, border: .Some(ui.Color.over_srgb(if n == 0 { p.pane_edge } else { p.pane_edge_idle }, p.raised_edge, up)), border_w: 1.0, clip_children: true
-        shadow_blur: 14.0 * up, shadow_dy: 4.0 * up, shadow_alpha: (if p.dark { 0.45 } else { 0.2 }) * up
-    })
-    at(mut v, key, x, y, w, h, st) { mut v =>
-        tile(mut v, "tile", 9.0, 8.0, TILE_W, TILE_H, badge(program), program, p, ground, 1.0)
-        at(mut v, "name", 37.0, 7.0, std.f32.max(1.0, w - 44.0), 21.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", program_name(program), "", std.f32.max(1.0, w - 44.0), TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, ground) }
-        // Lines of text, too small to read.
-        let wide: [f32; 6] = [0.62, 0.38, 0.74, 0.5, 0.3, 0.66]
-        for i in 0..wide.len() {
-            let ink = ui.Color.over_srgb(p.pane, if (i + n) % 4 == 1 { p.accent } else { p.text }, 0.2)
-            at(mut v, "l$i", 11.0, 39.0 + i.to_f32() * 12.0, line * wide[(i + n * 2) % wide.len()], 5.0, v.style(ui.Style { bg: .Some(ink), corners: .Capsule })) { mut v => v.decorative() }
-        }
-    }
-}
-
-priv fn program_name(program: str) -> str { match program { "claude" => "Claude Code", "nvim" => "Neovim", "vite" => "Vite", _ => "Lazygit" } }
-
-/// Rows of program icons that glide past each other and come to rest.
-priv fn cover_programs(mut v: ui.View<Msg>, w: f32, t: f32, p: Palette) {
-    let rows: [[str; 12]; 3] = [
-        ["pi", "python", "amp", "deno", "copilot", "ruby", "goose", "node", "crush", "swift", "kimi", "lua"]
-        ["claude", "docker", "qwen", "nvim", "ollama", "k9s", "codex", "lazygit", "grok", "btop", "gemini", "vite"]
-        ["java", "droid", "kotlin", "cline", "gh", "kilo", "julia", "openclaw", "elixir", "kiro", "tmux", "cursor-agent"]
-    ]
-    let (size, step): (f32, f32) = (44.0, 60.0)
-    // Fast at first, then slower and slower.
-    let left = (1.0 - landed(t / 8.0)) * 260.0
-    for r in 0..rows.len() {
-        // Enough icons for the whole way. Without the way still to go, they are in the middle.
-        let all = (w / step).to_u64() + 3
-        let from = (w - step * all.to_f32() + step - size) / 2.0 + (if r == 1 { left } else { -left }) - (if r == 1 { 300.0 } else { 0.0 })
-        for i in 0..all + 10 {
-            let x = from + i.to_f32() * step
-            if x < 0.0 || x > w { continue }
-            let b = badge(rows[r][i % 12])
-            at(mut v, "p$r:$i", x, 14.0 + r.to_f32() * 56.0, size, size, v.style(ui.Style { bg: .Some(solid(b.bg)), radius: 11.0, border: .Some(ui.Color.over_srgb(solid(b.bg), if p.dark { solid(0xFFFFFF) } else { solid(0x000000) }, 0.12)), border_w: 1.0 })) { mut v =>
-                center(mut v, "c") { mut v => icon(mut v, "g", b.icon, 27.0, solid(b.ink), 1.4) }
-            }
-        }
-    }
-    // They come out of the ground at one side and go into it at the other.
-    let (plain, soft): (f32, f32) = (size, 56.0)
-    let clear = p.ground.with_alpha(0.0)
-    for i in 0..2u64 {
-        let x = if i == 0 { 0.0 } else { w - plain }
-        at(mut v, "side$i", x, 0.0, plain, COVER_H, v.style(ui.Style { bg: .Some(p.ground) })) { mut v => v.decorative() }
-        at(mut v, "soft$i", if i == 0 { plain } else { w - plain - soft }, 0.0, soft, COVER_H, v.style(ui.Style { gradient: .Some(ui.Gradient { from: if i == 0 { p.ground } else { clear }, to: if i == 0 { clear } else { p.ground }, vertical: false }) })) { mut v => v.decorative() }
     }
 }

@@ -45,6 +45,19 @@ priv fn changelog(at: str) -> Option<str> needs { http.Client } fails { Trouble 
     }
 }
 
+/// What an animation may have at most.
+priv const PICTURE_MAX: u64 = 8_388_608
+
+/// The file of an animation. They are in a branch of their own, in a folder for each version, as docs/RELEASING.md says.
+fn picture_file(at: str) -> Vec<u8> needs { http.Client } fails { Trouble } {
+    let req = http.ClientRequest.get("$TEXT_AT/media/$at.webp").with_max_response_bytes(PICTURE_MAX).with_timeout(http.ClientTimeout { total_ms: 30_000 })
+    let got: Result<http.ClientResponse, http.ClientError> = try http.execute_with_redirects(req, http.RedirectConfig {})
+    match move got {
+        .Ok(r) => if r.is_ok() { r.body.clone() } else { fail Trouble { why: "GitHub answered ${r.status}." } }
+        .Err(_) => fail Trouble { why: "Can't reach GitHub." }
+    }
+}
+
 /// The sections of a changelog that say something.
 fn read_changelog(text: str) -> Vec<Release> {
     let out: Vec<Release> = []
@@ -82,6 +95,8 @@ priv fn picture(l: str) -> Option<Line> {
     if !l.starts_with("[](") || !l.ends_with("\")") { return .None }
     let all = l[3..l.len() - 2]
     let k = all.find(" \"") ?? return .None
+    // It becomes part of an address.
+    for c in all[..k].chars() { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') { return .None } }
     .Some(Line { kind: .Picture, lead: all[k + 2..].clone(), text: all[..k].clone() })
 }
 
