@@ -111,7 +111,10 @@ The downloads and the link to every change are added too. `packaging/release/not
    `packaging/VERSION`. What's New shows a picture above the version: draw one in `draw_cover` in `app/views/notes.blood`, or give
    `coming` there no version, and it shows the app's icon.
 2. Push it to `master`, then its tag: `git tag -m 0.0.2 v0.0.2 && git push origin v0.0.2`
-3. When the Release run is green, open the draft on the releases page. Install its package and use it.
+3. When the Release run is green, open the draft on the releases page. Install its package and use it. A feature that is easier to
+   show than to describe gets a short loop below its points, dark and light: draw it in `app/demo/pictures.blood`, film it with
+   `--film DIR --take note-NAME --theme dark --every 2` and turn the files into a lossless animated WebP with 30 frames a second.
+   They are in the branch `media`, in a folder for each version, and the release text links to them there.
 4. Press Publish release. The Publish run takes about ten minutes. Wait until it is green.
 
 If a run fails before step 4, nobody has noticed anything. Delete the tag, fix the cause and start again with the same version:

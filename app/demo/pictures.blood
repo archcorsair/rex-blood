@@ -1,0 +1,400 @@
+/// The moving pictures in the text of a release on GitHub, for `--film DIR --take note-NAME`: one thing the app does in each, in
+/// the way of the covers in What's New. Each ends as it starts, so it can go on forever.
+namespace app
+
+priv const NOTE_W: f32 = 720.0
+priv const NOTE_H: f32 = 240.0
+/// The takes, and how many seconds each has.
+priv const PICTURES: [(str, f32); 8] = [
+    ("note-quick", 6.4), ("note-windows", 9.0), ("note-files", 6.6), ("note-themes", 8.4), ("note-clear", 6.4), ("note-compose", 7.4), ("note-preview", 7.0), ("note-numbers", 6.0)
+]
+
+fn picture_secs(take: str) -> Option<f32> {
+    for c in PICTURES { if c.0 == take { return .Some(c.1) } }
+    .None
+}
+
+fn film_picture(o: FilmOptions, secs: f32) -> u8 needs { ui.WindowHost, ui.LinuxHost } {
+    let sh = ui.Window.open(NOTE_W, NOTE_H, "Rex", if o.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, .Headless { scale: .Retina2x })
+    defer sh.close()
+    if !sh.is_open() { return 1 }
+    let u = Ui.new(NOTE_W, NOTE_H)
+    u.cfg.scheme = if o.dark { .Dark } else { .Light }
+    u.fonts = bind_fonts(mut sh, u.cfg, "")
+    u.fonts.cell = measure_cell(sh, u.cfg, u.cfg.font_size, u.fonts.mono, 2.0)
+    u.scale = 2.0
+    u.keys = settings.Keymap.build([])
+    load_demo(mut u, 1_000_000_000)
+    let scene: ui.Scene<Msg> = ui.Scene.open<Msg>(2048, NOTE_W, NOTE_H)
+    defer scene.close()
+    let take = o.take.clone()
+    for n in 0..(secs * 60.0).to_u64() {
+        let shot = n / o.every
+        if n % o.every != 0 || shot % o.parts != o.part { continue }
+        let t = n.to_f32() / 60.0
+        let name = "${100_000 + shot}"
+        if !shoot(mut sh, mut scene, mut u, { u, mut v => draw_note(u, mut v, take, t) }, "${o.dir}/f${name[1..]}.png") { return 1 }
+    }
+    0
+}
+
+priv fn draw_note(u: Ui, mut v: ui.View<Msg>, take: str, t: f32) {
+    let p = u.pal
+    at(mut v, "page", 0.0, 0.0, NOTE_W, NOTE_H, v.style(ui.Style { bg: .Some(p.ground), clip_children: true })) { mut v =>
+        match take {
+            "note-quick" => note_quick(u, mut v, t, p)
+            "note-files" => note_files(u, mut v, t, p)
+            "note-themes" => note_themes(u, mut v, t, p)
+            "note-clear" => note_clear(u, mut v, t, p)
+            "note-compose" => note_compose(u, mut v, t, p)
+            "note-preview" => note_preview(u, mut v, t, p)
+            "note-numbers" => note_numbers(u, mut v, t, p)
+            _ => {
+                at(mut v, "cover", 0.0, (NOTE_H - COVER_H) / 2.0, NOTE_W, COVER_H, ui.StyleId.none()) { mut v => cover_windows(mut v, NOTE_W, if t > 8.7 { 0.0 } else { t }, p) }
+                // This one ends elsewhere, so it goes, and the start comes.
+                let gone = between_times(t, 8.45, 8.7, 0.25)
+                if gone > 0.0 { at(mut v, "gone", 0.0, 0.0, NOTE_W, NOTE_H, v.style(ui.Style { overlay: true, bg: .Some(p.ground.with_alpha(gone)) })) { mut v => v.decorative() } }
+            }
+        }
+    }
+}
+
+/// From 0 to 1 and back: up at `a`, down at `b`.
+priv fn between_times(t: f32, a: f32, b: f32, pace: f32) -> f32 { eased((t - a) / pace) - eased((t - b) / pace) }
+
+/// How far something is that started `t` seconds ago and slows down into its place, as the app's own windows and panes do.
+priv fn settled(t: f32) -> f32 { let x = 16.0 * std.f32.max(t, 0.0); 1.0 - (1.0 + x) * std.f32.exp(-x) }
+
+/// The pointer's way through places, each with the second at which it gets there.
+priv fn way(t: f32, stops: [(f32, f32, f32)], pace: f32) -> (f32, f32) {
+    let (x, y) = (stops[0].1, stops[0].2)
+    for i in 1..stops.len() {
+        let k = eased((t - stops[i].0 + pace) / pace)
+        x += (stops[i].1 - stops[i - 1].1) * k
+        y += (stops[i].2 - stops[i - 1].2) * k
+    }
+    (x, y)
+}
+
+priv fn hand(mut v: ui.View<Msg>, at_: (f32, f32), held: f32) { draw_ptr(mut v, Ptr { x: at_.0, y: at_.1, held, shape: .Default }) }
+
+/// The first `k` of a text, as far as it is typed.
+priv fn so_far(s: str, k: f32) -> str { s[..(s.len().to_f32() * part(k)).to_u64()].clone() }
+
+/// Writes in the terminal's font and returns where it ends.
+priv fn mono(u: Ui, mut v: ui.View<Msg>, x: f32, y: f32, s: str, ink: ui.Color) -> f32 {
+    let font = ui.Font { size_pt: 12.0, face: u.fonts.mono, explicit_face: true }
+    let w = v.measure_text(s, font)
+    if !s.is_empty() {
+        at(mut v, "m$x:$y", x, y, w + 8.0, 17.0, ui.StyleId.none()) { mut v =>
+            v.decorative()
+            let _ = v.paint_text(s, ui.PaintText { at: ui.Rect.new(0.0, 0.0, w + 8.0, 17.0), color: ink, font })
+        }
+    }
+    x + w
+}
+
+/// A line of a shell, in two colors.
+priv fn shell(u: Ui, mut v: ui.View<Msg>, y: f32, lead: str, lead_ink: ui.Color, s: str, ink: ui.Color) -> f32 {
+    let x = mono(u, mut v, 12.0, y, lead, lead_ink)
+    mono(u, mut v, x, y, s, ink)
+}
+
+priv const SHELL: str = "~/code/harbor ❯ "
+
+priv fn caret(mut v: ui.View<Msg>, x: f32, y: f32, ink: ui.Color) { at(mut v, "caret", x + 1.0, y + 1.0, 7.0, 15.0, v.style(ui.Style { bg: .Some(ink) })) { mut v => v.decorative() } }
+
+/// A key of the keyboard, which goes down a little with `down`.
+priv fn keycap(mut v: ui.View<Msg>, x: f32, y: f32, name: str, down: f32, p: Palette) -> f32 {
+    let w = std.f32.max(34.0, line_width(mut v, name, TEXT_PT, ui.FACE_MEDIUM) + 22.0)
+    let bg = ui.Color.over_srgb(p.raised, p.accent, down)
+    at(mut v, "key$name", x, y + 2.0 * down, w, 32.0, v.style(ui.Style { overlay: true, bg: .Some(bg), radius: 8.0, border: .Some(ui.Color.over_srgb(p.raised_edge, p.accent, down)), border_w: 1.0, shadow_blur: 10.0 - 6.0 * down, shadow_dy: 3.0 - 2.0 * down, shadow_alpha: if p.dark { 0.5 } else { 0.18 } })) { mut v =>
+        center(mut v, "c") { mut v => v.text_box("t", name, .Fill, .Hug, middle_ink(mut v, TEXT_PT, ui.FACE_MEDIUM, ui.Color.over_srgb(p.text, p.on_accent, down))) }
+    }
+    x + w + 8.0
+}
+
+/// A window of some other program.
+priv fn other_window(mut v: ui.View<Msg>, key: str, r: model.Rect, name: str, p: Palette) {
+    at(mut v, key, r.x, r.y, r.w, r.h, v.style(ui.Style { bg: .Some(p.pane), radius: WINDOW_R, border: .Some(p.rim), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.45 } else { 0.14 }, clip_children: true })) { mut v =>
+        at(mut v, "name", 14.0, 8.0, r.w - 28.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", r.w - 28.0, SMALL_PT, ui.FACE_MEDIUM, p.text_2, p.text_2, p.pane) }
+        hline(mut v, "line", 0.0, 32.0, r.w, p.pane_edge)
+    }
+}
+
+/// Rows of text too small to read, `n` of them.
+priv fn small_lines(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, n: u64, step: f32, from: u64, p: Palette) {
+    let wide: [f32; 7] = [0.9, 0.62, 0.78, 0.4, 0.95, 0.55, 0.7]
+    for i in 0..n {
+        let ink = ui.Color.over_srgb(p.pane, if (i + from) % 4 == 1 { p.accent } else { p.text }, 0.2)
+        at(mut v, "$key$i", x, y + i.to_f32() * step, w * wide[(i + from) % 7], step * 0.42, v.style(ui.Style { bg: .Some(ink), corners: .Capsule })) { mut v => v.decorative() }
+    }
+}
+
+/// A pane with the name of its program. What is in it goes on top.
+priv fn named_pane(mut v: ui.View<Msg>, key: str, r: model.Rect, program: str, name: str, focused: bool, p: Palette, body: |mut ui.View<Msg>| -> ()) {
+    let ground = if focused { p.pane } else { p.pane_idle }
+    at(mut v, key, r.x, r.y, r.w, r.h, v.style(ui.Style { bg: .Some(ground), radius: PANE_R, border: .Some(if focused { p.pane_edge } else { p.pane_edge_idle }), border_w: 1.0, clip_children: true })) { mut v =>
+        at(mut v, "icon", 10.0, 9.0, 14.0, 14.0, ui.StyleId.none()) { mut v => icon(mut v, "g", badge(program).icon, 14.0, p.text, 1.5) }
+        at(mut v, "name", 30.0, 6.0, r.w - 40.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", r.w - 40.0, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, ground) }
+        body(mut v)
+    }
+}
+
+/// A terminal that comes down over the other windows and goes again.
+priv fn note_quick(u: Ui, mut v: ui.View<Msg>, t: f32, p: Palette) {
+    for (key, r, name, n) in [("a", model.Rect.new(36.0, 22.0, 350.0, 186.0), "Harbor map", 0u64), ("b", model.Rect.new(316.0, 46.0, 368.0, 176.0), "Notes", 3u64)] {
+        other_window(mut v, key, r, name, p)
+        small_lines(mut v, "l$key", r.x + 16.0, r.y + 50.0, r.w - 60.0, 7, 17.0, n, p)
+    }
+    let (w, h): (f32, f32) = (452.0, 158.0)
+    // As the real one comes and goes: from out of sight, with its top edge last.
+    let k = settled(t - 1.0) - settled(t - 5.1)
+    if k > 0.002 {
+        // Padding can't be less than nothing, so it is held at its lower end, with room there for its shadow.
+        let (off, room): (f32, f32) = (half_px(h * (1.0 - k)), 60.0)
+        v.col("slide", ui.Box { w: .Fixed { pt: NOTE_W }, h: .Fixed { pt: h + room }, pad: ui.Insets { left: (NOTE_W - w) / 2.0, top: 0.0, right: 0.0, bottom: room + off }, justify: .End, style: v.style(ui.Style { overlay: true, clip_children: true }) }) { mut v =>
+            let radii = ui.CornerRadii.new(0.0, 0.0, WINDOW_R, WINDOW_R)
+            v.stack("quick", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(ui.Style { bg: .Some(p.ground), radii: .Some(radii), border: .Some(p.rim), border_w: 1.0, shadow_blur: 30.0, shadow_dy: 10.0, shadow_alpha: (if p.dark { 0.6 } else { 0.25 }) * part(k * 4.0), clip_children: true }) }) { mut v =>
+                named_pane(mut v, "pane", model.Rect.new(6.0, 10.0, w - 14.0, h - 18.0), "bash", "bash", true, p) { mut v =>
+                    let cmd = so_far("git status --short", (t - 1.75) / 0.9)
+                    let done = t > 2.9
+                    let x = shell(u, mut v, 36.0, SHELL, p.accent, cmd, p.text)
+                    if done {
+                        for (i, mark, path) in [(0u64, " M ", "src/alerts/notify.ts"), (1, " M ", "src/alerts/settings.tsx"), (2, "?? ", "src/alerts/email.ts")] {
+                            let _ = shell(u, mut v, 54.0 + i.to_f32() * 18.0, mark, p.danger, path, p.text)
+                        }
+                        let x = mono(u, mut v, 12.0, 108.0, SHELL, p.accent); caret(mut v, x, 108.0, p.text)
+                    } else { caret(mut v, x, 36.0, p.text) }
+                }
+            }
+        }
+    }
+    let down = std.f32.max(between_times(t, 0.72, 1.02, 0.12), between_times(t, 4.82, 5.12, 0.12))
+    let x = keycap(mut v, 288.0, 198.0, "Alt", down, p)
+    let x2 = keycap(mut v, x, 198.0, "Shift", down, p)
+    let _ = keycap(mut v, x2, 198.0, "Q", down, p)
+}
+
+/// A file goes from the file manager into a shell, which gets its path.
+priv fn note_files(u: Ui, mut v: ui.View<Msg>, t: f32, p: Palette) {
+    let (a, b) = (model.Rect.new(28.0, 20.0, 236.0, 200.0), model.Rect.new(300.0, 12.0, 396.0, 216.0))
+    other_window(mut v, "files", a, "Pictures", p)
+    let held = between_times(t, 1.15, 3.1, 0.12)
+    for (i, name, what) in [(0u64, "Boats", Icon.Folder), (1, "harbor-map.png", .Picture), (2, "pier-7.png", .Picture), (3, "tides.md", .Page)] {
+        let y = a.y + 42.0 + i.to_f32() * 36.0
+        let bg = ui.Color.over_srgb(p.pane, p.accent, if i == 1 { 0.28 * between_times(t, 1.1, 5.9, 0.15) } else { 0.0 })
+        at(mut v, "row$i", a.x + 8.0, y, a.w - 16.0, 32.0, v.style(ui.Style { bg: .Some(bg), radius: 7.0 })) { mut v =>
+            at(mut v, "i", 10.0, 8.0, 16.0, 16.0, ui.StyleId.none()) { mut v => icon(mut v, "g", what, 16.0, if i == 0 { p.accent } else { p.text_2 }, 1.3) }
+            at(mut v, "n", 36.0, 6.0, 170.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", 170.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, bg) }
+        }
+    }
+    cover_window(mut v, "rex", b, 1.0, p)
+    let r = framed(b, -1.0)
+    named_pane(mut v, "shell", r, "bash", "bash", true, p) { mut v =>
+        let _ = shell(u, mut v, 38.0, SHELL, p.accent, "ls docs", p.text)
+        let _ = mono(u, mut v, 12.0, 56.0, "berths.md  tides.md", p.text_2)
+        let gone = part((t - 6.1) / 0.3)
+        let x = mono(u, mut v, 12.0, 74.0, SHELL, p.accent)
+        if t > 3.15 && gone < 1.0 { let end = mono(u, mut v, x, 74.0, "/home/mira/Pictures/harbor-map.png", ui.Color.over_srgb(p.pane, p.text, 1.0 - gone)); x = if gone > 0.0 { x } else { end } }
+        caret(mut v, x, 74.0, p.text)
+    }
+    let over = between_times(t, 2.15, 3.1, 0.18)
+    if over > 0.0 { at(mut v, "mark", r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0, v.style(ui.Style { overlay: true, bg: .Some(p.accent.with_alpha((if p.dark { 0.16 } else { 0.2 }) * over)), radius: PANE_R - 3.0, border: .Some(p.accent.with_alpha(over)), border_w: 2.0 })) { mut v => v.decorative() } }
+    let m = way(t, [(0.0, 204.0, 190.0), (1.0, 120.0, 114.0), (2.7, 470.0, 148.0), (5.6, 470.0, 148.0), (6.5, 204.0, 190.0)], 0.9)
+    if held > 0.0 && t > 1.3 {
+        let st = v.style(ui.Style { overlay: true, bg: .Some(p.raised.with_alpha(held)), radius: 10.0, border: .Some(p.raised_edge.with_alpha(held)), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: (if p.dark { 0.45 } else { 0.2 }) * held })
+        at(mut v, "card", half_px(m.0 + 12.0), half_px(m.1 + 12.0), 180.0, 46.0, st) { mut v =>
+            at(mut v, "i", 13.0, 14.0, 18.0, 18.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Picture, 18.0, p.text_2.with_alpha(held), 1.3) }
+            at(mut v, "n", 42.0, 13.0 - 8.0 * over, 130.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "harbor-map.png", "", 130.0, TEXT_PT, ui.FACE_MEDIUM, p.text.with_alpha(held), p.text_2, p.raised) }
+            if over > 0.5 { at(mut v, "w", 42.0, 23.0, 130.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Types its path", "", 130.0, SMALL_PT, ui.FACE_REGULAR, p.text_2, p.text_2, p.raised) } }
+        }
+    }
+    hand(mut v, m, held)
+}
+
+/// Two panes in the colors of a theme.
+priv fn themed(mut v: ui.View<Msg>, r: model.Rect, c: [u32], p: Palette) {
+    cover_window(mut v, "win", r, 1.0, p)
+    let all = framed(r, -1.0)
+    let half = (all.w - COVER_GAP) / 2.0
+    for (k, program, name) in [(0u64, "nvim", "Neovim"), (1, "lazygit", "Lazygit")] {
+        named_pane(mut v, "pane$k", model.Rect.new(all.x + k.to_f32() * (half + COVER_GAP), all.y, half, all.h), program, name, k == 0, p) { mut v =>
+            let wide: [f32; 9] = [38.0, 64.0, 26.0, 52.0, 30.0, 70.0, 44.0, 22.0, 58.0]
+            for row in 0..8u64 {
+                let x: f32 = 12.0 + (if k == 0 { [0.0f32, 12.0, 24.0, 24.0, 12.0, 0.0, 12.0, 24.0][row] } else { 0.0 })
+                for i in 0..2 + row % 2 {
+                    let w = wide[(row * 3 + i * 2 + k * 4) % 9]
+                    if x + w > half - 14.0 { break }
+                    let ink = if (row + i) % 3 == 2 { p.text } else { solid(c[5 + (row * 2 + i + k * 3) % 6]) }
+                    at(mut v, "l$row:$i", x, 40.0 + row.to_f32() * 15.0, w, 6.0, v.style(ui.Style { bg: .Some(ink.with_alpha(0.85)), corners: .Capsule })) { mut v => v.decorative() }
+                    x += w + 8.0
+                }
+            }
+        }
+    }
+}
+
+/// A click on each theme, and the window takes its colors from the left to the right.
+priv fn note_themes(u: Ui, mut v: ui.View<Msg>, t: f32, p: Palette) {
+    let names: [str; 4] = if p.dark { ["Default", "Catppuccin", "Gruvbox", "Dracula"] } else { ["Default", "Catppuccin", "Gruvbox", "Solarized"] }
+    let (r, step) = (model.Rect.new(236.0, 16.0, 460.0, 208.0), 2.0f32)
+    let first: f32 = 1.1
+    // The theme under the edge that moves, and the one that comes with it.
+    let n = if t < first { 0u64 } else { ((t - first) / step).to_u64() + 1 }
+    let k = if n == 0 { 1.0 } else { eased((t - first - (n - 1).to_f32() * step) / 0.7) }
+    for (key, i, w) in [("old", if n == 0 { 0u64 } else { (n - 1) % 4 }, r.w), ("new", n % 4, r.w * k)] {
+        let th = settings.terminal_theme(u.themes, p.dark, names[i])
+        let q = Palette.tinted(p, solid(th.c[0]), solid(th.c[1]))
+        if w > 0.0 { at(mut v, key, r.x, r.y, w, r.h, v.style(ui.Style { overlay: true, clip_children: true })) { mut v => themed(mut v, model.Rect.new(0.0, 0.0, r.w, r.h), th.c, if i == 0 { p } else { q }) } }
+    }
+    let q = on_sheet(p)
+    at(mut v, "menu", 24.0, 38.0, 184.0, 164.0, v.style(ui.Style { bg: .Some(q.sheet), radius: 12.0, border: .Some(q.sheet_edge), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.45 } else { 0.14 } })) { mut v =>
+        for i in 0..4u64 {
+            let on = i == n % 4
+            let bg = if on { ui.Color.over_srgb(q.sheet, q.text, 0.1) } else { q.sheet }
+            at(mut v, "t$i", 6.0, 6.0 + i.to_f32() * 38.0, 170.0, 36.0, v.style(ui.Style { bg: .Some(bg), radius: 8.0 })) { mut v =>
+                let c = settings.terminal_theme(u.themes, p.dark, names[i]).c
+                for (d, at_) in [(0u64, 0u64), (1, 5), (2, 8)] { at(mut v, "d$d", 12.0 + d.to_f32() * 9.0, 11.0, 14.0, 14.0, v.style(ui.Style { bg: .Some(solid(c[at_])), corners: .Circle, border: .Some(q.sheet_edge), border_w: 1.0 })) { mut v => v.decorative() } }
+                at(mut v, "n", 56.0, 8.0, 90.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", names[i], "", 90.0, TEXT_PT, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, q.text, q.text_2, bg) }
+                if on { at(mut v, "c", 148.0, 11.0, 14.0, 14.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Check, 14.0, q.accent, 1.8) } }
+            }
+        }
+    }
+    let held: f32 = 0.0
+    for i in 0..4u64 { held = std.f32.max(held, between_times(t, first - 0.15 + i.to_f32() * step, first + 0.05 + i.to_f32() * step, 0.1)) }
+    hand(mut v, way(t, [(0.0, 150.0, 62.0), (0.9, 150.0, 100.0), (2.9, 150.0, 138.0), (4.9, 150.0, 176.0), (6.9, 150.0, 62.0)], 0.7), held)
+}
+
+/// The desktop comes through the window while its setting goes up.
+priv fn note_clear(u: Ui, mut v: ui.View<Msg>, t: f32, p: Palette) {
+    let sky = if p.dark { (solid(0x2B2F77), solid(0xE0697A)) } else { (solid(0x8CC7F2), solid(0xFBD3A4)) }
+    at(mut v, "sky", 0.0, 0.0, NOTE_W, NOTE_H, v.style(ui.Style { gradient: .Some(ui.Gradient { from: sky.0, to: sky.1, vertical: true }) })) { mut v => v.decorative() }
+    at(mut v, "sun", 400.0, 66.0, 116.0, 116.0, v.style(ui.Style { bg: .Some(solid(if p.dark { 0xFFC27A } else { 0xFFF3D6 })), corners: .Circle })) { mut v => v.decorative() }
+    for (i, x, y, size, ink) in [(0u64, -60.0f32, 130.0f32, 420.0f32, if p.dark { 0x4A2F6Bu32 } else { 0x7FB08A }), (1, 240.0, 160.0, 620.0, if p.dark { 0x2A1F4E } else { 0x4F8A6B })] {
+        at(mut v, "hill$i", x, y, size, size, v.style(ui.Style { bg: .Some(solid(ink)), corners: .Circle })) { mut v => v.decorative() }
+    }
+    let steps = std.f32.min(8.0, std.f32.max(0.0, std.f32.floor((t - 1.2) / 0.16) + 1.0)) - std.f32.min(8.0, std.f32.max(0.0, std.f32.floor((t - 4.4) / 0.1) + 1.0))
+    let solidly = 1.0 - (part((t - 1.2) / 1.28) - part((t - 4.4) / 0.8)) * 0.4
+    let r = model.Rect.new(110.0, 14.0, 500.0, 168.0)
+    at(mut v, "win", r.x, r.y, r.w, r.h, v.style(ui.Style { overlay: true, bg: .Some(p.ground.with_alpha(solidly)), radius: WINDOW_R, border: .Some(p.rim), border_w: 1.0, clip_children: true })) { mut v =>
+        let half = (r.w - COVER_GAP * 3.0) / 2.0
+        for (k, program, name) in [(0u64, "claude", "Claude Code"), (1, "nvim", "Neovim")] {
+            at(mut v, "pane$k", COVER_GAP + k.to_f32() * (half + COVER_GAP), 8.0, half, r.h - 16.0, v.style(ui.Style { bg: .Some(p.pane.with_alpha(solidly * 0.7)), radius: PANE_R, border: .Some(p.pane_edge), border_w: 1.0, clip_children: true })) { mut v =>
+                tile(mut v, "tile", 9.0, 8.0, TILE_W, TILE_H, badge(program), program, p, p.pane, 1.0)
+                at(mut v, "name", 38.0, 8.0, 150.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "t", name, TEXT_PT, ui.FACE_MEDIUM, p.text) }
+                let wide: [f32; 7] = [150.0, 96.0, 176.0, 120.0, 72.0, 160.0, 110.0]
+                for i in 0..7u64 { at(mut v, "l$i", 12.0, 42.0 + i.to_f32() * 15.0, wide[(i + k * 3) % 7], 6.0, v.style(ui.Style { bg: .Some((if (i + k) % 4 == 1 { p.accent } else { p.text }).with_alpha(0.55)), corners: .Capsule })) { mut v => v.decorative() } }
+            }
+        }
+    }
+    let q = on_sheet(p)
+    at(mut v, "set", 190.0, 190.0, 340.0, 42.0, v.style(ui.Style { overlay: true, bg: .Some(q.sheet), radius: 11.0, border: .Some(q.sheet_edge), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.45 } else { 0.16 } })) { mut v =>
+        at(mut v, "n", 15.0, 10.0, 190.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Window transparency", "", 190.0, TEXT_PT, ui.FACE_MEDIUM, q.text, q.text_2, q.sheet) }
+        let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(q.sheet, q.text, 0.08)), corners: .Capsule })
+        at(mut v, "step", 218.0, 7.0, 112.0, 27.0, st) { mut v =>
+            at(mut v, "m", 9.0, 7.0, 13.0, 13.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Minus, 13.0, q.text_2, 1.5) }
+            at(mut v, "p", 90.0, 7.0, 13.0, 13.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Plus, 13.0, q.text_2, 1.5) }
+            center(mut v, "v") { mut v => v.text_box("t", "${(steps * 5.0).to_u64()}%", .Fill, .Hug, middle_ink(mut v, TEXT_PT, ui.FACE_MEDIUM, q.text)) }
+        }
+    }
+    let held = std.f32.max(between_times(t, 1.1, 2.45, 0.12), between_times(t, 4.3, 5.2, 0.12))
+    hand(mut v, way(t, [(0.0, 640.0, 212.0), (1.0, 505.0, 212.0), (3.2, 505.0, 212.0), (4.0, 424.0, 212.0), (6.3, 640.0, 212.0)], 0.8), held)
+}
+
+/// A long message in its box, sent in one go.
+priv fn note_compose(u: Ui, mut v: ui.View<Msg>, t: f32, p: Palette) {
+    let r = model.Rect.new(100.0, 10.0, 520.0, 220.0)
+    let lines: [str; 3] = ["Two things about the alerts page:", "- Quiet hours follow the reader's time zone", "- Add a test for a boat that crosses midnight"]
+    let up = between_times(t, 0.7, 4.6, 0.3)
+    // What was sent is there at once. At the end it goes, and then the prompt comes back to its first place.
+    let sent = t > 4.72 && t < 7.1
+    let seen = if sent { 1.0 - part((t - 6.85) / 0.25) } else if t >= 7.1 { part((t - 7.1) / 0.25) } else { 1.0 }
+    named_pane(mut v, "pane", r, "claude", "Claude Code", true, p) { mut v =>
+        small_lines(mut v, "old", 14.0, 42.0, 330.0, 3, 16.0, 2, p)
+        let ink = ui.Color.over_srgb(p.pane, p.text, seen)
+        if sent { for i in 0..3u64 { mono(u, mut v, 14.0, 96.0 + i.to_f32() * 18.0, "${if i == 0 { ">" } else { " " }} ${lines[i]}", ink) } }
+        if t > 5.5 && sent { mono(u, mut v, 14.0, 160.0, "✳ Reading src/alerts…", ui.Color.over_srgb(p.pane, p.accent, seen)) }
+        let y: f32 = if sent { 188.0 } else { 96.0 }
+        let x = mono(u, mut v, 14.0, y, "> ", ui.Color.over_srgb(p.pane, p.text_2, seen))
+        caret(mut v, x, y, ink)
+        if up > 0.0 {
+            let q = on_sheet(p)
+            let (w, h): (f32, f32) = (r.w - 18.0, 122.0)
+            at(mut v, "draft", 8.0, r.h - (h + 9.0) * up, w, h, v.style(ui.Style { overlay: true, bg: .Some(q.sheet), radius: 9.0, border: .Some(q.sheet_edge), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: if p.dark { 0.35 } else { 0.14 }, clip_children: true })) { mut v =>
+                let from: f32 = 1.2
+                let (x, y): (f32, f32) = (12.0, 11.0)
+                for i in 0..3u64 {
+                    let k = (t - from - i.to_f32() * 0.85) / 0.8
+                    if k > 0.0 { y = 11.0 + i.to_f32() * 18.0; x = mono(u, mut v, 12.0, y, so_far(lines[i], k), q.text) }
+                }
+                if t < from { mono(u, mut v, 12.0, 11.0, "Write a message", q.text_3) }
+                at(mut v, "caret", x, y + 1.0, 1.5, 15.0, v.style(ui.Style { bg: .Some(q.accent) })) { mut v => v.decorative() }
+                at(mut v, "hint", 12.0, h - 29.0, 220.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", "Shift+Enter for a new line", "", 220.0, SMALL_PT, ui.FACE_REGULAR, q.text_3, q.text_3, q.sheet) }
+                let press = between_times(t, 4.3, 4.55, 0.1)
+                at(mut v, "send", w - 70.0, h - 39.0, 60.0, 31.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(if t > from { q.accent } else { ui.Color.over_srgb(q.sheet, q.text, 0.08) }, q.text, 0.18 * press)), radius: 7.0 })) { mut v => center(mut v, "c") { mut v => v.text_box("t", "Send", .Fill, .Hug, middle_ink(mut v, TEXT_PT, ui.FACE_MEDIUM, if t > from { q.on_accent } else { q.text_3 })) } }
+            }
+        }
+    }
+    hand(mut v, way(t, [(0.0, 660.0, 150.0), (4.2, 582.0, 196.0), (5.8, 660.0, 150.0)], 0.9), between_times(t, 4.3, 4.55, 0.1))
+}
+
+priv const TABS: [(str, str); 4] = [("claude", "Claude Code"), ("vite", "Vite"), ("lazygit", "Lazygit"), ("nvim", "Neovim")]
+priv const NOTE_TAB_W: f32 = 148.0
+
+/// A window with four tabs, of which `on` is open. `numbers` is how much of their numbers shows.
+priv fn tabbed(mut v: ui.View<Msg>, on: u64, numbers: f32, over: u64, p: Palette) {
+    let r = model.Rect.new(36.0, 10.0, 648.0, 220.0)
+    at(mut v, "win", r.x, r.y, r.w, r.h, v.style(ui.Style { bg: .Some(p.ground), radius: WINDOW_R, border: .Some(p.rim), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.45 } else { 0.14 }, clip_children: true })) { mut v =>
+        at(mut v, "strip", 7.0, 6.0, NOTE_TAB_W * 4.0 + 6.0, 36.0, v.style(ui.Style { bg: .Some(p.strip), corners: .Capsule })) { mut v =>
+            for i in 0..4u64 {
+                let bg = if i == on { p.raised } else if i == over { ui.Color.over_srgb(p.strip, p.text, 0.06) } else { p.strip }
+                at(mut v, "tab$i", 3.0 + i.to_f32() * NOTE_TAB_W, 3.0, NOTE_TAB_W, 30.0, v.style(ui.Style { bg: .Some(bg), corners: .Capsule, border: .Some(if i == on { p.raised_edge } else { bg }), border_w: 1.0 })) { mut v =>
+                    tile(mut v, "tile", 9.0, 5.5, TILE_W, TILE_H, badge(TABS[i].0), TABS[i].0, p, bg, 1.0)
+                    if numbers > 0.0 {
+                        let size = 0.6 + 0.4 * numbers
+                        at(mut v, "no", 9.0 + TILE_W * (1.0 - size) / 2.0, 5.5 + TILE_H * (1.0 - size) / 2.0, TILE_W * size, TILE_H * size, v.style(ui.Style { bg: .Some(p.accent.with_alpha(numbers)), radius: 6.0 })) { mut v => center(mut v, "c") { mut v => v.text_box("l", "${i + 1}", .Fill, .Hug, middle_ink(mut v, 11.0, ui.FACE_SEMIBOLD, p.on_accent.with_alpha(numbers))) } }
+                    }
+                    at(mut v, "name", 39.0, 5.0, NOTE_TAB_W - 48.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", TABS[i].1, "", NOTE_TAB_W - 48.0, TEXT_PT, ui.FACE_MEDIUM, if i == on { p.text } else { p.text_2 }, p.text_2, bg) }
+                }
+            }
+        }
+        named_pane(mut v, "pane", model.Rect.new(7.0, 49.0, r.w - 16.0, r.h - 58.0), TABS[on].0, TABS[on].1, true, p) { mut v => small_lines(mut v, "l$on", 14.0, 42.0, 430.0, 7, 16.0, on * 2, p) }
+    }
+}
+
+/// The pointer rests on a tab, and its panes show as they are right now.
+priv fn note_preview(u: Ui, mut v: ui.View<Msg>, t: f32, p: Palette) {
+    let m = way(t, [(0.0, 420.0, 200.0), (1.0, 262.0, 36.0), (3.6, 410.0, 36.0), (6.6, 420.0, 200.0)], 0.75)
+    let over = if m.1 > 50.0 { 9u64 } else { ((m.0 - 46.0) / NOTE_TAB_W).to_u64() }
+    tabbed(mut v, 0, 0.0, over, p)
+    let q = on_sheet(p)
+    for (i, seen) in [(1u64, between_times(t, 1.35, 3.2, 0.16)), (2, between_times(t, 3.75, 6.1, 0.16))] {
+        if seen <= 0.0 { continue }
+        let (w, h): (f32, f32) = (236.0, 164.0)
+        let x = 46.0 + i.to_f32() * NOTE_TAB_W
+        at(mut v, "card$i", x, 54.0 - 6.0 * (1.0 - seen), w, h, v.style(ui.Style { overlay: true, opacity: seen, bg: .Some(q.sheet), radius: 12.0, border: .Some(q.sheet_edge), border_w: 1.0, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if p.dark { 0.5 } else { 0.18 }, clip_children: true })) { mut v =>
+            at(mut v, "n", 14.0, 9.0, 200.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", TABS[i].1, "", 200.0, TEXT_PT, ui.FACE_SEMIBOLD, q.text, q.text_2, q.sheet) }
+            at(mut v, "pic", 12.0, 36.0, w - 26.0, h - 50.0, v.style(ui.Style { bg: .Some(p.ground), radius: 7.0, border: .Some(p.pane_edge), border_w: 1.0, clip_children: true })) { mut v =>
+                let (pw, ph) = ((w - 26.0 - 14.0) / 2.0, h - 50.0 - 10.0)
+                for k in 0..2u64 {
+                    at(mut v, "mini$k", 4.0 + k.to_f32() * (pw + 4.0), 4.0, pw, ph, v.style(ui.Style { bg: .Some(p.pane), radius: 5.0, border: .Some(p.pane_edge), border_w: 1.0, clip_children: true })) { mut v =>
+                        // One of them goes on writing.
+                        let rows: u64 = if k == 0 { 3 + std.num.min<u64>(6, (std.f32.max(0.0, t - (if i == 1 { 1.4 } else { 3.8 })) * 3.6).to_u64()) } else { 5 + i }
+                        small_lines(mut v, "m", 8.0, 10.0, pw - 18.0, rows, 9.5, i * 2 + k * 3, p)
+                    }
+                }
+            }
+        }
+    }
+    hand(mut v, m, 0.0)
+}
+
+/// Alt held down, and the number of a tab.
+priv fn note_numbers(u: Ui, mut v: ui.View<Msg>, t: f32, p: Palette) {
+    let on: u64 = if t > 2.2 && t < 3.7 { 2 } else { 0 }
+    tabbed(mut v, on, between_times(t, 1.05, 4.7, 0.14), 9, p)
+    let x = keycap(mut v, 300.0, 180.0, "Alt", between_times(t, 0.8, 4.7, 0.12), p)
+    let x2 = keycap(mut v, x, 180.0, "3", between_times(t, 2.1, 2.4, 0.1), p)
+    let _ = keycap(mut v, x2, 180.0, "1", between_times(t, 3.6, 3.9, 0.1), p)
+}

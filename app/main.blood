@@ -64,7 +64,8 @@ fn start(args: Vec<str>) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.Io
             //   --scale N            Its scale
             //   --tour DIR           Draw every view that clicks in the demo lead to, and list the clicks
             //   --film DIR           Draw a film of the demo to PNG files, 60 for a second
-            //   --take NAME          The film: the demo, `header` for the app in the README's video, or one for the website
+            //   --take NAME          The film: the demo, `header` for the app in the README's video, one for the website, or `note-NAME` for the
+            //                        text of a release, from `app/demo/pictures.blood`
             //   --part K/N           Draw only every Nth frame of it, starting with K
             //   --every N            Draw a rough film from every Nth frame
             "--screenshot" | "--scene" | "--scale" | "--tour" | "--film" | "--take" | "--part" | "--every" => true

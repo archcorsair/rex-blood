@@ -23,6 +23,7 @@ const FILM_SHIFT: u32 = 2
 linear struct Film { u: Ui, d: Demo, w: Win, o: FilmOptions, now: u64, n: u64 = 0, x: f32, y: f32, down: bool = false, held: f32 = 0.0, feeds: Vec<Feed> = [], hide: bool = false, quiet: bool = false, first: u64 = 0, marks: Vec<str> = [], bad: Vec<str> = [] }
 
 pub fn run_film(move o: FilmOptions) -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
+    if picture_secs(o.take) is .Some(secs) { return film_picture(o, secs) }
     let clip = clip_of(o.take)
     let (width, height, side, tab): (f32, f32, bool, str) = if clip is .Some(c) { (c.0, c.1, c.2, c.3.clone()) } else { (1280.0, 720.0, true, "") }
     let u = Ui.new(width, height)
