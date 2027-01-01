@@ -21,7 +21,7 @@ Enjoy and Happy New Year 🎆! Thank you for using Rex Blood
 ### New
 
 - **Quick terminal**
-  - Press a shortcut anywhere and a terminal slides over your other windows, press it again and it's gone
+  - Trigger a Rex Blood terminal window from anywhere with a shortcut that slides out from the top, toggle it again and it hides. You don't need to have Rex Blood focused to bring it up
   - Turn it on in `Settings > Behavior`
   [](quick "A terminal slides down over two other windows, runs git status and slides away again")
 - **Tabs in their own window**
