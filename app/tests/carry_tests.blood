@@ -330,3 +330,37 @@ test "a tab dragged in the sidebar takes the place it has passed the middle of, 
     while r.u.lift is .Some(_) && ticks < 200 { r.t += 8_000_000; r.u.tick_lift(r.scene, r.t); r.settle(); ticks += 1 }
     assert ticks > 5 && ticks < 100
 }
+
+test "selected tabs are dragged together, and each goes back to its own place if they aren't let go in the list" {
+    let r = Rig.open(true)
+    defer r.close()
+    let was = r.layout("harbor")
+    r.click_with("t3", CTRL)
+    assert r.picked() == "t1 t3"
+    // Out of the list they have no place to go, and no window of their own.
+    r.drag(r.row("t:1:t3", 0.5), (-60.0, 300.0))
+    assert r.left.is_empty() && r.layout("harbor") == was && r.picked() == "t1 t3"
+    let ticks: u64 = 0
+    while r.u.lift is .Some(_) && ticks < 200 { r.t += 8_000_000; r.u.tick_lift(r.scene, r.t); r.settle(); ticks += 1 }
+    assert ticks > 5 && ticks < 100
+    // They gather where the pointer holds one of them.
+    let at = r.row("t:1:t3", 0.5)
+    r.drag(at, (at.0 + 10.0, at.1))
+    assert r.layout("harbor") == "a4 a5, a1 a2 a3, a6, a7" && r.picked() == "t1 t3" && r.u.here() == .Some(("1", "harbor", "t3"))
+    ticks = 0
+    while r.u.lift is .Some(_) && ticks < 200 { r.t += 8_000_000; r.u.tick_lift(r.scene, r.t); r.settle(); ticks += 1 }
+    assert ticks > 5 && ticks < 100
+    // To another session they go in the same order, and stay selected.
+    r.drag(r.row("t:1:t1", 0.5), r.row("t:1:t6", 0.1))
+    assert r.layout("tide") == "a8, a9, a1 a2 a3, a6" && r.layout("harbor") == "a4 a5, a7"
+    assert r.u.here() == .Some(("1", "tide", "t1")) && r.picked() == "t1 t3"
+}
+
+test "selected tabs are dragged together in the tab bar" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.picks = [("1", "t1"), ("1", "t3")]
+    let (.Some(a), .Some(d)) = (r.scene.rect_of(strip_tab(0)), r.scene.rect_of(strip_tab(3))) else { assert false; return }
+    r.drag((a.x + 40.0, a.y + 10.0), (d.x + d.w - 10.0, d.y + 10.0))
+    assert r.layout("harbor") == "a4 a5, a7, a1 a2 a3, a6" && r.u.picks.len() == 2
+}

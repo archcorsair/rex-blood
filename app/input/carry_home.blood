@@ -32,7 +32,7 @@ fn Ui.goes_home(u: Ui, c: Carry) -> bool { u.others_there && u.all_of_own(c) }
 /// Hands a tab or pane to the desktop once it is outside. The desktop has to tell a release from Escape for all that could
 /// get a window of its own.
 fn Ui.hand_load(mut u: Ui, c: Carry) {
-    if !(c.handed is .None) || (c.float is .Some(_) && !c.dock) { return }
+    if !(c.handed is .None) || !c.all.is_empty() || (c.float is .Some(_) && !c.dock) { return }
     let home = u.goes_home(c)
     if !home && !(u.others_there && u.tells_end && u.far_out(u.px, u.py)) { return }
     u.set_handed(true)

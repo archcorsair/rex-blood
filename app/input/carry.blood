@@ -1,4 +1,4 @@
-/// Dragging a pane, a tab or a session to another place on its host, a host to another place in Settings, or files out of
+/// Dragging a pane, a tab, the selected tabs or a session to another place on its host, a host to another place in Settings, or files out of
 /// a file browser.
 namespace app
 
@@ -51,6 +51,8 @@ pub struct Carry {
     pub session: str = ""
     /// The tab it is or is in. Nothing for a session.
     pub tab: str = ""
+    /// All selected tabs of the host, in their order, if the dragged one is among them.
+    pub all: Vec<str> = []
     pub x: f32
     pub y: f32
     pub on: bool = false
@@ -71,6 +73,9 @@ pub struct Carry {
     /// The word of a drag that another window began.
     pub guest: str = ""
 }
+
+/// The tabs that are dragged.
+fn Carry.tabs(c: Carry) -> Vec<str> { if !c.all.is_empty() { c.all.clone() } else if c.load is .Tab { [c.tab.clone()] } else { [] } }
 
 pub fn Ui.dragging(u: Ui) -> bool { u.carry is .Some(c) && c.on }
 
@@ -113,7 +118,12 @@ fn carry_event(mut u: Ui, mut scene: ui.Scene<Msg>, ev: ui.engine.HostEvent) -> 
             c = Carry { on: true, back: u.here(), ..c }
             // A tab that is dragged is the one on screen, also afterwards.
             if !(c.load is .Pane(_)) { u.lift_row(scene, c) }
-            if c.load is .Tab { u.show_tab(c.host, c.session, c.tab); c.back = .None }
+            if c.load is .Tab {
+                let picks = u.picks.clone()
+                u.show_tab(c.host, c.session, c.tab)
+                if !c.all.is_empty() { u.picks = picks }
+                c.back = .None
+            }
         }
         // The desktop does not say what is held.
         u.carry = .Some(Carry { dock: if c.handed == .Some(true) { c.dock } else { ui.terminal.mods_from_host_for(ev.mods, .Other).ctrl }, ..c })
@@ -159,7 +169,11 @@ fn load_under(scene: ui.Scene<Msg>, u: Ui, x: f32, y: f32) -> Option<Carry> {
     match spot {
         // Programs are in the order of what they do.
         .Tab { .. } if u.watch_shown() => .None
-        .Tab { host, session, id } => .Some(Carry { load: .Tab, host: host.clone(), session: session.clone(), tab: id.clone(), x, y })
+        .Tab { host, session, id } => {
+            let all: Vec<str> = []
+            if u.is_picked(host, id) { for t in u.picked() { if t.0 == host { all.push(t.2.clone()) } } }
+            .Some(Carry { load: .Tab, host: host.clone(), session: session.clone(), tab: id.clone(), all: if all.len() > 1 { all } else { [] }, x, y })
+        }
         .Session { host, id } => if u.side_shown() { .Some(Carry { load: .Session, host: host.clone(), session: id.clone(), x, y }) } else { .None }
         _ => .None
     }
@@ -171,7 +185,7 @@ fn Ui.aim(mut u: Ui, scene: ui.Scene<Msg>, x: f32, y: f32) {
     let float = u.float_to(c, x, y)
     // A floating pane stops at the edges, unless Ctrl takes it out of the layer.
     let out = (c.float is .None || c.dock) && u.quick is .None && u.leaves(c, x, y)
-    let row: Option<RowSpot> = if u.lift is .Some(l) && l.land is .None { .Some(if out || u.gone_out() { l.from.clone() } else { aim_row(scene, u, l, x, y) }) } else { .None }
+    let row: Option<RowSpot> = if u.lift is .Some(l) && l.land is .None { .Some(if out || u.gone_out() || (!c.all.is_empty() && u.far_out(x, y)) { l.from.clone() } else { aim_row(scene, u, l, x, y) }) } else { .None }
     if row is .Some(to) { let drop = u.make_room(to); u.carry = .Some(Carry { drop: if out { .Window } else { drop }, ..c }); return }
     let (drop, mark) = if float is .Some(to) { (Drop.Float(to), model.Rect {}) } else if out { (Drop.Window, model.Rect {}) } else if u.gone_out() || c.load is .Session | .Host { NO_DROP } else if c.load is .Files(d) { aim_files(scene, u, c, d, x, y) } else { aim_tab(scene, u, c, x, y) }
     if c.float is .Some((layer, from)) { u.m.set_bounds(layer, float ?? from) }
@@ -197,8 +211,8 @@ fn Ui.leaves(u: Ui, c: Carry, x: f32, y: f32) -> bool { (if c.handed == .Some(tr
 
 fn Ui.far_out(u: Ui, x: f32, y: f32) -> bool { x <= -OUTSIDE || y <= -OUTSIDE || x >= u.w + OUTSIDE || y >= u.h + OUTSIDE }
 
-/// Whether it can have a window of its own.
-fn Ui.can_go(u: Ui, c: Carry) -> bool { !u.goes_home(c) && ((c.load is .Pane(_) && u.panes_of(c) > 1) || (c.load is .Tab | .Pane(_) && u.can_leave_tab(c.host, c.session, c.tab))) }
+/// Whether it can have a window of its own. Those have one tab.
+fn Ui.can_go(u: Ui, c: Carry) -> bool { c.all.is_empty() && !u.goes_home(c) && ((c.load is .Pane(_) && u.panes_of(c) > 1) || (c.load is .Tab | .Pane(_) && u.can_leave_tab(c.host, c.session, c.tab))) }
 
 const NO_DROP: (Drop, model.Rect) = (.Nowhere, model.Rect {})
 
@@ -246,16 +260,21 @@ fn aim_tab(scene: ui.Scene<Msg>, u: Ui, c: Carry, x: f32, y: f32) -> (Drop, mode
     (.Beside { block: p.block.clone(), axis, after }, half)
 }
 
-/// The tab after this one, or nothing for the last.
-fn next_tab(h: model.Host, session: str, tab: str) -> str {
+/// The tab after this one that isn't in `but`, or nothing for the last.
+fn next_tab(h: model.Host, session: str, tab: str, but: Vec<str> = []) -> str {
     let .Some(s) = h.session_ix(session) else { return "" }
     let .Some(t) = h.sessions[s].tab_ix(tab) else { return "" }
-    if t + 1 < h.sessions[s].tabs.len() { h.sessions[s].tabs[t + 1].id.clone() } else { "" }
+    for i in t + 1..h.sessions[s].tabs.len() { if !but.contains(h.sessions[s].tabs[i].id) { return h.sessions[s].tabs[i].id.clone() } }
+    ""
 }
 
 /// Whether a whole tab put there stays where it is.
 fn Ui.stays(u: Ui, c: Carry, session: str, before: str) -> bool {
     let .Some(h) = u.m.host_ix(c.host) else { return true }
+    if !c.all.is_empty() {
+        let to = RowSpot { session: session.clone(), before: if c.all.contains(before) { next_tab(u.m.hosts[h], session, before, c.all) } else { before.clone() } }
+        return !c.all.any({ t => u.spot_of(c.host, session, t, c.all) != .Some(to.clone()) })
+    }
     session == c.session && (c.load is .Tab || u.panes_of(c) == 1) && (before == c.tab || before == next_tab(u.m.hosts[h], session, c.tab))
 }
 
@@ -299,6 +318,7 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
         u.out.push(.CallIn { host, session: from, method, payload })
         return
     }
+    if !c.all.is_empty() { if c.drop is .Slot { session, before } { u.place_tabs(c, session, before) }; return }
     // It may have closed meanwhile.
     let panes = u.panes_of(c)
     let whole = c.load is .Tab || panes == 1
@@ -361,6 +381,32 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
     calls.append_move(back)
     u.out.push(.Calls { host, calls })
     if c.load is .Tab { u.learned(.Tabs) }
+}
+
+/// Moves several tabs before this one of a session, or to its end, in their order. Another session gets the one on screen in front.
+priv fn Ui.place_tabs(mut u: Ui, c: Carry, to: str, before: str) {
+    let .Some(h) = u.m.host_ix(c.host) else { return }
+    let next = if c.all.contains(before) { next_tab(u.m.hosts[h], to, before, c.all) } else { before.clone() }
+    let calls: Vec<(str, str)> = []
+    let back: Vec<(str, str)> = []
+    let follow = false
+    for s in u.m.hosts[h].sessions { if s.id != to && s.tabs.any({ t => c.all.contains(t.id) }) { back.append_move(u.give_back(c.host, s.id)) } }
+    for id in c.all {
+        // It may have closed meanwhile.
+        let .Some(at) = u.spot_of(c.host, c.session, id) else { continue }
+        if at.session == to { calls.push(step(rexapi.SessionMoveWindowRequest { session_id: to.clone(), window_id: .Some(id.clone()), before_window_id: some_id(next) })); continue }
+        if id == c.tab { follow = true }
+        calls.push(step(rexapi.SessionTransferWindowRequest { session_id: at.session.clone(), window_id: id.clone(), to_session_id: to.clone(), before_window_id: some_id(next), focus: .Some(id == c.tab) }))
+    }
+    if calls.is_empty() { return }
+    calls.append_move(back)
+    if follow {
+        let picks = u.picks.clone()
+        u.show_session(c.host, to)
+        u.picks = picks
+    }
+    u.out.push(.Calls { host: c.host.clone(), calls })
+    u.learned(.Tabs)
 }
 
 /// The call that puts a pane on one side of another.
@@ -458,6 +504,11 @@ fn Ui.load_name(u: Ui, c: Carry) -> (str, Vec<str>) {
     let .Some(host) = host else { return ("", []) }
     match c.load {
         .Pane(b) => if host.blocks.get_view(b) is .Some(x) { (x.name(), [x.program()]) } else { ("", []) }
+        .Tab if !c.all.is_empty() => {
+            let programs: Vec<str> = []
+            for s in host.sessions { for t in s.tabs { if c.all.contains(t.id) { for x in tab_programs(host, t) { if programs.len() < 3 { programs.push(x.clone()); break } } } } }
+            ("${c.all.len()} tabs", programs)
+        }
         .Tab => if u.tab_of(c.host, c.session, c.tab) is .Some(t) { (host.tab_title(t).main, tab_programs(host, t)) } else { ("", []) }
         .Session => (if host.session_ix(c.session) is .Some(s) { session_name(host.sessions[s]) } else { "" }, [])
         .Host => (host.name.clone(), [])

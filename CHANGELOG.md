@@ -16,6 +16,8 @@ What people who use the app notice. Each section becomes the text of its release
   - Every pane keeps its own draft until you quit the app
 - **Syntax highlighting in Compose Input**
   - Start a code block with its language, like `` ```js ``, and your code gets colors
+- **Drag several tabs at once**
+  - Select tabs with `Ctrl` or `Shift`, then drag one and the rest come along, also to another session
 - **Copy mode shortcuts**
   - Change the keys of copy mode in your `init.lua`
 

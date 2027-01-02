@@ -298,7 +298,9 @@ fn side_look(p: Palette, on: bool, ground: ui.Color) -> ui.Style {
 /// A tab's row. `picked` says of a selected one whether the rows above and below it are too: they become one shape.
 fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: model.Tab, w: f32, picked: Option<(bool, bool)> = .None) {
     let p = u.rows_pal(h.id, s.id)
-    let on = (h.id == u.m.host && s.id == u.m.session && t.id == s.active_tab) || u.lifted(h.id, t.id)
+    // The list goes on under a dragged one.
+    if u.lifted(h.id, t.id) { p.clear = false }
+    let on = (h.id == u.m.host && s.id == u.m.session && t.id == s.active_tab) || u.holds(h.id, t.id)
     let key = "t:${h.id}:${t.id}"
     let hot = v.hover_within(v.scope_id().child(key))
     let title = h.tab_title(t)

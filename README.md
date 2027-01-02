@@ -243,7 +243,8 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Ctrl+Shift+. | Dismiss a notice |
 
 Hold `Ctrl` and click tabs to select several, or `Shift` to select all up to the one you click. Their menu and the shortcuts for
-a tab then move, mute, mark or close all of them. A plain click or `Escape` ends the selection
+a tab then move, mute, mark or close all of them. Drag one of them and the others on its host come along. A plain click or `Escape`
+ends the selection
 
 Panes, tabs and sessions move when you drag them, a pane by its header. Dropped near an edge of another pane it goes beside
 that one, and in the middle the two change places. A floating pane goes where you drop it. Hold `Ctrl` to put it back beside

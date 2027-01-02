@@ -1058,7 +1058,7 @@ test "a button leads back to the tab on screen when its row is scrolled out of s
     }
 }
 
-priv fn Rig.click_with(mut r: Rig, tab: str, mods: u32) {
+fn Rig.click_with(mut r: Rig, tab: str, mods: u32) {
     let .Some(b) = r.scene.rect_of(tab_row("1", tab)) else { assert false; return }
     let (x, y) = (b.x + 60.0, b.y + 10.0)
     let (a, b) = ((x * 16.0).to_i32(), (y * 16.0).to_i32())
@@ -1066,7 +1066,7 @@ priv fn Rig.click_with(mut r: Rig, tab: str, mods: u32) {
     r.send(ui.engine.HostEvent { kind: ui.engine.EV_DOWN, mods, a, b, t_ns: 0 }, .Some(.Down { x, y }))
     r.send(ui.engine.HostEvent { kind: ui.engine.EV_UP, mods, a, b, t_ns: 0 }, .Some(.Up { x, y }))
 }
-priv fn Rig.picked(r: Rig) -> str { let out: Vec<str> = []; for x in r.u.picked() { out.push(x.2.clone()) }; std.text.join(out, " ") }
+fn Rig.picked(r: Rig) -> str { let out: Vec<str> = []; for x in r.u.picked() { out.push(x.2.clone()) }; std.text.join(out, " ") }
 priv fn Rig.order(r: Rig, session: str) -> str {
     let out: Vec<str> = []
     for s in r.u.m.hosts[0].sessions { if s.id == session { for t in s.tabs { out.push(t.id.clone()) } } }

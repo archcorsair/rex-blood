@@ -1,5 +1,5 @@
-/// Dragging a tab or a whole session in the sidebar, or a host in Settings: it goes along with the pointer, the others make
-/// room for it, and it glides into that room when it is let go.
+/// Dragging a tab, several selected ones or a whole session in the sidebar, or a host in Settings: it goes along with the pointer,
+/// the others make room for it, and it glides into that room when it is let go. Several tabs gather at the pointer first.
 namespace app
 
 /// How long what was let go waits in its room for the server to move it.
@@ -17,12 +17,17 @@ const CARD_OUT: f32 = 4.0
 /// Space between two others. Only the height of its spring counts.
 pub struct Room { pub at: RowSpot, pub spring: Spring }
 
+/// A dragged tab: where it came from, and how far from the one that the pointer holds.
+pub struct LiftRow { pub tab: str, pub home: RowSpot, pub off: Spring }
+
 pub struct Lift {
     pub host: str
     /// Nothing if the host itself is dragged.
     pub session: str
     /// Nothing if the whole session is dragged.
     pub tab: str
+    /// It and the tabs that go with it, in their order.
+    pub rows: Vec<LiftRow> = []
     /// Where the rows are that make room. Only a tab goes sideways.
     pub left: f32 = SIDE_PAD
     /// Where in its first row the pointer holds it.
@@ -41,7 +46,39 @@ pub struct Lift {
 
 fn high(h: f32) -> model.Rect { model.Rect.new(0.0, 0.0, 0.0, h) }
 
-fn Ui.lifted(u: Ui, host: str, tab: str) -> bool { u.lift is .Some(l) && l.tab == tab && l.host == host }
+/// Where several tabs from different places go when they aren't moved: each one back. No session has this name.
+fn apart_spot() -> RowSpot { RowSpot { session: "", before: "*" } }
+
+fn Ui.lifted(u: Ui, host: str, tab: str) -> bool { u.lift is .Some(l) && l.host == host && l.rows.any({ r => r.tab == tab }) }
+
+/// Whether the pointer holds this one.
+fn Ui.holds(u: Ui, host: str, tab: str) -> bool { u.lift is .Some(l) && l.tab == tab && l.host == host }
+
+fn Lift.held(l: Lift) -> u64 { l.rows.find_index({ r => r.tab == l.tab }) ?? 0 }
+
+/// Where this row goes if all are let go now.
+fn Lift.spot(l: Lift, r: LiftRow) -> RowSpot { if l.to == apart_spot() { r.home.clone() } else { l.to.clone() } }
+
+/// The rooms there should be, and how high.
+priv fn Ui.lift_rooms(u: Ui, l: Lift) -> Vec<(RowSpot, f32)> {
+    if l.rows.is_empty() { return [(l.to.clone(), u.lift_h(l))] }
+    let out: Vec<(RowSpot, f32)> = []
+    for r in l.rows {
+        let at = l.spot(r)
+        if out.any({ x => x.0 == at }) { continue }
+        out.push((at.clone(), l.rows.filter({ x => l.spot(x) == at }).len().to_f32() * SIDE_STEP))
+    }
+    out
+}
+
+/// The place of a row in its room, once the list has that room.
+priv fn Lift.place(l: Lift, scene: ui.Scene<Msg>, i: u64) -> Option<(f32, f32)> {
+    let at = l.spot(l.rows[i])
+    let r = scene.rect_of(l.list().child(room_key(at)))?
+    let over: f32 = 0.0
+    for k in 0..i { if l.spot(l.rows[k]) == at { over += SIDE_STEP } }
+    .Some((r.x, r.y + over))
+}
 
 fn Ui.lifts_session(u: Ui, host: str, session: str) -> bool { u.lift is .Some(l) && l.tab.is_empty() && l.session == session && l.host == host }
 
@@ -66,9 +103,16 @@ fn Ui.lift_row(mut u: Ui, scene: ui.Scene<Msg>, c: Carry) {
     let whole = c.load is .Host
     if !whole && !u.side_shown() { return }
     let .Some(r) = scene.rect_of(if whole { host_line(c.host) } else if c.tab.is_empty() { session_row(c.host, c.session) } else { tab_row(c.host, c.tab) }) else { return }
-    let .Some(from) = u.spot_of(c.host, c.session, c.tab) else { return }
-    let l = Lift { host: c.host.clone(), session: c.session.clone(), tab: c.tab.clone(), hold_x: c.x - r.x, hold_y: c.y - r.y, to: from.clone(), rooms: [], from, left: if whole { r.x } else { SIDE_PAD } }
-    l.rooms.push(Room { at: l.from.clone(), spring: Spring.still(high(u.lift_h(l))) })
+    let tabs = c.tabs()
+    let .Some(from) = u.spot_of(c.host, c.session, c.tab, tabs) else { return }
+    let rows: Vec<LiftRow> = []
+    for t in tabs {
+        let (.Some(home), .Some(at)) = (u.spot_of(c.host, c.session, t, tabs), scene.rect_of(tab_row(c.host, t))) else { continue }
+        rows.push(LiftRow { tab: t.clone(), home, off: Spring.still(model.Rect.new(0.0, at.y - r.y, 0.0, 0.0)) })
+    }
+    if rows.any({ x => x.home != from }) { from = apart_spot() }
+    let l = Lift { host: c.host.clone(), session: c.session.clone(), tab: c.tab.clone(), rows, hold_x: c.x - r.x, hold_y: c.y - r.y, to: from.clone(), rooms: [], from, left: if whole { r.x } else { SIDE_PAD } }
+    for x in u.lift_rooms(l) { l.rooms.push(Room { at: x.0.clone(), spring: Spring.still(high(x.1)) }) }
     u.lift = .Some(l)
 }
 
@@ -77,7 +121,7 @@ fn Ui.session_h(u: Ui, host: str, s: model.Session) -> f32 { SIDE_HEAD + SIDE_EN
 
 priv fn Ui.lift_h(u: Ui, l: Lift) -> f32 {
     if l.of_host() { return HOST_H }
-    if !l.tab.is_empty() { return SIDE_STEP }
+    if !l.tab.is_empty() { return l.rows.len().to_f32() * SIDE_STEP }
     let .Some(h) = u.m.host_ix(l.host) else { return 0.0 }
     if u.m.hosts[h].session_ix(l.session) is .Some(s) { u.session_h(l.host, u.m.hosts[h].sessions[s]) } else { 0.0 }
 }
@@ -87,14 +131,15 @@ priv fn Ui.lift_at(u: Ui, l: Lift) -> (f32, f32) {
     if l.land is .Some(s) { (s.at.x, s.at.y) } else { (if l.tab.is_empty() { l.left } else { u.px - l.hold_x }, u.py - l.hold_y) }
 }
 
-fn Ui.spot_of(u: Ui, host: str, session: str, tab: str) -> Option<RowSpot> {
+/// The place something has now. For a tab it is told by the next one that isn't in `with`.
+fn Ui.spot_of(u: Ui, host: str, session: str, tab: str, with: Vec<str> = []) -> Option<RowSpot> {
     let h = u.m.host_ix(host)?
     if session.is_empty() { return .Some(RowSpot { session: if h + 1 < u.m.hosts.len() { u.m.hosts[h + 1].id.clone() } else { "" } }) }
     if tab.is_empty() {
         let i = u.m.hosts[h].session_ix(session)?
         return .Some(RowSpot { session: if i + 1 < u.m.hosts[h].sessions.len() { u.m.hosts[h].sessions[i + 1].id.clone() } else { "" } })
     }
-    for s in u.m.hosts[h].sessions { if s.tab_ix(tab) is .Some(_) { return .Some(RowSpot { session: s.id.clone(), before: next_tab(u.m.hosts[h], s.id, tab) }) } }
+    for s in u.m.hosts[h].sessions { if s.tab_ix(tab) is .Some(_) { return .Some(RowSpot { session: s.id.clone(), before: next_tab(u.m.hosts[h], s.id, tab, with) }) } }
     .None
 }
 
@@ -144,7 +189,7 @@ fn aim_row(scene: ui.Scene<Msg>, u: Ui, l: Lift, x: f32, y: f32) -> RowSpot {
     let at: f32 = 0.0
     for s in u.m.hosts[h].sessions {
         let tabs: Vec<str> = []
-        if !u.is_folded(l.host, s.id) { for t in s.tabs { if t.id != l.tab { tabs.push(t.id.clone()) } } }
+        if !u.is_folded(l.host, s.id) { for t in s.tabs { if !u.lifted(l.host, t.id) { tabs.push(t.id.clone()) } } }
         mids.push(at + SIDE_HEAD / 2.0)
         at += SIDE_HEAD
         for i in 0..=tabs.len() {
@@ -155,10 +200,14 @@ fn aim_row(scene: ui.Scene<Msg>, u: Ui, l: Lift, x: f32, y: f32) -> RowSpot {
     }
     let mine = y - l.hold_y + SIDE_ROW / 2.0 - top.y
     // Another host can't take it.
-    if (h > 0 && mine < -SIDE_ROW) || (h + 1 < u.m.hosts.len() && mine > at + SIDE_ROW * 1.5) { return l.from.clone() }
-    let n = (after.find_index({ p => p == l.to }) ?? 0) + 1
-    while n < mids.len() && mine > mids[n] + SIDE_STEP { n += 1 }
-    while n > 1 && mine < mids[n - 1] { n -= 1 }
+    if (h > 0 && mine < -SIDE_ROW) || (h + 1 < u.m.hosts.len() && mine > at + l.rows.len().to_f32() * SIDE_STEP + SIDE_ROW / 2.0) { return l.from.clone() }
+    let k = l.held()
+    let home = if l.rows.is_empty() { l.from.clone() } else { l.rows[k].home.clone() }
+    let n = (after.find_index({ p => p == l.to }) ?? after.find_index({ p => p == home }) ?? 0) + 1
+    // Of several, the last one passes those below, and the first one those above.
+    let (first, last) = (mine - k.to_f32() * SIDE_STEP, mine + (l.rows.len() - 1 - k).to_f32() * SIDE_STEP)
+    while n < mids.len() && last > mids[n] + l.rows.len().to_f32() * SIDE_STEP { n += 1 }
+    while n > 1 && first < mids[n - 1] { n -= 1 }
     after[n - 1].clone()
 }
 
@@ -191,17 +240,30 @@ fn Ui.tick_lift(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
     let still = u.calm || !u.cfg.animation
     l.last_ns = now
     l.on = false
-    let tall = u.lift_h(l)
-    if !l.rooms.any({ r => r.at == l.to }) { l.rooms.push(Room { at: l.to.clone(), spring: Spring.still(high(0.0)) }) }
+    let wants = u.lift_rooms(l)
+    for x in wants { if !l.rooms.any({ r => r.at == x.0 }) { l.rooms.push(Room { at: x.0.clone(), spring: Spring.still(high(0.0)) }) } }
     let rooms: Vec<Room> = []
     for r in l.rooms {
-        let to = high(if r.at == l.to { tall } else { 0.0 })
+        let to = high(if wants.find_index({ x => x.0 == r.at }) is .Some(i) { wants[i].1 } else { 0.0 })
         let s = if still { Spring.still(to) } else { (Spring { to, ..r.spring }).step(secs, ROW_PACE) }
         if s != r.spring { u.dirty = true }
         if !s.rests() { l.on = true } else if to.h == 0.0 { continue }
         rooms.push(Room { at: r.at.clone(), spring: s })
     }
     l.rooms = rooms
+    let k = l.held()
+    let held: Option<(f32, f32)> = if l.land is .Some(_) && !l.rows.is_empty() { l.place(scene, k) } else { .None }
+    let rows: Vec<LiftRow> = []
+    for i in 0..l.rows.len() {
+        let r = l.rows[i].clone()
+        let to = r.off.to
+        if l.land is .None { to = model.Rect.new(0.0, (i.to_f32() - k.to_f32()) * SIDE_STEP, 0.0, 0.0) } else if held is .Some(a) && l.place(scene, i) is .Some(b) { to = model.Rect.new(b.0 - a.0, b.1 - a.1, 0.0, 0.0) }
+        let s = if still { Spring.still(to) } else { (Spring { to, ..r.off }).step(secs, ROW_PACE) }
+        if s != r.off { u.dirty = true }
+        if !s.rests() { l.on = true }
+        rows.push(LiftRow { off: s, ..r })
+    }
+    l.rows = rows
     // The card fades once it is all but there.
     let shown: f32 = if l.land is .Some(s) && std.f32.abs(s.to.y - s.at.y) + std.f32.abs(s.to.x - s.at.x) < 3.0 { 0.0 } else { 1.0 }
     if l.card != shown {
@@ -212,13 +274,15 @@ fn Ui.tick_lift(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
     }
     if l.land is .Some(old) {
         let s = old
-        if scene.rect_of(l.list().child(room_key(l.to))) is .Some(r) { s.to = model.Rect.new(r.x, r.y, 0.0, 0.0) }
+        if held is .Some(a) { s.to = model.Rect.new(a.0, a.1, 0.0, 0.0) } else if scene.rect_of(l.list().child(room_key(l.to))) is .Some(r) { s.to = model.Rect.new(r.x, r.y, 0.0, 0.0) }
         s = if still { Spring.still(s.to) } else { s.step(secs, ROW_PACE) }
         l.land = .Some(s)
         u.dirty = true
         let at = u.spot_of(l.host, l.session, l.tab)
+        let tabs = l.rows.map({ r => r.tab.clone() })
+        let there = if l.rows.is_empty() { at == .Some(l.to.clone()) } else { !l.rows.any({ r => u.spot_of(l.host, "-", r.tab, tabs) is .Some(x) && x != l.spot(r) }) }
         // The list may not have made room yet.
-        if at is .None || now >= l.end_ns || (s.rests() && !l.on && was && l.card == 0.0 && at == .Some(l.to.clone())) { return }
+        if at is .None || now >= l.end_ns || (s.rests() && !l.on && was && l.card == 0.0 && there) { return }
         if !s.rests() || !was { l.on = true }
     }
     u.lift = .Some(l)
@@ -228,7 +292,7 @@ fn Ui.tick_lift(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
 fn Ui.lift_wake(u: Ui, now: u64) -> Option<u64> {
     if !(u.lift is .Some(_)) { return .None }
     let .Some(l) = u.lift else { return .None }
-    if l.on || (l.land is .None && !l.rooms.any({ r => r.at == l.to })) { .Some(now + FRAME_NS) } else if l.land is .Some(_) { .Some(l.end_ns) } else { .None }
+    if l.on || (l.land is .None && u.lift_rooms(l).any({ x => !l.rooms.any({ r => r.at == x.0 }) })) { .Some(now + FRAME_NS) } else if l.land is .Some(_) { .Some(l.end_ns) } else { .None }
 }
 
 /// The room for a tab at a place in the list, if there is any.
@@ -270,11 +334,23 @@ fn draw_lift(u: Ui, mut v: ui.View<Msg>) {
         } }
         return
     }
-    let st = v.style(look)
-    for s in host.sessions {
-        for t in s.tabs { if t.id == l.tab { at(mut v, "lift", x, y, w, SIDE_ROW, st) { mut v => side_tab(u, mut v, host, s, t, w) } } }
+    let n = l.rows.len()
+    // The shadow of one is not to fall on the next.
+    if n > 1 { for r in l.rows { at(mut v, "under:${r.tab}", x, y + r.off.at.y, w, SIDE_ROW, v.style(ui.Style { bg: .Some(u.pal.ground), ..look })) { mut v => v.decorative() } } }
+    let st = v.style(if n > 1 { ui.Style { overlay: true, blocks_input: false } } else { look })
+    for i in 0..n {
+        // The one that the pointer holds is on top.
+        let k = if i + 1 == n { l.held() } else if i < l.held() { i } else { i + 1 }
+        let r = l.rows[k].clone()
+        let joined: Option<(bool, bool)> = if n > 1 { .Some((k > 0 && l.touch(k - 1), k + 1 < n && l.touch(k))) } else { .None }
+        for s in host.sessions {
+            for t in s.tabs { if t.id == r.tab { at(mut v, "lift:${t.id}", x, y + r.off.at.y, w, SIDE_ROW, st) { mut v => side_tab(u, mut v, host, s, t, w, joined) } } }
+        }
     }
 }
+
+/// Whether this row and the next are as close as in the list, where selected ones become one shape.
+priv fn Lift.touch(l: Lift, i: u64) -> bool { std.f32.abs(l.rows[i + 1].off.at.y - l.rows[i].off.at.y - SIDE_STEP) < 0.5 }
 
 /// A host at the pointer, on a card over the list in Settings.
 priv fn draw_lifted_host(u: Ui, mut v: ui.View<Msg>, h: model.Host, l: Lift, y: f32) {
