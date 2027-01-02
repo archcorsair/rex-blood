@@ -347,8 +347,12 @@ fn Ui.draft_stop(u: Ui, at: FocusAt) -> str {
     if b.exit_code is .Some(_) { "The program has ended." } else { "" }
 }
 
-/// Sends a pane's message with Enter after it, and closes the box. The text comes back if it can't be sent.
-fn Ui.send_draft(mut u: Ui, block: str) {
+/// Whether a pane has a message that isn't sent and whose box is closed.
+fn Ui.has_kept(u: Ui, block: str) -> bool { u.drafts.any({ d => !d.open && !d.lost && d.at.host == u.m.host && d.at.block == block }) }
+
+/// Sends a pane's message and closes the box. With `enter` the program gets Enter after it, without it the text waits there.
+/// It comes back if it can't be sent.
+fn Ui.send_draft(mut u: Ui, block: str, enter: bool = true) {
     let .Some(k) = u.draft_of(u.m.host, block) else { return }
     // The pane may have moved to another session meanwhile.
     let at = FocusAt { session: u.m.session.clone(), ..u.drafts[k].at.clone() }
@@ -359,10 +363,16 @@ fn Ui.send_draft(mut u: Ui, block: str) {
     if text.trim().is_empty() && files.is_empty() { return }
     let n = text.len()
     while n > 0 && text.byte(n - 1) == '\n' { n -= 1 }
+    // A program that doesn't know pastes takes each line break for Enter.
+    if !enter && text[..n].contains("\n") && u.pane_ix(u.m.host, block) is .Some(i) && !u.panes[i].term.term.modes().bracketed_paste {
+        u.toast = "The program would run each line right away. Use Send, or insert one line at a time."
+        u.dirty = true
+        return
+    }
     drop_at(mut u.drafts, k)
     u.compose = ""
     u.scroll(block, .ScrollBottom)
-    u.out.push(if files.is_empty() { .Submit { at, text: text[..n].clone() } } else { .GiveDraft { at, text: text[..n].clone(), files } })
+    u.out.push(if files.is_empty() { .Submit { at, text: text[..n].clone(), enter } } else { .GiveDraft { at, text: text[..n].clone(), files, enter } })
     u.dirty = true
 }
 
@@ -434,7 +444,7 @@ fn Ui.draft_key(mut u: Ui, k: u64, ev: ui.engine.HostEvent) -> bool {
     let block = u.drafts[k].at.block.clone()
     match ke.key {
         .Escape if plain && !m.shift => { u.close_draft(block); return true }
-        .Enter if !m.shift && !m.alt && !m.super_key => { if !is_repeat(ev) { u.send_draft(block) }; return true }
+        .Enter if !m.shift && !m.alt && !m.super_key => { if !is_repeat(ev) { u.send_draft(block, !m.ctrl) }; return true }
         .Enter if !m.ctrl && !m.super_key && m.shift != m.alt => { u.write_draft(k, "\n", .Other); return true }
         .Tab if plain => { if !m.shift { u.write_draft(k, "\t", .Type) }; return true }
         .Up | .Down | .PageUp | .PageDown if plain => {

@@ -3,19 +3,19 @@
 namespace app
 
 /// A message that waits for its files. `calls` are their uploads that aren't over.
-struct HeldMessage { at: FocusAt, text: str, files: Vec<str>, calls: Vec<u64> }
+struct HeldMessage { at: FocusAt, text: str, files: Vec<str>, enter: bool, calls: Vec<u64> }
 
 /// Paths as a server types those of uploaded files, with a space after them.
 fn Live.typed_paths(l: Live, paths: Vec<str>) -> str { "${std.text.join(paths.map({ x => shell_word(x, l.ctx.home) }), " ")} " }
 
 /// Sends a message with files.
-fn Live.give_draft(mut l: Live, mut u: Ui, at: FocusAt, text: str, files: Vec<str>) needs { std.sys.Fs, std.sys.Random } {
+fn Live.give_draft(mut l: Live, mut u: Ui, at: FocusAt, text: str, files: Vec<str>, enter: bool = true) needs { std.sys.Fs, std.sys.Random } {
     for x in files { if !can_read(x) { u.unsent(at, text, "${model.base_name(x)} can't be read.", files); return } }
     let here = u.m.host_ix(at.host) is .Some(h) && u.m.hosts[h].kind is .Local && u.block_of(at) is .Some(b) && !b.elsewhere
-    if here { u.out.push(.Submit { at: at.clone(), text: "${l.typed_paths(files)}$text" }); return }
+    if here { u.out.push(.Submit { at: at.clone(), text: "${l.typed_paths(files)}$text", enter }); return }
     let first = l.next_call
     l.give_paths(mut u, at, files)
-    l.held.push(HeldMessage { at: at.clone(), text: text.clone(), files: files.clone(), calls: [c for c in first..l.next_call] })
+    l.held.push(HeldMessage { at: at.clone(), text: text.clone(), files: files.clone(), enter, calls: [c for c in first..l.next_call] })
 }
 
 /// Sends the messages whose files are there, and gives those back whose files didn't all go out.
@@ -38,7 +38,7 @@ fn Live.send_held(mut l: Live, mut u: Ui) {
         if why is .Some(what) {
             for c in left { u.cancel_upload(c) }
             u.unsent(m.at, m.text, what, m.files)
-        } else { u.out.push(.Submit { at: m.at, text: m.text }) }
+        } else { u.out.push(.Submit { at: m.at, text: m.text, enter: m.enter }) }
     }
 }
 

@@ -9,6 +9,10 @@ What people who use the app notice. Each section becomes the text of its release
 
 - **Files in Compose Input**
   - Drop files or paste a screenshot into the box and send them along with your message
+- **Insert from Compose Input**
+  - Put your message in the terminal without sending it, with `Insert` or `Ctrl+Enter`
+- **Unsent messages**
+  - A pen in the pane's header shows you still have a message in Compose Input, click it to go on writing
 - **Copy mode shortcuts**
   - Change the keys of copy mode in your `init.lua`
 

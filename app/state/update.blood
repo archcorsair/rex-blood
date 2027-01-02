@@ -29,9 +29,9 @@ pub enum Out {
     Calls { pub host: str, pub calls: Vec<(str, str)> }
     Type { pub host: str, pub session: str, pub block: str, pub input: Typed }
     /// A message from Compose Input, with Enter after it.
-    Submit { pub at: FocusAt, pub text: str }
+    Submit { pub at: FocusAt, pub text: str, pub enter: bool }
     /// The same with files, which go first.
-    GiveDraft { pub at: FocusAt, pub text: str, pub files: Vec<str> }
+    GiveDraft { pub at: FocusAt, pub text: str, pub files: Vec<str>, pub enter: bool }
     /// Connect to a URL the person typed or picked.
     AddHost { pub name: str, pub url: str }
     DropHost(str)
@@ -326,6 +326,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .FindCase(b) => if u.pane_ix(u.m.host, b) is .Some(i) { u.panes[i].term.toggle_find_case(); u.dirty = true }
         .FindClose(b) => u.in_pane(b, .CloseOverlay)
         .SendDraft(b) => u.send_draft(b)
+        .InsertDraft(b) => u.send_draft(b, false)
         .CloseDraft(b) => u.close_draft(b)
         .DropFiles(b) => if u.draft_of(u.m.host, b) is .Some(k) { u.drafts[k].files = [] }
         .Reopen(b) => if u.pane_ix(u.m.host, b) is .Some(i) { u.panes[i].forget(); u.dirty = true }

@@ -54,7 +54,7 @@ fn Files.take_picture(mut f: Files, move p: Incoming) needs { ui.WindowHost, std
 /// Files and pictures for a pane. Gives back what it is not for.
 fn Files.local(mut f: Files, mut l: Live, mut u: Ui, mut win: Win, move o: Out) -> Option<Out> needs { ui.WindowHost, ui.LinuxHost, std.sys.Fs, std.sys.Net, std.sys.Random } {
     match move o {
-        .GiveDraft { at, text, files } => l.give_draft(mut u, at, text, files)
+        .GiveDraft { at, text, files, enter } => l.give_draft(mut u, at, text, files, enter)
         .GiveFiles { host, session, block, list } => l.give_files(mut u, FocusAt { host, session, block }, list)
         .TakeDrop { host, session, block, cell } => {
             let at = FocusAt { host, session, block }

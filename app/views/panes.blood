@@ -78,6 +78,7 @@ fn draw_pane(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on:
             at(mut v, "veil", 0.0, 0.0, r.w - 2.0, r.h - 2.0, v.style(ui.Style { bg: .Some(bg.with_alpha(p.fade)), see_through: p.clear })) { mut v => v.decorative() }
         }
         if hh > 0.0 && k > 0.0 { draw_head_actions(u, mut v, b, pr, on, k) }
+        if hh > 0.0 { draw_kept(u, mut v, b.id, r, on, k) }
         if u.pane_ix(u.m.host, b.id) is .Some(i) && u.other_size(i) is .Some(size) { draw_sized(u, mut v, size, sized_rect(r.w - 2.0, size, u.panes[i].term.overlay is .Find(_)), hh) }
     }
 }
@@ -147,7 +148,8 @@ fn edge_fills(t: ui.terminal.PaneState, mut v: ui.View<Msg>, w: f32, h: f32) {
 }
 
 /// What a header has room for: its buttons, `w` wide from `x` on, and maybe the title before them.
-struct HeadPlan { uploads: bool, acts: Vec<settings.Action>, x: f32, w: f32, gap: f32, title: bool }
+/// `kept` is the button of a message that isn't sent. It comes first and always shows, so the others stay where they are.
+struct HeadPlan { kept: bool, uploads: bool, acts: Vec<settings.Action>, x: f32, w: f32, gap: f32, title: bool }
 
 const HEAD_BTN: f32 = 24.0
 /// The line between the uploads button and the others.
@@ -162,16 +164,17 @@ fn Ui.head_plan(u: Ui, block: str, r: model.Rect) -> HeadPlan {
     let acts: Vec<settings.Action> = []
     let floats = u.layer_of(block) is .Some(l) && l.floating
     for a in settings.PANE_BUTTONS { if u.cfg.has_button(a) && (floats || a != .MinimizePane) { acts.push(a) } }
-    let uploads = u.has_uploads(block)
-    let w = head_w(acts.len(), uploads, gap)
+    let (kept, uploads) = (u.has_kept(block), u.has_uploads(block))
+    let more: u64 = if kept { 1 } else { 0 }
+    let w = head_w(acts.len() + more, uploads, gap)
     let title = HEAD_ICON + w + edge <= room
     let x = std.f32.max(edge, room - edge - w)
     // Without the room for all, the first ones stay.
-    while !acts.is_empty() && w + edge * 2.0 > room { acts.truncate(acts.len() - 1); w = head_w(acts.len(), uploads, gap); x = edge }
-    HeadPlan { uploads, acts, x: lead + x, w, gap, title }
+    while !acts.is_empty() && w + edge * 2.0 > room { acts.truncate(acts.len() - 1); w = head_w(acts.len() + more, uploads, gap); x = edge }
+    HeadPlan { kept, uploads, acts, x: lead + x, w, gap, title }
 }
 
-fn head_w(n: u64, uploads: bool, gap: f32) -> f32 {
+priv fn head_w(n: u64, uploads: bool, gap: f32) -> f32 {
     std.f32.max(0.0, n.to_f32() * (HEAD_BTN + gap) + (if uploads { HEAD_BTN + HEAD_LINE + gap * 2.0 } else { 0.0 }) - gap)
 }
 
@@ -223,7 +226,7 @@ fn draw_head(u: Ui, mut v: ui.View<Msg>, b: model.Block, r: model.Rect, k: f32, 
     at(mut v, "head", 0.0, 0.0, r.w - 2.0, HEAD_H, ui.StyleId.none()) { mut v =>
         let from: f32 = if glyph == .Letter { 12.0 } else { 31.0 }
         let end = r.w - 2.0 - u.header_cut(r) - 12.0
-        if plan.title { end += (plan.x - 7.0 - end) * k }
+        if plan.title { end += (plan.x - 7.0 - end) * (if plan.kept { 1.0 } else { k }) }
         let room = std.f32.max(8.0, end - lead - from)
         let name = b.name()
         let note: str = match b.exit_code { .None => b.note(), .Some(0) => "Finished", .Some(n) => if n < 0 { "Stopped" } else { "Ended with code $n" } }
@@ -264,6 +267,7 @@ fn draw_head_actions(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneR
     let zoomed = if u.m.current_tab() is .Some((h, s, t)) { u.m.hosts[h].sessions[s].tabs[t].tiled_zoomed == b.id || u.m.hosts[h].sessions[s].tabs[t].zoomed == b.id } else { false }
     at(mut v, "acts", plan.x, 5.0, plan.w, HEAD_BTN, ui.StyleId.none()) { mut v =>
         v.row("r", ui.Box { w: .Fill, h: .Fill, gap: plan.gap }) { mut v =>
+            if plan.kept { v.stack("kept", ui.Box.fixed(HEAD_BTN, HEAD_BTN)) { mut v => v.decorative() } }
             if plan.uploads {
                 icon_button(mut v, "up", .Transfers, "Uploads", IconLook { ink: p.text_2.with_alpha(faint), ..look }, .Open(.Uploads(b.id.clone())))
                 v.stack("line", ui.Box.fixed(HEAD_LINE, HEAD_BTN)) { mut v => at(mut v, "l", 3.0, 5.0, 1.0, 14.0, v.style(ui.Style { bg: .Some(p.line.with_alpha(p.line.a * k)) })) { mut v => v.decorative() } }
@@ -273,6 +277,17 @@ fn draw_head_actions(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneR
                 icon_button(mut v, key, what, label, look, .On { block: b.id.clone(), act: a })
             }
         }
+    }
+}
+
+/// The button of a message that isn't sent, which opens its box again. It only hides where it would lie on the title.
+priv fn draw_kept(u: Ui, mut v: ui.View<Msg>, block: str, r: model.Rect, on: bool, k: f32) {
+    if r.w - u.header_cut(r) - u.header_lead(r) < 50.0 { return }
+    let plan = u.head_plan(block, r)
+    let shown = (if plan.title { 1.0 } else { k }) * (if on { 1.0 } else { 0.65 })
+    if !plan.kept || shown <= 0.0 { return }
+    at(mut v, "kept", plan.x, 5.0, HEAD_BTN, HEAD_BTN, ui.StyleId.none()) { mut v =>
+        icon_button(mut v, "b", .Pencil, "Unsent Message", IconLook { size: 15.0, box: HEAD_BTN, stroke: 1.15, ink: u.pal.accent.with_alpha(shown), ..quiet(u.pal) }, .On { block: block.clone(), act: .ComposeInput })
     }
 }
 

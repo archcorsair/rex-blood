@@ -140,3 +140,26 @@ test "a message waits for its files, and comes back with them when one fails" {
         }
     }
 }
+
+test "a message goes in without Enter, and a closed box leaves a button" {
+    let r = Rig.open(false)
+    defer r.close()
+    let block = r.u.m.focused_block()
+    let i = r.u.pane_ix(r.u.m.host, block) ?? 0
+    r.u.run(.ComposeInput, "")
+    r.types("one")
+    r.key(ui.engine.HOST_KEY_ENTER, SHIFT)
+    r.types("two")
+    assert !r.u.has_kept(block)
+    r.u.close_draft(block)
+    assert r.u.has_kept(block)
+    r.u.apply(.On { block: block.clone(), act: .ComposeInput })
+    // A program that doesn't know pastes would run the first line.
+    r.u.panes[i].term.term.feed(std.bytes.of_str("\x1b[?2004l"))
+    r.u.send_draft(block, false)
+    assert r.u.drafts.len() == 1 && !r.u.toast.is_empty()
+    r.u.panes[i].term.term.feed(std.bytes.of_str("\x1b[?2004h"))
+    r.u.out = []
+    r.u.send_draft(block, false)
+    assert r.u.out.any({ o => o is .Submit { text, enter: false, .. } && text == "one\ntwo" }) && r.u.drafts.is_empty()
+}

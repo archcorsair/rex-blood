@@ -21,8 +21,13 @@ fn draw_draft(u: Ui, mut v: ui.View<Msg>, block: str, i: u64, d: Draft, w: f32, 
         at(mut v, "text", 0.0, 0.0, f.w - 2.0, std.f32.max(0.0, f.h - DRAFT_FOOT), v.style(ui.Style { clip_children: true })) { mut v => draw_draft_text(u, mut v, block, u.panes[i].term, d, f.w) }
         let why = u.draft_stop(d.at)
         let ready = why.is_empty() && !(d.text.trim().is_empty() && d.files.is_empty())
-        let send = line_width(mut v, "Send", TEXT_PT, ui.FACE_MEDIUM) + 28.0
-        let (hint, room) = (if why.is_empty() { "Shift+Enter for a new line" } else { why.clone() }, f.w - DRAFT_PAD * 2.0 - send - 42.0)
+        let send = button_width(mut v, "Send")
+        // A narrow pane has room for one button only. Ctrl+Enter still works there.
+        let insert = if f.w >= 300.0 { button_width(mut v, "Insert") + 6.0 } else { 0.0 }
+        let acts = send + insert
+        let room = f.w - DRAFT_PAD * 2.0 - acts - 42.0
+        let hint: str = if why.is_empty() { "Shift+Enter for a new line, Ctrl+Enter to insert without sending" } else { why.clone() }
+        if why.is_empty() && line_width(mut v, hint, SMALL_PT, ui.FACE_REGULAR) > room { hint = "Shift+Enter for a new line" }
         if why.is_empty() && !d.files.is_empty() && room > 60.0 {
             let (name, max) = (d.files_line(), room - 44.0)
             at(mut v, "files", DRAFT_PAD, f.h - 36.0, room, 26.0, ui.StyleId.none()) { mut v =>
@@ -37,9 +42,10 @@ fn draw_draft(u: Ui, mut v: ui.View<Msg>, block: str, i: u64, d: Draft, w: f32, 
         } else if line_width(mut v, hint, SMALL_PT, ui.FACE_REGULAR) <= room {
             at(mut v, "hint", DRAFT_PAD, f.h - 31.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", hint, "", room, SMALL_PT, ui.FACE_REGULAR, p.text_3, p.text_3, p.sheet) }
         }
-        at(mut v, "acts", f.w - send - 42.0, f.h - 39.0, send + 34.0, 32.0, ui.StyleId.none()) { mut v =>
+        at(mut v, "acts", f.w - acts - 42.0, f.h - 39.0, acts + 34.0, 32.0, ui.StyleId.none()) { mut v =>
             v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
                 icon_button(mut v, "close", .Close, "Close and Keep Text", IconLook { size: 14.0, box: 26.0, ..quiet(p) }, .CloseDraft(block.clone()))
+                if insert > 0.0 { push_button(mut v, "insert", "Insert", p, false, .InsertDraft(block.clone())) }
                 push_button(mut v, "send", "Send", p, ready, .SendDraft(block.clone()))
             }
         }

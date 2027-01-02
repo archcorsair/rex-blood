@@ -121,12 +121,13 @@ fn Ui.take_head(u: Ui, mut out: Melting, b: model.Block, pr: model.PaneRect, on:
     if plan.title || k < 1.0 {
         if glyph != .Letter { out.signs.push(Sign { x: lead + 10.0, y: 8.5, icon: glyph, size: 15.0, stroke: 1.35, ink: p.text }) }
         out.title_x = lead + (if glyph == .Letter { 11.0 } else { 30.0 })
-        out.title_end = if plan.title && k > 0.0 { plan.x - 8.0 } else { r.w - u.header_cut(r) - 15.0 }
+        out.title_end = if plan.title && (k > 0.0 || plan.kept) { plan.x - 8.0 } else { r.w - u.header_cut(r) - 15.0 }
         out.title = [(b.name().clone(), ui.FACE_MEDIUM, p.text)]
         if !b.note().is_empty() { out.title.push((b.note().clone(), ui.FACE_REGULAR, p.text_2)) }
     }
+    if plan.kept && (plan.title || k > 0.0) { out.signs.push(Sign { x: plan.x - 1.0 + (HEAD_BTN - 15.0) / 2.0, y: 8.5, icon: .Pencil, size: 15.0, stroke: 1.15, ink: p.accent.with_alpha(if on { 1.0 } else { 0.65 }), over: true }) }
     if k <= 0.0 { return }
-    let x = plan.x - 1.0 + (if plan.uploads { HEAD_BTN + HEAD_LINE + plan.gap * 2.0 } else { 0.0 })
+    let x = plan.x - 1.0 + (if plan.kept { HEAD_BTN + plan.gap } else { 0.0 }) + (if plan.uploads { HEAD_BTN + HEAD_LINE + plan.gap * 2.0 } else { 0.0 })
     for a in plan.acts {
         out.signs.push(Sign { x: x + (HEAD_BTN - 15.0) / 2.0, y: 8.5, icon: head_act(a, pr.floating, false).1, size: 15.0, stroke: 1.15, ink: p.text_3.with_alpha(if on { k } else { k * 0.65 }), over: true })
         x += HEAD_BTN + plan.gap

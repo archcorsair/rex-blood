@@ -722,16 +722,17 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         }
         .TakeOut { id, from, items } => l.take_out(mut u, mut w, id, from, items)
         .TakeNext(id) => l.take_next(mut u, mut w, id)
-        .Submit { at, text } => {
+        .Submit { at, text, enter } => {
+            if text.is_empty() && !enter { return }
             let .Some(i) = l.wire(at.host) else { u.unsent(at, text, call_error(.Offline)); return }
             if u.m.host_ix(at.host) is .Some(h) && u.m.hosts[h].api_revision >= wire.Feature.TerminalInput.since().to_u64() {
                 let parts: Vec<rexapi.TerminalInputRequestPart> = if text.is_empty() { [] } else { [rexapi.TerminalInputRequestPart { paste: .Some(text.clone()) }] }
-                parts.push(rexapi.TerminalInputRequestPart { key: .Some("enter") })
+                if enter { parts.push(rexapi.TerminalInputRequestPart { key: .Some("enter") }) }
                 l.call(mut w, at.host, rexapi.TerminalInputRequest.METHOD, std.json.encode(rexapi.BlockCall { session_id: at.session.clone(), block_id: at.block.clone(), args: rexapi.TerminalInputRequest { parts: .Some(parts) } }), .Submitted { at: at.clone(), text })
                 return
             }
             for x in [Typed.Paste(text), .Key { key: "enter", mods: "", used: "", text: "\r", unshifted: 0, repeat: false }] {
-                if x == .Paste("") { continue }
+                if x == .Paste("") || (!enter && x is .Key { .. }) { continue }
                 let _ = w.client.send(.Input { host: l.wires[i].num, session: at.session.clone(), block: at.block.clone(), input: wire_input(x) }) }
         }
         .CancelUpload { host, call } => {

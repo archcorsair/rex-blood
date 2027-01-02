@@ -551,6 +551,8 @@ pub enum Msg {
     FindCase(str)
     FindClose(str)
     SendDraft(str)
+    /// Puts a message in the terminal without Enter.
+    InsertDraft(str)
     CloseDraft(str)
     /// Takes the files off a message.
     DropFiles(str)

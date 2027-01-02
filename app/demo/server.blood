@@ -24,7 +24,8 @@ pub fn Demo.answer(mut d: Demo, mut u: Ui) -> Vec<Out> {
                 }
                 .CloseLast(t) => { d.calls.push("session.list_blocks"); u.close_last(t, true) }
                 .Type { host, block, input, .. } => echo(mut u, host, block, if d.busy { .Text("\n") } else { input })
-                .Submit { at, text } => for x in [Typed.Paste(text), .Key { key: "enter", mods: "", used: "", text: "\r", unshifted: 0, repeat: false }] { echo(mut u, at.host, at.block, x) }
+                .Submit { at, text, enter } => for x in [Typed.Paste(text), .Key { key: "enter", mods: "", used: "", text: "\r", unshifted: 0, repeat: false }] { if enter || x is .Paste(_) { echo(mut u, at.host, at.block, x) } }
+                .GiveDraft { at, text, files, enter } => u.out.push(.Submit { at, text: "${std.text.join(files, " ")} $text", enter })
                 .ListDir { host, session, dir, prefix, open, .. } => {
                     let at: str = if dir.is_empty() { "/home/mira/code/harbor" } else { dir.clone() }
                     let some: Vec<rexapi.TerminalListDirResponseEntry> = []
