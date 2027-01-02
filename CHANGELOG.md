@@ -30,6 +30,9 @@ What people who use the app notice. Each section becomes the text of its release
 - **Selection color**
   - Pick the color of selected text in Settings under `Terminal`, or swap text and background with `Inverted`
   - Selections have round corners, which you can turn off there
+- **Cursor effects**
+  - Let the cursor glide, or draw a trail, a comet's tail or a rainbow behind it, in Settings under `Terminal`
+  - Click in the little terminal there to try them
 - **Copy mode shortcuts**
   - Change the keys of copy mode in your `init.lua`
 

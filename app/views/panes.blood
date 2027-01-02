@@ -54,6 +54,7 @@ fn draw_pane(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on:
             if u.pane_ix(u.m.host, b.id) is .Some(i) {
                 edge_fills(u.panes[i].term, mut v, r.w - 2.0, r.h - 2.0 - hh)
                 ui.terminal.view_pane(u.panes[i].term, mut v)
+                if on && u.trail is .Some(t) && t.host == u.m.host && t.block == b.id { draw_trail(mut v, t.trail, u.panes[i].term, u.cursor_effect(), p.dark, r.w - 2.0, r.h - 2.0 - hh) }
                 if u.glow is .Some(g) && g.host == u.m.host && g.block == b.id { draw_glow(u, mut v, i, g, r.w - 2.0, r.h - 2.0 - hh, bg) }
                 if u.panes[i].copying is .Some(m) { draw_copy_mode(u, mut v, i, m, r.w - 2.0) }
                 if u.panes[i].term.overlay is .Find(fb) { draw_find(u, mut v, b.id, fb, r) }

@@ -240,6 +240,8 @@ pub struct PaneState {
     pub selection_contrast: f32 = 1.0,
     /// How round the corners of a selection are, in points.
     pub selection_radius: f32 = 0.0,
+    /// Somebody else draws the cursor, such as on its way to another cell.
+    pub cursor_elsewhere: bool = false,
     pub copy_on_select: bool = false,
     /// When `true`, rows with RTL or Arabic-Indic scalars reorder visually via `vt.bidi_reorder_line`
     /// with `L4` bracket mirroring during rendering and pointer-column mapping (disabled by default

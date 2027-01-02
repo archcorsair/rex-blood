@@ -338,6 +338,8 @@ fn Win.tick(mut w: Win, mut u: Ui, now: u64) {
     u.tick_heads(now)
     u.tick_drafts(now)
     u.tick_blink(now)
+    u.tick_sample(now)
+    u.tick_trail()
     u.tick_watch(w.scene, now)
     u.tick_welcome(now)
     u.tick_asks(now)
@@ -403,6 +405,7 @@ fn Win.compose(mut w: Win, mut u: Ui, all: bool) -> ui.engine.FrameKind needs { 
         if u.panes[i].term.has_pending_media_sync() { u.panes[i].term.sync_gpu_media(mut w.sh) }
         u.panes[i].term.dirty = false
     }
+    u.follow_cursor()
     if all { w.scene.invalidate() }
     u.dirty = false
     w.scene.step_host_with(u, mut w.sh, draw)
@@ -470,8 +473,9 @@ fn Win.rest(w: Win, u: Ui, now: u64) -> u64 {
     if u.carry_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.lift_wake(now) is .Some(at) { until = std.num.min(until, at) }
     if u.blink_wake(now) is .Some(at) { until = std.num.min(until, at) }
+    if u.sample_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.news_ns is .Some(at) { until = std.num.min(until, at) }
-    if u.motion.on || !u.draft_moves.is_empty() || !u.folds.is_empty() || u.gliding() || u.glow is .Some(_) || u.melt is .Some(_) || u.slide is .Some(_) || !u.slides.is_empty() || !u.moved.is_empty() || !u.grown.is_empty() || u.popping() { until = std.num.min(until, now + FRAME_NS) }
+    if u.motion.on || !u.draft_moves.is_empty() || !u.folds.is_empty() || u.gliding() || u.glow is .Some(_) || u.trailing() || u.melt is .Some(_) || u.slide is .Some(_) || !u.slides.is_empty() || !u.moved.is_empty() || !u.grown.is_empty() || u.popping() { until = std.num.min(until, now + FRAME_NS) }
     if u.guiding() { until = std.num.min(until, now + FRAME_NS) }
     if u.update_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.ask_wake() is .Some(at) { until = std.num.min(until, at) }

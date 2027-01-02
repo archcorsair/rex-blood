@@ -255,6 +255,8 @@ pub struct Ui {
     pub lift: Option<Lift> = .None
     /// Over text that was just copied.
     pub glow: Option<Glow> = .None
+    /// Behind the cursor.
+    pub trail: Option<PaneTrail> = .None
     pub melt: Option<Melt> = .None
     pub slide: Option<Slide> = .None
     /// The action whose new shortcut Settings waits for.
@@ -410,6 +412,7 @@ pub struct Ui {
     pub color_edit: Option<ColorEdit> = .None
     /// The terminal that shows the selection in Settings.
     pub sample: Option<ui.terminal.PaneState> = .None
+    pub cursor_sample: Option<CursorSample> = .None
     pub font_missing: bool = false
     /// The fixed-width fonts on this computer, once Settings had to show them.
     pub font_list: Option<FontList> = .None
@@ -556,6 +559,8 @@ pub enum Msg {
     Turn { key: str, val: str, text: bool, from: f32 }
     /// Let the person hear how this kind of notification sounds, which Settings call `name`.
     PlaySound { kind: NoteSound, name: str }
+    /// Puts the cursor of the sample in Settings at a point.
+    AimCursor { x: f32, y: f32 }
     /// Take the next keys as the shortcut of this action, or give it its usual ones back.
     Record(settings.Action)
     ResetKeys(settings.Action)
@@ -637,7 +642,7 @@ pub fn Ui.repaint(mut u: Ui) {
     u.pal = u.pal_for(dark)
     u.pal.clear = u.cfg.window_transparency > 0.0 && u.sees.window
     for p in mut u.panes { style_pane(mut p.term, t, dark, u.cfg, u.fonts, text_pt(u.own_text, u.cfg, p.host, p.block)) }
-    u.show_sample(t, dark)
+    u.show_samples(t, dark)
     // Programs hear of a theme's colors once those are saved.
     if u.theme_edit is .None { u.colors = colors_text(t, dark) }
     u.dirty = true

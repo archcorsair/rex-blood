@@ -13,7 +13,7 @@ pub struct SettingRow {
     more: str = ""
 }
 
-const SETTING_ROWS: [SettingRow; 83] = [
+const SETTING_ROWS: [SettingRow; 84] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
     SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top bottom left right sidebar vertical toolbar" }
@@ -37,6 +37,7 @@ const SETTING_ROWS: [SettingRow; 83] = [
     SettingRow { page: .Terminal, group: "Text", key: "improve_contrast", name: "Improve text contrast", note: "Text that is hard to tell from its background gets lighter or darker", more: "colors" }
     SettingRow { page: .Terminal, group: "Text", key: "bold_bright", name: "Bold text uses bright colors", more: "ansi theme" }
     SettingRow { page: .Terminal, group: "Cursor", key: "cursor_shape", name: "Cursor", more: "block bar underline shape" }
+    SettingRow { page: .Terminal, group: "Cursor", key: "cursor_effect", name: "Cursor effect", note: "How the cursor moves to another place", more: "animation trail smooth comet rainbow smear tail shader" }
     SettingRow { page: .Terminal, group: "Cursor", key: "force_cursor_shape", name: "Always this cursor shape", note: "Programs can't change it" }
     SettingRow { page: .Terminal, group: "Cursor", key: "cursor_thickness", name: "Cursor thickness", note: "The bar, the underline, and the edge in panes without the keyboard", more: "width" }
     SettingRow { page: .Terminal, group: "Cursor", key: "cursor_blink", name: "Blinking cursor" }

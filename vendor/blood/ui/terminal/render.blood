@@ -2138,6 +2138,7 @@ priv fn rn_cursor_shape(state: PaneState, shape: vt.CursorShape) -> vt.CursorSha
 }
 
 priv fn rn_cursor_visible_now(state: PaneState, blink: bool) -> bool {
+    if state.cursor_elsewhere { return false }
     !blink || !state.cursor_blink_enabled || state.cursor_blink_on || !state.focused
 }
 
@@ -2278,6 +2279,36 @@ pub fn PaneState.ime_cursor(state: PaneState, x: f32, y: f32) -> ui.ImeCursor {
     let left: f32 = x + rn_safe_nonneg(state.metrics.pad_x) + at_col.to_f32() * step_cw
     let top: f32 = y + rn_safe_nonneg(state.metrics.pad_y) + row.to_f32() * ch
     ui.ImeCursor.at(ui.Rect.new(left, top, step_cw, ch), 0u32, 0u32)
+}
+
+/// Where the cursor of the focused pane is drawn, from the pane's top left corner and in the cursor's own shape. `None` while it
+/// is hidden or scrolled away.
+pub fn PaneState.cursor_rect(state: PaneState) -> Option<ui.Rect> {
+    let .Visible { row, col, shape, .. } = state.snap.cursor else { return .None }
+    if !state.focused || row >= state.snap.rows.len() { return .None }
+    let cw: f32 = rn_safe_pos(state.metrics.cell_w, rn_SAFE_CELL_W)
+    let ch: f32 = rn_safe_pos(state.metrics.cell_h, rn_SAFE_CELL_H)
+    let size = state.snap.rows[row].line_size
+    let vis_cols: u64 = vt.line_size_effective_cols(state.snap.size.cols, size)
+    if col >= vis_cols { return .None }
+    let step_cw: f32 = if size is .Single { cw } else { cw * 2.0 }
+    let x: f32 = rn_safe_nonneg(state.metrics.pad_x) + rn_vis_col(rn_bidi_row_map(state, row, vis_cols), col).to_f32() * step_cw
+    let y: f32 = rn_safe_nonneg(state.metrics.pad_y) + row.to_f32() * ch - state.lift()
+    let thick: f32 = state.cursor_thickness
+    .Some(match rn_cursor_shape(state, shape) {
+        .Block => ui.Rect.new(x, y, step_cw, ch)
+        .Bar => ui.Rect.new(x, y, thick, ch)
+        .Underline => ui.Rect.new(x, y + std.f32.max(0.0, ch - thick), step_cw, thick)
+    })
+}
+
+/// Whether the cursor shows right now: one that blinks is gone every other time.
+pub fn PaneState.cursor_lit(state: PaneState) -> bool { if state.snap.cursor is .Visible { blink, .. } { rn_cursor_visible_now(state, blink) } else { false } }
+
+/// The colors of the cursor and of the text in a block, with what a program set.
+pub fn PaneState.cursor_colors(state: PaneState) -> (ui.Color, ui.Color) {
+    let (_, _, fill, text, _, _) = rn_pane_palette_and_lines(state)
+    (srgb_to_ui(fill, 1.0), srgb_to_ui(text, 1.0))
 }
 
 /// Computes the IME preedit backdrop and ink. Blends selection tint over `base_bg` at the

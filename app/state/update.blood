@@ -301,6 +301,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
                 u.repaint()
                 if key == "update_channel" { u.change_channel() }
                 if key == "notification_sound" { u.play_sample(.Needs, u.choice_word(key)) }
+                if key == "cursor_effect" { u.show_effect() }
             } else {
                 // A control offers something `set_key` does not take.
                 u.toast = "Can't set $key to \"$val\"."
@@ -318,6 +319,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
             // The switch for Animations itself moves both ways.
             if !u.calm && (moves || u.cfg.animation) { u.slide = .Some(Slide { key, from: at, from_ns: u.now_ns }) }
         }
+        .AimCursor { x, y } => u.aim_cursor(x, y)
         .Record(a) => { u.recording = .Some(Recording { act: a }); u.dirty = true }
         .ResetKeys(a) => u.set_keys([(action_key(a), .None)])
         .Win(b) => u.out.push(.Win(b))

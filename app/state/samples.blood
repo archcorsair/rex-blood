@@ -1,24 +1,96 @@
-/// The little terminal in Settings that shows what a setting does to the real ones.
+/// The little terminals in Settings that show what a setting does to the real ones.
 namespace app
 
-const SAMPLE_ROWS: u64 = 2
+const SELECTION_ROWS: u64 = 2
+const CURSOR_ROWS: u64 = 3
 /// More than fits. What is too much is cut off, as in a terminal.
 const SAMPLE_COLS: u64 = 160
+const SAMPLE_PAD: (f32, f32) = (12.0, 10.0)
 
-/// Two lines with the end of the first and some of the second selected.
-fn Ui.show_sample(mut u: Ui, theme: ui.terminal.Theme, dark: bool) {
-    let term = std.mem.replace(mut u.sample, .None) ?? selected_sample()
-    style_pane(mut term, theme, dark, u.cfg, u.fonts, u.cfg.font_size)
-    term.metrics.pad_x = 12.0
-    term.metrics.pad_y = 10.0
-    term.flush_snapshot()
-    u.sample = .Some(term)
+/// A terminal whose cursor shows the effect.
+pub struct CursorSample {
+    pub term: ui.terminal.PaneState
+    trail: Trail = Trail {}
+    /// Where the cursor still goes by itself: when, and to which row and column.
+    hops: Vec<(u64, u64, u64)> = []
 }
 
-priv fn selected_sample() -> ui.terminal.PaneState {
-    let term = ui.terminal.PaneState.new(SAMPLE_ROWS, SAMPLE_COLS, .Dark)
+/// Gives both samples the look that is set now.
+fn Ui.show_samples(mut u: Ui, theme: ui.terminal.Theme, dark: bool) {
+    let sel = std.mem.replace(mut u.sample, .None) ?? selected_sample()
+    dress(mut sel, theme, dark, u.cfg, u.fonts)
+    u.sample = .Some(sel)
+    let cursor = std.mem.replace(mut u.cursor_sample, .None) ?? CursorSample {
+        term: sample(CURSOR_ROWS, "\x1b[34m~/code\x1b[m $$ make test\r\n\x1b[1;32mAll tests passed\x1b[m (1.24 s)\r\n\x1b[34m~/code\x1b[m $$ ")
+    }
+    dress(mut cursor.term, theme, dark, u.cfg, u.fonts)
+    u.cursor_sample = .Some(cursor)
+}
+
+priv fn dress(mut term: ui.terminal.PaneState, theme: ui.terminal.Theme, dark: bool, cfg: settings.Config, fonts: Fonts) {
+    style_pane(mut term, theme, dark, cfg, fonts, cfg.font_size)
+    term.metrics.pad_x = SAMPLE_PAD.0
+    term.metrics.pad_y = SAMPLE_PAD.1
+    term.flush_snapshot()
+}
+
+priv fn sample(rows: u64, text: str) -> ui.terminal.PaneState {
+    let term = ui.terminal.PaneState.new(rows, SAMPLE_COLS, .Dark)
+    print(mut term, text)
+    term
+}
+
+priv fn print(mut term: ui.terminal.PaneState, text: str) {
     let told: Vec<ui.terminal.PaneAction> = []
-    term.feed(std.bytes.of_str("\x1b[?25l\x1b[34m~/code\x1b[m $$ git log --oneline\r\n\x1b[33ma41f9c2\x1b[m Email tide alerts \x1b[32m(main)\x1b[m"), 0, mut told)
+    term.feed(std.bytes.of_str(text), 0, mut told)
+}
+
+/// Two lines with the end of the first and some of the second selected.
+priv fn selected_sample() -> ui.terminal.PaneState {
+    let term = sample(SELECTION_ROWS, "\x1b[?25l\x1b[34m~/code\x1b[m $$ git log --oneline\r\n\x1b[33ma41f9c2\x1b[m Email tide alerts \x1b[32m(main)\x1b[m")
     term.select(.Some(vt.Selection { anchor: vt.AbsPoint.new(0, 9), focus: vt.AbsPoint.new(1, 17), kind: .Char }), true)
     term
 }
+
+/// Whether Settings show the sample with the cursor.
+fn Ui.shows_cursor(u: Ui) -> bool { (u.overlay is .Settings || u.overlay is .Menu { of: .Choice(_), .. }) && u.settings_page is .Terminal && !u.seeks() }
+
+priv fn CursorSample.go(mut s: CursorSample, row: u64, col: u64) {
+    print(mut s.term, "\x1b[${row + 1};${col + 1}H")
+    s.term.flush_snapshot()
+}
+
+/// Puts the sample's cursor where the person clicked.
+fn Ui.aim_cursor(mut u: Ui, x: f32, y: f32) {
+    let .Some(s) = std.mem.replace(mut u.cursor_sample, .None) else { return }
+    let cell = s.term.metrics
+    let (row, col) = (std.f32.max(0.0, (y - SAMPLE_PAD.1) / cell.cell_h).to_u64(), std.f32.max(0.0, (x - SAMPLE_PAD.0) / cell.cell_w).to_u64())
+    s.hops = []
+    s.go(std.num.min(row, CURSOR_ROWS - 1), std.num.min(col, SAMPLE_COLS - 1))
+    u.cursor_sample = .Some(s)
+    u.blink = Blink { from_ns: u.now_ns }
+    u.dirty = true
+}
+
+/// Shows the effect once: the cursor goes up, over the text, and back.
+fn Ui.show_effect(mut u: Ui) {
+    let .Some(s) = std.mem.replace(mut u.cursor_sample, .None) else { return }
+    s.hops = if u.cursor_effect() is .Off { [] } else { [(u.now_ns + 250_000_000, 0, 27), (u.now_ns + 750_000_000, 1, 3), (u.now_ns + 1_250_000_000, 2, 9)] }
+    if s.hops.is_empty() { s.go(2, 9) }
+    u.cursor_sample = .Some(s)
+}
+
+fn Ui.tick_sample(mut u: Ui, now: u64) {
+    let .Some(s) = std.mem.replace(mut u.cursor_sample, .None) else { return }
+    if s.term.cursor_blink_on == u.blink.off { s.term.cursor_blink_on = !u.blink.off }
+    if !s.hops.is_empty() && now >= s.hops[0].0 {
+        let hop = s.hops[0]
+        drop_at(mut s.hops, 0)
+        s.go(hop.1, hop.2)
+        u.blink = Blink { from_ns: now }
+        u.dirty = true
+    }
+    u.cursor_sample = .Some(s)
+}
+
+fn Ui.sample_wake(u: Ui) -> Option<u64> { if u.cursor_sample is .Some(s) && !s.hops.is_empty() { .Some(s.hops[0].0) } else { .None } }

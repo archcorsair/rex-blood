@@ -302,6 +302,7 @@ fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
             // The host may be gone from the list, and then this computer has it.
             (if all.any({ a => a.1 == u.cfg.quick_terminal_host }) { u.cfg.quick_terminal_host.clone() } else { "" }, all)
         }
+        "cursor_effect" => (u.cfg.cursor_effect.word(), [("Off", "off"), ("Smooth", "smooth"), ("Trail", "trail"), ("Comet", "comet"), ("Rainbow", "rainbow")])
         "bold_bright" => (match u.cfg.bold_bright { .Off => "off", .Always => "always", .LightThemes => "light_themes", .DarkThemes => "dark_themes" }, [("Off", "off"), ("Always", "always"), ("Light themes", "light_themes"), ("Dark themes", "dark_themes")])
         "notification_sound" => (u.cfg.notification_sound.word(), [("Desktop", "desktop"), ("Wood", "wood"), ("Chime", "chime"), ("Glass", "glass"), ("Arcade", "arcade"), ("None", "none")])
         "undo_close" => (settings.secs_text(u.cfg.undo_close), [("Off", "off"), ("30 s", "30s"), ("1 min", "1m"), ("5 min", "5m")])
@@ -399,7 +400,7 @@ priv fn screen(mut v: ui.View<Msg>, w: f32, h: f32, bg: ui.Color, p: Palette, bo
 }
 
 /// Lines of a terminal in its own font, size and colors: each part with its color, and whether it is bold.
-priv fn preview(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, lines: [Vec<(str, ui.terminal.Srgb, bool)>], cursor: bool, p: Palette) {
+priv fn preview(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, lines: [Vec<(str, ui.terminal.Srgb, bool)>], p: Palette) {
     let t = terminal_theme(u.theme_for(p.dark))
     let (cw, ch) = (u.fonts.cell.cell_w, u.fonts.cell.cell_h)
     let h = std.f32.ceil(ch * lines.len().to_f32()) + 20.0
@@ -416,7 +417,6 @@ priv fn preview(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, lines: [Vec<(str, 
                     at(mut v, "p$i:$cell", x, y, std.f32.max(1.0, bw - x), ch, ui.StyleId.none()) { mut v => v.text_box("t", part.0, .Fill, .Fill, v.style(ui.Style { font, color: .Some(ink(part.1)) })) }
                     cell += part.0.len() + 1
                 }
-                if cursor && !u.blink.off { cursor_mark(mut v, 12.0 + cell.to_f32() * cw, y, cw, ch, u.cfg.cursor_shape, ink(t.cursor), u.cfg.cursor_thickness) }
             }
         }
     }
@@ -430,13 +430,25 @@ priv fn font_preview(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
         [("~/code", t.ansi[4], false), ("main", t.ansi[5], false), ("$", t.fg, false), ("make test", t.fg, false)]
         [("tide.c:42:", t.fg, false), ("warning:", t.ansi[3 + bold], true), ("0 != O, 1 != l", t.fg, false)]
         [("All tests passed", t.ansi[2 + bold], true), ("(1.24 s)", t.fg, false)]
-    ], false, p)
+    ], p)
 }
 
-/// A prompt with the cursor as it is set.
+/// A terminal with the cursor as it is set, which goes where the person clicks.
 priv fn cursor_preview(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
-    let t = terminal_theme(u.theme_for(p.dark))
-    preview(u, mut v, "preview", w, [[("~/code", t.ansi[4], false), ("$", t.fg, false)]], true, p)
+    let .Some(s) = u.cursor_sample else { return }
+    let h = sample_h(s.term, CURSOR_ROWS)
+    card_row(mut v, "preview", w, h + 18.0, RowEnds { first: false, last: false }, p) { mut v => screen(mut v, w - 20.0, h, ink(s.term.snap_theme.bg), p) { mut v =>
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> { if ev.kind is .Cancel | .End { .None } else { .Some(.AimCursor { x: ev.x - ev.rect.x, y: ev.y - ev.rect.y }) } })
+        ui.terminal.view_pane(s.term, mut v)
+        draw_trail(mut v, s.trail, s.term, u.cursor_effect(), p.dark, w - 20.0, h)
+    } }
+}
+
+priv fn sample_h(term: ui.terminal.PaneState, rows: u64) -> f32 { std.f32.ceil(term.metrics.cell_h * rows.to_f32()) + SAMPLE_PAD.1 * 2.0 }
+
+/// What the row of the effect says: how to see it, or why there is none.
+priv fn effect_note(u: Ui) -> str {
+    if u.cfg.cursor_effect is .Off || u.seeks() { setting_row("cursor_effect").note } else if u.calm { "Off because your desktop has animations turned off" } else if !u.cfg.animation { "Off because Animations are off, under Appearance" } else { "Click in the terminal above to try it" }
 }
 
 const SWITCH_W: f32 = 38.0
@@ -639,7 +651,7 @@ priv fn theme_picture(mut v: ui.View<Msg>, t: ui.terminal.Theme, w: f32, h: f32,
 /// The selection of the sample, in a real terminal.
 priv fn selection_preview(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
     let .Some(term) = u.sample else { return }
-    let h = std.f32.ceil(term.metrics.cell_h * SAMPLE_ROWS.to_f32()) + 20.0
+    let h = sample_h(term, SELECTION_ROWS)
     card_row(mut v, "selection_preview", w, h + 18.0, RowEnds { first: false, last: false }, p) { mut v => screen(mut v, w - 20.0, h, ink(term.snap_theme.bg), p) { mut v => ui.terminal.view_pane(term, mut v) } }
 }
 
@@ -659,6 +671,7 @@ fn page_terminal(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
         segments(u, mut v, "cursor_shape", match c.cursor_shape { .Block => "block", .Bar => "bar", .Underline => "underline" }, [("Block", "block"), ("Bar", "bar"), ("Underline", "underline")], cursor_w, p, [.Block, .Bar, .Underline])
     }
     if !u.seeks() { cursor_preview(u, mut v, w, p) }
+    choice_now(u, mut v, "cursor_effect", effect_note(u), w, p)
     on_off(u, mut v, "force_cursor_shape", c.force_cursor_shape, w, p)
     setting(u, mut v, "cursor_thickness", w, p, STEPPER_W) { mut v => stepper(mut v, "cursor_thickness", "cursor thickness", c.cursor_thickness, 0.5, settings.CURSOR_MIN, settings.CURSOR_MAX, " pt", p) }
     on_off(u, mut v, "cursor_blink", c.cursor_blink, w, p)

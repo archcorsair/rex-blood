@@ -96,14 +96,7 @@ fn Ui.take_apart(u: Ui, i: u64, pr: model.PaneRect, on: bool, n: u64) -> Melting
             if run.style.has_attr(vt.ATTR_HIDDEN) { continue }
             let ink = ui.terminal.srgb_to_ui(run_ink(t, run.style, base.0, base.1), 1.0)
             let font = run_font(t, run.style)
-            let (from, col, len) = (0u64, run.start_col, run.text.len())
-            while from < len && col < cols {
-                let end = if run.pinned { std.num.max(from + 1, std.text.cluster_bounded(run.text, from, len).end) } else { from + 1 }
-                let s = run.text[from..end]
-                if s != " " { out.marks.push(Mark { x: pad_x + col.to_f32() * m.cell_w, y: top, text: s.clone(), font, ink }) }
-                col += if run.pinned { std.num.max<u64>(1, ui.tokens.cluster_width_with(run.text, from, end, t.snap_width_method)) } else { 1 }
-                from = end
-            }
+            for c in run_chars(t, run, 0, cols) { out.marks.push(Mark { x: pad_x + c.0.to_f32() * m.cell_w, y: top, text: c.1.clone(), font, ink }) }
         }
     }
     out
@@ -138,6 +131,20 @@ fn rgb_of(c: vt.Rgb) -> ui.terminal.Srgb { ui.terminal.Srgb { r: c.r, g: c.g, b:
 
 priv fn cell_rgb(t: ui.terminal.PaneState, c: vt.Color, none: ui.terminal.Srgb) -> ui.terminal.Srgb {
     match c { .Default => none, .Indexed(i) => rgb_of(t.snap_palette.get(.Palette(i))), .Rgb { r, g, b } => ui.terminal.Srgb { r, g, b } }
+}
+
+/// The characters of a run from one column to before another, without spaces, each with its column.
+fn run_chars(t: ui.terminal.PaneState, run: vt.CellRun, first: u64, cols: u64) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    let (from, col, len) = (0u64, run.start_col, run.text.len())
+    while from < len && col < cols {
+        let end = if run.pinned { std.num.max(from + 1, std.text.cluster_bounded(run.text, from, len).end) } else { from + 1 }
+        let s = run.text[from..end]
+        if col >= first && s != " " { out.push((col, s.clone())) }
+        col += if run.pinned { std.num.max<u64>(1, ui.tokens.cluster_width_with(run.text, from, end, t.snap_width_method)) } else { 1 }
+        from = end
+    }
+    out
 }
 
 fn run_font(t: ui.terminal.PaneState, s: vt.Style) -> ui.Font {

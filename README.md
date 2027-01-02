@@ -400,6 +400,7 @@ cursor_blink = true
 cursor_shape = "bar"        # or "block", "underline"; a program can ask for another one
 force_cursor_shape = false  # true: programs can't
 cursor_thickness = 2        # 0.5 to 3
+cursor_effect = "off"       # how the cursor moves: "smooth", "trail", "comet" or "rainbow"
 selection_color = "theme"   # or "inverted", "red", "orange", "yellow", "green", "blue", "purple", "pink", or your own like "#3D59A1"
 round_selection = true      # false: square corners
 improve_contrast = false    # true: text that is hard to tell from its background gets lighter or darker

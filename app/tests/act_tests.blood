@@ -957,6 +957,46 @@ fn Rig.touch(mut r: Rig, phase: u32, pt: f32) {
     for k in r.u.shown() { r.u.panes[k].term.flush_snapshot() }
 }
 
+/// A frame of the cursor's effect, as the window draws it.
+fn Rig.glide_cursor(mut r: Rig) {
+    r.t += 8_000_000
+    r.u.now_ns = r.t
+    for p in mut r.u.panes { p.term.flush_snapshot() }
+    r.u.follow_cursor()
+}
+
+test "a cursor with an effect arrives, costs no frames at rest, and is never left hidden" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.calm = false
+    let .Some(i) = r.u.pane_ix("1", "a1") else { assert false; return }
+    r.u.m.hosts[0].sessions[0].tabs[0].focused = "a1"
+    assert r.u.m.focused_block() == "a1"
+    for e in ["smooth", "trail", "comet", "rainbow"] {
+        assert settings.set_key(mut r.u.cfg, "cursor_effect", e)
+        r.u.panes[i].term.term.feed_str("\x1b[?25h\x1b[2;2H")
+        r.u.panes[i].term.snap_dirty = true
+        for _ in 0..200 { r.glide_cursor() }
+        assert !r.u.trailing()
+        r.u.panes[i].term.term.feed_str("\x1b[9;20H")
+        r.u.panes[i].term.snap_dirty = true
+        for _ in 0..3 { r.glide_cursor() }
+        assert r.u.trailing()
+        assert r.u.panes[i].term.cursor_elsewhere == (e == "smooth" || e == "trail")
+        let frames: u64 = 0
+        while r.u.trailing() && frames < 1000 { r.glide_cursor(); frames += 1 }
+        assert frames < 120 && !r.u.panes[i].term.cursor_elsewhere
+        // On its way while the keyboard goes to another pane.
+        r.u.panes[i].term.term.feed_str("\x1b[2;2H")
+        r.u.panes[i].term.snap_dirty = true
+        for _ in 0..3 { r.glide_cursor() }
+        r.u.m.hosts[0].sessions[0].tabs[0].focused = "a3"
+        r.glide_cursor()
+        assert !r.u.panes[i].term.cursor_elsewhere && !r.u.trailing()
+        r.u.m.hosts[0].sessions[0].tabs[0].focused = "a1"
+    }
+}
+
 test "fingers scroll by less than a line, the text goes on once they are lifted, and stops at a whole line" {
     let r = Rig.open(false)
     defer r.close()
