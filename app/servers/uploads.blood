@@ -54,6 +54,7 @@ fn Files.take_picture(mut f: Files, move p: Incoming) needs { ui.WindowHost, std
 /// Files and pictures for a pane. Gives back what it is not for.
 fn Files.local(mut f: Files, mut l: Live, mut u: Ui, mut win: Win, move o: Out) -> Option<Out> needs { ui.WindowHost, ui.LinuxHost, std.sys.Fs, std.sys.Net, std.sys.Random } {
     match move o {
+        .GiveDraft { at, text, files } => l.give_draft(mut u, at, text, files)
         .GiveFiles { host, session, block, list } => l.give_files(mut u, FocusAt { host, session, block }, list)
         .TakeDrop { host, session, block, cell } => {
             let at = FocusAt { host, session, block }
@@ -76,7 +77,7 @@ fn Files.local(mut f: Files, mut l: Live, mut u: Ui, mut win: Win, move o: Out) 
                 u.toast = "Images can only be pasted into a terminal."
                 u.dirty = true
             }
-        }
+        } else if u.draft_of(host, block) is .Some(_) { u.toast = "There is nothing to paste."; u.dirty = true }
         .HandTab { host, tab, block, label } => {
             win.drop_card()
             // Other programs may see it, so it says nothing.
@@ -111,7 +112,7 @@ fn Incoming.close(move p: Incoming) needs { ui.WindowHost, std.sys.Net } {
 }
 
 /// Reads on, and sends the file off once all of it is here. Gives back one that is not whole yet.
-fn Live.take_in(mut l: Live, mut u: Ui, mut w: Wires, move p: Incoming) -> Option<Incoming> needs { ui.WindowHost, std.os.Libc, std.sys.Net } {
+fn Live.take_in(mut l: Live, mut u: Ui, mut w: Wires, move p: Incoming) -> Option<Incoming> needs { ui.WindowHost, std.os.Libc, std.sys.Net, std.sys.Fs } {
     let most = p.data.len() + READ_STEP
     let whole = false
     let bad = false
@@ -137,6 +138,11 @@ fn Live.take_in(mut l: Live, mut u: Ui, mut w: Wires, move p: Incoming) -> Optio
     }
     let data = std.mem.replace(mut p.data, [])
     let call = p.call
+    if call == 0 && !data.is_empty() && u.draft_of(p.at.host, p.at.block) is .Some(k) {
+        match try l.keep_picture(p.name, data) { .Ok(path) => u.add_files(k, [path]), .Err(_) => { u.toast = "The image can't be saved."; u.dirty = true } }
+        p.close()
+        return .None
+    }
     if call == 0 && !data.is_empty() { call = l.list_upload(mut u, p.at, p.name, data.len(), "") }
     // One that is gone from the list was canceled meanwhile.
     if u.uploads.any({ x => x.call == call }) && l.wire(p.at.host) is .Some(i) {
@@ -188,14 +194,16 @@ fn Live.give_files(mut l: Live, mut u: Ui, at: FocusAt, list: str, cell: Option<
     let paths: Vec<str> = []
     for url in file_urls(list) { let path = path_in_url(url, me); if !path.is_empty() { paths.push(path) } }
     if paths.is_empty() { u.toast = "Those files are on another computer."; return }
+    if u.takes_files(at.block) && u.draft_of(at.host, at.block) is .Some(k) { u.add_files(k, paths); return }
+    l.give_paths(mut u, at, paths, cell)
+}
+
+fn Live.give_paths(mut l: Live, mut u: Ui, at: FocusAt, paths: Vec<str>, cell: Option<(u64, u64)> = .None) needs { std.sys.Fs, std.sys.Random } {
     let .Some(h) = u.m.host_ix(at.host) else { return }
     let (terminal, elsewhere) = if u.m.hosts[h].blocks.get_view(at.block) is .Some(b) { (b.creator == model.TERMINAL, b.elsewhere) } else { return }
     if u.m.hosts[h].kind is .Local && !elsewhere && !terminal { l.place_files(u, at, cell, paths); return }
     if u.m.hosts[h].kind is .Local && !elsewhere {
-        let words: Vec<str> = []
-        for x in paths { words.push(shell_word(x, l.ctx.home)) }
-        // With a space after them, as a server types those of uploaded files.
-        u.paste(at, "${std.text.join(words, " ")} ")
+        u.paste(at, l.typed_paths(paths))
         return
     }
     if !terminal || u.m.hosts[h].api_revision >= wire.Feature.TerminalDrop.since().to_u64() { l.drop_files(mut u, at, paths, cell); return }

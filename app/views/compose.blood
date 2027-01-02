@@ -20,11 +20,21 @@ fn draw_draft(u: Ui, mut v: ui.View<Msg>, block: str, i: u64, d: Draft, w: f32, 
     at(mut v, "draft", f.x, f.y, f.w, f.h, st) { mut v =>
         at(mut v, "text", 0.0, 0.0, f.w - 2.0, std.f32.max(0.0, f.h - DRAFT_FOOT), v.style(ui.Style { clip_children: true })) { mut v => draw_draft_text(u, mut v, block, u.panes[i].term, d, f.w) }
         let why = u.draft_stop(d.at)
-        let ready = why.is_empty() && !d.text.trim().is_empty()
+        let ready = why.is_empty() && !(d.text.trim().is_empty() && d.files.is_empty())
         let send = line_width(mut v, "Send", TEXT_PT, ui.FACE_MEDIUM) + 28.0
-        let (hint, room) = (if why.is_empty() { "Shift+Enter for a new line" } else { why }, f.w - DRAFT_PAD * 2.0 - send - 42.0)
+        let (hint, room) = (if why.is_empty() { "Shift+Enter for a new line" } else { why.clone() }, f.w - DRAFT_PAD * 2.0 - send - 42.0)
+        if why.is_empty() && !d.files.is_empty() && room > 60.0 {
+            let (name, max) = (d.files_line(), room - 44.0)
+            at(mut v, "files", DRAFT_PAD, f.h - 36.0, room, 26.0, ui.StyleId.none()) { mut v =>
+                v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                    let wide = std.f32.min(max, std.f32.ceil(line_width(mut v, name, SMALL_PT, ui.FACE_MEDIUM)) + 1.0)
+                    icon(mut v, "i", if d.files.all({ x => is_picture(x) }) { .Picture } else { .Page }, 13.0, p.text_2)
+                    v.stack("n", ui.Box.fixed(wide, 18.0)) { mut v => title_line(mut v, "l", name, "", wide, SMALL_PT, ui.FACE_MEDIUM, p.text, p.text, p.sheet) }
+                    icon_button(mut v, "off", .Close, if d.files.len() == 1 { "Remove File" } else { "Remove Files" }, IconLook { size: 11.0, box: 20.0, ..quiet(p) }, .DropFiles(block.clone()))
+                }
+            }
         // Half a hint says nothing.
-        if line_width(mut v, hint, SMALL_PT, ui.FACE_REGULAR) <= room {
+        } else if line_width(mut v, hint, SMALL_PT, ui.FACE_REGULAR) <= room {
             at(mut v, "hint", DRAFT_PAD, f.h - 31.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", hint, "", room, SMALL_PT, ui.FACE_REGULAR, p.text_3, p.text_3, p.sheet) }
         }
         at(mut v, "acts", f.w - send - 42.0, f.h - 39.0, send + 34.0, 32.0, ui.StyleId.none()) { mut v =>

@@ -265,10 +265,9 @@ fn Win.local(mut w: Win, mut u: Ui, move o: Out) -> Option<Out> needs { ui.Windo
         .AskPaste { host, session, block, primary: true } => if w.sh.primary_read() is .Some(s) { u.paste(FocusAt { host, session, block }, s) }
         .AskPaste { host, session, block, .. } => {
             // Copied files come with their names or addresses as text too.
-            let writing = u.draft_of(host, block) is .Some(_)
-            let finding = writing || (if u.pane_ix(host, block) is .Some(i) { u.panes[i].term.overlay is .Find(_) } else { false })
+            let finding = u.pane_ix(host, block) is .Some(i) && u.panes[i].term.overlay is .Find(_)
             if !finding && u.takes_files(block) && w.sh.offered_files(.Clipboard) is .Some(list) && !file_urls(list).is_empty() { return .Some(.GiveFiles { host, session, block, list }) }
-            if w.sh.clipboard_read() is .Some(s) { u.paste(FocusAt { host, session, block }, s) } else if writing { u.toast = "There is no text to paste." } else { return .Some(.AskImage { host, session, block }) }
+            if w.sh.clipboard_read() is .Some(s) { u.paste(FocusAt { host, session, block }, s) } else { return .Some(.AskImage { host, session, block }) }
         }
         .AskSecret => if w.sh.clipboard_read() is .Some(s) { u.add_secret(s) }
         .ReadClip(a) => u.answer_clip(a, w.sh.clipboard_read() ?? "")

@@ -100,3 +100,43 @@ test "rows break between words, and every place in them can be reached" {
     }
     assert draft_rows("aa bb cc", 5) == [(0u64, 6u64), (6, 8)]
 }
+
+priv fn sent_text(out: Vec<Out>) -> str { if !out.is_empty() && out[out.len() - 1] is .Submit { text, .. } { text.clone() } else { "" } }
+
+test "a message waits for its files, and comes back with them when one fails" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rexblood")?
+        defer dir.close_quiet()
+        let (path, two) = (std.path.join(dir.path(), "a b.png"), std.path.join(dir.path(), "c.txt"))
+        for x in [path.clone(), two.clone()] { std.sys.Fs.write(x, std.bytes.of_str("x"))? }
+        let u = Ui.new(1240.0, 780.0)
+        load_demo(mut u, 1_000_000_000)
+        let l = a_live(dir.path())
+        // This computer's terminals get the paths with the text.
+        u.run(.ComposeInput, "")
+        let at = u.drafts[0].at.clone()
+        l.give_files(mut u, at, "file://${path.replace(" ", "%20")}\n")
+        assert u.drafts[0].files == [path.clone()]
+        u.out = []
+        u.send_draft(at.block)
+        assert u.drafts.is_empty() && u.out[u.out.len() - 1] is .GiveDraft { text: "", files, .. } && files == [path.clone()]
+        l.give_draft(mut u, at, "look", [path.clone()])
+        let now = sent_text(u.out)
+        assert now.ends_with(" look") && now.contains("a b.png") && l.held.is_empty()
+        // Elsewhere they go first.
+        u.m.hosts[0].kind = .Ssh
+        for fails in [false, true] {
+            u.out = []
+            l.give_draft(mut u, at, "look", [path.clone(), two.clone()])
+            l.send_held(mut u)
+            assert l.held.len() == 1 && sent_text(u.out).is_empty()
+            u.upload_over(l.held[0].calls[0], .Ok(""))
+            l.send_held(mut u)
+            assert l.held.len() == 1 && l.held[0].calls.len() == 1
+            u.upload_over(l.held[0].calls[0], if fails { .Err(.Lost) } else { .Ok("") })
+            l.send_held(mut u)
+            assert l.held.is_empty()
+            if fails { assert u.drafts[0].open && u.drafts[0].text == "look" && u.drafts[0].files == [path.clone(), two.clone()] && u.toast.contains("c.txt was not uploaded") } else { assert sent_text(u.out) == "look" }
+        }
+    }
+}

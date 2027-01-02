@@ -103,6 +103,8 @@ struct Live {
     /// Files for terminals on other machines.
     to_send: Vec<ToSend> = []
     drops: Vec<Delivery> = []
+    /// Messages of Compose Input whose files are on their way.
+    held: Vec<HeldMessage> = []
     /// What came of files from there, to write down, and the copies made since the start, each with its `file_stamp`.
     landed: Vec<Landed> = []
     copies: Vec<(str, i64)> = []
@@ -723,11 +725,14 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         .Submit { at, text } => {
             let .Some(i) = l.wire(at.host) else { u.unsent(at, text, call_error(.Offline)); return }
             if u.m.host_ix(at.host) is .Some(h) && u.m.hosts[h].api_revision >= wire.Feature.TerminalInput.since().to_u64() {
-                let parts: Vec<rexapi.TerminalInputRequestPart> = [rexapi.TerminalInputRequestPart { paste: .Some(text.clone()) }, rexapi.TerminalInputRequestPart { key: .Some("enter") }]
+                let parts: Vec<rexapi.TerminalInputRequestPart> = if text.is_empty() { [] } else { [rexapi.TerminalInputRequestPart { paste: .Some(text.clone()) }] }
+                parts.push(rexapi.TerminalInputRequestPart { key: .Some("enter") })
                 l.call(mut w, at.host, rexapi.TerminalInputRequest.METHOD, std.json.encode(rexapi.BlockCall { session_id: at.session.clone(), block_id: at.block.clone(), args: rexapi.TerminalInputRequest { parts: .Some(parts) } }), .Submitted { at: at.clone(), text })
                 return
             }
-            for x in [Typed.Paste(text), .Key { key: "enter", mods: "", used: "", text: "\r", unshifted: 0, repeat: false }] { let _ = w.client.send(.Input { host: l.wires[i].num, session: at.session.clone(), block: at.block.clone(), input: wire_input(x) }) }
+            for x in [Typed.Paste(text), .Key { key: "enter", mods: "", used: "", text: "\r", unshifted: 0, repeat: false }] {
+                if x == .Paste("") { continue }
+                let _ = w.client.send(.Input { host: l.wires[i].num, session: at.session.clone(), block: at.block.clone(), input: wire_input(x) }) }
         }
         .CancelUpload { host, call } => {
             l.waiting.retain({ x => x.call != call })
@@ -785,7 +790,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
         .Win(.Close) => u.closing = true
         // Done by the time it gets here. A new `Out` is an error until it is in one of the four.
         .Copy(_) | .Select(_) | .AskPaste { .. } | .AskSecret | .ReadClip(_) | .FocusField | .FullScreen | .Raise(_) | .Win(_) | .HandOut { .. } | .EndDrag | .HandTab { .. } | .TellTab { .. } | .TellGuest { .. } => {}
-        .GiveFiles { .. } | .TakeDrop { .. } | .AskImage { .. } => {}
+        .GiveDraft { .. } | .GiveFiles { .. } | .TakeDrop { .. } | .AskImage { .. } => {}
         .AskDrag { at, cell } => { let (method, payload) = drag_call(at, cell); l.call(mut w, at.host, method, payload, .Dragging { block: at.block.clone(), cell }) }
         .HandFiles { from, to, cell, items } => l.hand_files(mut u, mut w, from, to, cell, items)
         .FindThere { host, session, block, link } => {

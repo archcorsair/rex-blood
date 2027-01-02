@@ -552,6 +552,8 @@ pub enum Msg {
     FindClose(str)
     SendDraft(str)
     CloseDraft(str)
+    /// Takes the files off a message.
+    DropFiles(str)
     /// Open a pane's stream again after it failed.
     Reopen(str)
     /// Give the panes on screen this window's sizes.

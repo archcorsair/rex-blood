@@ -76,6 +76,7 @@ fn Live.drop_files(mut l: Live, mut u: Ui, at: FocusAt, paths: Vec<str>, cell: O
 
 /// Moves every drop on by a step. Says whether there is more to do at once.
 fn Live.send_drops(mut l: Live, mut u: Ui, mut w: Wires) -> bool needs { std.sys.Fs } {
+    l.send_held(mut u)
     let busy = false
     let i: u64 = 0
     while i < l.drops.len() {
