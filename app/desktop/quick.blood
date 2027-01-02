@@ -502,6 +502,7 @@ priv fn quick_loop(ctx: hosts.Context, state_dir: str, mut u: Ui, mut win: Win, 
         _ => { std.sys.Stdio.eprintln("rex-blood: can't start the host worker."); client.close(); return .Nothing }
     }
     let info_path = std.path.join(state_dir, "quick")
+    let log = CrashLog.open(state_dir, u.crash_about())
     let w = Wires { client, worker }
     let l = Live { ctx: ctx.clone(), saved: hosts.HostList.load(ctx) }
     l.follow_agent(mut u, mut w)
@@ -531,6 +532,7 @@ priv fn quick_loop(ctx: hosts.Context, state_dir: str, mut u: Ui, mut win: Win, 
         let up = u.quick is .Some(q) && q.shown
         if up { let _ = cfg.look(mut u, now) }
         u.keep_startup(state_dir)
+        log.look(now)
         l.follow_agent(mut u, mut w)
         files.read_on(mut l, mut u, mut w, mut win)
         let sending = l.send_drops(mut u, mut w)
@@ -605,5 +607,6 @@ priv fn quick_loop(ctx: hosts.Context, state_dir: str, mut u: Ui, mut win: Win, 
     let Wires { client, worker } = move w
     client.close()
     worker.close()
+    log.close()
     if u.cfg.quick_terminal { next } else { .Nothing }
 }

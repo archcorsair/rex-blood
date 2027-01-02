@@ -364,6 +364,8 @@ pub struct Ui {
     pub toast: str = ""
     /// The link to copy that belongs to the toast with this text, and its second line.
     pub toast_link: Option<(str, str, str)> = .None
+    /// How the app ended the last time, until somebody reports or closes it.
+    pub crash: Option<Crash> = .None
     /// Ports of other hosts that lead here, and how many there ever were, which numbers them.
     pub forwards: Vec<Forward> = []
     pub forwarded: u64 = 0
@@ -606,6 +608,8 @@ pub enum Msg {
     CloseForwards(str)
     /// The button of the toast about a new forward.
     CopyForward
+    /// The button of the toast about a crash.
+    ReportCrash
     /// The button of the toast about a new version.
     UpdateNext
     CloseUpdate

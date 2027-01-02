@@ -1,0 +1,23 @@
+/// What a report about a crash says, and above all what it doesn't.
+namespace app
+
+const CRASH_MAPS: str = "5500000000-5500100000 r--p 00000000 00:1b 71 /opt/sam/rex-blood
+5500100000-5500900000 r-xp 00100000 00:1b 71 /opt/sam/rex-blood
+5500900000-5500a00000 rw-p 00000000 00:00 0 [heap]
+7f00000000-7f00080000 r--s 00000000 00:1b 72 /home/sam/.fonts/Secret.ttf
+7f00100000-7f00200000 r-xp 00000000 00:1b 73 /usr/lib/libvulkan_lvp.so"
+
+test "a crash report has the crash, and nothing else that was written" {
+    let about = run_about("Rex Blood 0.0.5 (1234567)\nArch Linux, KDE, Wayland, x86_64", CRASH_MAPS)
+    let noise = "MESA: warning: /home/sam/.cache is full\n#1 0x5500100010\nblood traps sam\n"
+    // A run that somebody killed.
+    assert crash_of(about, noise) is .None
+    let said = "${noise}thread 'sam' panicked at /home/sam/.cargo/life.rs:204:5:\nsam's text\nblood crash: SIGABRT (signal 6) addr=0x10\nbacktrace:\n  #0 0x7f00100abc\n  #1 0x5500100010\n  #2 0x7f00000010\nsam again\n"
+    let .Some(c) = crash_of(about, said) else { assert false; return }
+    assert c.about == "Rex Blood 0.0.5 (1234567)\nArch Linux, KDE, Wayland, x86_64"
+    assert c.why == "panicked at life.rs:204:5:\nblood crash: SIGABRT (signal 6) addr=0x10"
+    assert c.lines == ["#0 libvulkan_lvp.so+0xabc", "#1 rex-blood+0x100010", "#2 elsewhere"]
+    assert c.link().contains("title=Crash%3A%20SIGABRT%20in%20libvulkan_lvp.so&") && !c.link().contains("sam")
+    let trap = "blood trap: bounds_check in app:app.tiles at widgets.blood:211: index 4 out of bounds for len 3\nbacktrace:\n  #0 0x5500100010\n"
+    assert crash_of(about, trap) is .Some(t) && t.link().contains("title=Crash%3A%20bounds_check%20in%20app%3Aapp.tiles%20at%20widgets.blood%3A211&")
+}

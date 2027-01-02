@@ -1,0 +1,93 @@
+/// The last crash: read out of what that run left behind, and told on GitHub if the person wants to.
+namespace app
+
+/// Nothing in it names the person, their computers or what was on screen.
+@derive(Eq)
+pub struct Crash { pub why: str, pub lines: Vec<str> = [], pub about: str = "" }
+
+const CRASH_URL: str = "https://github.com/archcorsair/rex-blood/issues/new?template=crash.yml"
+const FRAMES_MAX: u64 = 24
+
+/// What the C library says before it gives up.
+priv const LAST_WORDS: [str; 6] = ["free(): ", "malloc(): ", "realloc(): ", "munmap_chunk(): ", "double free or corruption", "corrupted "]
+
+/// Reads the crash out of `said`, which is all that a run and its libraries wrote to stderr. Most of that may be anything, so only
+/// lines of a known form are taken. `about` is from `run_about`.
+fn crash_of(about: str, said: str) -> Option<Crash> {
+    let (why, lines, before): (str, Vec<str>, str) = ("", [], "")
+    for raw in said.split("\n") {
+        let l: str = raw.trim()
+        if l.starts_with("blood trap: ") || l.starts_with("blood crash: ") { why = model.clean_line(l); lines = []; continue }
+        if why.is_empty() {
+            if LAST_WORDS.find_index({ w => l.starts_with(w) }) is .Some(_) { before = model.clean_line(l) }
+            // A library in Rust. What it says may have a folder of this computer in it.
+            if l.starts_with("thread ") && l.contains(" panicked at ") { let at = l.split("/"); before = "panicked at ${model.clean_line(at[at.len() - 1])}" }
+        } else if l.starts_with("#") && lines.len() < FRAMES_MAX {
+            let words = l.split(" ")
+            if words.len() == 2 { lines.push("${words[0]} ${place_in(about, words[1])}") }
+        }
+    }
+    if why.is_empty() { return .None }
+    if !before.is_empty() { why = "$before\n$why" }
+    let head = about.split("\nmap ")
+    .Some(Crash { why, lines, about: head[0].trim().clone() })
+}
+
+/// An address as a library and how far into it, which is the same on every computer.
+priv fn place_in(about: str, addr: str) -> str {
+    let at = hex_number(addr)
+    for l in about.split("\n") {
+        let w = l.split(" ")
+        if w.len() == 4 && w[0] == "map" && at >= hex_number(w[1]) && at < hex_number(w[2]) { return "${w[3]}+0x${hex_text(at - hex_number(w[1]))}" }
+    }
+    "elsewhere"
+}
+
+priv fn hex_number(s: str) -> u64 { std.num.parse_u64_radix(s.replace("0x", ""), 16) ?? 0 }
+
+priv fn hex_text(n: u64) -> str {
+    let out = ""
+    let on = false
+    for i in 0u64..16 {
+        let d = (n >> (60 - i * 4)) & 15
+        if d > 0 || i == 15 { on = true }
+        if on { out.push("0123456789abcdef"[d..d + 1]) }
+    }
+    out
+}
+
+/// What `crash_of` has to know of a run: its versions, and where the program and its libraries are, from `/proc/self/maps`.
+fn run_about(versions: str, maps: str) -> str {
+    let all: Vec<(str, str, str)> = []
+    for l in maps.split("\n") {
+        let .Ok(at) = (try l.find("/")) else { continue }
+        let path = l[at..].clone().replace(" (deleted)", "")
+        let first = l.split(" ")[0].clone()
+        let range = first.split("-")
+        let name = std.path.file_name(path) ?? ""
+        // The program comes first. Of everything else only libraries count: the files a program reads are here too.
+        if range.len() != 2 || name.contains(" ") || (!all.is_empty() && all[0].0 != name && !name.contains(".so")) { continue }
+        if all.find_index({ x => x.0 == name }) is .Some(i) { all[i].2 = range[1].clone() } else { all.push((name.clone(), range[0].clone(), range[1].clone())) }
+    }
+    let out = versions.clone()
+    for x in all { out.push("\nmap ${x.1} ${x.2} ${x.0}") }
+    out
+}
+
+/// What a report says about the app and the computer.
+fn Ui.crash_about(u: Ui) -> str { "Rex Blood ${app_version()}${if u.system.is_empty() { "" } else { "\n${u.system}" }}" }
+
+fn Crash.face(_c: Crash) -> ToastFace { ToastFace { tone: .Fault, text: "Rex Blood crashed last time", note: "No personal data is shared in a crash report", button: "Report Crash" } }
+
+/// The page that has the report filled in. Nothing is public until the person submits it there.
+fn Crash.link(c: Crash) -> str {
+    let first = c.why.split("\n")
+    let short = first[first.len() - 1].replace("blood trap: ", "").replace("blood crash: ", "").split(": ")[0].split(" (")[0].clone()
+    if c.why.contains("blood crash: ") && !c.lines.is_empty() { let w = c.lines[0].split(" "); short.push(" in ${w[w.len() - 1].split("+")[0]}") }
+    let url = CRASH_URL.clone()
+    for (key, val) in [("title", "Crash: $short"), ("crash", "${c.why}\n${std.text.join(c.lines, "\n")}"), ("versions", c.about.clone())] {
+        url.push("&$key=")
+        std.enc.push_percent(mut url, val, .Component)
+    }
+    url
+}

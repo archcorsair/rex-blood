@@ -2,8 +2,8 @@
 Package {
     name: "app"
     entry: "app.main"
-    // For `std.os.Libc`, which the connection worker needs.
-    ffi: .Some { value: Ffi {} }
+    // For `std.os.Libc`, which the connection worker needs, and for what a crash says.
+    ffi: .Some { value: Ffi { symbols: ["dup2"] } }
     deps: [
         Dep { name: "model" }
         Dep { name: "rexapi" }

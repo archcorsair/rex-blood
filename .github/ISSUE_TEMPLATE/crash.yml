@@ -1,0 +1,24 @@
+name: Crash report
+description: Rex Blood closed by itself. After a crash, start it again and choose "Report Crash", which fills in most of this
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What were you doing?
+      description: Anything you remember helps, and "no idea" is fine too
+  - type: textarea
+    id: crash
+    attributes:
+      label: The crash
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: versions
+    attributes:
+      label: Debug info
+      description: Settings > About > Debug info > Copy. It has no names or addresses of your hosts
+      render: text
+    validations:
+      required: true

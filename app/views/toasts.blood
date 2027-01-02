@@ -29,13 +29,14 @@ priv fn Pop.next(p: Pop, want: Option<ToastFace>, now: u64, still: bool) -> Pop 
     Pop { face, spring: (Spring { to, ..p.spring }).step(secs, if to.x > 0.0 { POP_IN } else { POP_OUT }), last_ns: now }
 }
 
-/// What the upper toast says: a message for its time, or else how far a download is.
+/// What the upper toast says: a message for its time, or else that the app crashed, or how far a download is.
 fn Ui.said(u: Ui) -> Option<ToastFace> {
     if !u.toast.is_empty() {
         if u.toast == u.shell_fault { return .Some(ToastFace { tone: .Fault, text: u.toast.clone(), note: "Opened your default shell instead", button: "Settings" }) }
         if u.toast_link is .Some(l) && l.0 == u.toast { return .Some(ToastFace { text: u.toast.clone(), note: l.2.clone(), button: "Copy Link" }) }
         return .Some(ToastFace { text: u.toast.clone() })
     }
+    if u.crash is .Some(c) { return .Some(c.face()) }
     if u.slow_download() is .Some(i) { .Some(u.download_face(u.downloads[i])) } else { .None }
 }
 
@@ -100,7 +101,7 @@ fn ToastTone.tint(t: ToastTone, p: Palette) -> ui.Color {
 fn draw_toasts(u: Ui, mut v: ui.View<Msg>, strip: f32) {
     let up = u.tray_up() + u.guide_up()
     draw_pop(u, mut v, "update", u.pop_news, up, strip, .UpdateNext, .CloseUpdate)
-    let act: Msg = if !u.toast.is_empty() { if u.toast == u.shell_fault { .NotesRow("startup_command") } else { .CopyForward } } else if u.slow_download() is .Some(i) { .CancelDownload(u.downloads[i].call) } else { .Nothing }
+    let act: Msg = if !u.toast.is_empty() { if u.toast == u.shell_fault { .NotesRow("startup_command") } else { .CopyForward } } else if u.crash is .Some(_) { .ReportCrash } else if u.slow_download() is .Some(i) { .CancelDownload(u.downloads[i].call) } else { .Nothing }
     draw_pop(u, mut v, "toast", u.pop_said, up + u.pop_news.part() * (u.pop_news.face.height() + TOAST_GAP), strip, move act, .CloseToast)
 }
 

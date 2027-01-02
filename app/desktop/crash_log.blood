@@ -1,0 +1,91 @@
+/// Keeps what this run writes to stderr, as a crash gives its reason only there, and finds what an earlier run left behind.
+///
+/// A run has two files in the state folder's `runs`, named after its process: `.run` says what it is, `.err` is its stderr. Both go when
+/// it ends. Those of a process that is gone are from a crash, or from a run that was killed, which says nothing in `.err`.
+namespace app
+
+extern service StderrFd { fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2"; }
+
+/// A driver may write something for every frame.
+priv const SAID_MAX: u64 = 256 * 1024
+/// Graphics drivers are loaded with the first frames.
+priv const LOADED_NS: u64 = 3_000_000_000
+priv const SIZE_LOOK_NS: u64 = 60_000_000_000
+
+/// Without a path nothing is kept.
+struct CrashLog { path: str = "", versions: str = "", next_ns: u64 = 0, mapped: bool = false }
+
+priv fn runs_folder(state_dir: str) -> str { std.path.join(state_dir, "runs") }
+
+/// When a process started, which tells it from a later one with its number. Empty if there is none.
+priv fn born(pid: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
+    // The name before this may have spaces and brackets in it.
+    let parts = text.split(")")
+    let rest = parts[parts.len() - 1].split(" ")
+    if parts.len() > 1 && rest.len() > 20 { rest[20].clone() } else { "" }
+}
+
+/// The latest crash, once: what earlier runs left is gone afterwards.
+fn last_crash(state_dir: str) -> Option<Crash> needs { std.sys.Fs } {
+    let (found, newest): (Option<Crash>, i64) = (.None, 0)
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(runs_folder(state_dir)) ?? []
+    for e in entries {
+        let id = e.name.replace(".run", "").split("-")
+        if !e.name.ends_with(".run") || id.len() != 2 || born(id[0]) == id[1] { continue }
+        let path = std.path.join(runs_folder(state_dir), e.name.replace(".run", ""))
+        let when = match try std.sys.Fs.stat("$path.err") { .Ok(s) => s.modified.ns, .Err(_) => 0 }
+        if when >= newest && crash_of(read_file("$path.run"), read_file("$path.err")) is .Some(c) { found = .Some(c); newest = when }
+        std.sys.Fs.remove("$path.err") ?? ()
+        std.sys.Fs.remove("$path.run") ?? ()
+    }
+    found
+}
+
+/// Starts to keep this run's stderr. If that can't be done, everything stays as it is.
+fn CrashLog.open(state_dir: str, versions: str) -> CrashLog needs { std.sys.Clock, std.sys.Fs, std.sys.Process, StderrFd } {
+    let pid = "${std.sys.Process.pid()}"
+    let dir = runs_folder(state_dir)
+    std.sys.Fs.make_dir_all(state_dir) ?? ()
+    std.sys.Fs.create_dir_mode(dir, 448) ?? ()
+    let log = CrashLog { path: std.path.join(dir, "$pid-${born(pid)}"), versions: versions.clone(), next_ns: std.sys.Clock.now() + LOADED_NS }
+    if !log.note() { return CrashLog {} }
+    let .Ok(fd) = (try std.sys.Fs.open("${log.path}.err", .Append)) else { log.close(); return CrashLog {} }
+    let fine = log.show_on(pid) && (try StderrFd.dup2(fd.borrow().raw_fd(), 2)) is .Ok(_)
+    std.sys.Fs.close(move fd) ?? ()
+    if !fine { log.close(); return CrashLog {} }
+    log
+}
+
+/// Who started the app in a terminal goes on seeing there what it writes.
+priv fn CrashLog.show_on(log: CrashLog, pid: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let now = std.sys.Fs.read_link("/proc/self/fd/2") ?? "/dev/null"
+    if now == "/dev/null" || now.starts_with("socket:") { return true }
+    let cmd = std.sys.command("sh")
+    cmd.args = ["-c", "exec tail -n +1 -f --pid=\"$$1\" -- \"$$2\" >&2", "sh", pid.clone(), "${log.path}.err"]
+    let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: true }
+    let .Ok(child) = (try std.sys.spawn_io(cmd, how)) else { return false }
+    match child.detach() { .Ok(_) => true, .Err(e) => { let std.sys.IoDetachError { child: left, .. } = move e; left.abort(); false } }
+}
+
+/// Writes down what this run is and where its libraries are.
+priv fn CrashLog.note(log: CrashLog) -> bool needs { std.sys.Fs } { write_file("${log.path}.run", run_about(log.versions, std.sys.Fs.read_text("/proc/self/maps") ?? "")) }
+
+/// Called on every turn of the event loop.
+fn CrashLog.look(mut log: CrashLog, now: u64) needs { std.sys.Fs } {
+    if log.path.is_empty() || now < log.next_ns { return }
+    log.next_ns = now + SIZE_LOOK_NS
+    if !log.mapped { log.mapped = true; let _ = log.note() }
+    let .Ok(st) = (try std.sys.Fs.stat("${log.path}.err")) else { return }
+    if st.len <= SAID_MAX { return }
+    let .Ok(fd) = (try std.sys.Fs.open("${log.path}.err", .ReadWrite)) else { return }
+    std.sys.Fs.truncate(fd, 0) ?? ()
+    std.sys.Fs.close(move fd) ?? ()
+}
+
+/// This run ends as it should.
+fn CrashLog.close(log: CrashLog) needs { std.sys.Fs } {
+    if log.path.is_empty() { return }
+    std.sys.Fs.remove("${log.path}.err") ?? ()
+    std.sys.Fs.remove("${log.path}.run") ?? ()
+}

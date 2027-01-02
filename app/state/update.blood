@@ -350,12 +350,14 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .CloseForward(id) => { if !(u.overlay is .EditHost { .. }) { u.close_overlay() }; u.close_forward(id) }
         .CloseForwards(host) => { u.close_overlay(); u.close_forwards(host) }
         .CopyForward => { if u.toast_link is .Some(l) { u.out.push(.Copy(l.1.clone())) }; u.apply(.CloseToast) }
+        .ReportCrash => if std.mem.replace(mut u.crash, .None) is .Some(c) { u.out.push(.OpenUrl(c.link())); u.dirty = true }
         .ClearUploads(block) => u.clear_uploads(block)
         .CancelDownload(call) => u.drop_download(call)
         .UpdateNext => u.update_next()
         .CloseUpdate => { u.update.shown = false; u.update.asked = false; u.update.go_on = false; u.update.why = ""; u.dirty = true }
         .CloseToast => {
-            if u.toast.is_empty() { for d in mut u.downloads { d.hidden = true } }
+            // What is on screen goes, not what comes after it.
+            if u.toast.is_empty() { if u.crash is .Some(_) { u.crash = .None } else { for d in mut u.downloads { d.hidden = true } } }
             u.toast = ""
             u.toast_seen = ""
             u.dirty = true

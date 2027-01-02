@@ -333,6 +333,7 @@ fn open_scene(mut u: Ui, name: str) {
         "updated" => { u.update.step = .Installing; u.take_update(.OnDisk("9.0.0")) }
         "up-to-date" => { u.update.asked = true; u.take_update(.Newest { version: VERSION, way: .Page }) }
         "just-updated" => u.say_updated()
+        "crashed" => u.crash = .Some(Crash { why: "blood crash: SIGSEGV (signal 11) addr=0x10" })
         "whats-new" => { u.calm = true; u.apply(.Do(.WhatsNew)); u.take_update(.Notes { of: VERSION, list: demo_notes() }) }
         "whats-new-before" => { open_scene(mut u, "whats-new"); u.read_notes(1) }
         "whats-new-update" => { u.update = Updates { own: true }; u.take_update(.Newest { version: "0.0.4", way: .Install }); u.calm = true; u.apply(.Do(.WhatsNew)); u.take_update(.Notes { of: "0.0.4", list: demo_notes() }); u.apply(.CloseUpdate) }

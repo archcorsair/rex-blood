@@ -1,7 +1,7 @@
 /// The program with a window: the event loop over real servers.
 namespace app
 
-pub bundle Desk = { ui.WindowHost, ui.LinuxHost, ui.WaylandHost, std.sys.Env, std.sys.Stdio }
+pub bundle Desk = { ui.WindowHost, ui.LinuxHost, ui.WaylandHost, StderrFd, std.sys.Env, std.sys.Stdio }
 
 pub struct Options {
     pub demo: bool = false, pub host: str = "", pub w: f32 = 0.0, pub h: f32 = 0.0, pub scheme: Option<settings.Scheme> = .None, pub errand: Option<Errand> = .None
@@ -146,6 +146,8 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
     let reels = try { Reels.open(mut win)? } catch {
         _ => { std.sys.Stdio.eprintln("rex-blood: can't start the worker for animations."); client.close(); worker.close(); up.close(); return 1 }
     }
+    u.crash = last_crash(state_dir)
+    let log = CrashLog.open(state_dir, u.crash_about())
     let w = Wires { client, worker }
     let l = Live { ctx: ctx.clone(), saved: hosts.HostList.load(ctx) }
     u.hosts_note = l.saved.note.clone()
@@ -197,6 +199,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         desk.drain(mut u)
         let _ = cfg.look(mut u, now)
         u.keep_startup(state_dir)
+        log.look(now)
         l.follow_agent(mut u, mut w)
         files.read_on(mut l, mut u, mut w, mut win)
         let sending = l.send_drops(mut u, mut w)
@@ -281,6 +284,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
     client.close()
     worker.close()
     up.close()
+    log.close()
     0
 }
 

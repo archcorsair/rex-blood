@@ -39,6 +39,9 @@ What people who use the app notice. Each section becomes the text of its release
 - **Cursor effects**
   - Let the cursor glide, or draw a trail, a comet's tail or a rainbow behind it, in Settings under `Terminal`
   - Click in the little terminal there to try them
+- **Crash reports**
+  - If Rex Blood ever crashes, it offers to report that the next time you start it, and the GitHub issue is already filled in
+  - Nothing from your terminals is in it, and nothing is posted until you submit it
 - **Copy mode shortcuts**
   - Change the keys of copy mode in your `init.lua`
 
