@@ -71,7 +71,8 @@ To update: copy the new tag over these folders, reapply the list below, run ever
   resize was drawn inside `poll_window`; `poll_window` gains `live`, and the runner turns it off on Linux for a window
   with an `on_change`, which got no resizes there before. On X11 all of it is in `linux/chrome_x11.h`: Motif hints hide the
   desktop's title bar, and the window manager moves, resizes and maximizes the window. `WindowState.square` says that the
-  corners are never round there.
+  corners are never round there. A Wayland window that was shown maximized gets back the size it had before (`own_w`, `own_h`),
+  where the compositor leaves the size up to it.
 - **Font fallback and color emoji.** New `linux/fonts_linux.h`, shared by `text_linux.c` (draws) and `wgpu_linux.c`
   (measures). A character the run's face lacks comes from the first installed font Fontconfig's sort gives for the face's
   style, and an emoji from a color font; upstream has DejaVu Sans only and draws no color. Runs are split per font,

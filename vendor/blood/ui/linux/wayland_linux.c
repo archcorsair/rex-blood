@@ -1214,6 +1214,15 @@ static void surf_configure(void *d, struct xdg_surface *xs, uint32_t ser) {
     if (s->acked_full != s->pending_full) s->fullscreen = s->acked_full = s->pending_full;
     s->configured = true;
     if (s->state != s->pending_state) {
+        // The compositor knows no size to go back to for a window that was shown maximized, and leaves it up to us.
+        if (s->state == 0u) {
+            float us = ui_scale_of(s);
+            s->own_w = s->surf_w ? s->surf_w : (uint32_t)fmaxf(roundf((float)s->w_pt * us), 1.0f);
+            s->own_h = s->surf_h ? s->surf_h : (uint32_t)fmaxf(roundf((float)s->h_pt * us), 1.0f);
+        } else if (s->pending_state == 0u && (s->pending_w <= 0 || s->pending_h <= 0)) {
+            s->pending_w = (int32_t)s->own_w;
+            s->pending_h = (int32_t)s->own_h;
+        }
         s->state = s->pending_state;
         if (s->gpu) window_news(s);
     }

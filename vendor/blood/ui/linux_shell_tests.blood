@@ -9256,11 +9256,12 @@ static HostEvent ev[16];
 static uint64_t got(void) { return drain_events(&s, 0, ev, 16); }
 static uint32_t live_calls;
 static uint64_t live(uint64_t, const HostEvent *, uint64_t) { live_calls++; return 1u; }
-static void configure(const uint32_t *states, size_t n) {
+static void configure_at(int32_t w, int32_t h, const uint32_t *states, size_t n) {
     struct wl_array a = { .size = n * 4u, .data = (void *)(uintptr_t)states };
-    top_configure(&s, NULL, 1200, 800, &a);
+    top_configure(&s, NULL, w, h, &a);
     surf_configure(&s, (struct xdg_surface *)&wm, 1u);
 }
+static void configure(const uint32_t *states, size_t n) { configure_at(1200, 800, states, n); }
 static uint32_t flags(void) {
     UiDisplayMetrics m;
     assert(blood_ui_window_display(g_h, &m, 1) == 1u);
@@ -9338,6 +9339,13 @@ int main(void) {
     assert(got() == 1 && ev[0].kind == EV_RESIZE);
     configure(maxed, 2);
     assert(got() == 0);
+    // KWin leaves the size up to a window that was shown maximized: it has the one from before.
+    configure_at(1900, 1000, maxed, 2);
+    assert(s.w_pt == 950u && s.h_pt == 500u);
+    configure_at(0, 0, NULL, 0);
+    assert(s.w_pt == 600u && s.h_pt == 400u);
+    configure(maxed, 2);
+    (void)got();
 
     // A resize drawn while polling stays between the host and the scene; a new state reaches the app.
     s.told_live = false;

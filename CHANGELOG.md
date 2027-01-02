@@ -59,6 +59,8 @@ What people who use the app notice. Each section becomes the text of its release
   - Only works for terminals you open from now on
 - **Title bar buttons on Plasma**
   - Moving them in System Settings needed an app restart, now they move right away
+- **Windows that start maximized**
+  - Un-maximizing one left it as big as your screen, now it gets its old size back
 - **Notifications show up once**
   - With more than one window open, each of them sent the same one
 - **New SSH hosts always ask about their key**

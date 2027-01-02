@@ -221,6 +221,7 @@ typedef struct LinuxShell {
     struct wp_fractional_scale_v1 *frac;
     uint32_t              frac_120;       // the compositor's scale in 120ths; 0 leaves it to the outputs
     uint32_t              surf_w, surf_h; // the size it asked for, surface-local; 0 follows w_pt and h_pt
+    uint32_t              own_w, own_h; // the size it had before it was maximized, fullscreen or tiled
     uint32_t              buf_w, buf_h;   // the buffer that makes, once frac_120 is known
     struct xdg_surface   *xdg_surf;
     struct xdg_toplevel  *xdg_top;
