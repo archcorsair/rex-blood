@@ -117,7 +117,8 @@ The app and GitHub's page load them from the branch `media`. None of them is in 
 2. Film it, dark and light: `--film DIR --take note-quick --theme dark --every 2`
 3. Turn each into a lossless animated WebP with 30 frames a second: `ffmpeg -framerate 30 -pattern_type glob -i 'DIR/f*.png' -c:v libwebp_anim
    -lossless 1 -quality 90 -compression_level 6 -loop 0 -pix_fmt bgra quick-dark.webp`
-   Aim for 1 MB, and stay below 4. Lossy frames or a width of 1080 help with one that is bigger
+   Aim for 1 MB, and stay below 4. A width of 1080, colors rounded to steps of 3, or lossy frames help with one that is bigger. The app
+   can't read lossy frames with see-through parts, so each lossy one has to be a whole picture (`kmax=1` in Pillow)
 4. Before the tag, push `quick-dark.webp` and `quick-light.webp` to the branch `media`, in a folder with the version as its name. Until the
    version has its number the app looks for them in the folder `next`
 5. Remove the drawing again once its files are out. The one of `quick` stays as an example
