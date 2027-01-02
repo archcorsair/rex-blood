@@ -198,6 +198,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         let sending = l.send_drops(mut u, mut w)
         l.save_downloads(mut u)
         l.show_wanted(mut u)
+        l.show_key(mut u)
         u.mind_own_tab()
         l.retry(mut u, mut w, now)
         u.set_wall((std.time.wall_ns() / 1_000_000_000).to_u64())

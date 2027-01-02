@@ -311,10 +311,8 @@ fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event,
         .TunnelEnded(f) => l.on_tunnel_end(mut u, mut w, job, f, now)
         .KeyOffered(offer) => {
             let .Some(i) = l.keys.find_index({ k => k.job == job }) else { return }
-            let host = l.keys[i].host.clone()
-            let o = Overlay.TrustKey { host, name: model.clean_line(offer.name), key_type: model.clean_line(offer.key_type), print: model.clean_line(offer.fingerprint) }
             l.keys[i].offer = .Some(offer)
-            if u.overlay is .None | .AddHost { .. } | .Settings { u.open(o) }
+            l.show_key(mut u)
         }
         .KeyTrusted => {
             let .Some(i) = l.keys.find_index({ k => k.job == job }) else { return }
@@ -345,6 +343,15 @@ fn Live.on_host_event(mut l: Live, mut u: Ui, mut w: Wires, move e: hosts.Event,
         .Agent(look) => if l.agent == .Some(job) { l.agent = .None; u.took_agent(look) }
         .Server(news) => l.on_server_news(mut u, mut w, job, news)
     }
+}
+
+/// Asks about the next key nobody was asked about yet, once nothing else is open.
+fn Live.show_key(mut l: Live, mut u: Ui) {
+    if !(u.overlay is .None | .AddHost { .. } | .Settings) || u.recording is .Some(_) || !(u.grab is .None) || u.dragging() { return }
+    let .Some(i) = l.keys.find_index({ k => k.offer is .Some(_) && !k.shown }) else { return }
+    let .Some(offer) = l.keys[i].offer.clone() else { return }
+    l.keys[i].shown = true
+    u.open(.TrustKey { host: l.keys[i].host.clone(), name: model.clean_line(offer.name), key_type: model.clean_line(offer.key_type), print: model.clean_line(offer.fingerprint) })
 }
 
 fn Live.on_tunnel_end(mut l: Live, mut u: Ui, mut w: Wires, job: u64, f: hosts.Failure, now: u64) needs { hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix } {

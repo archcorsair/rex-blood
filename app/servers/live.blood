@@ -141,7 +141,7 @@ struct Want {
 }
 
 /// A key being fetched, shown or accepted for one host.
-struct KeyJob { job: u64, host: str, offer: Option<hosts.KeyOffer> = .None, mine: bool = false }
+struct KeyJob { job: u64, host: str, offer: Option<hosts.KeyOffer> = .None, shown: bool = false, mine: bool = false }
 
 /// Who wants a connection: the app itself, or the person, who then may be asked something. `Asking` puts the login's questions to them.
 @derive(Copy, Eq)
