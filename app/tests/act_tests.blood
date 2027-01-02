@@ -1100,7 +1100,11 @@ test "tabs selected with Ctrl or Shift are moved, sent and closed together, and 
     r.settle()
     assert r.order("harbor") == "t1 t4" && r.order("tide").ends_with(" t2 t3") && r.u.m.session == "harbor"
     let there = r.order("tide")
+    // More than one asks, even when nothing runs in them.
+    r.u.cfg.confirm_close = .Auto
+    for t in r.u.picked() { if r.u.tab_of(t.0, t.1, t.2) is .Some(tab) { for b in tab.blocks() { r.u.m.set_exit(t.0, b, 0) } } }
     r.u.apply(.Do(.CloseTab))
+    assert r.u.overlay is .Confirm { running, .. } && running == 0
     assert r.u.overlay is .Confirm { what: .Tabs(all), .. } && all.len() == 2
     r.u.apply(.Go)
     r.settle()

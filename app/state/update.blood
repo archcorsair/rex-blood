@@ -738,7 +738,8 @@ pub fn Ui.ask_close(mut u: Ui, t: Target) {
     if t is .OtherTabs { .. } | .OtherPanes { .. } && u.others(t).is_empty() { return }
     let (n, name) = u.running(t)
     // A host doesn't come back with Undo Close, so it always asks.
-    let ask = t is .Host(_) | .Tailnet | .Device { .. } | .Theme(_) || match u.cfg.confirm_close { .Always => true, .Never => false, .Auto => n > 0 }
+    let many = t is .Tabs(_) || t is .OtherTabs { .. } && u.others(t).len() > 1
+    let ask = t is .Host(_) | .Tailnet | .Device { .. } | .Theme(_) || match u.cfg.confirm_close { .Always => true, .Never => false, .Auto => many || n > 0 }
     if ask { u.open(.Confirm { what: t.clone(), running: n, name }) } else { u.close_now(t) }
 }
 

@@ -30,6 +30,8 @@ What people who use the app notice. Each section becomes the text of its release
   - See new features in action, right below their description
 - **Menu for selected tabs**
   - Right-click selected tabs and the menu shows how many there are
+- **Closing several tabs asks first**
+  - Also when nothing is running in them, unless `Ask before closing` is set to `Never`
 
 ### Fixed
 

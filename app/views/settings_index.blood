@@ -46,7 +46,7 @@ const SETTING_ROWS: [SettingRow; 78] = [
     SettingRow { page: .Terminal, group: "Shell", key: "startup_command", name: "Startup command", note: "For new tabs, splits and sessions on this computer", more: "shell default bash zsh fish login launch" }
     SettingRow { page: .Terminal, group: "Shell", key: "startup_custom", name: "Custom command", note: "With its arguments. Quotes keep words together", more: "startup shell program executable" }
     SettingRow { page: .Terminal, group: "New Sessions", key: "session_folder", name: "Folder for new sessions", note: "A full path. On this computer ~ works too", more: "directory" }
-    SettingRow { page: .Behavior, group: "Closing", key: "confirm_close", name: "Ask before closing", note: "Auto asks when a program is running", more: "always never" }
+    SettingRow { page: .Behavior, group: "Closing", key: "confirm_close", name: "Ask before closing", note: "Auto asks for a running program or several tabs", more: "always never" }
     SettingRow { page: .Behavior, group: "Closing", key: "closing_last_tab", name: "Closing last tab", note: "Close the session with it, or keep it with no tabs", more: "empty exit" }
     SettingRow { page: .Behavior, group: "Closing", key: "undo_close", name: "Undo Close", note: "How long something you closed can come back", more: "reopen" }
     SettingRow { page: .Behavior, group: "Panes", key: "focus_follows_mouse", name: "Focus follows mouse", note: "Focus a pane by moving the pointer over it, without clicking", more: "hover" }
