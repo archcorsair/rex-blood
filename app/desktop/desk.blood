@@ -509,9 +509,10 @@ pub fn Ui.take_look(mut u: Ui, l: DeskLook) {
     // The window binds the font on its next turn.
     u.desk_mono = l.mono.clone()
     if l.buttons is .Some(b) { u.take_buttons(b) }
-    if u.desk_dark == dark && u.desk_accent == l.accent && u.calm == calm { return }
+    let accent = if l.plasma_accent is .Some(_) { l.plasma_accent } else { l.accent }
+    if u.desk_dark == dark && u.desk_accent == accent && u.calm == calm { return }
     u.desk_dark = dark
-    u.desk_accent = l.accent
+    u.desk_accent = accent
     u.calm = calm
     u.repaint()
 }

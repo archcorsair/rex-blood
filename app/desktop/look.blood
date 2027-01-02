@@ -6,6 +6,9 @@ namespace app
 pub struct DeskLook {
     pub dark: Option<bool> = .None
     pub accent: Option<u32> = .None
+    /// The one picked in Plasma's settings. Its portal gives the background of selected text for it, which a color scheme can have far
+    /// darker.
+    pub plasma_accent: Option<u32> = .None
     pub calm: Option<bool> = .None
     /// GNOME's switch for all animations, which is not its setting for less motion.
     pub still: bool = false
@@ -37,6 +40,20 @@ pub fn DeskLook.take(mut d: DeskLook, space: str, key: str, v: dbus.Value) {
     // Plasma has no reduced-motion setting; animations at zero speed mean the same.
     if space == "org.kde.kdeglobals.KDE" && key == "AnimationDurationFactor" { d.calm = .Some((std.num.parse_f64(t) ?? 1.0) <= 0.0) }
     if space == "org.kde.kdeglobals.General" && key == "fixed" { d.mono = model.clean_line(t.split(",")[0]) }
+    if space == "org.kde.kdeglobals.General" && key == "AccentColor" { d.plasma_accent = plasma_color(t) }
+}
+
+/// A color as Plasma writes it, such as `61,174,233`. Without one there is no text.
+priv fn plasma_color(s: str) -> Option<u32> {
+    let parts = s.split(",")
+    if parts.len() < 3 { return .None }
+    let out: u32 = 0
+    for i in 0..3 {
+        let n = std.num.parse_u64_radix(parts[i].trim(), 10) ?? 256
+        if n > 255 { return .None }
+        out = (out << 8) | n.to_u32()
+    }
+    .Some(out)
 }
 
 /// The family in a font as GNOME writes it, such as `Fira Code Semi-Bold 11`. The size and the style

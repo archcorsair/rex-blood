@@ -39,6 +39,11 @@ test "the desktop's look is read from the portal's answer" {
     d.take("org.freedesktop.appearance", "accent-color", dbus.Value.Entry([dbus.Value.Real(-1.0), dbus.Value.Real(0.0), dbus.Value.Real(0.0)]))
     assert d.accent is .None
     d.take_all([dbus.Value.Num(4)])
+    // Plasma's portal says the color of selected text is the accent. The one picked is in its own settings.
+    for x in [("121,85,170", Option<u32>.Some(0x7955AA)), ("", .None), ("121,85", .None), ("300,0,0", .None)] {
+        d.take("org.kde.kdeglobals.General", "AccentColor", dbus.Value.Text(x.0.clone()))
+        assert d.plasma_accent == x.1
+    }
 }
 
 test "a notification shows a program's text as written" {

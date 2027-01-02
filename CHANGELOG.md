@@ -40,6 +40,8 @@ What people who use the app notice. Each section becomes the text of its release
 
 ### Fixed
 
+- **Accent color on Plasma**
+  - Some color schemes made the app's accent color far too dark, it's the one from your Plasma settings now
 - **Startup commands come back after a server restart**
   - Commands with arguments, like `fish --login`, came back as your default shell, fixed now
   - Only works for terminals you open from now on
