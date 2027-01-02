@@ -28,6 +28,8 @@ What people who use the app notice. Each section becomes the text of its release
 
 - **Animations in What's New**
   - See new features in action, right below their description
+- **Menu for selected tabs**
+  - Right-click selected tabs and the menu shows how many there are
 
 ### Fixed
 

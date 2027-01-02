@@ -5,6 +5,8 @@ const MENU_ROW: f32 = 29.0
 const MENU_W: f32 = 232.0
 /// Room for the main menu's search field.
 const MENU_HEAD: f32 = 40.0
+/// Room for how many tabs a menu is about.
+const COUNT_H: f32 = 28.0
 /// A menu whose lines scroll.
 const LONG_W: f32 = 300.0
 /// How long the pointer rests on a line before its submenu opens, and before an open one gives way. The
@@ -415,7 +417,9 @@ fn draw_menu(u: Ui, mut v: ui.View<Msg>, of: MenuFor, px: f32, py: f32, sel: i64
         let items = menu_level(u, of, path[..level], query)
         let lit: i64 = if level < path.len() { path[level].to_i64() } else { sel }
         let long = u.has_long(of)
-        let head: f32 = if level == 0 && (of is .Main || long) { MENU_HEAD } else { 0.0 }
+        // Said once for all lines, so that each of them needn't say how many.
+        let count: u64 = if level == 0 && of is .Tabs { u.picked().len() } else { 0 }
+        let head: f32 = if level == 0 && (of is .Main || long) { MENU_HEAD } else if count > 0 { COUNT_H } else { 0.0 }
         let marks = items.any({ it => it.icon is .Some(_) || it.on })
         let inset: f32 = if marks { 34.0 } else { 10.0 }
         // A search can find more than fits. The arrow keys bring the rest into view.
@@ -444,7 +448,12 @@ fn draw_menu(u: Ui, mut v: ui.View<Msg>, of: MenuFor, px: f32, py: f32, sel: i64
         let up = !u.on_settings && bar.y > 0.0 && py >= bar.y
         let y = std.f32.round(std.f32.max(6.0, std.f32.min(if level > 0 { from_y - 6.0 } else if up { bar.y - h } else { py }, u.h - h - 8.0)))
         raised(u, mut v, sheet_key(level), x, y, w, h, 10.0) { mut v =>
-            if head > 0.0 { field_box(u, mut v, 6.0, 6.0, w - 14.0, 30.0, "Search", query, TEXT_PT, true) }
+            if count > 0 {
+                let st = v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.sheet, p.accent, if p.dark { 0.24 } else { 0.16 })), radii: .Some(ui.CornerRadii.new(9.0, 9.0, 0.0, 0.0)) })
+                at(mut v, "count", 1.0, 1.0, w - 2.0, COUNT_H - 1.0, st) { mut v =>
+                    center(mut v, "c") { mut v => v.text_box("t", "$count Tabs Selected", .Fill, .Hug, middle_ink(mut v, SMALL_PT, ui.FACE_MEDIUM, p.text)) }
+                }
+            } else if head > 0.0 { field_box(u, mut v, 6.0, 6.0, w - 14.0, 30.0, "Search", query, TEXT_PT, true) }
             at(mut v, "body", 0.0, head, w - 2.0, h - head - 2.0, ui.StyleId.none()) { mut v =>
                 v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 5.0, top: 5.0, right: 5.0, bottom: 0.0 } }) { mut v =>
                     if items.is_empty() { v.stack("none", ui.Box.fixed(w - 12.0, MENU_ROW)) { mut v => at(mut v, "t", 10.0, 5.0, w - 32.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "l", if long { "Nothing matches." } else { "No command matches." }, TEXT_PT, ui.FACE_REGULAR, p.text_2) } } }
