@@ -6,7 +6,7 @@ namespace app
 
 const NOTE_W: f32 = 720.0
 /// Their names, how many seconds each has, and its height: 240, or 210 for the one over a version.
-priv const PICTURES: [(str, f32, f32); 3] = [("quick", 6.4, 240.0), ("several", 8.4, 240.0), ("tray", 7.2, 240.0)]
+priv const PICTURES: [(str, f32, f32); 1] = [("quick", 6.4, 240.0)]
 
 /// How long the picture `name` goes on, and how high it is.
 fn picture_size(name: str) -> Option<(f32, f32)> {
@@ -18,28 +18,21 @@ fn picture_size(name: str) -> Option<(f32, f32)> {
 fn draw_note(u: Ui, mut v: ui.View<Msg>, name: str, t: f32, h: f32) {
     let p = u.pal
     at(mut v, "page", 0.0, 0.0, NOTE_W, h, v.style(ui.Style { bg: .Some(p.ground), clip_children: true })) { mut v =>
-        // One that ends elsewhere goes, and the start comes.
-        let gone: f32 = 0.0
-        match name {
-            "several" => { note_several(u, mut v, t, p); gone = between_times(t, 7.95, 8.15, 0.2) }
-            "tray" => { note_tray(u, mut v, t, p); gone = between_times(t, 6.7, 6.95, 0.2) }
-            _ => note_quick(u, mut v, t, p)
-        }
-        if gone > 0.0 { at(mut v, "gone", 0.0, 0.0, NOTE_W, h, v.style(ui.Style { overlay: true, bg: .Some(p.ground.with_alpha(gone)) })) { mut v => v.decorative() } }
+        if name == "quick" { note_quick(u, mut v, t, p) }
     }
 }
 
 /// From 0 to 1 and back: up at `a`, down at `b`.
-fn between_times(t: f32, a: f32, b: f32, pace: f32) -> f32 { eased((t - a) / pace) - eased((t - b) / pace) }
+priv fn between_times(t: f32, a: f32, b: f32, pace: f32) -> f32 { eased((t - a) / pace) - eased((t - b) / pace) }
 
 /// How far something is that started `t` seconds ago and slows down into its place, as the app's own windows and panes do.
-fn settled(t: f32) -> f32 { let x = 16.0 * std.f32.max(t, 0.0); 1.0 - (1.0 + x) * std.f32.exp(-x) }
+priv fn settled(t: f32) -> f32 { let x = 16.0 * std.f32.max(t, 0.0); 1.0 - (1.0 + x) * std.f32.exp(-x) }
 
 /// The first `k` of a text, as far as it is typed.
 priv fn so_far(s: str, k: f32) -> str { s[..(s.len().to_f32() * part(k)).to_u64()].clone() }
 
 /// Writes in the terminal's font and returns where it ends.
-fn mono(u: Ui, mut v: ui.View<Msg>, x: f32, y: f32, s: str, ink: ui.Color) -> f32 {
+priv fn mono(u: Ui, mut v: ui.View<Msg>, x: f32, y: f32, s: str, ink: ui.Color) -> f32 {
     let font = ui.Font { size_pt: 12.0, face: u.fonts.mono, explicit_face: true }
     let w = v.measure_text(s, font)
     if !s.is_empty() {
@@ -62,7 +55,7 @@ priv const SHELL: str = "~/code/harbor ❯ "
 priv fn caret(mut v: ui.View<Msg>, x: f32, y: f32, ink: ui.Color) { at(mut v, "caret", x + 1.0, y + 1.0, 7.0, 15.0, v.style(ui.Style { bg: .Some(ink) })) { mut v => v.decorative() } }
 
 /// A key of the keyboard, which goes down a little with `down`.
-fn keycap(mut v: ui.View<Msg>, x: f32, y: f32, name: str, down: f32, p: Palette) -> f32 {
+priv fn keycap(mut v: ui.View<Msg>, x: f32, y: f32, name: str, down: f32, p: Palette) -> f32 {
     let w = std.f32.max(34.0, line_width(mut v, name, TEXT_PT, ui.FACE_MEDIUM) + 22.0)
     let bg = ui.Color.over_srgb(p.raised, p.accent, down)
     at(mut v, "key$name", x, y + 2.0 * down, w, 32.0, v.style(ui.Style { overlay: true, bg: .Some(bg), radius: 8.0, border: .Some(ui.Color.over_srgb(p.raised_edge, p.accent, down)), border_w: 1.0, shadow_blur: 10.0 - 6.0 * down, shadow_dy: 3.0 - 2.0 * down, shadow_alpha: if p.dark { 0.5 } else { 0.18 } })) { mut v =>
@@ -80,7 +73,7 @@ priv fn other_window(mut v: ui.View<Msg>, key: str, r: model.Rect, name: str, p:
 }
 
 /// Rows of text too small to read, `n` of them.
-fn small_lines(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, n: u64, step: f32, from: u64, p: Palette) {
+priv fn small_lines(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, n: u64, step: f32, from: u64, p: Palette) {
     let wide: [f32; 7] = [0.9, 0.62, 0.78, 0.4, 0.95, 0.55, 0.7]
     for i in 0..n {
         let ink = ui.Color.over_srgb(p.pane, if (i + from) % 4 == 1 { p.accent } else { p.text }, 0.2)
@@ -89,7 +82,7 @@ fn small_lines(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, n: u64, st
 }
 
 /// A pane with the name of its program. What is in it goes on top.
-fn named_pane(mut v: ui.View<Msg>, key: str, r: model.Rect, program: str, name: str, focused: bool, p: Palette, body: |mut ui.View<Msg>| -> ()) {
+priv fn named_pane(mut v: ui.View<Msg>, key: str, r: model.Rect, program: str, name: str, focused: bool, p: Palette, body: |mut ui.View<Msg>| -> ()) {
     let ground = if focused { p.pane } else { p.pane_idle }
     at(mut v, key, r.x, r.y, r.w, r.h, v.style(ui.Style { bg: .Some(ground), radius: PANE_R, border: .Some(if focused { p.pane_edge } else { p.pane_edge_idle }), border_w: 1.0, clip_children: true })) { mut v =>
         at(mut v, "icon", 10.0, 9.0, 14.0, 14.0, ui.StyleId.none()) { mut v => icon(mut v, "g", badge(program).icon, 14.0, p.text, 1.5) }
@@ -132,16 +125,3 @@ priv fn note_quick(u: Ui, mut v: ui.View<Msg>, t: f32, p: Palette) {
     let x2 = keycap(mut v, x, 198.0, "Shift", down, p)
     let _ = keycap(mut v, x2, 198.0, "Q", down, p)
 }
-
-/// The pointer's way through places, each with the second at which it gets there.
-fn way(t: f32, stops: [(f32, f32, f32)], pace: f32) -> (f32, f32) {
-    let (x, y) = (stops[0].1, stops[0].2)
-    for i in 1..stops.len() {
-        let k = eased((t - stops[i].0 + pace) / pace)
-        x += (stops[i].1 - stops[i - 1].1) * k
-        y += (stops[i].2 - stops[i - 1].2) * k
-    }
-    (x, y)
-}
-
-fn hand(u: Ui, mut v: ui.View<Msg>, at_: (f32, f32), held: f32) { draw_ptr(u, mut v, Ptr { x: at_.0, y: at_.1, held, shape: .Default }) }

@@ -8,7 +8,7 @@ pub struct FilmOptions { pub dir: str, pub take: str = "demo", pub dark: bool = 
 
 /// The pointer in the film: its place, how far a button is down, and its shape.
 @derive(Copy)
-pub struct Ptr { x: f32, y: f32, held: f32, shape: ui.PointerCursor, card: u8 = 0, carries: bool = false, hidden: bool = false }
+pub struct Ptr { x: f32, y: f32, held: f32, shape: ui.PointerCursor }
 
 /// Something a program prints at a frame.
 struct Feed { at: u64, block: str, text: str }
@@ -20,12 +20,12 @@ const FILM_SHIFT: u32 = 2
 
 /// `n` is the frame, `bad` what the script could not find. `hide` leaves out the pointer, `quiet` stops the agent's clock,
 /// and frames before `first` are not drawn.
-linear struct Film { u: Ui, d: Demo, w: Win, o: FilmOptions, now: u64, n: u64 = 0, x: f32, y: f32, down: bool = false, held: f32 = 0.0, feeds: Vec<Feed> = [], hide: bool = false, card: u8 = 0, carries: bool = false, quiet: bool = false, first: u64 = 0, marks: Vec<str> = [], bad: Vec<str> = [] }
+linear struct Film { u: Ui, d: Demo, w: Win, o: FilmOptions, now: u64, n: u64 = 0, x: f32, y: f32, down: bool = false, held: f32 = 0.0, feeds: Vec<Feed> = [], hide: bool = false, quiet: bool = false, first: u64 = 0, marks: Vec<str> = [], bad: Vec<str> = [] }
 
 pub fn run_film(move o: FilmOptions) -> u8 needs { ui.WindowHost, ui.LinuxHost, std.sys.Stdio } {
-    if o.take.starts_with("note-") && take_of(o.take) is .None { let (secs, h) = picture_size(o.take["note-".len()..]) ?? return 1; return film_picture(o, secs, h) }
+    if o.take.starts_with("note-") { let (secs, h) = picture_size(o.take["note-".len()..]) ?? return 1; return film_picture(o, secs, h) }
     let clip = clip_of(o.take)
-    let (width, height, side, tab): (f32, f32, bool, str) = if clip is .Some(c) { (c.0, c.1, c.2, c.3.clone()) } else if take_of(o.take) is .Some(c) { (c.0, c.1, c.2 is .Side, c.3.clone()) } else { (1280.0, 720.0, true, "") }
+    let (width, height, side, tab): (f32, f32, bool, str) = if clip is .Some(c) { (c.0, c.1, c.2, c.3.clone()) } else { (1280.0, 720.0, true, "") }
     let u = Ui.new(width, height)
     u.cfg.scheme = if o.dark { .Dark } else { .Light }
     u.cfg.tabs = if side { .Side } else { .Top }
@@ -42,11 +42,11 @@ pub fn run_film(move o: FilmOptions) -> u8 needs { ui.WindowHost, ui.LinuxHost, 
     // Two panes leave room for a third one.
     if clip is .None { for h in mut u.m.hosts { for s in mut h.sessions { for t in mut s.tabs { if t.id == "t1" { take_out(mut t, "a2") } } } } }
     let f = Film { u, d: Demo {}, w, o, now: FILM_START, x: 980.0, y: 610.0 }
-    if clip is .Some(_) { f.clip(tab) } else if take_of(f.o.take) is .Some(_) { f.picture(tab) } else if f.o.take == "header" { f.header() } else { f.story() }
+    if clip is .Some(_) { f.clip(tab) } else if f.o.take == "header" { f.header() } else { f.story() }
     std.sys.Stdio.eprintln("${f.n} frames: ${std.text.join(f.marks, ", ")}")
     for b in f.bad { std.sys.Stdio.eprintln("rex-blood: $b") }
     let code: u8 = if f.bad.is_empty() { 0 } else { 1 }
-    let Film { u: _, d: _, w: win, o: _, now: _, n: _, x: _, y: _, down: _, held: _, feeds: _, hide: _, card: _, carries: _, quiet: _, first: _, marks: _, bad: _ } = move f
+    let Film { u: _, d: _, w: win, o: _, now: _, n: _, x: _, y: _, down: _, held: _, feeds: _, hide: _, quiet: _, first: _, marks: _, bad: _ } = move f
     win.close()
     code
 }
@@ -69,8 +69,7 @@ fn Film.frame(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
     f.held = f.held + ((if f.down { 1.0f32 } else { 0.0f32 }) - f.held) * 0.3
     // The film's pointer stays while it types.
     f.u.typed = false
-    f.u.ptr = if f.hide && f.card == 0 { .None } else { .Some(Ptr { x: f.x, y: f.y, held: f.held, shape: if f.over_card() || f.carries { .Default } else { f.u.cursor() }, card: f.card, carries: f.carries, hidden: f.hide }) }
-    if f.carries { f.u.drop_on = f.u.taker_at(f.x, f.y, true); f.u.dirty = true }
+    f.u.ptr = if f.hide { .None } else { .Some(Ptr { x: f.x, y: f.y, held: f.held, shape: f.u.cursor() }) }
     let _ = f.w.sh.route_event_with(ui.engine.HostEvent { kind: ui.engine.EV_TICK, mods: 0, a: 0, b: 0, t_ns: f.now }, mut f.w.scene, mut f.u, draw, on_msg)
     f.w.tick(mut f.u, f.now)
     f.u.wall = DEMO_NOW + (f.now - FILM_START) / 1_000_000_000
@@ -470,13 +469,8 @@ fn Film.header(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
     f.until(1290)
 }
 
-priv fn Film.over_card(f: Film) -> bool { if f.card == 0 { return false }; let r = film_card(f.u, f.card); f.x >= r.x && f.y >= r.y && f.x < r.x + r.w && f.y < r.y + r.h }
-
 /// The pointer, on top of everything.
-fn draw_ptr(u: Ui, mut v: ui.View<Msg>, p: Ptr) {
-    draw_film_card(u, mut v, p.card)
-    if p.hidden { return }
-    if p.carries { draw_carried_file(u, mut v, p) }
+fn draw_ptr(mut v: ui.View<Msg>, p: Ptr) {
     let size: f32 = 60.0
     v.stack("ptr_layer", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
         v.decorative()
@@ -517,7 +511,6 @@ priv fn film_picture(o: FilmOptions, secs: f32, h: f32) -> u8 needs { ui.WindowH
     let u = Ui.new(NOTE_W, h)
     u.cfg.scheme = if o.dark { .Dark } else { .Light }
     u.fonts = bind_fonts(mut sh, u.cfg, "")
-    u.app_icons = load_app_icons(mut sh)
     u.fonts.cell = measure_cell(sh, u.cfg, u.cfg.font_size, u.fonts.mono, 2.0)
     u.scale = 2.0
     u.keys = settings.Keymap.build([])
