@@ -1,6 +1,6 @@
 /// A tab in a window of its own, or several in one. They stay in their sessions, and the other window is this program started once
 /// more, told to show them and to keep its place in the session to itself (`model.Apart`). So this window goes on to another tab,
-/// and closing the other one changes nothing. A window for several tabs lists only those.
+/// and closing the other one changes nothing. The new window lists only its own tabs.
 namespace app
 
 /// Stands among the calls of `Out.Calls`, after those that make the tab, for opening a window with it.
@@ -11,7 +11,7 @@ fn focus_step(session: str, tab: str) -> (str, str) { step(rexapi.SessionFocusWi
 /// The window that such a step asks for.
 fn window_of(host: str, step: (str, str)) -> Out { .TabWindow { host: host.clone(), session: text_field(step.1, "session_id"), tab: text_field(step.1, "window_id"), token: "" } }
 
-/// Whether this window is for several tabs, and lists no others.
+/// Whether this window lists only the tabs it is for.
 fn Ui.only_own(u: Ui) -> bool { u.m.apart is .Some(a) && !a.all.is_empty() }
 
 fn Ui.in_own_host(u: Ui, host: str) -> bool { u.m.apart is .Some(a) && a.host == host }

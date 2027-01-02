@@ -68,6 +68,7 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
             let ids = t.2.split(",")
             let all: Vec<str> = []
             for i in 1..ids.len() { all.push(ids[i].clone()) }
+            if all.is_empty() { all.push(ids[0].clone()) }
             u.m.apart = .Some(model.Apart { host: t.0.clone(), session: t.1.clone(), own: ids[0].clone(), all, want: ids[0].clone() })
             u.out.push(.Raise(std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? ""))
         }

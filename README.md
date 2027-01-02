@@ -256,14 +256,14 @@ drag resizes in both directions. With the sidebar hidden or the tabs at the bott
 top moves the window
 
 Drop a tab or a pane outside the window and it opens in a window of its own. `Move Tab to New Window` in the tab's menu does the
-same. The tab stays in its session, so closing that window closes nothing in it. Your other windows mark the tab and show two
-buttons in place of its panes: `Go to Window` brings its window to the front, and `Restore to This Window` closes that window and
-shows the tab here. Both are in the tab's menu and the command palette too. To bring the tab back from its own window, click
-`Restore to Main Window` at the top. This needs a session bus, which every desktop has
+same. That window lists only its tab and the ones you open in it. The tab stays in its session, so closing the window closes
+nothing in it. Your other windows mark the tab and show two buttons in place of its panes: `Go to Window` brings its window to the
+front, and `Restore to This Window` closes that window and shows the tab here. Both are in the tab's menu and the command palette
+too. To bring the tab back from its own window, click `Restore to Main Window` at the top. This needs a session bus, which every
+desktop has
 
-Select several tabs first and they open in one new window together. That window lists only those tabs and the ones you open in it.
-`Restore to This Window` then brings back one tab and leaves the window open for the rest, and `Restore to Main Window` at the top
-brings back all of them
+Select several tabs first and they open in one new window together. `Restore to This Window` then brings back one tab and leaves
+the window open for the rest, and `Restore to Main Window` at the top brings back all of them
 
 Drag a tab or a pane into another Rex Blood window and it goes to the same places as inside one window: beside a pane, in the middle
 of one to change places, or onto the tab bar or the sidebar. A tab with several panes only goes onto the bar or the sidebar.

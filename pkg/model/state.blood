@@ -158,7 +158,8 @@ pub struct Apart {
     /// The tab the window is for, until the person shows another one, and the panes in it.
     pub own: str
     pub blocks: Vec<str> = []
-    /// All tabs it is for if there are several, also in other sessions of the host. It lists no others, and `own` is the one it shows.
+    /// All tabs it is for, also in other sessions of the host. It lists no others, and `own` is the one it shows. Empty once it is a
+    /// window like any other.
     pub all: Vec<str> = []
     /// Panes of it that get a tab here in a moment.
     pub keep: Vec<str> = []

@@ -31,6 +31,8 @@ What people who use the app notice. Each section becomes the text of its release
 
 - **Animations in What's New**
   - See new features in action, right below their description
+- **New window for a tab**
+  - Move a tab to a new window and that window shows only this tab, not all your others again
 - **Menu for selected tabs**
   - Right-click selected tabs and the menu shows how many there are
 - **Closing several tabs asks first**
