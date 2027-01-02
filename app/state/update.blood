@@ -940,7 +940,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .CloseSession => if !session.is_empty() { u.ask_close(.Session { host, id: session }) }
         .NextSession => u.step_session(1), .PreviousSession => u.step_session(-1)
         .SwitchSession => u.toggle(u.pick(.Sessions, "")), .GoToTab => u.toggle(u.pick(.Tabs, "")), .ViewActivity => u.toggle(u.pick(.Activity, ""))
-        .Activity => if u.cfg.tabs.in_side() { u.toggle_watch() } else { u.toggle(u.pick(.Activity, "")) }
+        .Activity => if u.cfg.tabs.in_side() && (u.side_shown() || !u.bar_hides()) { u.toggle_watch() } else { u.toggle(u.pick(.Activity, "")) }
         .AddHost => u.toggle(.AddHost { url: "", problem: "" })
         .PairDevice => if u.overlay is .Pair { u.step_back() } else { u.close_overlay(); u.open_pair() }
         .Reconnect => { u.close_overlay(); if !host.is_empty() { u.reconnect(host) } }
@@ -964,7 +964,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .CloseWindow => u.out.push(.Win(.Close))
         .QuickTerminal => { u.close_overlay(); u.out.push(.Quick("")) }
         .ToggleSidebar => {
-            if u.cfg.tabs.in_side() { u.sidebar_open = !u.sidebar_open } else { u.apply(.Set { key: "tabs", val: u.other_tabs().word(), text: true }) }
+            if u.cfg.tabs.in_side() && u.bar_hides() { u.reveal_bar() } else if u.cfg.tabs.in_side() { u.sidebar_open = !u.sidebar_open } else { u.apply(.Set { key: "tabs", val: u.other_tabs().word(), text: true }) }
             u.dirty = true
         }
         .RevealToolbar => { u.close_overlay(); u.reveal_bar() }

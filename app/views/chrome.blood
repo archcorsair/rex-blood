@@ -73,7 +73,7 @@ fn Ui.on_empty_bar(u: Ui, scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
         if u.on_tabs(x, y) {
             if y >= BAR_H { return false }
             for b in ["activity", "commands", "sessions", "new"] { buttons.push(side_btn(b)) }
-        } else if y >= CORNER_H { return false } else if u.side_shown() {
+        } else if y >= CORNER_H { return false } else if u.side_shown() && !u.bar_hides() {
             // Over the panes only what is around the window buttons is title bar.
             let (left, right) = (u.cfg.tabs is .Right && x < u.lead_end(), u.cfg.tabs is .Side && u.corner_w() > 0.0 && x >= u.w - GAP - u.corner_w())
             let any = if u.cfg.tabs is .Right { u.lead_end() > 0.0 } else { u.corner_w() > 0.0 }

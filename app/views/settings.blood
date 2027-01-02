@@ -575,11 +575,10 @@ fn app_picture(u: Ui, mut v: ui.View<Msg>, which: settings.AppIcon, size: f32) {
 }
 
 priv fn toolbar_note(u: Ui) -> str {
-    if u.cfg.tabs.in_side() { return "Only with the tabs at the top or bottom" }
     let keys = u.hint(.RevealToolbar)
     match u.cfg.toolbar {
         .Always => setting_row("toolbar").note
-        .Hover => "It slides in when the pointer is at the ${if u.cfg.tabs is .Bottom { "bottom" } else { "top" }} edge"
+        .Hover => "${if u.cfg.tabs.in_side() { "The sidebar" } else { "It" }} slides in when the pointer is at the ${match u.cfg.tabs { .Top => "top", .Bottom => "bottom", .Side => "left", .Right => "right" }} edge"
         .Hidden => if keys.is_empty() { "Reveal Toolbar in the command palette shows it" } else { "$keys shows it for a moment" }
     }
 }

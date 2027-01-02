@@ -20,7 +20,7 @@ fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
     let right = u.cfg.tabs is .Right
     let edge = u.side_edge()
     // At the right, where all the window's buttons are in it, the main menu and the sidebar's button are at its other end.
-    let taken = if right { u.w - u.lead_x() } else { u.lead_end() }
+    let taken = if right { u.w - u.lead_x() } else { u.lead_x() + u.lead_w() }
     // A narrow sidebar keeps the ones people need most. The menu has them all.
     let room = std.f32.max(0.0, w - taken - 8.0)
     let fit = ((room + ICON_GAP) / (ICON_BTN + ICON_GAP)).to_u64()
@@ -36,8 +36,15 @@ fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
         if !u.cfg.has_button(a) { continue }
         if top.len() < fit { top.push(a) } else if right && low_used + low.len() < low_fit { low.push(a) }
     }
-    let box = ui.Box { w: .Fixed { pt: edge }, h: .Fixed { pt: u.h }, justify: if right { .End } else { .Start }, style: v.style(ui.Style { clip_children: true }) }
+    // One that hides slides over the panes from its edge, solid also where the window isn't. The panes uncover the other one.
+    let floats = u.bar_floats()
+    let p = u.pal
+    let st = if !floats { v.style(ui.Style { clip_children: true }) } else { v.style(ui.Style {
+        overlay: true, blocks_input: true, clip_children: true, bg: .Some(p.ground), shadow_blur: 24.0, shadow_alpha: (if p.dark { 0.5 } else { 0.16 }) * edge / w
+    }) }
+    let box = ui.Box { w: .Fixed { pt: edge }, h: .Fixed { pt: u.h }, justify: if right == floats { .Start } else { .End }, style: st }
     v.col("side", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if right { u.w - edge } else { 0.0 }, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.row("box", box) { mut v => v.stack("in", ui.Box.fixed(w, u.h)) { mut v =>
+        if floats { at(mut v, "line", if right { 0.0 } else { w - 1.0 }, 0.0, 1.0, u.h, v.style(ui.Style { bg: .Some(p.pane_edge) })) { mut v => v.decorative() } }
         at(mut v, "top", if right { 8.0 } else { taken }, u.bar_mid() - ICON_BTN / 2.0, room, ICON_BTN, ui.StyleId.none()) { mut v =>
             v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center, justify: if right { .Start } else { .End } }) { mut v =>
                 let order: Vec<settings.Action> = if right { [.NewTab, .Activity, .Commands, .SwitchSession] } else { [.Activity, .Commands, .SwitchSession, .NewTab] }
@@ -89,17 +96,31 @@ const LEAD_W: f32 = 65.0
 fn Ui.lead_w(u: Ui) -> f32 { if u.in_own() { LEAD_W + ICON_GAP + ICON_BTN } else { LEAD_W } }
 
 /// The buttons at the window's upper corner, in the same place whether the sidebar shows or not. The sidebar's own are in the other
-/// order at the right, and with a toolbar at the lower edge only the window's are here.
+/// order at the right, and with a toolbar at the lower edge only the window's are here. They go along with a sidebar that hides, and
+/// the window's stay.
 fn draw_lead(u: Ui, mut v: ui.View<Msg>) {
     let right = u.cfg.tabs is .Right
-    if u.chrome.client {
-        win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left)
-        if right { win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.bar_mid(), u.chrome.right) }
-    }
-    if !u.cfg.tabs.in_side() { return }
+    let edge = u.side_edge()
+    let over = u.cfg.tabs.in_side() && u.bar_floats() && edge > 0.0
+    let st = if over { v.style(ui.Style { overlay: true }) } else { ui.StyleId.none() }
+    if u.cfg.tabs.in_side() && (over || !u.bar_hides()) { lead_buttons(u, mut v, u.lead_x() + (if !over { 0.0 } else if right { u.side_w() - edge } else { edge - u.side_w() }), st) }
+    if !u.chrome.client { return }
+    let (own_l, own_r) = u.own_w()
+    let own = std.f32.min(if right { own_r } else { own_l }, edge - 1.0)
+    // The others pass behind them.
+    if over && own > 0.0 { at(mut v, "own", if right { u.w - own } else { 0.0 }, 0.0, own, BAR_H, v.style(ui.Style { overlay: true, bg: .Some(u.pal.ground) })) { mut v => v.decorative() } }
+    win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left, st)
+    if right { win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.bar_mid(), u.chrome.right, st) }
+}
+
+priv fn lead_buttons(u: Ui, mut v: ui.View<Msg>, x: f32, st: ui.StyleId) {
+    let right = u.cfg.tabs is .Right
     let look = quiet(u.pal)
-    at(mut v, "lead", u.lead_x(), u.bar_mid() - ICON_BTN / 2.0, u.lead_w(), ICON_BTN, ui.StyleId.none()) { mut v =>
-        v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center, justify: if right { .End } else { .Start } }) { mut v =>
+    // Nothing can be placed left of the window, so what is out there is cut off at the front.
+    let out = std.f32.max(0.0, -x)
+    if out >= u.lead_w() { return }
+    at(mut v, "lead", x + out, u.bar_mid() - ICON_BTN / 2.0, u.lead_w() - out, ICON_BTN, st) { mut v =>
+        v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center, justify: if right || out > 0.0 { .End } else { .Start } }) { mut v =>
             if right { home_button(u, mut v, look) } else { menu_button(mut v, look) }
             // The activity button's dot is here while that one is out of sight.
             let news = if u.side_shown() { model.Activity.Idle } else { u.latest() }

@@ -336,10 +336,10 @@ fn draw_corner(u: Ui, mut v: ui.View<Msg>) {
 }
 
 /// Minimize, maximize and close, drawn the way Plasma's own title bars do. `mid` is the height of their middle.
-fn win_buttons(u: Ui, mut v: ui.View<Msg>, key: str, x: f32, mid: f32, list: Vec<WinButton>) {
+fn win_buttons(u: Ui, mut v: ui.View<Msg>, key: str, x: f32, mid: f32, list: Vec<WinButton>, st: ui.StyleId = ui.StyleId.none()) {
     if list.is_empty() { return }
     let p = u.pal
-    at(mut v, key, x, mid - 12.0, list.len().to_f32() * WIN_BTN, 24.0, ui.StyleId.none()) { mut v =>
+    at(mut v, key, x, mid - 12.0, list.len().to_f32() * WIN_BTN, 24.0, st) { mut v =>
         v.row("r", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             for b in list {
                 let (ic, label) = match b {

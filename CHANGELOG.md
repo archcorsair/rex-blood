@@ -22,7 +22,7 @@ What people who use the app notice. Each section becomes the text of its release
 - **Tabs at the bottom or on the right**
   - Put your tabs at the top, at the bottom, or in a sidebar on the left or right, in Settings under `Appearance`
 - **Hide the toolbar**
-  - Your panes get the whole window, and the toolbar slides in when the pointer is at the edge, in Settings under `Appearance`
+  - Your panes get the whole window, and the toolbar or sidebar slides in when the pointer is at the edge, in Settings under `Appearance`
   - Or keep it hidden and press `Alt+T` to see it for a moment
 - **Tray icon**
   - See when a tab needs you and jump to it from the icon's menu, turn it on in Settings under `Behavior`

@@ -10,7 +10,7 @@ pub fn TabsAt.in_side(t: TabsAt) -> bool { t is .Side | .Right }
 
 /// What the file calls it.
 pub fn TabsAt.word(t: TabsAt) -> str { match t { .Top => "top", .Bottom => "bottom", .Side => "sidebar", .Right => "right_sidebar" } }
-/// When the toolbar at the top or the bottom shows.
+/// When the toolbar shows, or the sidebar if that has the tabs.
 @derive(Copy, Eq, Show)
 pub enum ToolbarShows { Always, Hover, Hidden }
 

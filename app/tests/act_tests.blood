@@ -1004,6 +1004,37 @@ test "a toolbar that hides comes to the pointer, keeps the panes under it from c
     assert !r.u.peek.open
 }
 
+test "with the tabs at the left or right the sidebar hides and comes to the pointer, over panes that stay where they are" {
+    let r = Rig.open(false)
+    defer r.close()
+    for right in [false, true] {
+        assert settings.set_key(mut r.u.cfg, "tabs", if right { "right_sidebar" } else { "sidebar" }) && settings.set_key(mut r.u.cfg, "toolbar", "hover")
+        r.hover(600.0, 300.0)
+        r.wait_bar(1000)
+        let was = r.u.geo().panes
+        assert !r.u.side_shown() && was.x == GAP && was.w == r.u.w - GAP * 2.0
+        r.hover(if right { r.u.w - 3.0 } else { 3.0 }, 300.0)
+        r.wait_bar(200)
+        assert r.u.side_shown() && r.u.geo().panes == was
+        // The pane under it gets no press, and the sidebar stays while the pointer is on it.
+        let on = if right { r.u.w - 120.0 } else { 120.0 }
+        r.hover(on, 300.0)
+        r.wait_bar(1000)
+        assert r.u.side_shown() && r.u.pane_at(on, 300.0) is .None
+        r.hover(600.0, 300.0)
+        r.wait_bar(1000)
+        assert !r.u.side_shown() && r.u.pane_at(on, 300.0) is .Some(_)
+        // Its own action and the toolbar's both show it for a moment.
+        r.u.apply(.Do(.ToggleSidebar))
+        assert r.u.side_shown() && r.u.geo().panes == was
+        r.wait_bar(5000)
+        r.char('t', ALT)
+        assert r.u.side_shown()
+        r.wait_bar(5000)
+        assert !r.u.side_shown()
+    }
+}
+
 /// A frame of the cursor's effect, as the window draws it.
 fn Rig.glide_cursor(mut r: Rig) {
     r.t += 8_000_000
