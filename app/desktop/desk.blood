@@ -508,16 +508,20 @@ pub fn Ui.take_look(mut u: Ui, l: DeskLook) {
     let calm = l.still || (l.calm ?? false)
     // The window binds the font on its next turn.
     u.desk_mono = l.mono.clone()
-    if l.buttons is .Some(b) && (u.chrome.left != b.0 || u.chrome.right != b.1) {
-        u.chrome.left = b.0.clone()
-        u.chrome.right = b.1.clone()
-        u.dirty = true
-    }
+    if l.buttons is .Some(b) { u.take_buttons(b) }
     if u.desk_dark == dark && u.desk_accent == l.accent && u.calm == calm { return }
     u.desk_dark = dark
     u.desk_accent = l.accent
     u.calm = calm
     u.repaint()
+}
+
+/// Puts the title bar's buttons where the desktop has them.
+fn Ui.take_buttons(mut u: Ui, b: (Vec<WinButton>, Vec<WinButton>)) {
+    if u.chrome.left == b.0 && u.chrome.right == b.1 { return }
+    u.chrome.left = b.0.clone()
+    u.chrome.right = b.1.clone()
+    u.dirty = true
 }
 
 /// Shows the pane a notification was about.

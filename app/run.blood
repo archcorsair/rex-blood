@@ -41,9 +41,6 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
     u.config_path = cfg.path.clone()
     u.system = system_line()
     let _ = cfg.look(mut u, 1)
-    let (left, right) = kwin_buttons(read_file(std.path.join(std.path.parent(ctx.config_dir) ?? "", "kwinrc")))
-    u.chrome.left = left
-    u.chrome.right = right
     if o.scheme is .Some(s) { u.cfg.scheme = s }
     if o.quick is .Some(show) { return run_quick(ctx, state_dir, mut u, mut cfg, show) }
     let desk = Desktop.open(ctx.uid, false, o.host)

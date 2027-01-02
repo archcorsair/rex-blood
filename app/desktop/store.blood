@@ -2,7 +2,18 @@
 namespace app
 
 /// The config as last read, to notice changes from an editor.
-struct ConfigFile { path: str, stamp: i64 = -1, looked_ns: u64 = 0, themes: Vec<ThemeFile> = [] }
+struct ConfigFile { path: str, stamp: i64 = -1, looked_ns: u64 = 0, themes: Vec<ThemeFile> = [], kwin: i64 = -1 }
+
+/// Where Plasma keeps which buttons a title bar has.
+fn ConfigFile.kwin_path(c: ConfigFile) -> str { std.path.join(std.path.parent(std.path.parent(c.path) ?? "") ?? "", "kwinrc") }
+
+/// Follows Plasma's title bar buttons. GNOME tells us its own.
+priv fn ConfigFile.look_at_kwin(mut c: ConfigFile, mut u: Ui) needs { std.sys.Fs } {
+    let stamp = file_stamp(c.kwin_path())
+    if stamp == c.kwin { return }
+    c.kwin = stamp
+    u.take_buttons(kwin_buttons(read_file(c.kwin_path())))
+}
 
 const CONFIG_LOOK_NS: u64 = 1_000_000_000
 
@@ -39,6 +50,7 @@ fn write_file(path: str, text: str) -> bool needs { std.sys.Fs } {
 fn ConfigFile.look(mut c: ConfigFile, mut u: Ui, now: u64) -> bool needs { std.sys.Fs } {
     if c.looked_ns > 0 && now < c.looked_ns + CONFIG_LOOK_NS { return false }
     c.looked_ns = now
+    c.look_at_kwin(mut u)
     let (stamp, themes) = (file_stamp(c.path), theme_files(c.themes_dir()))
     if stamp == c.stamp && themes == c.themes { return false }
     c.stamp = stamp
