@@ -12,6 +12,11 @@ test "a config with mistakes keeps the good lines and names the bad ones" {
     assert got.problems[0].starts_with("Line 3")
 }
 
+test "a value may end in a backslash, also before a comment" {
+    let got = Config.parse("font = \"a\\\\\" # \"b\"\nfavorites = [\"c\\\\\", \"d\"] # mine\n")
+    assert got.problems.is_empty() && got.config.font == "a\\" && got.config.favorites == ["c\\", "d"]
+}
+
 test "saving a setting keeps comments, order and tables" {
     let src = "# mine\nfont_size = 13 # small\n\n[keys]\nnew_tab = \"ctrl+shift+y\"\n"
     assert edit_key(src, "font_size", "14", false) == "# mine\nfont_size = 14 # small\n\n[keys]\nnew_tab = \"ctrl+shift+y\"\n"

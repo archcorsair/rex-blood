@@ -178,11 +178,11 @@ pub fn Config.parse(src: str) -> Parsed {
 }
 
 priv fn strip_comment(s: str) -> str {
-    let quoted = false
+    let (quoted, esc) = (false, false)
     for i in 0..s.len() {
         let c = s.byte(i)
-        if c == '"' && !(i > 0 && s.byte(i - 1) == '\\') { quoted = !quoted }
-        if c == '#' && !quoted { return s[..i].clone() }
+        if esc { esc = false; continue }
+        if c == '\\' && quoted { esc = true } else if c == '"' { quoted = !quoted } else if c == '#' && !quoted { return s[..i].clone() }
     }
     s.clone()
 }
@@ -208,7 +208,7 @@ priv fn read_list(s: str) -> Option<str> {
     let rest = s[1..s.len() - 1].trim()
     while !rest.is_empty() {
         let end: u64 = 1
-        while end < rest.len() && (rest.byte(end) != '"' || rest.byte(end - 1) == '\\') { end += 1 }
+        while end < rest.len() && rest.byte(end) != '"' { end += if rest.byte(end) == '\\' { 2 } else { 1 } }
         if end >= rest.len() || !rest.starts_with("\"") { return .None }
         all.push(read_value(rest[..end + 1].clone())?)
         let after = rest[end + 1..].trim()
