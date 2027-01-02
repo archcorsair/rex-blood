@@ -237,6 +237,27 @@ fn mark_found(u: Ui, mut v: ui.View<Msg>, line: str, x: f32, y: f32, room: f32, 
     }
 }
 
+fn is_inside(scene: ui.Scene<Msg>, id: ui.Id, outer: ui.Id) -> bool {
+    let (.Some(from), .Some(to)) = (scene.slab.v.decl.find(id), scene.slab.v.decl.find(outer)) else { return false }
+    let (i, end) = (from.to_u64(), to.to_u64())
+    // What is inside comes after it.
+    while i > end && scene.slab.v.decl.parent[i].to_u64() < i { i = scene.slab.v.decl.parent[i].to_u64() }
+    i == end
+}
+
+/// Scrolls the page so that the control Tab went to shows, with a bit of what is around it.
+fn show_focused(mut u: Ui, mut scene: ui.Scene<Msg>) {
+    if !(u.overlay is .Settings) { return }
+    let .Some(page) = scene.rect_of(settings_page()) else { return }
+    let .Some(r) = scene.rect_of(scene.focused()) else { return }
+    // The list of pages and the buttons over the page don't scroll with it.
+    if !is_inside(scene, scene.focused(), settings_page()) { return }
+    let (over, under) = (r.y - ROW_HIGH - page.y, r.y + r.h + ROW_HIGH - page.y - page.h)
+    let dy = if over < 0.0 { over } else if under > 0.0 { std.f32.min(under, over) } else { return }
+    scene.input_with(mut u, .Wheel { x: page.x + page.w / 2.0, y: page.y + page.h / 2.0, dy }, draw, on_msg)
+    u.dirty = true
+}
+
 /// Scrolls the page to its top, or so that the row that was asked for shows.
 fn settings_tick(mut u: Ui, mut scene: ui.Scene<Msg>) {
     let id = settings_page()

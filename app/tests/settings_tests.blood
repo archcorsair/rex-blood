@@ -42,6 +42,26 @@ test "the rows of a card in Settings follow each other as the list of rows has t
     assert std.text.join(wrong, " ") == ""
 }
 
+test "Tab scrolls Settings to the control it goes to" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.SettingsAt(.Terminal))
+    r.settle()
+    let .Some(page) = r.scene.rect_of(settings_page()) else { assert false; return }
+    let far = false
+    for _ in 0..40 {
+        r.scene.input_with(mut r.u, .Key { key: .Tab, mods: ui.Mods {} }, draw, on_msg)
+        r.settle()
+        show_focused(mut r.u, mut r.scene)
+        r.settle()
+        let .Some(at) = r.scene.rect_of(r.scene.focused()) else { continue }
+        if !is_inside(r.scene, r.scene.focused(), settings_page()) { continue }
+        assert at.y >= page.y && at.y + at.h <= page.y + page.h
+        if r.scene.scroll_of(settings_page()) > 0.0 { far = true }
+    }
+    assert far
+}
+
 test "a setting with a menu takes the choice, and Settings stay open under it" {
     let r = Rig.open(false)
     defer r.close()
