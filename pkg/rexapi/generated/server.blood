@@ -927,7 +927,8 @@ pub struct ServerPairingRemoveResponse {
 ///   count cleared. If a new version of its program is waiting, the new version starts.
 /// - Only a caller on the server's machine can call it. Other callers get status 403.
 /// - Errors: `plugin_not_found` if no plugin has the name, `plugin_disabled` if the configuration
-///   file disables it, and `plugins_not_running` while the server is starting or stopping.
+///   file disables it, `blocked_by_device_policy` if the machine's device policy turns block
+///   plugins off, and `plugins_not_running` while the server is starting or stopping.
 /// - The server accepts this method only over its local Unix socket, or its named pipe on Windows.
 ///   Over any other connection, such as TCP or Tailscale, the call fails with status 403.
 ///
@@ -1017,10 +1018,9 @@ pub struct ServerStatusResponse {
     /// policy turns off an extra listener.
     @std.Json(omit_empty)
     pub listeners: Option<Vec<ServerListener>> = .None
-    /// The device policy of the server's machine: who manages it, which remote features it turns
-    /// off and why, and whether the server must restart to apply it. Left out when there is no
-    /// policy. A server that leaves it out for that reason lists the device_policy feature in its
-    /// welcome.
+    /// The device policy of the server's machine: who manages it, which features it turns off and
+    /// why, and whether the server must restart to apply it. Left out when there is no policy. A
+    /// server that leaves it out for that reason lists the device_policy feature in its welcome.
     @std.Json(omit_empty)
     pub device_policy: Option<DevicePolicy> = .None
     /// Each block plugin the server runs, in the order the configuration file declares them, then
@@ -1219,9 +1219,9 @@ pub struct ServerListener {
     pub primary: Option<bool> = .None
 }
 
-/// The device policy of the server's machine: who manages it, which remote features it turns off
-/// and why, and whether the server must restart to apply it. Left out when there is no policy. A
-/// server that leaves it out for that reason lists the device_policy feature in its welcome.
+/// The device policy of the server's machine: who manages it, which features it turns off and why,
+/// and whether the server must restart to apply it. Left out when there is no policy. A server that
+/// leaves it out for that reason lists the device_policy feature in its welcome.
 @derive(std.Json)
 pub struct DevicePolicy {
     /// True if the machine has a device policy. False only when the policy was removed after the
@@ -1231,12 +1231,14 @@ pub struct DevicePolicy {
     /// when the policy doesn't name one.
     @std.Json(omit_empty)
     pub managed_by: Option<str> = .None
-    /// The oldest Rex version that may use remote features. An older Rex has all of them turned
-    /// off. Left out when the policy sets none.
+    /// The oldest Rex version that may use remote features and block plugins. An older Rex has all
+    /// of them turned off. The exception is a server older than API revision 78, which still runs
+    /// block plugins. Left out when the policy sets none.
     @std.Json(omit_empty)
     pub minimum_version: Option<str> = .None
     /// True if a policy exists that the server can't trust, such as one that other users can write
-    /// or that isn't valid. Every remote feature is then off. Left out when false.
+    /// or that isn't valid. Every remote feature is then off, and so are block plugins. Left out
+    /// when false.
     @std.Json(omit_empty)
     pub untrusted: Option<bool> = .None
     /// Whether the policy allows remote access at all. When it doesn't, tailscale, anonymous,
@@ -1254,6 +1256,12 @@ pub struct DevicePolicy {
     /// unknown, not off.
     @std.Json(omit_empty)
     pub network_plugins: Option<PolicySetting> = .None
+    /// Whether the policy allows block plugins, which the user's init.lua adds with rex.plugin.
+    /// They are local, so this rule doesn't depend on remote_access. Servers older than API
+    /// revision 78 leave it out, and run block plugins even if the policy turns them off. Treat a
+    /// rule with allowed false and no cause as unknown, not off.
+    @std.Json(omit_empty)
+    pub block_plugins: Option<PolicySetting> = .None
     /// Which browser origin patterns the server may allow.
     pub websocket_origins: DevicePolicyWebsocketOrigins
     /// Each place the server looked for a policy, in the order it read them.

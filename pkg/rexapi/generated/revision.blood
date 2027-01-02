@@ -3,7 +3,7 @@
 namespace rexapi
 
 /// The API revision of the server these types come from. A client offers `0..=API_REVISION`.
-pub const API_REVISION: u64 = 77
+pub const API_REVISION: u64 = 78
 
 /// Every control method this revision has, sorted.
 pub const METHODS: [str; 89] = [
