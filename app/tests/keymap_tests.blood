@@ -154,3 +154,35 @@ test "an input method that takes back what it composed doesn't end the app" {
     for kind in [ui.engine.EV_PREEDIT, ui.engine.EV_COMMIT] { let _ = r.u.on_ime(ui.engine.HostEvent { kind, mods: 0, a: 0, b: 0, t_ns: 0 }, "") }
     assert r.u.compose.is_empty()
 }
+
+priv fn Rig.copy_row(r: Rig) -> u64 { if r.u.copying_pane() is .Some(i) && r.u.panes[i].copying is .Some(m) { m.at.abs_row } else { 0 } }
+
+test "init.lua can change the keys of copy mode, and those type outside of it" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.binds(r#"{"keys":["x"],"action":"pane.copy_mode.select","args":{"mode":"char"}},{"keys":["j"],"action":"pane.copy_mode.move","args":{"to":"up"}},{"keys":["z","z"],"action":"pane.copy_mode.exit"},{"keys":["ctrl+f"],"action":"client.tab.new"},{"keys":["ctrl+u"],"action":"client.nope"}"#)
+    for c in ['x' | 0u32, 'j' | 0u32, 'z' | 0u32] { assert !r.sent(c, 0).is_empty() }
+    r.u.run(.CopyMode, "")
+    let .Some(i) = r.u.copying_pane() else { assert false; return }
+    let from = r.copy_row()
+    assert from > 4 && r.sent('j', 0).is_empty() && r.copy_row() == from - 1
+    // A number before the key still counts.
+    let _ = r.sent('3', 0)
+    let _ = r.sent('j', 0)
+    assert r.copy_row() == from - 4
+    let _ = r.sent('x', 0)
+    assert r.u.panes[i].copying is .Some(m) && m.mark is .Some((_, .Char))
+    // A search takes the letters as they are.
+    for c in ['/' | 0u32, 'x' | 0u32, 'j' | 0u32] { let _ = r.sent(c, 0) }
+    assert r.u.panes[i].copying is .Some(m) && m.asking == .Some(("xj", true))
+    r.key(ui.engine.HOST_KEY_ESCAPE, 0)
+    // One that nobody can do leaves the key to copy mode.
+    let now = r.copy_row()
+    let _ = r.sent('u', CTRL)
+    assert r.copy_row() < now && r.u.toast.is_empty()
+    for _ in 0..2 { let _ = r.sent('z', 0) }
+    assert r.u.copying_pane() is .None
+    r.u.run(.CopyMode, "")
+    let _ = r.sent('f', CTRL)
+    assert r.d.calls == ["session.new_window"]
+}

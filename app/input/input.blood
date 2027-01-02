@@ -105,11 +105,13 @@ fn Ui.on_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     if writing is .Some(k) && u.seq.keys.is_empty() && u.draft_key(k, ev) { return false }
     let past = u.past is .Next || (u.past is .All && !(u.shortcut(ev) is .Some(.RawInput)))
     if u.past is .Next { u.past = .None; u.toast = "" }
-    let copying = u.pane_ix(u.m.host, u.m.focused_block()) is .Some(i) && u.panes[i].copying is .Some(_) && !u.finding()
-    if copying && u.seq.keys.is_empty() && u.pane_ix(u.m.host, u.m.focused_block()) is .Some(i) && key_event(ev) is .Some(ke) && u.copy_mode_key(i, ke) { return false }
+    let copying = u.copying_pane()
+    // The text of a search comes before any shortcut, and those of init.lua before the keys of copy mode.
+    if copying is .Some(i) && u.panes[i].copying is .Some(m) && m.takes_all() && key_event(ev) is .Some(ke) && u.copy_mode_key(i, ke) { return false }
     let take: KeyTake = if past { .Program } else { u.host_key(ev) }
     if take is .Taken { return false }
-    if copying && u.pane_ix(u.m.host, u.m.focused_block()) is .Some(i) {
+    if copying is .Some(i) {
+        if key_event(ev) is .Some(ke) && u.copy_mode_key(i, ke) { return false }
         let act: Option<settings.Action> = if take is .Ours { u.shortcut(ev) } else { .None }
         if act is .Some(.PreviousPrompt) | .Some(.NextPrompt) { u.copy_mode_prompt(i, act == .Some(.NextPrompt)) } else if act is .Some(a) && (!is_repeat(ev) || repeats(a)) { u.run(a, "") }
         return false

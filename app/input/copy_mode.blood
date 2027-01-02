@@ -14,6 +14,14 @@ enum CopyMove {
 @derive(Copy, Eq, Show)
 struct Seek { down: bool, till: bool }
 
+/// Everything a key can do in copy mode. A movement without a `count` goes as often as the number typed before it says.
+@derive(Copy, Eq)
+enum CopyDo {
+    Digit(u64), Move { how: CopyMove, selects: bool, count: u64 }, Exit, Yank, YankLine, Select(vt.SelectionKind), Swap
+    /// Starts a search, downwards or up, and repeats the last one the same way or the other.
+    Ask(bool), AskAgain(bool), Seek(Seek), SeekAgain(bool)
+}
+
 pub struct CopyMode {
     at: vt.AbsPoint
     /// The column that up and down keep to where the lines are long enough.
@@ -347,11 +355,38 @@ fn Ui.tick_copy_mode(mut u: Ui, i: u64) {
     u.show_copy(i, m)
 }
 
+/// The terminal with the keyboard, if it is in copy mode.
+fn Ui.copying_pane(u: Ui) -> Option<u64> {
+    if u.finding() { return .None }
+    let i = u.pane_ix(u.m.host, u.m.focused_block())?
+    if u.panes[i].copying is .Some(_) { .Some(i) } else { .None }
+}
+
+/// Whether the next key is a letter to find or belongs to a search, whatever else it does.
+fn CopyMode.takes_all(m: CopyMode) -> bool { m.asking is .Some(_) || m.seek is .Some(_) }
+
+/// What a key of copy mode does.
+priv fn copy_do_of(ke: vt.KeyEvent, counting: bool) -> Option<CopyDo> {
+    let plain = !ke.mods.ctrl && !ke.mods.alt && !ke.mods.super_key
+    let ch: u32 = if ke.key is .Char(c) && plain { c } else { 0 }
+    if (ch >= '1' && ch <= '9') || (ch == '0' && counting) { return .Some(.Digit((ch - '0').to_u64())) }
+    if copy_move_of(ke) is .Some((how, selects)) { return .Some(.Move { how, selects, count: 0 }) }
+    if ke.key is .Escape { return .Some(.Exit) }
+    if ke.key is .Enter && plain { return .Some(.Yank) }
+    if ke.mods.ctrl && !ke.mods.shift && !ke.mods.alt && ke.key is .Char(c) && c == 'v' { return .Some(.Select(.Block)) }
+    match ch {
+        'q' => .Some(.Exit), 'y' => .Some(.Yank), 'D' => .Some(.YankLine), 'v' => .Some(.Select(.Char)), 'V' => .Some(.Select(.Line)), 'o' => .Some(.Swap)
+        '/' => .Some(.Ask(true)), '?' => .Some(.Ask(false)), 'n' => .Some(.AskAgain(true)), 'N' => .Some(.AskAgain(false))
+        'f' => .Some(.Seek(Seek { down: true, till: false })), 'F' => .Some(.Seek(Seek { down: false, till: false }))
+        't' => .Some(.Seek(Seek { down: true, till: true })), 'T' => .Some(.Seek(Seek { down: false, till: true }))
+        ';' => .Some(.SeekAgain(true)), ',' => .Some(.SeekAgain(false)), _ => .None
+    }
+}
+
 /// A key in copy mode. False for one that means nothing there.
 fn Ui.copy_mode_key(mut u: Ui, i: u64, ke: vt.KeyEvent) -> bool {
     let .Some(m) = u.panes[i].copying.clone() else { return false }
     let plain = !ke.mods.ctrl && !ke.mods.alt && !ke.mods.super_key
-    let ch: u32 = if ke.key is .Char(c) && plain { c } else { 0 }
     m.problem = ""
     if m.asking.clone() is .Some((q, down)) {
         if ke.key is .Escape { m.asking = .None } else if ke.key is .Backspace {
@@ -366,61 +401,57 @@ fn Ui.copy_mode_key(mut u: Ui, i: u64, ke: vt.KeyEvent) -> bool {
         u.show_copy(i, m)
         return true
     }
-    let n = std.num.max<u64>(1, m.count)
     if m.seek is .Some(s) {
+        let n = std.num.max<u64>(1, m.count)
         m.seek = .None
         m.count = 0
-        if ch != 0 { m.sought = .Some((ch, s)); m.go_to_char(mut u.panes[i].term.term, ch, s, n, false) }
+        if ke.key is .Char(c) && plain { m.sought = .Some((c, s)); m.go_to_char(mut u.panes[i].term.term, c, s, n, false) }
         u.show_copy(i, m)
         return true
     }
-    if (ch >= '1' && ch <= '9') || (ch == '0' && m.count > 0) {
-        m.count = std.num.min<u64>(9999, m.count * 10 + (ch - '0').to_u64())
-        u.show_copy(i, m)
-        return true
-    }
-    let count = m.count
+    let .Some(d) = copy_do_of(ke, m.count > 0) else { m.count = 0; u.show_copy(i, m); return false }
+    u.do_copy(i, d)
+    true
+}
+
+/// Does something in copy mode, and nothing outside of it.
+fn Ui.do_copy(mut u: Ui, i: u64, d: CopyDo) {
+    let .Some(m) = u.panes[i].copying.clone() else { return }
+    m.problem = ""
+    let (count, n) = (m.count, std.num.max<u64>(1, m.count))
     m.count = 0
-    if copy_move_of(ke) is .Some((how, selects)) {
-        if selects && m.mark is .None { m.mark = .Some((m.at, .Char)) }
-        m.go(mut u.panes[i].term.term, how, n)
-        u.show_copy(i, m)
-        return true
-    }
-    if ke.key is .Escape || ch == 'q' { u.end_copy_mode(i); return true }
-    if (ke.key is .Enter && plain) || ch == 'y' || ch == 'D' {
-        if ch == 'D' {
-            m.mark = .Some((m.at, .Char))
-            m.go(mut u.panes[i].term.term, .LineEnd, 1)
-            u.show_copy(i, m)
+    match d {
+        .Digit(x) => m.count = std.num.min<u64>(9999, count * 10 + x)
+        .Move { how, selects, count: times } => {
+            if selects && m.mark is .None { m.mark = .Some((m.at, .Char)) }
+            m.go(mut u.panes[i].term.term, how, if times > 0 { times } else { n })
         }
-        let text = u.panes[i].term.term.selected_text()
-        if !text.is_empty() { u.glow_over(i); u.out.push(.Copy(text)) }
-        u.end_copy_mode(i)
-        return true
-    }
-    let block = ke.mods.ctrl && !ke.mods.shift && !ke.mods.alt && ke.key is .Char(c) && c == 'v'
-    if block || ch == 'v' || ch == 'V' {
-        let kind: vt.SelectionKind = if block { .Block } else if ch == 'V' { .Line } else { .Char }
-        m.mark = match m.mark { .None => .Some((m.at, kind)), .Some((from, old)) => if old == kind { .None } else { .Some((from, kind)) } }
-    } else if ch == 'o' {
-        if m.mark is .Some((from, kind)) {
+        .Exit => { u.end_copy_mode(i); return }
+        .Yank | .YankLine => {
+            if d is .YankLine {
+                m.mark = .Some((m.at, .Char))
+                m.go(mut u.panes[i].term.term, .LineEnd, 1)
+                u.show_copy(i, m)
+            }
+            let text = u.panes[i].term.term.selected_text()
+            if !text.is_empty() { u.glow_over(i); u.out.push(.Copy(text)) }
+            u.end_copy_mode(i)
+            return
+        }
+        .Select(kind) => m.mark = match m.mark { .None => .Some((m.at, kind)), .Some((from, old)) => if old == kind { .None } else { .Some((from, kind)) } }
+        .Swap => if m.mark is .Some((from, kind)) {
             let top = top_line(u.panes[i].term.term)
             m.mark = .Some((m.at, kind))
             m.at = from
             m.want = from.col
             m.settle(mut u.panes[i].term.term, top)
         }
-    } else if ch == '/' || ch == '?' { m.asking = .Some(("", ch == '/')) } else if ch == 'n' || ch == 'N' {
-        m.find(mut u.panes[i].term.term, m.down == (ch == 'n'), n)
-    } else if ch == 'f' || ch == 'F' || ch == 't' || ch == 'T' {
-        m.seek = .Some(Seek { down: ch == 'f' || ch == 't', till: ch == 't' || ch == 'T' })
-        m.count = count
-    } else if ch == ';' || ch == ',' {
-        if m.sought is .Some((c, s)) { m.go_to_char(mut u.panes[i].term.term, c, Seek { down: s.down == (ch == ';'), ..s }, n, true) }
-    } else { u.show_copy(i, m); return false }
+        .Ask(down) => m.asking = .Some(("", down))
+        .AskAgain(same) => m.find(mut u.panes[i].term.term, m.down == same, n)
+        .Seek(s) => { m.seek = .Some(s); m.count = count }
+        .SeekAgain(same) => if m.sought is .Some((c, s)) { m.go_to_char(mut u.panes[i].term.term, c, Seek { down: s.down == same, ..s }, n, true) }
+    }
     u.show_copy(i, m)
-    true
 }
 
 /// Takes a commit from an input method while a search is typed.

@@ -19,6 +19,8 @@ enum RexDo {
     Enter { mode: str, once: bool }
     Leave
     LeaveAll
+    /// Something in copy mode. Outside of it nobody can do that.
+    Copy(CopyDo)
 }
 
 /// A shortcut from init.lua. `said` is how the server spells its keys, and `known` whether anybody can do what it is bound to.
@@ -99,6 +101,37 @@ priv const REX_NAMES: [(str, settings.Action); 79] = [
 struct RexArgs {
     index: Option<i64> = .None, direction: Option<str> = .None, amount: Option<f64> = .None, count: Option<f64> = .None
     key: Option<str> = .None, name: Option<str> = .None, once: Option<bool> = .None
+    to: Option<str> = .None, select: Option<bool> = .None, mode: Option<str> = .None, till: Option<bool> = .None, digit: Option<i64> = .None
+}
+
+/// What the movements of copy mode are called in `pane.copy_mode.move`.
+const COPY_MOVES: [(str, CopyMove); 27] = [
+    ("left", .Left), ("right", .Right), ("up", .Up), ("down", .Down), ("word_forward", .WordForward), ("word_backward", .WordBackward), ("word_end", .WordEnd)
+    ("big_word_forward", .BigForward), ("big_word_backward", .BigBackward), ("big_word_end", .BigEnd)
+    ("line_start", .LineStart), ("line_first_non_blank", .LineFirst), ("line_end", .LineEnd), ("screen_top", .ScreenTop), ("screen_middle", .ScreenMiddle), ("screen_bottom", .ScreenBottom)
+    ("half_page_up", .HalfUp), ("half_page_down", .HalfDown), ("page_up", .PageUp), ("page_down", .PageDown), ("scroll_up", .ScrollUp), ("scroll_down", .ScrollDown)
+    ("history_top", .HistoryTop), ("history_bottom", .HistoryBottom), ("paragraph_backward", .ParagraphUp), ("paragraph_forward", .ParagraphDown), ("matching_bracket", .Bracket)
+]
+
+/// The same for everything that copy mode does.
+priv fn copy_do(name: str, a: RexArgs) -> Option<CopyDo> {
+    let to = a.direction ?? ""
+    match name {
+        "pane.copy_mode.exit" => .Some(.Exit), "pane.copy_mode.yank" => .Some(.Yank), "pane.copy_mode.copy_to_line_end" => .Some(.YankLine), "pane.copy_mode.swap_ends" => .Some(.Swap)
+        "pane.copy_mode.move" => {
+            let n = a.count ?? 0.0
+            if !(n >= 0.0 && n <= 9999.0) { return .None }
+            for x in COPY_MOVES { if a.to == .Some(x.0.clone()) { return .Some(.Move { how: x.1, selects: a.select ?? false, count: n.to_u64() }) } }
+            .None
+        }
+        "pane.copy_mode.select" => match a.mode? { "char" => .Some(.Select(.Char)), "line" => .Some(.Select(.Line)), "block" => .Some(.Select(.Block)), _ => .None }
+        "pane.copy_mode.search" => match to { "forward" => .Some(.Ask(true)), "backward" => .Some(.Ask(false)), _ => .None }
+        "pane.copy_mode.search_again" => match to { "same" => .Some(.AskAgain(true)), "opposite" => .Some(.AskAgain(false)), _ => .None }
+        "pane.copy_mode.find" => match to { "forward" => .Some(.Seek(Seek { down: true, till: a.till ?? false })), "backward" => .Some(.Seek(Seek { down: false, till: a.till ?? false })), _ => .None }
+        "pane.copy_mode.find_again" => match to { "same" => .Some(.SeekAgain(true)), "opposite" => .Some(.SeekAgain(false)), _ => .None }
+        "pane.copy_mode.count" => { let d = a.digit?; if d >= 0 && d <= 9 { .Some(.Digit(d.to_u64())) } else { .None } }
+        _ => .None
+    }
 }
 
 /// Actions that no server takes away or puts something else in the place of.
@@ -187,7 +220,7 @@ fn rex_do(name: str, args: str) -> Option<RexDo> {
         "client.scroll.pages" => { let n = a.count?; if n == -1.0 { .Some(.Act(.PageUp)) } else if n == 1.0 { .Some(.Act(.PageDown)) } else if n == -0.5 { .Some(.Act(.HalfPageUp)) } else if n == 0.5 { .Some(.Act(.HalfPageDown)) } else { .None } }
         "pane.send_key" => .Some(.Press(rex_key(a.key?)?))
         "client.mode.enter" => .Some(.Enter { mode: a.name?, once: a.once ?? false })
-        _ => .None
+        _ => .Some(.Copy(copy_do(name, a)?))
     }
 }
 
@@ -243,11 +276,12 @@ priv fn needs_args(schema: str) -> bool {
 }
 
 /// Which binding the keys belong to. The first that fits counts, and one that is shorter has its keys to itself.
-fn HostKeys.find(k: HostKeys, mode: str, keys: Vec<Vec<settings.Chord>>, typed: settings.Chord, block: str) -> KeyFind {
+/// Those for copy mode count only while it is on.
+fn HostKeys.find(k: HostKeys, mode: str, keys: Vec<Vec<settings.Chord>>, typed: settings.Chord, block: str, copying: bool = false) -> KeyFind {
     let odd: KeyFind = .Nothing
     for i in 0..k.binds.len() {
         let .Some(b) = k.binds.get_view(i) else { break }
-        if b.mode != mode { continue }
+        if b.mode != mode || (!copying && b.does is .Some(.Copy(_))) { continue }
         if !b.block.is_empty() { if keys.len() == 1 && b.block == block && b.keys[0] == typed { return .Block }; continue }
         if !b.fits(keys) { continue }
         if b.keys.len() > keys.len() { return .More }
@@ -325,11 +359,12 @@ fn Ui.host_key(mut u: Ui, ev: ui.engine.HostEvent) -> KeyTake {
     let escape = c == settings.Chord { key: settings.NAMED_BASE + ui.engine.HOST_KEY_ESCAPE.to_u32() }
     let typed = typed_chord(ev, c)
     let held = HeldKey { key: bare_key(c) }
+    let copying = u.copying_pane() is .Some(_)
     if !u.seq.keys.is_empty() {
         let (mode, keys) = (u.seq.mode.clone(), u.seq.keys.clone())
         keys.push(said)
         // A key that leads nowhere ends the sequence, and goes nowhere itself: it was meant for us.
-        let got: KeyFind = if escape { .Nothing } else { u.keymaps[h].find(mode, keys, typed, "") }
+        let got: KeyFind = if escape { .Nothing } else { u.keymaps[h].find(mode, keys, typed, "", copying) }
         u.again = .Some(held)
         if got is .More { u.seq.keys = keys; u.dirty = true } else { u.end_seq() }
         if got is .Run(i) { u.leave_once(mode); u.run_bind(h, i, c, ev) }
@@ -339,7 +374,7 @@ fn Ui.host_key(mut u: Ui, ev: ui.engine.HostEvent) -> KeyTake {
     if (u.finding() || u.drafting() is .Some(_)) && !(c.ctrl || c.alt || c.super_key) { return .Ours }
     for n in 0..u.modes.len() {
         let mode = u.modes[u.modes.len() - 1 - n].0.clone()
-        let got = u.keymaps[h].find(mode, [said.clone()], typed, "")
+        let got = u.keymaps[h].find(mode, [said.clone()], typed, "", copying)
         let rules = u.keymaps[h].modes.find_index({ m => m.name == mode })
         let shut = rules is .Some(r) && u.keymaps[h].modes[r].blocked.any({ b => said.contains(b) })
         let alone = rules is .Some(r) && u.keymaps[h].modes[r].exclusive
@@ -356,19 +391,20 @@ fn Ui.host_key(mut u: Ui, ev: ui.engine.HostEvent) -> KeyTake {
     if ours is .Some(a) && u.own_keys(action_key(a)) is .Some(_) { return .Ours }
     let off = ours is .Some(a) && u.keymaps[h].off.any({ b => b.act == a && said.contains(b.chord) })
     let block: str = if u.block(u.m.focused_block()) is .Some(b) { b.creator.clone() } else { "" }
-    match u.keymaps[h].find("", [said.clone()], typed, block) {
+    match u.keymaps[h].find("", [said.clone()], typed, block, copying) {
         .More => { u.again = .Some(held); u.start_seq("", said); .Taken }
         .Block => .Program
         .Run(i) => {
             let does = u.keymaps[h].binds[i].does.clone()
             // Our own keys for these leave them to the program too while there is nothing to do.
             let idle = (does is .Some(.Act(.FindNext)) | .Some(.Act(.FindPrevious)) && !u.finding()) || (does is .Some(.Act(.DismissNotice)) && !u.has_toast())
-            if idle || u.keymaps[h].binds[i].action == TO_LUA { return .Program }
+            // What a key types goes to the program, but not from copy mode.
+            if idle || (u.keymaps[h].binds[i].action == TO_LUA && !copying) { return .Program }
             u.run_bind(h, i, c, ev)
             .Taken
         }
         // Nobody can do that, so what is beneath it counts.
-        .Odd(i) if ours is .None || off => { u.again = .Some(held); u.cannot(h, i); .Taken }
+        .Odd(i) if (ours is .None || off) && !copying => { u.again = .Some(held); u.cannot(h, i); .Taken }
         _ => if off { .Program } else { .Ours }
     }
 }
@@ -388,7 +424,7 @@ priv fn Ui.run_bind(mut u: Ui, h: u64, i: u64, c: settings.Chord, ev: ui.engine.
         if key_event(ev) is .Some(ke) && typed_key(ev, ke) is .Key { key, mods, used, text, unshifted, repeat, .. } { u.type_into(block, .Key { key, mods, used, text, unshifted, repeat, prefix: before }) }
         return
     }
-    let again = match b.does { .Some(.Act(a)) => repeats(a), .Some(.Size(_, _)) | .Some(.Press(_)) => true, .Some(_) => false, .None => u.keymaps[h].scripts.any({ x => x.name == b.action && x.repeats }) }
+    let again = match b.does { .Some(.Act(a)) => repeats(a), .Some(.Size(_, _)) | .Some(.Press(_)) | .Some(.Copy(.Move { .. })) | .Some(.Copy(.AskAgain(_))) | .Some(.Copy(.SeekAgain(_))) => true, .Some(_) => false, .None => u.keymaps[h].scripts.any({ x => x.name == b.action && x.repeats }) }
     u.again = .Some(HeldKey { key: bare_key(c), bind: if again { .Some(b.clone()) } else { .None } })
     if !is_repeat(ev) || again { u.do_named(b.action, b.args, "key") }
 }
@@ -447,6 +483,7 @@ fn Ui.do_rex(mut u: Ui, d: RexDo, on: str = "") {
         }
         .Leave => if !u.modes.is_empty() { let n = u.modes.len(); u.modes.truncate(n - 1) }
         .LeaveAll => u.modes = []
+        .Copy(what) => if u.pane_ix(u.m.host, block) is .Some(i) { u.do_copy(i, what) }
     }
     u.dirty = true
 }
@@ -493,7 +530,7 @@ pub fn Ui.took_action(mut u: Ui, host: str, name: str, result: Result<str, str>)
 fn Ui.in_force(u: Ui, b: settings.Binding) -> bool {
     if is_kept(b.act) || u.own_keys(action_key(b.act)) is .Some(_) { return true }
     let .Some(h) = u.host_keys() else { return true }
-    !u.keymaps[h].off.any({ x => x.act == b.act && x.chord == b.chord }) && !u.keymaps[h].binds.any({ x => x.known && x.mode.is_empty() && x.block.is_empty() && x.keys[0] == b.chord })
+    !u.keymaps[h].off.any({ x => x.act == b.act && x.chord == b.chord }) && !u.keymaps[h].binds.any({ x => x.known && x.mode.is_empty() && x.block.is_empty() && !(x.does is .Some(.Copy(_))) && x.keys[0] == b.chord })
 }
 
 /// Whether nothing else has the keys of a binding first.
@@ -554,6 +591,7 @@ priv fn Ui.bind_title(u: Ui, h: u64, b: RexBind) -> str {
         .Some(.Press(c)) => { return "Send ${c.show()}" }
         .Some(.Enter { mode, .. }) => { return "Key mode ${cut(model.clean_line(mode), 40)}" }
         .Some(.Leave) | .Some(.LeaveAll) => { return "Leave the key mode" }
+        .Some(.Copy(_)) => for x in ARG_ACTIONS { if x.0 == b.action { return x.1.clone() } }
         .None => {}
     }
     for s in u.keymaps[h].scripts { if s.name == b.action { return s.title.clone() } }
