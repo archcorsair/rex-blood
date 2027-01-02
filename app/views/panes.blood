@@ -57,7 +57,7 @@ fn draw_pane(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on:
                 if u.glow is .Some(g) && g.host == u.m.host && g.block == b.id { draw_glow(u, mut v, i, g, r.w - 2.0, r.h - 2.0 - hh, bg) }
                 if u.panes[i].copying is .Some(m) { draw_copy_mode(u, mut v, i, m, r.w - 2.0) }
                 if u.panes[i].term.overlay is .Find(fb) { draw_find(u, mut v, b.id, fb, r) }
-                if u.draft_of(u.m.host, b.id) is .Some(k) { draw_draft(u, mut v, b.id, i, u.drafts[k], r.w - 2.0, r.h - 2.0 - hh) }
+                if u.draft_move(b.id) is .None && u.draft_of(u.m.host, b.id) is .Some(k) { draw_draft(u, mut v, b.id, i, u.drafts[k], r.w - 2.0, r.h - 2.0 - hh) }
             } else if !b.unavailable.is_empty() {
                 v.col("why", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v => para(mut v, "t", b.unavailable, TEXT_PT, p.text_2) }
             } else if !b.creator.is_empty() && !b.terminal {
@@ -79,6 +79,7 @@ fn draw_pane(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneRect, on:
         }
         if hh > 0.0 && k > 0.0 { draw_head_actions(u, mut v, b, pr, on, k) }
         if hh > 0.0 { draw_kept(u, mut v, b.id, r, on, k) }
+        draw_moving_draft(u, mut v, b.id, r.w - 2.0, r.h - 2.0 - hh)
         if u.pane_ix(u.m.host, b.id) is .Some(i) && u.other_size(i) is .Some(size) { draw_sized(u, mut v, size, sized_rect(r.w - 2.0, size, u.panes[i].term.overlay is .Find(_)), hh) }
     }
 }
@@ -284,10 +285,11 @@ fn draw_head_actions(u: Ui, mut v: ui.View<Msg>, b: model.Block, pr: model.PaneR
 priv fn draw_kept(u: Ui, mut v: ui.View<Msg>, block: str, r: model.Rect, on: bool, k: f32) {
     if r.w - u.header_cut(r) - u.header_lead(r) < 50.0 { return }
     let plan = u.head_plan(block, r)
-    let shown = (if plan.title { 1.0 } else { k }) * (if on { 1.0 } else { 0.65 })
+    let (part, size) = u.pen_look(block)
+    let shown = (if plan.title { 1.0 } else { k }) * (if on { 1.0 } else { 0.65 }) * part
     if !plan.kept || shown <= 0.0 { return }
     at(mut v, "kept", plan.x, 5.0, HEAD_BTN, HEAD_BTN, ui.StyleId.none()) { mut v =>
-        icon_button(mut v, "b", .Pencil, "Unsent Message", IconLook { size: 15.0, box: HEAD_BTN, stroke: 1.15, ink: u.pal.accent.with_alpha(shown), ..quiet(u.pal) }, .On { block: block.clone(), act: .ComposeInput })
+        icon_button(mut v, "b", .Pencil, "Open Draft", IconLook { size: 15.0 * size, box: HEAD_BTN, stroke: 1.15, ink: u.pal.accent.with_alpha(shown), ..quiet(u.pal) }, .On { block: block.clone(), act: .ComposeInput })
     }
 }
 
@@ -446,7 +448,7 @@ fn push_button(mut v: ui.View<Msg>, key: str, label: str, p: Palette, main: bool
     let w = line_width(mut v, label, TEXT_PT, ui.FACE_MEDIUM) + 28.0
     let bg = if main { p.accent } else { p.hover }
     v.button_box(key, label, .Fixed { pt: w }, .Fixed { pt: 32.0 }, v.style(ui.Style {
-        font: ui.Font.aligned(TEXT_PT, ui.FACE_MEDIUM, .Center), color: .Some(if main { p.on_accent } else { p.text }), text_trim: .Cap
+        font: ui.Font.aligned(TEXT_PT, ui.FACE_MEDIUM, .Center), color: .Some(if main { p.on_accent } else { p.text }), text_trim: .Cap, pad: ui.Insets.xy(6.0, 0.0)
         bg: .Some(bg), hover_bg: .Some(if main { ui.Color.mix_srgb(p.accent, p.text, 0.12) } else { p.press }), pressed_bg: .Some(if main { ui.Color.mix_srgb(p.accent, p.ground, 0.15) } else { p.press }), radius: 7.0
         focus_for: v.scope_id().child(key)
     }), move msg)

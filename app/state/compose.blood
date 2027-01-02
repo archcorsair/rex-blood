@@ -316,8 +316,10 @@ fn Ui.toggle_draft(mut u: Ui, block: str) {
     let gone = u.drafts.find_index({ d => d.lost || u.m.host_ix(d.at.host) is .None })
     let k: u64 = if u.drafts.find_index({ d => d.at.host == host && d.at.block == block }) is .Some(k) { k } else if gone is .Some(k) { k } else { u.drafts.push(Draft { at: at.clone() }); u.drafts.len() - 1 }
     u.drafts[k].at = at
+    let far = u.draft_far(block)
     u.drafts[k].open = true
     u.drafts[k].lost = false
+    u.move_draft(block, far, .None)
     if u.toast == DRAFT_KEPT { u.toast = "" }
     u.focus_pane(block)
     u.draft_moved(k)
@@ -328,7 +330,10 @@ fn Ui.close_draft(mut u: Ui, block: str) {
     let .Some(k) = u.draft_of(u.m.host, block) else { return }
     u.drafts[k].open = false
     u.drafts[k].edit = .Other
-    if u.drafts[k].is_empty() { drop_at(mut u.drafts, k) }
+    let was = u.drafts[k].clone()
+    if was.is_empty() { drop_at(mut u.drafts, k) }
+    let far = u.draft_far(block)
+    u.move_draft(block, far, .Some(was))
     u.compose = ""
     u.dirty = true
 }
@@ -372,7 +377,11 @@ fn Ui.send_draft(mut u: Ui, block: str, enter: bool = true) {
         u.dirty = true
         return
     }
+    u.drafts[k].open = false
+    let was = u.drafts[k].clone()
     drop_at(mut u.drafts, k)
+    let far = u.draft_far(block)
+    u.move_draft(block, far, .Some(was))
     u.compose = ""
     u.scroll(block, .ScrollBottom)
     u.out.push(if files.is_empty() { .Submit { at, text: text[..n].clone(), enter } } else { .GiveDraft { at, text: text[..n].clone(), files, enter } })
@@ -398,6 +407,7 @@ fn Draft.files_line(d: Draft) -> str {
 fn Ui.unsent(mut u: Ui, at: FocusAt, text: str, why: str, files: Vec<str> = []) {
     u.toast = "$why Your message is still in Compose Input."
     u.dirty = true
+    let far: Option<model.Rect> = if at.host == u.m.host && u.draft_of(at.host, at.block) is .None { u.draft_far(at.block) } else { .None }
     let k: u64 = if u.drafts.find_index({ d => d.at.host == at.host && d.at.block == at.block }) is .Some(k) { k } else { u.drafts.push(Draft { at: at.clone(), open: false }); u.drafts.len() - 1 }
     let was = u.drafts[k].text.clone()
     u.drafts[k].text = if was.is_empty() { text.clone() } else if text.is_empty() { was } else { "$text\n$was" }
@@ -407,7 +417,10 @@ fn Ui.unsent(mut u: Ui, at: FocusAt, text: str, why: str, files: Vec<str> = []) 
     let n = u.drafts[k].text.len()
     u.drafts[k].go(n, false)
     let .Some(i) = u.pane_ix(at.host, at.block) else { u.drafts[k].lost = u.block_of(at) is .None; return }
-    if u.panes[i].copying is .None && !(u.panes[i].term.overlay is .Find(_)) { u.drafts[k].open = true }
+    if u.panes[i].copying is .None && !(u.panes[i].term.overlay is .Find(_)) {
+        u.drafts[k].open = true
+        if far is .Some(_) { u.move_draft(at.block, far, .None) }
+    }
     u.draft_moved(k)
 }
 

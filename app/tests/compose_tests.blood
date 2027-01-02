@@ -181,3 +181,26 @@ test "code in a message is colored, and nothing in it trips that" {
         }
     }
 }
+
+test "the box turns around on its way, and the pen is where it goes only for a draft" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.calm = false
+    let block = r.u.m.focused_block()
+    r.u.run(.ComposeInput, "")
+    // Nothing is written, so it came from below.
+    assert r.u.draft_moves[0].spring.at.w == 100.0 && r.u.draft_moves[0].spring.at.y > 0.0
+    r.types("one")
+    r.u.close_draft(block)
+    assert r.u.draft_moves.len() == 1 && r.u.draft_moves[0].spring.to.w < 20.0 && r.u.draft_moves[0].spring.to.y < 0.0
+    let now = r.u.now_ns
+    for _ in 0..4 { now += 16_000_000; r.u.tick_drafts(now) }
+    let half = r.u.draft_moves[0].spring.at
+    r.u.run(.ComposeInput, "")
+    assert r.u.draft_moves.len() == 1 && r.u.draft_moves[0].spring.at == half && r.u.drafting() is .Some(_)
+    for _ in 0..80 { now += 16_000_000; r.u.tick_drafts(now) }
+    assert r.u.draft_moves.is_empty()
+    r.u.calm = true
+    r.u.close_draft(block)
+    assert r.u.draft_moves.is_empty() && r.u.has_kept(block)
+}

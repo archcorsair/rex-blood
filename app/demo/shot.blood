@@ -271,16 +271,19 @@ fn open_scene(mut u: Ui, name: str) {
         "compose" => {
             u.apply(.Do(.ComposeInput))
             u.paste(FocusAt { host: "1", block: u.m.focused_block() }, "Two things about the alerts page:\n\n- Quiet hours should follow the time zone of whoever gets the alert, not the zone of the harbor\n- Add a test for a boat that crosses midnight")
+            u.draft_moves = []
         }
         "compose-files" => {
             u.apply(.Do(.ComposeInput))
             u.paste(FocusAt { host: "1", block: u.m.focused_block() }, "Why does the alert list look like this?")
             u.add_files(0, ["/home/demo/alerts.png"])
+            u.draft_moves = []
         }
         "compose-code" | "compose-kept" => {
             u.apply(.Do(.ComposeInput))
             u.paste(FocusAt { host: "1", block: u.m.focused_block() }, "Use this for the quiet hours:\n```js\n// 10 at night\nconst start = parse(\"22:00\", zone)\nif (hour < 7) return null\n```")
             if name == "compose-kept" { u.close_draft(u.m.focused_block()) }
+            u.draft_moves = []
         }
         "settings" => u.settings_page = .Look
         "settings-themes" => u.settings_page = .Themes

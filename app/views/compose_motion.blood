@@ -1,0 +1,71 @@
+/// How the box of Compose Input comes and goes: up from below its pane and down again, or out of the pen in the pane's header
+/// and back into it. Only what is drawn moves. Keys and clicks use the box's place at once.
+namespace app
+
+/// A box on its way. The spring's `x` and `y` say how far its middle is from its place, `w` how large it is and `h` how much
+/// of it is left, both up to 100. `gone` is what it says while it closes.
+pub struct DraftMove { host: str, block: str, spring: Spring, gone: Option<Draft> = .None, last_ns: u64 = 0 }
+
+const DRAFT_PACE: f32 = 24.0
+/// The box fades on the last part of its way into the pen.
+const DRAFT_FADE: f32 = 40.0
+
+/// Where a pane's box goes when it closes: into the pen if that shows what was written, or else below the pane.
+fn Ui.draft_far(u: Ui, block: str) -> Option<model.Rect> {
+    let place = u.placement()
+    let r = place.panes[place.panes.find_index({ p => p.block == block })?].rect
+    let i = u.pane_ix(u.m.host, block)?
+    let b = u.body_of(r)
+    let f = draft_rect(b.w, b.h, u.panes[i].term.metrics, u.panes[i].ended is .Failed)
+    if f.w < 1.0 || f.h < 1.0 { return .None }
+    let plan = u.head_plan(block, r)
+    if u.head_h() > 0.0 && plan.kept && plan.title {
+        return .Some(model.Rect.new(plan.x + HEAD_BTN / 2.0 - f.x - f.w / 2.0, 5.0 + HEAD_BTN / 2.0 - u.head_h() - f.y - f.h / 2.0, HEAD_BTN / f.w * 100.0, 0.0))
+    }
+    .Some(model.Rect.new(0.0, f.h + DRAFT_GAP * 2.0, 100.0, 100.0))
+}
+
+/// Starts a pane's box on its way in from `far`, or out to it with what it said. One that is still moving turns around.
+fn Ui.move_draft(mut u: Ui, block: str, far: Option<model.Rect>, gone: Option<Draft>) {
+    let host = u.m.host.clone()
+    let was = u.draft_move(block)
+    let home = model.Rect.new(0.0, 0.0, 100.0, 100.0)
+    let s = Spring.still(home)
+    if far is .Some(f) { s = if gone is .Some(_) { Spring { at: home, to: f } } else { Spring { at: f, to: home } } }
+    if was is .Some(i) {
+        s = Spring { to: s.to, ..u.draft_moves[i].spring }
+        drop_at(mut u.draft_moves, i)
+    }
+    if far is .None || u.calm || !u.cfg.animation { return }
+    u.draft_moves.push(DraftMove { host, block: block.clone(), spring: s, gone: gone.clone() })
+    u.dirty = true
+}
+
+fn Ui.draft_move(u: Ui, block: str) -> Option<u64> { u.draft_moves.find_index({ x => x.block == block && x.host == u.m.host }) }
+
+fn Ui.tick_drafts(mut u: Ui, now: u64) {
+    if u.draft_moves.is_empty() { return }
+    for x in mut u.draft_moves {
+        let secs = if x.last_ns == 0 { 0.0 } else { std.num.min(now - std.num.min(now, x.last_ns), STEP_MAX_NS).to_f32() / 1_000_000_000.0 }
+        x.last_ns = now
+        x.spring = x.spring.step(secs, DRAFT_PACE)
+    }
+    u.draft_moves.retain({ x => !x.spring.rests() })
+    u.dirty = true
+}
+
+/// How much of the pen shows, and how large it is. It swells a little as a box lands in it.
+fn Ui.pen_look(u: Ui, block: str) -> (f32, f32) {
+    let .Some(i) = u.draft_move(block) else { return (1.0, 1.0) }
+    let s = u.draft_moves[i].spring
+    if s.to.h > 0.0 { return (1.0, 1.0) }
+    let t = std.f32.clamp(1.0 - s.at.h / DRAFT_FADE, 0.0, 1.0)
+    (t, 1.0 + 0.35 * std.f32.sin(t * 3.14159))
+}
+
+/// A pane's box that is on its way, over the whole card, since it crosses the header.
+fn draw_moving_draft(u: Ui, mut v: ui.View<Msg>, block: str, w: f32, h: f32) {
+    let (.Some(j), .Some(i)) = (u.draft_move(block), u.pane_ix(u.m.host, block)) else { return }
+    let at = u.draft_moves[j].spring.at
+    if u.draft_moves[j].gone is .Some(d) { draw_draft(u, mut v, block, i, d, w, h, at, u.head_h()) } else if u.draft_of(u.m.host, block) is .Some(k) { draw_draft(u, mut v, block, i, u.drafts[k], w, h, at, u.head_h()) }
+}

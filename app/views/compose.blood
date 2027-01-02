@@ -13,19 +13,21 @@ fn Ui.draft_caret(u: Ui, k: u64, pr: model.PaneRect) -> Option<ui.Rect> {
     .Some(ui.Rect.new(r.x + DRAFT_PAD + d.col_of(row, at).to_f32() * m.cell_w, r.y + DRAFT_PAD + (row - d.top).to_f32() * m.cell_h, 1.5, m.cell_h))
 }
 
-fn draw_draft(u: Ui, mut v: ui.View<Msg>, block: str, i: u64, d: Draft, w: f32, h: f32) {
+fn draw_draft(u: Ui, mut v: ui.View<Msg>, block: str, i: u64, d: Draft, w: f32, h: f32, move_at: model.Rect = model.Rect.new(0.0, 0.0, 100.0, 100.0), top: f32 = 0.0) {
     let p = on_sheet(u.pal)
     let f = draft_rect(w, h, u.panes[i].term.metrics, u.panes[i].ended is .Failed)
-    let st = v.style(ui.Style { overlay: true, blocks_input: true, clip_children: true, bg: .Some(p.sheet), radius: 9.0, border: .Some(p.sheet_edge), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: if p.dark { 0.35 } else { 0.12 } })
-    at(mut v, "draft", f.x, f.y, f.w, f.h, st) { mut v =>
+    let st = v.style(ui.Style { scale: move_at.w / 100.0, opacity: std.f32.clamp(move_at.h / DRAFT_FADE, 0.0, 1.0), overlay: true, blocks_input: d.open, clip_children: true, bg: .Some(p.sheet), radius: 9.0, border: .Some(p.sheet_edge), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: if p.dark { 0.35 } else { 0.12 } })
+    at(mut v, "draft", f.x + move_at.x, top + f.y + move_at.y, f.w, f.h, st) { mut v =>
         at(mut v, "text", 0.0, 0.0, f.w - 2.0, std.f32.max(0.0, f.h - DRAFT_FOOT), v.style(ui.Style { clip_children: true })) { mut v => draw_draft_text(u, mut v, block, u.panes[i].term, d, f.w) }
         let why = u.draft_stop(d.at)
         let ready = why.is_empty() && !(d.text.trim().is_empty() && d.files.is_empty())
         let send = button_width(mut v, "Send")
         // A narrow pane has room for one button only. Ctrl+Enter still works there.
         let insert = if f.w >= 300.0 { button_width(mut v, "Insert") + 6.0 } else { 0.0 }
-        let acts = send + insert
-        let room = f.w - DRAFT_PAD * 2.0 - acts - 42.0
+        // The room for its words is there from the start, so nothing moves with the first letter.
+        let keep = if f.w >= 440.0 { line_width(mut v, "Save Draft", TEXT_PT, ui.FACE_MEDIUM) + 41.0 } else { 26.0 }
+        let acts = send + insert + keep
+        let room = f.w - DRAFT_PAD * 2.0 - acts - 16.0
         let hint: str = if why.is_empty() { "Shift+Enter for a new line, Ctrl+Enter to insert without sending" } else { why.clone() }
         if why.is_empty() && line_width(mut v, hint, SMALL_PT, ui.FACE_REGULAR) > room { hint = "Shift+Enter for a new line" }
         if why.is_empty() && !d.files.is_empty() && room > 60.0 {
@@ -42,9 +44,12 @@ fn draw_draft(u: Ui, mut v: ui.View<Msg>, block: str, i: u64, d: Draft, w: f32, 
         } else if line_width(mut v, hint, SMALL_PT, ui.FACE_REGULAR) <= room {
             at(mut v, "hint", DRAFT_PAD, f.h - 31.0, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", hint, "", room, SMALL_PT, ui.FACE_REGULAR, p.text_3, p.text_3, p.sheet) }
         }
-        at(mut v, "acts", f.w - acts - 42.0, f.h - 39.0, acts + 34.0, 32.0, ui.StyleId.none()) { mut v =>
+        at(mut v, "acts", f.w - acts - 16.0, f.h - 39.0, acts + 8.0, 32.0, ui.StyleId.none()) { mut v =>
             v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }) { mut v =>
-                icon_button(mut v, "close", .Close, "Close and Keep Text", IconLook { size: 14.0, box: 26.0, ..quiet(p) }, .CloseDraft(block.clone()))
+                v.row("keep", ui.Box { w: .Fixed { pt: keep }, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                    let look = IconLook { size: 14.0, box: 26.0, ..quiet(p) }
+                    if d.is_empty() { icon_button(mut v, "close", .Close, "Close", look, .CloseDraft(block.clone())) } else if keep <= 26.0 { icon_button(mut v, "save", .Pencil, "Save Draft", look, .CloseDraft(block.clone())) } else { save_button(mut v, keep, p, .CloseDraft(block.clone())) }
+                }
                 if insert > 0.0 { push_button(mut v, "insert", "Insert", p, false, .InsertDraft(block.clone())) }
                 push_button(mut v, "send", "Send", p, ready, .SendDraft(block.clone()))
             }
@@ -88,7 +93,7 @@ fn draw_draft_text(u: Ui, mut v: ui.View<Msg>, block: str, t: ui.terminal.PaneSt
         }
     }
     let row = d.row_of(caret)
-    if u.active && block == u.m.focused_block() && row >= d.top && row < d.top + d.room {
+    if d.open && u.active && block == u.m.focused_block() && row >= d.top && row < d.top + d.room {
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(DRAFT_PAD + d.col_of(row, caret).to_f32() * m.cell_w - 0.5, DRAFT_PAD + (row - d.top).to_f32() * m.cell_h + 1.0, 1.5, m.cell_h - 2.0), fill: p.accent })
     }
     // Where the rows in sight are among all.
@@ -108,4 +113,18 @@ priv fn code_colors(t: ui.terminal.PaneState, p: Palette) -> Vec<ui.Color> {
     for i in [5u8, 2, 3, 4, 1] { out.push(ui.terminal.srgb_to_ui(ui.terminal.ensure_min_contrast(rgb_of(t.snap_palette.get(.Palette(i))), t.snap_theme.bg, 4.0), 1.0)) }
     out.push(p.text_2)
     out
+}
+
+/// Closes the box and keeps what is in it. It has the pen that then shows in the pane's header.
+priv fn save_button(mut v: ui.View<Msg>, w: f32, p: Palette, move msg: Msg) {
+    v.stack("save", ui.Box.fixed(w, 32.0)) { mut v =>
+        let id = v.scope_id().child("hit")
+        let ink = if v.is_hovered(id) { p.text } else { p.text_2 }
+        v.button_box("hit", "Save Draft", .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(p.hover.with_alpha(0.0)), hover_bg: .Some(p.hover), pressed_bg: .Some(p.press), radius: 7.0, pad: ui.Insets.zero(), focus_for: id }), move msg)
+        center(mut v, "face") { mut v =>
+            icon(mut v, "ic", .Pencil, 13.0, ink, 1.15)
+            v.stack("gap", ui.Box.fixed(6.0, 1.0)) { mut v => v.decorative() }
+            v.stack("t", ui.Box.fixed(w - 40.0, 20.0)) { mut v => title_line(mut v, "l", "Save Draft", "", w - 40.0, TEXT_PT, ui.FACE_MEDIUM, ink, ink, p.sheet) }
+        }
+    }
 }

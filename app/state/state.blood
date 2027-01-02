@@ -224,6 +224,8 @@ pub struct Ui {
     pub compose: str = ""
     /// What was written in Compose Input and not sent, for each pane.
     pub drafts: Vec<Draft> = []
+    /// Boxes of Compose Input that open or close.
+    pub draft_moves: Vec<DraftMove> = []
     /// Something about the saved hosts the person should know.
     pub hosts_note: str = ""
     /// The pane under the pointer, whose header shows its actions.

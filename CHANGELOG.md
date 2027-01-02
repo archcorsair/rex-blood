@@ -11,8 +11,9 @@ What people who use the app notice. Each section becomes the text of its release
   - Drop files or paste a screenshot into the box and send them along with your message
 - **Insert from Compose Input**
   - Put your message in the terminal without sending it, with `Insert` or `Ctrl+Enter`
-- **Unsent messages**
-  - A pen in the pane's header shows you still have a message in Compose Input, click it to go on writing
+- **Drafts in Compose Input**
+  - `Save Draft` tucks your message into a pen in the pane's header, click it to go on writing
+  - Every pane keeps its own draft until you quit the app
 - **Syntax highlighting in Compose Input**
   - Start a code block with its language, like `` ```js ``, and your code gets colors
 - **Copy mode shortcuts**
