@@ -16,6 +16,8 @@ pub struct Draft {
     /// The rows of `shown`, each with its first byte and the one after its last, and what they were made for.
     pub rows: Vec<(u64, u64)> = []
     pub shown: str = ""
+    /// The colors of the code in it.
+    pub code: Vec<CodeSpan> = []
     /// How many bytes of it an input method still composes. They come before the caret and take the selection's place.
     pub comp: u64 = 0
     pub cols: u64 = 0
@@ -152,6 +154,7 @@ fn Draft.lay(mut d: Draft, cols: u64, room: u64, comp: str, follow: bool) {
     d.shown = if comp.is_empty() { d.text.clone() } else { "${d.text[..a]}$comp${d.text[b..]}" }
     d.comp = comp.len()
     d.rows = draft_rows(d.shown, cols)
+    d.code = code_spans(d.shown)
     d.cols = cols
     d.room = room
     if follow { d.follow() }

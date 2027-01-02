@@ -1,0 +1,185 @@
+/// Colors for the code in a message: what is between two lines of ``` is read by the language named after the first ones.
+/// It looks at words and signs only, so it is quick enough for every key and never wrong by more than a color.
+namespace app
+
+@derive(Copy, Eq)
+pub enum CodeInk { Keyword, Text, Value, Name, Quiet, Added, Removed }
+
+/// Bytes of one color.
+@derive(Copy)
+pub struct CodeSpan { from: u64, to: u64, ink: CodeInk }
+
+@derive(Copy, Eq)
+priv enum CodeKind { Slash, Hash, Dash, Markup, Diff }
+
+/// How to read a language. `names` is the sign after the name of a value, as in JSON.
+priv struct CodeLang { kind: CodeKind, words: str = "", names: u8 = 0 }
+
+const JS_WORDS: str = "abstract any as async await break case catch class const continue debugger declare default delete do else enum export extends finally for from function if implements import in instanceof interface keyof let namespace new of private protected public readonly return satisfies static super switch this throw try type typeof var void while with yield"
+const RUST_WORDS: str = "as async await break caps const continue crate defer do dyn else enum extern fails fn for if impl in is let linear loop match mod move mut namespace needs priv pub ref return Self self static struct super test trait try type union unsafe use view where while"
+const GO_WORDS: str = "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var"
+const C_WORDS: str = "abstract as auto base bool break byte case catch char class const constexpr continue data default delete do double else enum explicit extends extern final finally float for foreach fun func friend guard if implements import in init inline int interface internal is let long namespace new operator out override package private protected protocol public readonly record return sealed self short signed sizeof static struct super switch template this throw throws try typedef typename union unsigned using val var virtual void volatile when where while"
+const PY_WORDS: str = "and as assert async await break case class continue def del elif else except finally for from global if import in is lambda match nonlocal not or pass raise return self try while with yield"
+const RUBY_WORDS: str = "alias and begin break case class def do else elsif end ensure for if in module next not or redo rescue retry return self super then undef unless until when while yield"
+const SHELL_WORDS: str = "break case const continue def do done elif else end esac exit export fi for function if in let local mut return select set source then unset until use while"
+const LUA_WORDS: str = "and break do else elseif end for function goto if in local not or repeat return then until while"
+const SQL_WORDS: str = "add all alter and as asc between by case check column constraint create cross default delete desc distinct drop else end exists foreign from full group having if in index inner insert into is join key left like limit not null offset on or order outer primary references returning right select set table then union unique update values view when where with"
+const DOCKER_WORDS: str = "add arg as cmd copy entrypoint env expose from healthcheck label run shell user volume workdir"
+/// What is a value in nearly every language.
+const VALUE_WORDS: str = "true false null nil None True False undefined NaN"
+
+priv fn code_lang(name: str) -> Option<CodeLang> {
+    .Some(match std.text.ascii_lower_str(name) {
+        "js" | "jsx" | "ts" | "tsx" | "mjs" | "javascript" | "typescript" | "svelte" | "vue" => CodeLang { kind: .Slash, words: JS_WORDS }
+        "json" | "jsonc" | "json5" => CodeLang { kind: .Slash, names: ':' }
+        "css" | "scss" | "less" => CodeLang { kind: .Slash, names: ':' }
+        "rs" | "rust" | "blood" | "zig" => CodeLang { kind: .Slash, words: RUST_WORDS }
+        "go" | "golang" => CodeLang { kind: .Slash, words: GO_WORDS }
+        "c" | "h" | "cpp" | "c++" | "hpp" | "cc" | "cs" | "csharp" | "c#" | "java" | "kotlin" | "kt" | "swift" | "php" | "dart" | "scala" | "glsl" | "hlsl" | "wgsl" => CodeLang { kind: .Slash, words: C_WORDS }
+        "py" | "python" => CodeLang { kind: .Hash, words: PY_WORDS }
+        "rb" | "ruby" | "elixir" | "ex" => CodeLang { kind: .Hash, words: RUBY_WORDS }
+        "sh" | "bash" | "zsh" | "fish" | "nu" | "nushell" | "shell" | "console" | "powershell" | "ps1" | "make" | "makefile" => CodeLang { kind: .Hash, words: SHELL_WORDS }
+        "docker" | "dockerfile" => CodeLang { kind: .Hash, words: DOCKER_WORDS }
+        "yaml" | "yml" => CodeLang { kind: .Hash, names: ':' }
+        "toml" | "ini" | "conf" | "nix" => CodeLang { kind: .Hash, names: '=' }
+        "lua" | "luau" => CodeLang { kind: .Dash, words: LUA_WORDS }
+        "sql" | "sqlite" | "postgres" | "mysql" => CodeLang { kind: .Dash, words: SQL_WORDS }
+        "html" | "xml" | "svg" => CodeLang { kind: .Markup }
+        "diff" | "patch" => CodeLang { kind: .Diff }
+        _ => return .None
+    })
+}
+
+/// The end of the line a byte is in.
+priv fn code_line_end(s: str, from: u64, to: u64) -> u64 {
+    let at = from
+    while at < to && s.byte(at) != '\n' { at += 1 }
+    at
+}
+
+/// The colored parts of a message, in order.
+fn code_spans(s: str) -> Vec<CodeSpan> {
+    let out: Vec<CodeSpan> = []
+    if !s.contains("```") { return out }
+    let (at, n) = (0u64, s.len())
+    while at < n {
+        let end = code_line_end(s, at, n)
+        let line = s[at..end].trim()
+        if !line.starts_with("```") { at = end + 1; continue }
+        out.push(CodeSpan { from: at, to: end, ink: .Quiet })
+        let name = line[3..].trim()
+        // Text after a whole block on one line.
+        if name.contains("`") { at = end + 1; continue }
+        let from = std.num.min(n, end + 1)
+        let (to, next) = (from, n)
+        // Until the closing line, or to the end while that isn't written yet.
+        while to < n {
+            let e = code_line_end(s, to, n)
+            if s[to..e].trim() == "```" { next = e; break }
+            to = std.num.min(n, e + 1)
+        }
+        if code_lang(name) is .Some(l) { if l.kind is .Diff { read_diff(s, from, to, mut out) } else { read_code(s, from, to, l, mut out) } }
+        if to < next { out.push(CodeSpan { from: to, to: next, ink: .Quiet }) }
+        at = next + 1
+    }
+    out
+}
+
+priv fn read_diff(s: str, from: u64, to: u64, mut out: Vec<CodeSpan>) {
+    let at = from
+    while at < to {
+        let end = code_line_end(s, at, to)
+        if end > at { match s.byte(at) {
+            '+' => out.push(CodeSpan { from: at, to: end, ink: .Added })
+            '-' => out.push(CodeSpan { from: at, to: end, ink: .Removed })
+            '@' => out.push(CodeSpan { from: at, to: end, ink: .Name })
+            _ => {}
+        } }
+        at = end + 1
+    }
+}
+
+priv fn in_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 128 }
+
+priv fn has_at(s: str, at: u64, to: u64, what: str) -> bool {
+    if at + what.len() > to { return false }
+    for i in 0..what.len() { if s.byte(at + i) != what.byte(i) { return false } }
+    true
+}
+
+/// The place after `what`, or the end.
+priv fn past(s: str, from: u64, to: u64, what: str) -> u64 {
+    let at = from
+    while at < to { if has_at(s, at, to, what) { return at + what.len() }; at += 1 }
+    to
+}
+
+/// The end of a comment that starts here.
+priv fn comment_end(s: str, at: u64, to: u64, kind: CodeKind) -> Option<u64> {
+    match kind {
+        .Slash => if has_at(s, at, to, "//") { .Some(code_line_end(s, at, to)) } else if has_at(s, at, to, "/*") { .Some(past(s, at + 2, to, "*/")) } else { .None }
+        .Hash => if s.byte(at) == '#' && (at == 0 || s.byte(at - 1) <= ' ') { .Some(code_line_end(s, at, to)) } else { .None }
+        .Dash => if has_at(s, at, to, "--[[") { .Some(past(s, at + 4, to, "]]")) } else if has_at(s, at, to, "--") { .Some(code_line_end(s, at, to)) } else if has_at(s, at, to, "/*") { .Some(past(s, at + 2, to, "*/")) } else { .None }
+        .Markup => if has_at(s, at, to, "<!--") { .Some(past(s, at + 4, to, "-->")) } else { .None }
+        .Diff => .None
+    }
+}
+
+/// The end of a text in quotes that starts here. A quote without its second one on the line is only a sign.
+priv fn quote_end(s: str, from: u64, to: u64, l: CodeLang) -> Option<u64> {
+    let q = s.byte(from)
+    if q != '"' && q != '\'' && q != '`' { return .None }
+    for three in ["\"\"\"", "'''"] { if has_at(s, from, to, three) { return .Some(past(s, from + 3, to, three)) } }
+    // In Rust, a quote also starts the name of a lifetime.
+    if q == '\'' && l.words == RUST_WORDS && !has_at(s, from + 1, to, "\\") {
+        let at = from + 1
+        while at < to && at < from + 6 {
+            at += 1
+            if at < to && s.byte(at) == '\'' { return if at == from + 2 || s.byte(from + 1) >= 128 { .Some(at + 1) } else { .None } }
+        }
+        return .None
+    }
+    let at = from + 1
+    while at < to {
+        let b = s.byte(at)
+        if b == q { return .Some(at + 1) }
+        if b == '\n' && q != '`' { return .None }
+        at += if b == '\\' { 2 } else { 1 }
+    }
+    if q == '`' { .Some(to) } else { .None }
+}
+
+priv fn read_code(s: str, from: u64, to: u64, l: CodeLang, mut out: Vec<CodeSpan>) {
+    let words = l.words.split(" ")
+    let values = VALUE_WORDS.split(" ")
+    let any_case = l.words == SQL_WORDS || l.words == DOCKER_WORDS
+    let at = from
+    // Inside a tag of HTML, and right after its bracket.
+    let (tag, head) = (false, false)
+    while at < to {
+        let b = s.byte(at)
+        if b <= ' ' { at += 1; continue }
+        if comment_end(s, at, to, l.kind) is .Some(end) { out.push(CodeSpan { from: at, to: end, ink: .Quiet }); at = end; continue }
+        if l.kind is .Markup {
+            if b == '<' { tag = true; head = true; at += 1; continue }
+            if b == '>' { tag = false; head = false; at += 1; continue }
+            if !tag || b == '/' { at += 1; continue }
+        }
+        let end = at
+        let ink: Option<CodeInk> = .None
+        if quote_end(s, at, to, l) is .Some(e) { end = std.num.min(e, to); ink = .Some(.Text) } else if in_word(b) {
+            let number = b >= '0' && b <= '9'
+            while end < to && (in_word(s.byte(end)) || (number && s.byte(end) == '.') || ((l.names != 0 || l.kind is .Markup) && s.byte(end) == '-')) { end += 1 }
+            let word = s[at..end].clone()
+            let same = if any_case { std.text.ascii_lower_str(word) } else { word.clone() }
+            if number { ink = .Some(.Value) } else if l.kind is .Markup { ink = .Some(if head { .Keyword } else { .Name }); head = false } else if words.contains(same) { ink = .Some(.Keyword) } else if values.contains(word) { ink = .Some(.Value) } else if end < to && s.byte(end) == '(' { ink = .Some(.Name) }
+        } else { at += 1; continue }
+        if l.names != 0 {
+            let p = end
+            while p < to && s.byte(p) == ' ' { p += 1 }
+            if p < to && s.byte(p) == l.names { ink = .Some(.Name) }
+        }
+        if ink is .Some(i) { out.push(CodeSpan { from: at, to: end, ink: i }) }
+        at = end
+    }
+}

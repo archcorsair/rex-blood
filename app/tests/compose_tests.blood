@@ -163,3 +163,21 @@ test "a message goes in without Enter, and a closed box leaves a button" {
     r.u.send_draft(block, false)
     assert r.u.out.any({ o => o is .Submit { text, enter: false, .. } && text == "one\ntwo" }) && r.u.drafts.is_empty()
 }
+
+priv fn inks(s: str) -> str { std.text.join(code_spans(s).map({ x => s[x.from..x.to].clone() }), "|") }
+
+test "code in a message is colored, and nothing in it trips that" {
+    assert inks("a const b") == ""
+    assert inks("hi\n```js\nconst abc = \"12\" // x\n```\nconst") == "```js|const|\"12\"|// x|```"
+    assert inks("```rust\nfn f<'a>(x: &'a str) { 'b' }") == "```rust|fn|'b'"
+    assert inks("```json\n{ \"a\": [1, null] }\n```") == "```json|\"a\"|1|null|```"
+    // Cut anywhere, as while it is typed.
+    for lang in ["js", "rust", "py", "sh", "json", "toml", "sql", "lua", "html", "diff", "", "odd"] {
+        let s = "```$lang\n<a b=\"ü\">-- it's \"\"\"漢 \\\n+ 'é' `x /* # y\\"
+        for n in 0..s.len() + 1 {
+            if n < s.len() && s.byte(n) >= 128 && s.byte(n) < 192 { continue }
+            let last: u64 = 0
+            for x in code_spans(s[..n]) { assert x.from >= last && x.to > x.from && x.to <= n; last = x.to }
+        }
+    }
+}

@@ -278,7 +278,7 @@ bring it back
 `Enter` sends it all at once, as if you had pasted it and pressed Enter. `Shift+Enter` starts a new line. `Escape` closes the box and
 keeps your text for that pane until you quit the app. Files and pictures you drop on the pane or paste into the box go along with your
 message. On another computer they are uploaded first. `Ctrl+Enter` or `Insert` puts the message in the terminal without pressing Enter
-there. A pen in the
+there. Code between two lines of `` ``` `` is colored when you name the language after the first one, such as `` ```js ``. A pen in the
 header of a pane says that it has a message you haven't sent, and opens it. Most other shortcuts close it too and then do what they always do. It has no
 shortcut of its own, because `Ctrl+Shift+E` opens the file browser here. Give it one in Settings under Shortcuts
 

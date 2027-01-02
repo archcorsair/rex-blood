@@ -62,6 +62,8 @@ fn draw_draft_text(u: Ui, mut v: ui.View<Msg>, block: str, t: ui.terminal.PaneSt
     let caret = d.caret_shown()
     let (a, b) = if composing { (d.span().0, caret) } else { d.span() }
     if d.shown.is_empty() { let _ = v.paint_text("Write a message", ui.PaintText { at: ui.Rect.new(DRAFT_PAD, DRAFT_PAD, w, m.cell_h), color: p.text_3, font }) }
+    let inks = code_colors(t, p)
+    let code: u64 = 0
     for row in d.top..std.num.min(d.rows.len(), d.top + d.room) {
         let (from, end) = d.rows[row]
         let y = DRAFT_PAD + (row - d.top).to_f32() * m.cell_h
@@ -77,8 +79,10 @@ fn draw_draft_text(u: Ui, mut v: ui.View<Msg>, block: str, t: ui.terminal.PaneSt
         let (at, col) = (from, 0u64)
         while at < end {
             let (next, cells) = draft_cell(d.shown, at, col)
+            while code < d.code.len() && d.code[code].to <= at { code += 1 }
+            let color = if code < d.code.len() && d.code[code].from <= at { inks[code_slot(d.code[code].ink)] } else { p.text }
             let s: view str = d.shown[at..next]
-            if s != " " && s != "\t" { let _ = v.paint_text(s, ui.PaintText { at: ui.Rect.new(DRAFT_PAD + col.to_f32() * m.cell_w, y, m.cell_w * (cells + 2).to_f32(), m.cell_h), color: p.text, font }) }
+            if s != " " && s != "\t" { let _ = v.paint_text(s, ui.PaintText { at: ui.Rect.new(DRAFT_PAD + col.to_f32() * m.cell_w, y, m.cell_w * (cells + 2).to_f32(), m.cell_h), color, font }) }
             at = next
             col += cells
         }
@@ -94,4 +98,14 @@ fn draw_draft_text(u: Ui, mut v: ui.View<Msg>, block: str, t: ui.terminal.PaneSt
         let y = DRAFT_PAD + (tall - bar) * d.top.to_f32() / (all - d.room.to_f32())
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - 7.0, y, 3.0, bar), fill: p.text_3.with_alpha(0.6), radius: 1.5 })
     }
+}
+
+priv fn code_slot(i: CodeInk) -> u64 { match i { .Keyword => 0, .Text | .Added => 1, .Value => 2, .Name => 3, .Removed => 4, .Quiet => 5 } }
+
+/// The colors of code, from the terminal's theme and as easy to read on the box as its text.
+priv fn code_colors(t: ui.terminal.PaneState, p: Palette) -> Vec<ui.Color> {
+    let out: Vec<ui.Color> = []
+    for i in [5u8, 2, 3, 4, 1] { out.push(ui.terminal.srgb_to_ui(ui.terminal.ensure_min_contrast(rgb_of(t.snap_palette.get(.Palette(i))), t.snap_theme.bg, 4.0), 1.0)) }
+    out.push(p.text_2)
+    out
 }

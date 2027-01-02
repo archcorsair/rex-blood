@@ -277,10 +277,10 @@ fn open_scene(mut u: Ui, name: str) {
             u.paste(FocusAt { host: "1", block: u.m.focused_block() }, "Why does the alert list look like this?")
             u.add_files(0, ["/home/demo/alerts.png"])
         }
-        "compose-kept" => {
+        "compose-code" | "compose-kept" => {
             u.apply(.Do(.ComposeInput))
             u.paste(FocusAt { host: "1", block: u.m.focused_block() }, "Use this for the quiet hours:\n```js\n// 10 at night\nconst start = parse(\"22:00\", zone)\nif (hour < 7) return null\n```")
-            u.close_draft(u.m.focused_block())
+            if name == "compose-kept" { u.close_draft(u.m.focused_block()) }
         }
         "settings" => u.settings_page = .Look
         "settings-themes" => u.settings_page = .Themes

@@ -13,6 +13,8 @@ What people who use the app notice. Each section becomes the text of its release
   - Put your message in the terminal without sending it, with `Insert` or `Ctrl+Enter`
 - **Unsent messages**
   - A pen in the pane's header shows you still have a message in Compose Input, click it to go on writing
+- **Syntax highlighting in Compose Input**
+  - Start a code block with its language, like `` ```js ``, and your code gets colors
 - **Copy mode shortcuts**
   - Change the keys of copy mode in your `init.lua`
 
