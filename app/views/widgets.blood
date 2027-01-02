@@ -125,8 +125,9 @@ fn tiles(mut v: ui.View<Msg>, key: str, programs: [str], act: model.Activity, p:
 
 fn activity_ink(a: model.Activity, p: Palette) -> Option<ui.Color> {
     match a {
-        .Blocked | .Done => .Some(p.accent)
-        .Error => .Some(p.danger)
+        .Blocked => .Some(p.waiting)
+        .Error => .Some(p.failed)
+        .Done => .Some(p.finished)
         .Idle | .Working => .None
     }
 }

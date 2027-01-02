@@ -429,6 +429,10 @@ connect_through_tailscale = false # true: the Rex server on this computer connec
 notifications = true        # and one switch for each kind: notify_waiting, notify_failed, notify_finished,
                             # and notify_messages for those a program sends itself
 notification_sound = "desktop"  # the desktop's own; or "wood", "chime", "glass", "arcade", "none"
+badge_waiting = "orange"    # the badge on a program that needs you; or "red", "yellow", "green", "blue", "purple", "pink",
+                            # or a color such as "#3dcb74"
+badge_failed = "red"
+badge_finished = "green"    # also on tabs marked as unread
 idle_in_activity = true     # programs that say they are idle stay in Activity
 count_on_icon = true        # how many tabs wait, failed or have something new, on the app's icon
 ssh_agent = ""              # the socket of the agent with your SSH keys, such as "~/.1password/agent.sock".

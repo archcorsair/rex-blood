@@ -93,6 +93,8 @@ pub enum Overlay {
     Settings
     /// The colors of a theme, which are in `Ui.theme_edit`.
     EditTheme
+    /// The color of a badge, which is in `Ui.badge_edit`.
+    EditBadge
     /// A machine's SSH key nobody accepted yet, for the person to compare.
     TrustKey { pub host: str, pub name: str, pub key_type: str, pub print: str }
     /// A QR code for another device. What it shows is in `Ui.pair`.
@@ -405,6 +407,7 @@ pub struct Ui {
     pub themes: Vec<settings.TermPalette> = []
     pub theme_problems: Vec<str> = []
     pub theme_edit: Option<ThemeEdit> = .None
+    pub badge_edit: Option<BadgeEdit> = .None
     pub font_missing: bool = false
     /// The fixed-width fonts on this computer, once Settings had to show them.
     pub font_list: Option<FontList> = .None
@@ -561,6 +564,8 @@ pub enum Msg {
     CopyTheme { dark: bool, name: str }
     EditTheme(str)
     ThemePart(ThemePart)
+    /// Pick a color of the person's own for a badge, by the name of its setting.
+    EditBadge(str)
     FindCase(str)
     FindClose(str)
     SendDraft(str)
@@ -614,7 +619,8 @@ pub fn Ui.term_theme(u: Ui) -> ui.terminal.Theme { terminal_theme(u.theme_for(u.
 /// The colors for dark or light, with the theme chosen for it.
 fn Ui.pal_for(u: Ui, dark: bool) -> Palette {
     let accent = ui.Color.from_rgb(u.desk_accent ?? (if dark { ACCENT_DARK } else { ACCENT_LIGHT }), 1.0)
-    let base = if dark { Palette.dark(accent) } else { Palette.light(accent) }
+    let plain = if dark { Palette.dark(accent) } else { Palette.light(accent) }
+    let base = Palette { waiting: badge_ink(u.cfg.badge_waiting, dark), failed: badge_ink(u.cfg.badge_failed, dark), finished: badge_ink(u.cfg.badge_finished, dark), ..plain }
     let chosen = u.theme_for(dark)
     if chosen.name == settings.DEFAULT_THEME { return base }
     let (bg, fg) = (solid(chosen.c[0]), solid(chosen.c[1]))

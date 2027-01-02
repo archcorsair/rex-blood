@@ -24,6 +24,9 @@ What people who use the app notice. Each section becomes the text of its release
 - **Filter hosts in the sidebar**
   - Pick which hosts you want to see with the filter button at the bottom, or right-click a host to show only that one
   - `Go to Tab` was behind that icon before, it's the magnifier next to it now
+- **Badge colors**
+  - Programs that need you are orange, failed ones red and finished ones green, so you can tell them apart
+  - Pick your own colors in Settings under `Notifications`
 - **Copy mode shortcuts**
   - Change the keys of copy mode in your `init.lua`
 

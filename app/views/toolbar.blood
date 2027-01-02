@@ -269,8 +269,8 @@ fn news_label(news: model.Activity, what: str) -> str {
 }
 
 fn news_dot(u: Ui, mut v: ui.View<Msg>, news: model.Activity, look: IconLook) {
-    if news is .Idle | .Working { return }
-    at(mut v, "dot", look.box / 2.0 + 5.0, look.box / 2.0 - 9.0, 7.0, 7.0, v.style(ui.Style { bg: .Some(u.pal.accent), corners: .Circle })) { mut v => v.decorative() }
+    let .Some(ink) = activity_ink(news, u.pal) else { return }
+    at(mut v, "dot", look.box / 2.0 + 5.0, look.box / 2.0 - 9.0, 7.0, 7.0, v.style(ui.Style { bg: .Some(ink), corners: .Circle })) { mut v => v.decorative() }
 }
 
 fn menu_button(mut v: ui.View<Msg>, look: IconLook) { icon_button(mut v, "menu", .Lines, "Main Menu", look, .Open(.Menu { of: .Main, x: 0.0, y: 0.0 })) }

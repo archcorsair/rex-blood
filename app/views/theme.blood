@@ -45,6 +45,10 @@ pub struct Palette {
     pub on_accent: ui.Color
     pub danger: ui.Color
     pub warn: ui.Color
+    /// The badges of programs that need the person, failed, or finished.
+    pub waiting: ui.Color
+    pub failed: ui.Color
+    pub finished: ui.Color
     /// How much of an unfocused pane fades into its card.
     pub fade: f32
     /// The desktop shows through the ground and the panes. What lies on them stays solid.
@@ -73,6 +77,7 @@ pub fn Palette.dark(accent: ui.Color) -> Palette {
         text: solid(0xF4F5F8), text_2: solid(0x9A9FA9), text_3: solid(0x6D727D)
         line: ui.Color.from_rgb(0xFFFFFF, 0.10), hair: ui.Color.from_rgb(0xFFFFFF, 0.055)
         accent, on_accent: ink_on(accent), danger: solid(0xF0706B), warn: solid(0xF58A2C), fade: 0.32
+        waiting: badge_ink("orange", true), failed: badge_ink("red", true), finished: badge_ink("green", true)
     }
 }
 
@@ -87,6 +92,7 @@ pub fn Palette.light(accent: ui.Color) -> Palette {
         text: solid(0x1D1E23), text_2: solid(0x6C6E78), text_3: solid(0x9496A0)
         line: ui.Color.from_rgb(0x1C1D22, 0.10), hair: ui.Color.from_rgb(0x1C1D22, 0.09)
         accent, on_accent: ink_on(accent), danger: solid(0xC93A3A), warn: solid(0xD9690A), fade: 0.20
+        waiting: badge_ink("orange", false), failed: badge_ink("red", false), finished: badge_ink("green", false)
     }
 }
 

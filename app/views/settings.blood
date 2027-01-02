@@ -223,7 +223,13 @@ priv fn row_lead(u: Ui, mut v: ui.View<Msg>, key: str, h: f32, p: Palette) -> f3
         at(mut v, "lead", CARD_PAD, (h - 42.0) / 2.0, 42.0, 42.0, ui.StyleId.none()) { mut v => tone_tile(mut v, ic, tone, 42.0, 10.0) }
         return 56.0
     }
-    let (ic, tone): (Icon, u32) = match key { "notify_waiting" => (.Mark, 0xE08A1E), "notify_failed" => (.Close, 0xD64A44), "notify_finished" => (.Check, 0x3C9A52), "notify_messages" => (.Lines, 0x3B7DD0), _ => { return 0.0 } }
+    // The badge as it is on a tab.
+    let act: Option<model.Activity> = match key { "badge_waiting" => .Some(.Blocked), "badge_failed" => .Some(.Error), "badge_finished" => .Some(.Done), _ => .None }
+    if act is .Some(a) {
+        at(mut v, "lead", CARD_PAD, (h - TILE_H) / 2.0 - 4.0, TILE_W + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "t", ["shell"], a, p, p.pane) }
+        return TILE_W + 11.0
+    }
+    let (ic, tone): (Icon, u32) = match key { "notify_waiting" => (.Mark, badge_tone(u.cfg.badge_waiting)), "notify_failed" => (.Close, badge_tone(u.cfg.badge_failed)), "notify_finished" => (.Check, badge_tone(u.cfg.badge_finished)), "notify_messages" => (.Lines, 0x3B7DD0), _ => { return 0.0 } }
     at(mut v, "lead", CARD_PAD, (h - 20.0) / 2.0, 20.0, 20.0, ui.StyleId.none()) { mut v => tone_tile(mut v, ic, tone, 20.0, 10.0) }
     30.0
 }
@@ -730,6 +736,9 @@ fn page_notifications(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     note_row(u, mut v, "notify_failed", c.notify_failed, .Failed, w, p)
     note_row(u, mut v, "notify_finished", c.notify_finished, .Finished, w, p)
     note_row(u, mut v, "notify_messages", c.notify_messages, .Message, w, p)
+    badge_row(u, mut v, "badge_waiting", w, p)
+    badge_row(u, mut v, "badge_failed", w, p)
+    badge_row(u, mut v, "badge_finished", w, p)
     on_off(u, mut v, "idle_in_activity", c.idle_in_activity, w, p)
     on_off(u, mut v, "count_on_icon", c.count_on_icon, w, p)
 }

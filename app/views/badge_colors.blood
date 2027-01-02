@@ -1,0 +1,82 @@
+/// The colors of the badges in Settings: a row of them for each badge, and the picker behind the last one.
+namespace app
+
+/// A color in the row, with the room around it.
+const WELL: f32 = 26.0
+const WELLS_W: f32 = WELL * (settings.BADGE_COLORS.len() + 1).to_f32()
+const PICK_W: f32 = 236.0
+const PICK_H: f32 = 242.0
+
+/// A setting for the color of a badge.
+fn badge_row(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, p: Palette) {
+    setting(u, mut v, key, w, p, WELLS_W) { mut v =>
+        // Flush with the switches, or in a small window with the names over them. The room around a color isn't seen.
+        let dx: f32 = if w - WELLS_W < 150.0 { -5.0 } else { 5.0 }
+        let now = u.badge_word(key)
+        let name = setting_row(key).name
+        for i in 0..settings.BADGE_COLORS.len() {
+            let (word, title, _, _) = settings.BADGE_COLORS[i]
+            well(mut v, i, dx, "$name: $title", now == word, badge_ink(word, p.dark), p, .Set { key: key.clone(), val: word.clone(), text: true })
+        }
+        let n = settings.BADGE_COLORS.len()
+        let own = now.starts_with("#")
+        well(mut v, n, dx, "$name: Custom Color", false, if own { badge_ink(now, p.dark) } else { p.pane }, p, .EditBadge(key.clone()), if own { 23.0 } else { 16.0 })
+    }
+}
+
+/// One color. The one in use has a ring. `hues` is the size of the disc with all of them, for the color that isn't here yet.
+priv fn well(mut v: ui.View<Msg>, i: u64, dx: f32, label: str, on: bool, ink: ui.Color, p: Palette, move msg: Msg, hues: f32 = 0.0) {
+    at(mut v, "w$i", dx + i.to_f32() * WELL, 0.0, WELL, WELL, ui.StyleId.none()) { mut v =>
+        let id = v.scope_id().child("b")
+        let hot = v.hover_within(v.scope_id())
+        v.button_box("b", if on { "$label, selected" } else { label.clone() }, .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(p.pane), corners: .Circle, pad: ui.Insets.zero(), focus_for: id }), msg.clone())
+        if on || (hot && hues < 20.0) { disc(mut v, "ring", 23.0, if on { ink } else { ui.Color.over_srgb(p.pane, p.text, 0.28) }); disc(mut v, "gap", 20.0, p.pane) }
+        if hues > 0.0 { at(mut v, "hues", (WELL - hues) / 2.0, (WELL - hues) / 2.0, hues, hues, ui.StyleId.none()) { mut v => hue_disc(mut v, hues) } }
+        if hues > 20.0 { disc(mut v, "gap", 19.0, p.pane) }
+        if hues == 0.0 || hues > 20.0 { disc(mut v, "c", if hues > 0.0 { 15.0 } else { 16.0 }, ink) }
+    }
+}
+
+/// The name of a color that Settings offers.
+fn badge_title(word: str) -> str {
+    for c in settings.BADGE_COLORS { if c.0 == word { return c.1.clone() } }
+    ""
+}
+
+/// A badge's color behind a white icon, so always the deeper one.
+fn badge_tone(word: str) -> u32 { settings.badge_color(word, false) ?? ACCENT_LIGHT }
+
+/// A filled circle in the middle of a color's room.
+priv fn disc(mut v: ui.View<Msg>, key: str, d: f32, c: ui.Color) {
+    at(mut v, key, (WELL - d) / 2.0, (WELL - d) / 2.0, d, d, v.style(ui.Style { bg: .Some(c), corners: .Circle })) { mut v => v.decorative() }
+}
+
+/// All hues around a white middle.
+priv fn hue_disc(mut v: ui.View<Msg>, d: f32) {
+    v.decorative()
+    v.canvas_static("c", ui.Size { w: d, h: d }) { cx =>
+        let mid = ui.canvas.Pt { x: d / 2.0, y: d / 2.0 }
+        for i in 0u64..36 {
+            let (a, b) = (i.to_f32() / 36.0, (i + 1).to_f32() / 36.0)
+            cx.tri(mid, on_rim(a, d), on_rim(b, d), solid(0xFFFFFF), hue_color(a), hue_color(b), ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_CA)
+        }
+    }
+}
+
+/// A point on the edge of a disc, `turn` of the way around it.
+priv fn on_rim(turn: f32, d: f32) -> ui.canvas.Pt {
+    let a = turn * 2.0 * std.f32.PI
+    ui.canvas.Pt { x: d / 2.0 * (1.0 + std.f32.sin(a)), y: d / 2.0 * (1.0 - std.f32.cos(a)) }
+}
+
+/// The picker for a color of the person's own, under the button that opened it.
+fn draw_edit_badge(u: Ui, mut v: ui.View<Msg>) {
+    let .Some(e) = u.badge_edit.clone() else { return }
+    let s = settings_rect(u)
+    let x = s.x + s.w - GAP - page_pad(u) - PICK_W
+    let y = if e.y + 18.0 + PICK_H > u.h - 8.0 { e.y - 18.0 - PICK_H } else { e.y + 18.0 }
+    backdrop(u, mut v, false)
+    sheet(u, mut v, std.f32.round(std.f32.max(8.0, x)), std.f32.round(std.f32.max(8.0, y)), PICK_W, PICK_H, 12.0) { mut v =>
+        color_picker(u, mut v, setting_row(e.key).name, e.hsv, e.hsv.color(), e.typed, 14.0, 12.0, PICK_W - 30.0, 118.0, on_sheet(u.pal))
+    }
+}

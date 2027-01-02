@@ -22,6 +22,7 @@ priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
         .Uploads(block) => draw_uploads(u, mut v, block)
         .Settings => draw_settings(u, mut v)
         .EditTheme => draw_edit_theme(u, mut v)
+        .EditBadge => draw_edit_badge(u, mut v)
         .Menu { of, x, y, sel, path, query } => draw_menu(u, mut v, of, x, y, sel, path, query)
         .Rename { what, text } => draw_rename(u, mut v, what, text)
         .TrustKey { name, key_type, print, .. } => draw_trust(u, mut v, name, key_type, print)
@@ -133,7 +134,7 @@ fn pick_style(mut v: ui.View<Msg>, p: Palette, on: bool) -> ui.StyleId {
 /// The palette for what is on the chosen row.
 fn on_lit(p: Palette) -> Palette {
     Palette {
-        sheet: p.accent, accent: p.on_accent, on_accent: p.accent, danger: p.on_accent
+        sheet: p.accent, accent: p.on_accent, on_accent: p.accent, danger: p.on_accent, waiting: p.on_accent, failed: p.on_accent, finished: p.on_accent
         text: p.on_accent, text_2: ui.Color.mix_srgb(p.accent, p.on_accent, 0.74), text_3: ui.Color.mix_srgb(p.accent, p.on_accent, 0.5), ..p
     }
 }

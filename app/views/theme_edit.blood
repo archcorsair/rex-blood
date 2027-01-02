@@ -47,7 +47,7 @@ fn draw_edit_theme(u: Ui, mut v: ui.View<Msg>) {
                     at(mut v, "n$i", sx, sy + 29.0, step - 4.0, 16.0, ui.StyleId.none()) { mut v => v.text_box("t", settings.COLOR_NAMES[i], .Fill, .Hug, middle_ink(mut v, 10.5, ui.FACE_REGULAR, if e.slot == i { p.text } else { p.text_2 })) }
                 }
                 for i in 0u64..16 { swatch(mut v, e, i + 4, 17.0 + (i % 8).to_f32() * (lw + 10.0) / 8.0, top + named + (i / 8).to_f32() * 32.0, (lw + 10.0) / 8.0 - 4.0, 28.0, p) }
-                color_picker(u, mut v, e, px, py, rw, std.f32.min(118.0, body - py - 114.0), p)
+                color_picker(u, mut v, settings.COLOR_NAMES[e.slot], e.hsv, e.color(e.slot), e.typed, px, py, rw, std.f32.min(118.0, body - py - 114.0), p)
             } }
         }
         hline(mut v, "hl2", 0.0, h - THEME_FOOT, w - 2.0, p.line)
@@ -101,10 +101,8 @@ priv fn swatch(mut v: ui.View<Msg>, e: ThemeEdit, slot: u64, x: f32, y: f32, w: 
 }
 
 /// A square with the saturation from left to right and the brightness from bottom to top, a line with the hue, and a field. The square is
-/// `sh` high.
-priv fn color_picker(u: Ui, mut v: ui.View<Msg>, e: ThemeEdit, x: f32, y: f32, w: f32, sh: f32, p: Palette) {
-    let c = e.hsv
-    let name = settings.COLOR_NAMES[e.slot]
+/// `sh` high. `now` is the color in use, and `typed` what is in the field.
+fn color_picker(u: Ui, mut v: ui.View<Msg>, name: str, c: settings.Hsv, now: u32, typed: str, x: f32, y: f32, w: f32, sh: f32, p: Palette) {
     at(mut v, "name", x, y, w, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", name, "", w, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.sheet) }
     let clear = v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
     at(mut v, "square", x, y + 26.0, w, sh, ui.StyleId.none()) { mut v =>
@@ -145,8 +143,8 @@ priv fn color_picker(u: Ui, mut v: ui.View<Msg>, e: ThemeEdit, x: f32, y: f32, w
         }
         picker_knob(mut v, c.h * w, 7.0, hue_color(c.h), id)
     }
-    at(mut v, "now", x, hy + 26.0, 32.0, 32.0, v.style(ui.Style { bg: .Some(solid(e.color(e.slot))), radius: 7.0, border: .Some(p.sheet_edge), border_w: 1.0 })) { mut v => v.decorative() }
-    entry(u, mut v, "hex", x + 40.0, hy + 26.0, w - 40.0, 32.0, "Color, such as #1d1f21", e.typed, TEXT_PT, true) { move s => .ThemePart(.Typed(s)) }
+    at(mut v, "now", x, hy + 26.0, 32.0, 32.0, v.style(ui.Style { bg: .Some(solid(now)), radius: 7.0, border: .Some(p.sheet_edge), border_w: 1.0 })) { mut v => v.decorative() }
+    entry(u, mut v, "hex", x + 40.0, hy + 26.0, w - 40.0, 32.0, "Color, such as #1d1f21", typed, TEXT_PT, true) { move s => .ThemePart(.Typed(s)) }
 }
 
 priv fn to_color(h: f32, s: f32, b: f32) -> Msg { .ThemePart(.Color(settings.Hsv { h: std.num.clamp(h, 0.0, 1.0), s: std.num.clamp(s, 0.0, 1.0), v: std.num.clamp(b, 0.0, 1.0) })) }
@@ -157,7 +155,7 @@ priv fn square_corner(h: f32, i: u64, k: u64, w: f32, sh: f32) -> (ui.canvas.Pt,
     (ui.canvas.Pt { x: a * w, y: b * sh }, solid(settings.Hsv { h, s: a, v: 1.0 - b }.color()))
 }
 
-priv fn hue_color(h: f32) -> ui.Color { solid(settings.Hsv { h, s: 1.0, v: 1.0 }.color()) }
+fn hue_color(h: f32) -> ui.Color { solid(settings.Hsv { h, s: 1.0, v: 1.0 }.color()) }
 
 priv fn percent(x: f32) -> str { "${std.f32.round(x * 100.0).to_u64()}%" }
 
