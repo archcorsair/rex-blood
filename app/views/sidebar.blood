@@ -29,8 +29,9 @@ fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
     let top: Vec<settings.Action> = []
     let low: Vec<settings.Action> = []
     let low_fit = ((w - 18.0 + ICON_GAP) / (ICON_BTN + ICON_GAP)).to_u64()
-    let back = u.cfg.back_buttons && low_fit >= 5
-    let low_used: u64 = if back { 5 } else { 3 }
+    let low_used: u64 = if u.can_filter() { 4 } else { 3 }
+    let back = u.cfg.back_buttons && low_fit >= low_used + 2
+    if back { low_used += 2 }
     for a in [settings.Action.NewTab, .Activity, .Commands, .SwitchSession] {
         if !u.cfg.has_button(a) { continue }
         if top.len() < fit { top.push(a) } else if right && low_used + low.len() < low_fit { low.push(a) }
@@ -45,27 +46,25 @@ fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
         }
         v.col("list_pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: BAR_H, right: 0.0, bottom: SIDE_FOOT } }) { mut v =>
             let pad = ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 }
-            if u.watching { v.scroll("watch", ui.Box { w: .Fill, h: .Fill, pad }) { mut v => draw_watch(u, mut v, w - 16.0) } } else { v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
-                let first = true
+            if !u.only_own() && u.folds.is_empty() && !u.m.hosts.is_empty() && !u.m.hosts.any({ h => u.lists_host(h) }) { v.col("bare", ui.Box { w: .Fill, h: .Fill, pad }) { mut v => filter_empty(u, mut v, w - 16.0) } } else if u.watching { v.scroll("watch", ui.Box { w: .Fill, h: .Fill, pad }) { mut v => draw_watch(u, mut v, w - 16.0) } } else { v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad }) { mut v =>
                 let off = 0u64
-                for i in 0..u.m.hosts.len() {
-                    let .Some(h) = u.m.hosts.get_view(i) else { continue }
-                    if u.only_own() && !u.in_own_host(h.id) { continue }
-                    if h.conn is .Off { off += 1; continue }
-                    if !first { v.spacer("gap$i", .Fill, .Fixed { pt: 12.0 }) }
-                    first = false
-                    side_host(u, mut v, h, w - 16.0)
+                for h in u.m.hosts {
+                    let listed = u.lists_host(h)
+                    if h.conn is .Off { if listed { off += 1 }; continue }
+                    if !listed && !u.sliding(h.id, LEFT_OUT) { continue }
+                    rows_under(u, mut v, h.id, LEFT_OUT, w - 16.0, u.host_h(h) + HOST_GAP) { mut v =>
+                        side_host(u, mut v, h, w - 16.0)
+                        v.spacer("gap:${h.id}", .Fill, .Fixed { pt: HOST_GAP })
+                    }
                 }
-                if off > 0 {
-                    if !first { v.spacer("gap_off", .Fill, .Fixed { pt: 12.0 }) }
-                    side_off(u, mut v, off, w - 16.0)
-                }
+                if off > 0 { side_off(u, mut v, off, w - 16.0) }
             } }
         }
         draw_away(u, mut v, w)
         at(mut v, "foot", 10.0, u.h - 37.0, w - 18.0, ICON_BTN, ui.StyleId.none()) { mut v =>
             v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center }) { mut v =>
-                icon_button(mut v, "filter", .Filter, "Go to Tab", look, .Do(.GoToTab))
+                icon_button(mut v, "filter", .Search, "Go to Tab", look, .Do(.GoToTab))
+                if u.can_filter() { filter_button(u, mut v, look) }
                 for a in low { side_action(u, mut v, a, look) }
                 if back { back_buttons(u, mut v) }
                 v.spacer("s", .Fill, .Fixed { pt: 1.0 })
@@ -141,6 +140,16 @@ priv fn row_tools(mut v: ui.View<Msg>, p: Palette, w: f32, y: f32, hot: bool, ad
 
 priv fn tools_room(hot: bool, folded: bool) -> f32 { if hot { 50.0 } else if folded { 24.0 } else { 0.0 } }
 
+const HOST_GAP: f32 = 12.0
+
+/// How high the sessions of a host are together, and the host with them.
+fn Ui.sessions_h(u: Ui, h: model.Host) -> f32 {
+    let tall: f32 = 0.0
+    for s in h.sessions { if u.m.lists_session(h.id, s) { tall += u.session_h(h.id, s) } }
+    tall
+}
+fn Ui.host_h(u: Ui, h: model.Host) -> f32 { 30.0 + (if u.is_folded(h.id, "") { 0.0 } else { u.sessions_h(h) }) }
+
 fn side_host(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32) {
     let p = u.pal
     let ok = h.conn is .Online
@@ -158,9 +167,7 @@ fn side_host(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32) {
         let note: str = if h.conn is .Locked { "" } else { conn_note(h) }
         at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, note, room, TEXT_PT, ui.FACE_MEDIUM, if ok { p.soft() } else { p.text_2 }, p.text_3, p.ground, p.clear) }
     }
-    let tall: f32 = 0.0
-    for s in h.sessions { if u.m.lists_session(h.id, s) { tall += u.session_h(h.id, s) } }
-    rows_under(u, mut v, h.id, "", w, tall) { mut v =>
+    rows_under(u, mut v, h.id, "", w, u.sessions_h(h)) { mut v =>
         for s in h.sessions {
             if u.lifts_session(h.id, s.id) || !u.m.lists_session(h.id, s) { continue }
             session_room(u, mut v, h.id, s.id)
@@ -182,13 +189,13 @@ fn side_off(u: Ui, mut v: ui.View<Msg>, n: u64, w: f32) {
         at(mut v, "n", 10.0, 5.0, w - 50.0, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Disconnected", "$n", w - 50.0, SMALL_PT, ui.FACE_MEDIUM, p.text_2, p.text_3, p.ground, p.clear) }
         row_tools(mut v, p, w, 2.0, hot, .None, !open, u.fold_turn("", OFF_OPEN), "Disconnected Hosts", flip)
     }
-    rows_under(u, mut v, "", OFF_OPEN, w, n.to_f32() * 30.0) { mut v => for h in u.m.hosts { if h.conn is .Off { off_row(u, mut v, h, w) } } }
+    rows_under(u, mut v, "", OFF_OPEN, w, n.to_f32() * 30.0) { mut v => for h in u.m.hosts { if h.conn is .Off && u.lists_host(h) { off_row(u, mut v, h, w) } } }
 }
 
-priv fn side_button_w(mut v: ui.View<Msg>, label: str) -> f32 { line_width(mut v, label, SMALL_PT, ui.FACE_MEDIUM) + 18.0 }
+fn side_button_w(mut v: ui.View<Msg>, label: str) -> f32 { line_width(mut v, label, SMALL_PT, ui.FACE_MEDIUM) + 18.0 }
 
 /// The button at the end of a host's row.
-priv fn side_button(mut v: ui.View<Msg>, p: Palette, label: str, x: f32, w: f32, move msg: Msg) {
+fn side_button(mut v: ui.View<Msg>, p: Palette, label: str, x: f32, w: f32, move msg: Msg) {
     at(mut v, "go", x, 4.0, w, 22.0, ui.StyleId.none()) { mut v =>
         v.button_box("b", label, .Fixed { pt: w }, .Fixed { pt: 22.0 }, v.style(ui.Style {
             font: ui.Font.aligned(SMALL_PT, ui.FACE_MEDIUM, .Center), color: .Some(p.text), text_trim: .Cap, bg: .Some(p.hover), hover_bg: .Some(p.press), pressed_bg: .Some(p.press), corners: .Capsule

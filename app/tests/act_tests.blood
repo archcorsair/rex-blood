@@ -1058,6 +1058,35 @@ test "a button leads back to the tab on screen when its row is scrolled out of s
     }
 }
 
+test "a host left out of the sidebar stays so, and what is done to selected tabs spares its own" {
+    let r = Rig.open(true)
+    defer r.close()
+    r.u.calm = true
+    r.click_with("t2", CTRL)
+    r.click_with("t3", CTRL)
+    assert r.picked() == "t1 t2 t3"
+    r.u.apply(.Open(.Menu { of: .Hosts, x: 50.0, y: 500.0 }))
+    r.settle()
+    r.key(ui.engine.HOST_KEY_DOWN, 0)
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    // The menu is still there for the next host.
+    assert r.u.overlay is .Menu { .. } && r.scene.rect_of(host_row("1")) is .None && r.scene.rect_of(host_row("2")) is .Some(_)
+    assert r.picked() == "" && r.u.meant() == [("1", "harbor", "t1")]
+    assert r.u.folds_to_keep().contains(("1", LEFT_OUT))
+    r.key(ui.engine.HOST_KEY_ENTER, 0)
+    assert r.scene.rect_of(host_row("1")) is .Some(_)
+    r.u.apply(.FilterHosts(.Only("2")))
+    r.settle()
+    assert r.scene.rect_of(host_row("1")) is .None && r.scene.rect_of(host_row("2")) is .Some(_) && r.scene.rect_of(host_row("3")) is .None
+    r.u.m.hosts[1].conn = .Waiting { retry_at_ns: 0, why: "" }
+    r.u.apply(.FilterHosts(.Online))
+    r.settle()
+    assert !r.u.m.hosts.any({ h => r.u.lists_host(h) })
+    r.u.apply(.FilterHosts(.All))
+    r.settle()
+    assert !r.u.filters_hosts() && r.scene.rect_of(host_row("2")) is .Some(_)
+}
+
 fn Rig.click_with(mut r: Rig, tab: str, mods: u32) {
     let .Some(b) = r.scene.rect_of(tab_row("1", tab)) else { assert false; return }
     let (x, y) = (b.x + 60.0, b.y + 10.0)

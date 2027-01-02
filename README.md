@@ -169,6 +169,9 @@ rex-blood --host ADDRESS
 Right click on a host in the sidebar to disconnect it. It then stays at the end of the list, also after a restart, until you
 press Connect. Edit Host in the same menu changes its address, name and icon
 
+With more than one host, the filter button under the sidebar's list picks which hosts it shows. Show Only This Host and Hide
+Host in a host's menu do the same
+
 `Ctrl+click` a `localhost` or `127.0.0.1` link in a terminal of another host, and it opens in the browser on this computer. Rex
 Blood forwards the port, under the same number if it is free here, and only programs on this computer can reach it. For a port
 without a link there is `Forward Port` in the command palette and in the host's menu, where you can also pick the port here.

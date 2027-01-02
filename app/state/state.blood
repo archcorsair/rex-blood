@@ -64,6 +64,8 @@ pub enum Target {
 @derive(Eq)
 pub enum MenuFor {
     Main, Sidebar, Tab(str), Tabs, Session { pub host: str, pub id: str }, Pane(str), Host(str)
+    /// Which hosts the sidebar lists.
+    Hosts
     /// The choices of a setting, by its name in the config file.
     Choice(str)
     Theme { pub dark: bool, pub name: str }
@@ -201,6 +203,10 @@ pub struct Ui {
     /// Host and session of those whose tabs the sidebar hides.
     pub folded: Vec<(str, str)> = []
     pub folds: Vec<Folding> = []
+    /// The hosts that aren't disconnected, and whether the sidebar listed them at the last look.
+    pub hosts_were: Vec<(str, bool)> = []
+    /// What moves in the panel that chooses them.
+    pub slides: Vec<Slide> = []
     /// Host and ID of tabs that send no notifications.
     pub muted: Vec<(str, str)> = []
     /// Host and ID of the pane marked as unread while the person was on it, until they leave it.
@@ -465,6 +471,7 @@ pub enum Msg {
     NewTabIn { host: str, session: str }
     /// Hide a session's tabs or a host's sessions in the sidebar, or show them again.
     Fold { host: str, session: str }
+    FilterHosts(HostFilter)
     /// Move a tab to another session of its host.
     SendTab { host: str, session: str, tab: str, to: str }
     /// Show a tab in a window of its own.

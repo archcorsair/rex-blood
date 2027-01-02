@@ -190,7 +190,8 @@ fn Ui.overlay_key(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
             u.dirty = true
             return false
         }
-        if ev.a == ui.engine.HOST_KEY_ENTER {
+        // Ticks and switches take Space too.
+        if ev.a == ui.engine.HOST_KEY_ENTER || (ev.a == ui.engine.HOST_KEY_SPACE && u.filtering()) {
             // A button reached with Tab does its own thing.
             if u.on_button { return true }
             // An Enter meant to follow the paste in the terminal must not agree to it.

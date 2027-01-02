@@ -280,7 +280,7 @@ fn Ui.set_wall(mut u: Ui, now: u64) {
 fn pick_tick(mut u: Ui, mut scene: ui.Scene<Msg>) {
     if !u.reveal { return }
     if u.overlay is .Settings { u.reveal = false; settings_tick(mut u, mut scene); return }
-    let (id, row): (ui.Id, f32) = if u.overlay is .Menu { .. } { (menu_list(u), MENU_ROW) } else { (pick_list_id(), PICK_ROW) }
+    let (id, row): (ui.Id, f32) = if u.overlay is .Menu { of, .. } { (menu_list(u), if of is .Hosts { FILTER_ROW } else { MENU_ROW }) } else { (pick_list_id(), PICK_ROW) }
     let (first, sel): (u64, u64) = match u.overlay {
         .Switcher { query, sel, list } => {
             let rows = pick_rows(u, list, query)
@@ -290,7 +290,7 @@ fn pick_tick(mut u: Ui, mut scene: ui.Scene<Msg>) {
         }
         .Paths { sel, .. } => (sel, sel)
         .Ask if !u.asks.is_empty() => (u.asks[0].sel, u.asks[0].sel)
-        .Menu { of, sel, .. } => { if sel < 0 || !u.has_long(of) { u.reveal = false; return }; (sel.to_u64(), sel.to_u64()) }
+        .Menu { of, sel, .. } => { if sel < 0 || !(u.has_long(of) || of is .Hosts) { u.reveal = false; return }; (sel.to_u64(), sel.to_u64()) }
         _ => { u.reveal = false; return }
     }
     let .Some(r) = scene.rect_of(id) else { return }

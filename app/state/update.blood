@@ -236,6 +236,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
             if u.m.host == host && u.m.session == session { u.run(.NewTab, "") }
         }
         .Fold { host, session } => u.fold(host, session)
+        .FilterHosts(f) => u.filter_hosts(f)
         .SendTab { host, session, tab, to } => { u.close_overlay(); u.send_tab((host, session, tab), to) }
         .TabToWindow { host, session, tab } => u.tab_to_window(host, session, tab)
         .GoToWindow { host, tab } => u.go_to_window(host, tab)

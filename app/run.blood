@@ -112,7 +112,7 @@ fn LastPlace.keep(p: LastPlace, u: Ui, st: ui.WindowState) needs { std.sys.Fs } 
 fn Ui.folds_to_keep(u: Ui) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for f in u.folded {
-        let gone = if u.m.host_ix(f.0) is .Some(h) { u.m.hosts[h].conn is .Online && !f.1.is_empty() && u.m.hosts[h].session_ix(f.1) is .None } else { false }
+        let gone = if u.m.host_ix(f.0) is .Some(h) { u.m.hosts[h].conn is .Online && !f.1.is_empty() && f.1 != LEFT_OUT && u.m.hosts[h].session_ix(f.1) is .None } else { false }
         if !gone { out.push(f.clone()) }
     }
     while out.len() > FOLDED_MAX { drop_at(mut out, 0) }

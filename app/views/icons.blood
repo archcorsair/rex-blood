@@ -22,6 +22,8 @@ pub enum Icon {
     Code, Person, Tag, Clock
     /// The arrow of a title with rows under it: down, or to the right at 1.
     Turning(f32)
+    /// `Check` as far as it is drawn, up to 1.
+    Ticking(f32)
     /// The sign of one program, see `program_icons.blood`.
     Tool(Tool)
 }
@@ -179,6 +181,12 @@ priv fn paint_icon(mut c: ui.canvas.Ctx, what: Icon, k: f32, ink: ui.Color, w: f
         .Lines => { seg(mut c, 2.6, 4.2, 13.4, 4.2, st, k); seg(mut c, 2.6, 8.0, 13.4, 8.0, st, k); seg(mut c, 2.6, 11.8, 13.4, 11.8, st, k) }
         .PlusRing => { ring(mut c, 8.0, 8.0, 6.4, st, k); seg(mut c, 8.0, 5.0, 8.0, 11.0, st, k); seg(mut c, 5.0, 8.0, 11.0, 8.0, st, k) }
         .Sidebar => { frame(mut c, 2.0, 3.0, 12.0, 10.0, 2.0, st, k); seg(mut c, 6.2, 3.0, 6.2, 13.0, st, k) }
+        .Ticking(part) => {
+            // The short stroke is a third of it.
+            let (a, b) = (std.f32.clamp(part * 3.0, 0.0, 1.0), std.f32.clamp(part * 1.5 - 0.5, 0.0, 1.0))
+            seg(mut c, 3.4, 8.4, 3.4 + 3.2 * a, 8.4 + 3.2 * a, st, k)
+            if b > 0.0 { seg(mut c, 6.6, 11.6, 6.6 + 6.2 * b, 11.6 - 6.8 * b, st, k) }
+        }
         .Check => { seg(mut c, 3.4, 8.4, 6.6, 11.6, st, k); seg(mut c, 6.6, 11.6, 12.8, 4.8, st, k) }
         .Warning => {
             ring(mut c, 8.0, 8.0, 6.6, st, k)

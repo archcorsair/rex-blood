@@ -311,6 +311,7 @@ pub struct Slide { key: str, from: f32, from_ns: u64 }
 const SLIDE_NS: u64 = 300_000_000
 
 fn Ui.tick_slide(mut u: Ui, now: u64) {
+    if !u.slides.is_empty() { u.slides.retain({ s => now < s.from_ns + SLIDE_NS }); u.dirty = true }
     let .Some(s) = u.slide.clone() else { return }
     if now >= s.from_ns + SLIDE_NS { u.slide = .None }
     u.dirty = true
@@ -320,8 +321,13 @@ fn Ui.tick_slide(mut u: Ui, now: u64) {
 fn Ui.knob(u: Ui, key: str, at: f32) -> f32 {
     let .Some(s) = u.slide else { return at }
     if s.key != key { return at }
-    let t = (u.now_ns - std.num.min(u.now_ns, s.from_ns)).to_f32() / 1_000_000_000.0 * PANE_PACE
-    at + (s.from - at) * (1.0 + t) * std.f32.exp(-t)
+    s.at(u.now_ns, at)
+}
+
+/// Where it is on its way `to` its place.
+fn Slide.at(s: Slide, now: u64, to: f32) -> f32 {
+    let t = (now - std.num.min(now, s.from_ns)).to_f32() / 1_000_000_000.0 * PANE_PACE
+    to + (s.from - to) * (1.0 + t) * std.f32.exp(-t)
 }
 
 /// Choices side by side, for the few that say more than a word. `marks` puts a cursor before each word, and `icons` an icon.
@@ -424,14 +430,21 @@ const SWITCH_W: f32 = 38.0
 
 fn switch(u: Ui, mut v: ui.View<Msg>, key: str, label: str, on: bool, p: Palette) {
     let now: f32 = if on { 1.0 } else { 0.0 }
-    let k = u.knob(key, now)
-    let off = ui.Color.over_srgb(p.pane, p.text, if p.dark { 0.20 } else { 0.18 })
-    at(mut v, "sw", 0.0, (CONTROL_H - 20.0) / 2.0, SWITCH_W, 20.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(off, p.accent, k)), corners: .Capsule })) { mut v =>
+    at(mut v, "sw", 0.0, (CONTROL_H - 20.0) / 2.0, SWITCH_W, 20.0, switch_ground(mut v, u.knob(key, now), p.pane, p)) { mut v =>
         v.on_click(.Turn { key: key.clone(), val: if on { "false" } else { "true" }, text: false, from: now })
         v.describe_switch(on)
         v.describe_click_label(label)
-        at(mut v, "k", 2.0 + (SWITCH_W - 26.0) * k, 2.0, 22.0, 16.0, v.style(ui.Style { bg: .Some(solid(0xFFFFFF)), corners: .Capsule, shadow_blur: 2.0, shadow_dy: 0.5, shadow_alpha: 0.25 })) { mut v => v.decorative() }
+        switch_knob(mut v, u.knob(key, now))
     }
+}
+
+/// What a switch on `ground` looks like that is `k` of the way to being on.
+fn switch_ground(mut v: ui.View<Msg>, k: f32, ground: ui.Color, p: Palette) -> ui.StyleId {
+    let off = ui.Color.over_srgb(ground, p.text, if p.dark { 0.20 } else { 0.18 })
+    v.style(ui.Style { bg: .Some(ui.Color.over_srgb(off, p.accent, k)), corners: .Capsule })
+}
+fn switch_knob(mut v: ui.View<Msg>, k: f32) {
+    at(mut v, "k", 2.0 + (SWITCH_W - 26.0) * k, 2.0, 22.0, 16.0, v.style(ui.Style { bg: .Some(solid(0xFFFFFF)), corners: .Capsule, shadow_blur: 2.0, shadow_dy: 0.5, shadow_alpha: 0.25 })) { mut v => v.decorative() }
 }
 
 /// A number with buttons to change it by `by`.

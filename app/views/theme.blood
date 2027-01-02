@@ -96,7 +96,19 @@ fn Palette.soft(p: Palette) -> ui.Color { ui.Color.mix_srgb(p.text_2, p.text, 0.
 
 /// White or near-black, whichever reads better on `c`.
 pub fn ink_on(c: ui.Color) -> ui.Color {
-    if c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 > 0.30 { solid(0x0B141B) } else { solid(0xFFFFFF) }
+    if brightness(c) > 0.30 { solid(0x0B141B) } else { solid(0xFFFFFF) }
+}
+
+priv fn brightness(c: ui.Color) -> f32 { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 }
+
+/// The accent color for text on `ground`: as much of it as can be read there.
+pub fn accent_ink(p: Palette, ground: ui.Color) -> ui.Color {
+    for i in 0u64..10 {
+        let c = ui.Color.mix_srgb(p.accent, p.text, i.to_f32() * 0.1)
+        let (a, b) = (brightness(c) + 0.05, brightness(ground) + 0.05)
+        if std.f32.max(a, b) / std.f32.min(a, b) >= 4.5 { return c }
+    }
+    p.text
 }
 
 /// Breeze's blue, used until the desktop reports its own accent.

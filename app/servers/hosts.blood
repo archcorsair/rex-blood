@@ -264,6 +264,8 @@ fn Live.drop_host(mut l: Live, mut u: Ui, mut w: Wires, id: str) needs { std.sys
         if l.wires[i].tunnel is .Some(job) { w.worker.cancel(job) }
         drop_at(mut l.wires, i)
     }
+    // Added again, it is in the sidebar like a new one.
+    u.folded.retain({ f => f.0 != id })
     l.return_messages(mut u, id)
     l.forget_calls(id)
     u.drop_asks(id, "")

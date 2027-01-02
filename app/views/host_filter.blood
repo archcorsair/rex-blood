@@ -1,0 +1,243 @@
+/// Which hosts the sidebar lists. The person leaves some out, in the menu of the button under the list or in a host's own.
+namespace app
+
+/// Marks in `folded` a host that is left out.
+const LEFT_OUT: str = "left-out"
+/// Marks there that only hosts with a connection are listed.
+const ONLINE_ONLY: str = "online-only"
+const SHOW_ALL: str = "show-all"
+const PANEL: str = "panel"
+
+pub enum HostFilter { Open, Flip(str), Only(str), Online, All }
+
+/// Whether the sidebar lists this host, if only among the disconnected ones.
+fn Ui.lists_host(u: Ui, h: model.Host) -> bool {
+    if u.only_own() { return u.in_own_host(h.id) }
+    !u.is_folded(h.id, LEFT_OUT) && (h.conn is .Online || !u.is_folded("", ONLINE_ONLY))
+}
+
+fn Ui.filters_hosts(u: Ui) -> bool { u.is_folded("", ONLINE_ONLY) || u.m.hosts.any({ h => u.is_folded(h.id, LEFT_OUT) }) }
+
+/// Whether there is something to choose.
+fn Ui.can_filter(u: Ui) -> bool { !u.only_own() && (u.m.hosts.len() > 1 || u.filters_hosts()) }
+
+fn Ui.filter_hosts(mut u: Ui, f: HostFilter) {
+    let was = u.filter_state()
+    match f {
+        .Open => { u.open(.Menu { of: .Hosts, x: 0.0, y: 0.0 }); u.slide_on(PANEL, 0.0) }
+        .Flip(id) => u.flip_mark(id, LEFT_OUT)
+        .Online => u.flip_mark("", ONLINE_ONLY)
+        .Only(_) | .All => {
+            u.folded.retain({ x => x.1 != LEFT_OUT && x.1 != ONLINE_ONLY })
+            // Its button goes, and the choice of the keys with it.
+            if f is .All && u.filtering() { u.overlay = .Menu { of: .Hosts, x: 0.0, y: 0.0 } }
+            if f is .Only(id) { for h in u.m.hosts { if h.id != id { u.folded.push((h.id.clone(), LEFT_OUT)) } } }
+        }
+    }
+    for x in u.filter_state() { if was.contains((x.0.clone(), !x.1)) { u.slide_on(x.0, if x.1 { 0.0 } else { 1.0 }) } }
+    u.slide_hosts()
+    u.dirty = true
+}
+
+/// What moves in the panel, by the names their slides have, and whether each is on.
+priv fn Ui.filter_state(u: Ui) -> Vec<(str, bool)> {
+    let out = [(ONLINE_ONLY.clone(), u.is_folded("", ONLINE_ONLY)), (SHOW_ALL.clone(), u.filters_hosts())]
+    for h in u.m.hosts { out.push(("h:${h.id}", !u.is_folded(h.id, LEFT_OUT))) }
+    out
+}
+
+/// Lets it move from where it is now, or from `from` if it rests.
+priv fn Ui.slide_on(mut u: Ui, key: str, from: f32) {
+    if u.calm || !u.cfg.animation { return }
+    let at = u.slid(key, from)
+    u.slides.retain({ s => s.key != key })
+    u.slides.push(Slide { key: key.clone(), from: at, from_ns: u.now_ns })
+}
+
+priv fn Ui.slid(u: Ui, key: str, at: f32) -> f32 {
+    for s in u.slides { if s.key == key { return s.at(u.now_ns, at) } }
+    at
+}
+
+priv fn Ui.flip_mark(mut u: Ui, host: str, mark: str) {
+    let at = (host.clone(), mark.clone())
+    if u.is_folded(host, mark) { u.folded.retain({ x => x != at }) } else { u.folded.push(at) }
+}
+
+/// Lets hosts slide in and out that the filter lists since the last look, or no more.
+fn Ui.slide_hosts(mut u: Ui) {
+    let now: Vec<(str, bool)> = []
+    for h in u.m.hosts { if !(h.conn is .Off) { now.push((h.id.clone(), u.lists_host(h))) } }
+    if now == u.hosts_were { return }
+    let was = std.mem.replace(mut u.hosts_were, now.clone())
+    if !u.side_shown() || u.watching { return }
+    for x in now { if was.contains((x.0.clone(), !x.1)) { u.slide_rows(x.0, LEFT_OUT, x.1) } }
+}
+
+/// The lines of the panel for the keyboard, in the order of the Down key. "Show All" is at its top, so Up gets there first.
+fn filter_menu(u: Ui) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for h in u.m.hosts { out.push(Item { title: h.name.clone(), msg: .FilterHosts(.Flip(h.id.clone())) }) }
+    out.push(Item { title: "Only Online Hosts", msg: .FilterHosts(.Online) })
+    if u.filters_hosts() { out.push(Item { title: "Show All Hosts", msg: .FilterHosts(.All) }) }
+    out
+}
+
+/// The lines about it in a host's menu.
+fn filter_lines(u: Ui, id: str) -> Vec<Item> {
+    if u.on_settings || !u.can_filter() { return [] }
+    let alone = u.m.hosts.count({ h => u.lists_host(h) }) == 1
+    [gap(), if alone { Item { title: "Show All Hosts", msg: .FilterHosts(.All) } } else { Item { title: "Show Only This Host", msg: .FilterHosts(.Only(id.clone())) } }, Item { title: "Hide Host", msg: .FilterHosts(.Flip(id.clone())) }]
+}
+
+/// The button under the list. While hosts are left out it has a ground in the accent color, which the gray one of a hovered button
+/// can't be taken for.
+fn filter_button(u: Ui, mut v: ui.View<Msg>, look: IconLook) {
+    let p = u.pal
+    let on = u.slid(SHOW_ALL, if u.filters_hosts() { 1.0 } else { 0.0 })
+    let open = u.filtering()
+    v.stack("hosts", ui.Box.fixed(look.box, look.box)) { mut v =>
+        let rest = ui.Color.over_srgb(p.ground, p.text, if open { PRESS } else { 0.0 })
+        let lit = p.accent
+        let over = ui.Color.over_srgb(p.accent, p.on_accent, 0.14)
+        let ink = p.on_accent
+        if open || on > 0.01 { at(mut v, "lit", 0.0, 0.0, look.box, look.box, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(rest, lit, on)), corners: .Circle })) { mut v => v.decorative() } }
+        let face = if on > 0.5 { IconLook { ink, ink_hover: ink, hover: over, press: over, ..look } } else if open { IconLook { ink: p.text, ..look } } else { look }
+        icon_button(mut v, "b", .Filter, if u.filters_hosts() { "Filter Hosts, on" } else { "Filter Hosts" }, face, .FilterHosts(.Open))
+    }
+}
+
+fn Ui.filtering(u: Ui) -> bool { u.overlay is .Menu { of: .Hosts, .. } }
+
+const FILTER_HEAD: f32 = 38.0
+const FILTER_ROW: f32 = 36.0
+const FILTER_FOOT: f32 = 47.0
+/// More hosts than this scroll, and the half row says so.
+const FILTER_ROWS: f32 = 9.5
+const TICK: f32 = 17.0
+
+/// What a host's row says beside its name: what is wrong with it, or how many tabs it has.
+priv fn filter_note(h: model.Host) -> str {
+    if !(h.conn is .Online) { return conn_note(h) }
+    let n = 0u64
+    for s in h.sessions { n += s.tabs.len() }
+    if n == 1 { "1 tab" } else { "$n tabs" }
+}
+
+/// The panel of that button: a row with a tick for every host, and a switch under them.
+fn draw_filter(u: Ui, mut v: ui.View<Msg>, sel: i64) {
+    let p = on_sheet(u.pal)
+    let n = u.m.hosts.len()
+    let w: f32 = 248.0
+    for h in u.m.hosts { w = std.f32.max(w, 42.0 + line_width(mut v, h.name, TEXT_PT, ui.FACE_MEDIUM) + 16.0 + line_width(mut v, filter_note(h), SMALL_PT, ui.FACE_REGULAR) + 10.0 + TICK + 22.0) }
+    w = std.f32.min(std.f32.ceil(w), std.f32.min(360.0, u.w - 16.0))
+    let list = std.f32.max(FILTER_ROW, std.f32.min(std.f32.min(n.to_f32(), FILTER_ROWS) * FILTER_ROW, u.h - 60.0 - FILTER_HEAD - FILTER_FOOT))
+    let h = FILTER_HEAD + list + FILTER_FOOT + 2.0
+    // Over the button, and out of its middle.
+    let button = (if u.cfg.tabs is .Right { u.w - u.side_w() } else { 0.0 }) + 10.0 + ICON_BTN * 1.5 + ICON_GAP
+    let x = std.f32.round(std.f32.max(8.0, std.f32.min(button - 28.0, u.w - w - 8.0)))
+    let y = std.f32.round(std.f32.max(6.0, u.h - 43.0 - h))
+    let k = u.slid(PANEL, 1.0)
+    let st = v.style(ui.Style {
+        overlay: true, blocks_input: true, bg: .Some(p.sheet), radius: 12.0, border: .Some(p.sheet_edge), border_w: 1.0
+        shadow_blur: 36.0, shadow_dy: 12.0, shadow_alpha: if p.dark { 0.45 } else { 0.16 }
+        opacity: std.f32.min(1.0, k * 1.5), scale: 0.9 + 0.1 * k, anchor_x: (button - x) / w, anchor_y: 1.0
+    })
+    at(mut v, sheet_key(0), x, y, w, h, st) { mut v =>
+        v.on_click(.Nothing)
+        let listed = u.m.hosts.count({ x => u.lists_host(x) })
+        let all = u.slid(SHOW_ALL, if u.filters_hosts() { 1.0 } else { 0.0 })
+        at(mut v, "title", 15.0, 11.0, w - 100.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", "Hosts", if all > 0.01 { "$listed of $n" } else { "" }, w - 100.0, TEXT_PT, ui.FACE_SEMIBOLD, p.text, ui.Color.over_srgb(p.sheet, p.text_2, all), p.sheet) }
+        if all > 0.01 {
+            let bw = line_width(mut v, "Show All", SMALL_PT, ui.FACE_MEDIUM) + 16.0
+            let over = ui.Color.over_srgb(p.sheet, p.accent, if p.dark { 0.20 } else { 0.13 })
+            at(mut v, "all", w - 9.0 - bw, 10.0, bw, 22.0, v.style(ui.Style { opacity: all })) { mut v =>
+                v.button_box("b", "Show All Hosts", .Fill, .Fill, v.style(ui.Style { font: ui.Font.sized(0.0, 0), bg: .Some(if sel == n.to_i64() + 1 { over } else { p.sheet.with_alpha(0.0) }), hover_bg: .Some(over), pressed_bg: .Some(ui.Color.over_srgb(p.sheet, p.accent, 0.3)), corners: .Capsule, pad: ui.Insets.zero() }), .FilterHosts(.All))
+                // On one line with the title.
+                at(mut v, "on", 0.0, 0.5, bw, 22.0, ui.StyleId.none()) { mut v => v.decorative(); center(mut v, "c") { mut v => txt(mut v, "t", "Show All", SMALL_PT, ui.FACE_MEDIUM, accent_ink(p, p.sheet)) } }
+            }
+        }
+        // Rows that go on below the end go on up to the line.
+        at(mut v, "body", 0.0, FILTER_HEAD, w, if n.to_f32() * FILTER_ROW > list { list + 5.0 } else { list }, ui.StyleId.none()) { mut v =>
+            v.scroll("list", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 6.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+                for i in 0..n { if u.m.hosts.get_view(i) is .Some(x) { filter_row(u, mut v, x, i, i.to_i64() == sel, listed == 1 && u.lists_host(x), w - 12.0) } }
+            }
+        }
+        let foot = FILTER_HEAD + list + 5.0
+        hline(mut v, "fl", 1.0, foot, w - 2.0, p.line)
+        at(mut v, "foot", 6.0, foot + 5.0, w - 12.0, FILTER_ROW, filter_style(mut v, p, sel == n.to_i64())) { mut v =>
+            v.on_click(.PickLine { level: 0, row: n })
+            v.describe_switch(u.is_folded("", ONLINE_ONLY))
+            v.describe_click_label("Only Online Hosts")
+            at(mut v, "t", 9.0, 8.0, w - 80.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", "Only online hosts", "", w - 80.0, TEXT_PT, ui.FACE_REGULAR, p.text, p.text_2, p.sheet) }
+            let on = u.slid(ONLINE_ONLY, if u.is_folded("", ONLINE_ONLY) { 1.0 } else { 0.0 })
+            at(mut v, "sw", w - 12.0 - 9.0 - SWITCH_W, 8.0, SWITCH_W, 20.0, switch_ground(mut v, on, p.sheet, p)) { mut v => v.decorative(); switch_knob(mut v, on) }
+        }
+    }
+}
+
+/// Like `row_style`, with nothing behind a row that isn't lit, which would show while the panel fades in.
+priv fn filter_style(mut v: ui.View<Msg>, p: Palette, on: bool) -> ui.StyleId {
+    let lit = ui.Color.over_srgb(p.sheet, p.text, 0.10)
+    v.style(ui.Style { bg: .Some(if on { lit } else { lit.with_alpha(0.0) }), hover_bg: .Some(lit), radius: 7.0 })
+}
+
+priv fn filter_row(u: Ui, mut v: ui.View<Msg>, h: model.Host, i: u64, lit: bool, alone: bool, w: f32) {
+    let p = u.pal
+    let on = !u.is_folded(h.id, LEFT_OUT)
+    let k = u.slid("h:${h.id}", if on { 1.0 } else { 0.0 })
+    let key = "it$i"
+    let hot = v.hover_within(v.scope_id().child(key))
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: FILTER_ROW }, style: filter_style(mut v, p, lit) }) { mut v =>
+        v.on_click(.PickLine { level: 0, row: i })
+        v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "${h.name}, ${filter_note(h)}")
+        let ground = if lit { ui.Color.over_srgb(p.sheet, p.text, 0.10) } else { p.sheet }
+        let lost = is_lost(h)
+        // A host the sidebar doesn't list steps back, whichever of the two hides it.
+        let here = if h.conn is .Online { k } else { k * (1.0 - u.slid(ONLINE_ONLY, if u.is_folded("", ONLINE_ONLY) { 1.0 } else { 0.0 })) }
+        let ink = ui.Color.over_srgb(p.text_2, p.text, here)
+        at(mut v, "tile", 7.0, 6.0, 24.0, 24.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(ground, p.text, 0.04 + 0.06 * here)), radius: 7.0 })) { mut v =>
+            v.decorative()
+            at(mut v, "i", 4.5, 4.5, 15.0, 15.0, ui.StyleId.none()) { mut v => icon(mut v, "g", host_icon(h), 15.0, ink, 1.2) }
+            if lost { at(mut v, "d", 17.5, -2.5, 9.0, 9.0, v.style(ui.Style { bg: .Some(p.warn), corners: .Circle, border: .Some(ground), border_w: 1.5 })) { mut v => v.decorative() } }
+        }
+        let right = w - 9.0 - TICK
+        let box = ui.Style { radius: 5.0, bg: .Some(ui.Color.over_srgb(ground, p.accent, k)), border: .Some(ui.Color.over_srgb(ui.Color.over_srgb(ground, p.text, 0.28), p.accent, k)), border_w: 1.0 }
+        at(mut v, "tick", right, (FILTER_ROW - TICK) / 2.0, TICK, TICK, v.style(box)) { mut v => if k > 0.02 { center(mut v, "c") { mut v => icon(mut v, "g", .Ticking(k), 13.0, p.on_accent, 1.9) } } }
+        right -= 10.0
+        if hot && !alone {
+            let bw = line_width(mut v, "Only", SMALL_PT, ui.FACE_MEDIUM) + 16.0
+            right -= bw
+            let face = v.style(ui.Style { font: ui.Font.aligned(SMALL_PT, ui.FACE_MEDIUM, .Center), color: .Some(p.text), text_trim: .Cap, bg: .Some(ui.Color.over_srgb(ground, p.text, 0.10)), hover_bg: .Some(ui.Color.over_srgb(ground, p.text, 0.20)), pressed_bg: .Some(ui.Color.over_srgb(ground, p.text, 0.26)), corners: .Capsule })
+            at(mut v, "only", right, (FILTER_ROW - 22.0) / 2.0, bw, 22.0, ui.StyleId.none()) { mut v => v.button_box("b", "Only", .Fixed { pt: bw }, .Fixed { pt: 22.0 }, face, .FilterHosts(.Only(h.id.clone()))) }
+        } else {
+            let note = filter_note(h)
+            let nw = line_width(mut v, note, SMALL_PT, ui.FACE_REGULAR)
+            right -= nw
+            at(mut v, "note", right, 10.0, nw + 1.0, 18.0, ui.StyleId.none()) { mut v => txt(mut v, "t", note, SMALL_PT, ui.FACE_REGULAR, if lost { p.warn } else { p.text_3 }) }
+        }
+        let room = std.f32.max(20.0, right - 10.0 - 41.0)
+        at(mut v, "n", 41.0, 8.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", h.name, "", room, TEXT_PT, ui.FACE_MEDIUM, ink, p.text_2, ground) }
+    }
+}
+
+/// The line of the panel under the pointer.
+fn filter_under(scene: ui.Scene<Msg>, u: Ui) -> Option<(u64, u64)> {
+    let box = root_id().child(sheet_key(0)).child("box")
+    let n = u.m.hosts.len()
+    if inside(scene, box.child("foot").child("box"), u.px, u.py) { return .Some((0, n)) }
+    if inside(scene, box.child("all").child("box"), u.px, u.py) { return .Some((0, n + 1)) }
+    let list = box.child("body").child("box").child("list")
+    if inside(scene, list, u.px, u.py) { for i in 0..n { if hit(scene, list.child("it$i"), u.px, u.py) is .Some(_) { return .Some((0, i)) } } }
+    .None
+}
+
+/// Instead of a list with nothing in it.
+fn filter_empty(u: Ui, mut v: ui.View<Msg>, w: f32) {
+    let p = u.pal
+    v.stack("none", ui.Box.fixed(w, 64.0)) { mut v =>
+        at(mut v, "t", 10.0, 8.0, w - 20.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "l", "The filter hides all hosts.", TEXT_PT, ui.FACE_REGULAR, p.text_2) }
+        let bw = side_button_w(mut v, "Show All Hosts")
+        at(mut v, "b", 10.0, 30.0, bw, 30.0, ui.StyleId.none()) { mut v => side_button(mut v, p, "Show All Hosts", 0.0, bw, .FilterHosts(.All)) }
+    }
+}

@@ -16,7 +16,7 @@ fn Ui.tab_order(u: Ui) -> Vec<(str, str, str)> {
     if u.watch_shown() || u.side_hidden() { return out }
     let side = u.side_shown()
     for h in u.m.hosts {
-        if if side { h.conn is .Off || u.is_folded(h.id, "") } else { h.id != u.m.host } { continue }
+        if if side { h.conn is .Off || u.is_folded(h.id, "") || !u.lists_host(h) } else { h.id != u.m.host } { continue }
         for s in h.sessions {
             if if side { u.is_folded(h.id, s.id) } else { s.id != u.m.session } { continue }
             for t in s.tabs { if u.m.lists(h.id, t.id) { out.push((h.id.clone(), s.id.clone(), t.id.clone())) } }

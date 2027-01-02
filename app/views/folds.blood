@@ -15,10 +15,17 @@ priv fn Ui.shows_rows(u: Ui, host: str, session: str) -> bool { u.is_folded(host
 
 /// Folds or unfolds the rows under a title.
 fn Ui.fold(mut u: Ui, host: str, session: str) {
-    let (from, to) = if u.shows_rows(host, session) { (high(100.0), high(0.0)) } else { (high(0.0), high(100.0)) }
     let at = (host.clone(), session.clone())
     if u.is_folded(host, session) { u.folded.retain({ x => x != at }) } else { u.folded.push(at) }
+    u.slide_rows(host, session, u.shows_rows(host, session))
+}
+
+fn Ui.sliding(u: Ui, host: str, session: str) -> bool { u.folds.any({ f => f.host == host && f.session == session }) }
+
+/// Lets the rows come in or go out.
+fn Ui.slide_rows(mut u: Ui, host: str, session: str, shown: bool) {
     if u.calm || !u.cfg.animation { return }
+    let (from, to) = if shown { (high(0.0), high(100.0)) } else { (high(100.0), high(0.0)) }
     if u.folds.find_index({ f => f.host == host && f.session == session }) is .Some(i) {
         u.folds[i].rows.to = to
         u.folds[i].arrow.to = to

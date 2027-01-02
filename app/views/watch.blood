@@ -109,7 +109,7 @@ fn Ui.tick_watch(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
     if !u.grown.is_empty() { u.grown.retain({ g => now < g.since_ns + REORDER_NS }); u.dirty = true }
     if u.dirty {
         let next: Vec<News> = []
-        let rows = activity_rows(u, "")
+        let rows = watch_rows(u)
         u.tick_order(scene, rows, now)
         u.tick_says(scene, rows, now)
         for r in rows {
@@ -135,9 +135,24 @@ fn Ui.tick_watch(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {
     } else { u.news_ns = due }
 }
 
+/// What programs do on the hosts that the sidebar lists.
+priv fn watch_rows(u: Ui) -> Vec<PickRow> {
+    let out: Vec<PickRow> = []
+    for r in activity_rows(u, "") {
+        if !(r.kind is .Group) { if u.m.host_ix(r.host) is .Some(h) && u.lists_host(u.m.hosts[h]) { out.push(r.clone()) }; continue }
+        drop_bare(mut out)
+        out.push(r.clone())
+    }
+    drop_bare(mut out)
+    out
+}
+
+/// A title with nothing under it goes.
+priv fn drop_bare(mut rows: Vec<PickRow>) { if !rows.is_empty() && rows[rows.len() - 1].kind is .Group { rows.truncate(rows.len() - 1) } }
+
 fn draw_watch(u: Ui, mut v: ui.View<Msg>, w: f32) {
     let p = u.pal
-    let rows = activity_rows(u, "")
+    let rows = watch_rows(u)
     if rows.is_empty() {
         v.stack("none", ui.Box.fixed(w, 60.0)) { mut v => at(mut v, "t", 10.0, 8.0, w - 20.0, 44.0, ui.StyleId.none()) { mut v => para(mut v, "p", "No program has reported anything.", TEXT_PT, p.text_2) } }
     }
