@@ -13,12 +13,14 @@ pub struct ColorEdit {
 fn color_ink(word: str, dark: bool) -> ui.Color { solid(settings.named_color(word, dark) ?? ACCENT_DARK) }
 
 /// What a setting for a color is set to.
-fn Ui.color_word(u: Ui, key: str) -> str { match key { "badge_waiting" => u.cfg.badge_waiting.clone(), "badge_failed" => u.cfg.badge_failed.clone(), _ => u.cfg.badge_finished.clone() } }
+fn Ui.color_word(u: Ui, key: str) -> str {
+    match key { "badge_waiting" => u.cfg.badge_waiting.clone(), "badge_failed" => u.cfg.badge_failed.clone(), "badge_finished" => u.cfg.badge_finished.clone(), _ => u.cfg.selection_color.clone() }
+}
 
 /// Opens the picker with the color in use.
 fn Ui.edit_color(mut u: Ui, key: str) {
     let was = u.color_word(key)
-    let now = settings.named_color(was, u.dark()) ?? ACCENT_DARK
+    let now = settings.named_color(was, u.dark()) ?? u.theme_for(u.dark()).c[settings.SELECTION]
     let y = if u.color_edit is .Some(e) { e.y } else { u.py }
     u.open(.EditColor)
     u.color_edit = .Some(ColorEdit { key: key.clone(), was, hsv: settings.Hsv.of(now), typed: settings.color_text(now), y })

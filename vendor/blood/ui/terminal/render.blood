@@ -1226,6 +1226,8 @@ priv fn rn_collect_pinned_cell_art<Msg>(
     ch: f32,
     sf: f32,
     fg: Srgb,
+    sel_span: Option<(u64, u64)>,
+    sel_ink: Option<Srgb>,
     method: ui.tokens.WidthMethod,
     unmerged_ri: [u64],
     wide_pua: [u64],
@@ -1246,10 +1248,11 @@ priv fn rn_collect_pinned_cell_art<Msg>(
             cur_col += rn_cluster_width(run.text, at, next, row_idx, cur_col, method, wide_pua)
         } else if single_cp && is_cell_art(cp) {
             let list: ArtList = cell_art_prims(cp, step_cw * sf, ch * sf)
+            let ink: Srgb = rn_effective_cell_ink(cur_col, 1u64, fg, .None, fg, sel_span, sel_ink)
             let pi: u64 = 0u64
             while pi < list.len() {
                 if list.get(pi) is .Some(prim) {
-                    rn_push_art_prim(mut v, rn_prim_pt(prim, sf), fg, rn_vis_col(bidi, cur_col).to_f32() * step_cw, mut vec_prims)
+                    rn_push_art_prim(mut v, rn_prim_pt(prim, sf), ink, rn_vis_col(bidi, cur_col).to_f32() * step_cw, mut vec_prims)
                 }
                 pi += 1u64
             }
@@ -1352,6 +1355,7 @@ priv fn rn_emit_pinned_run<Msg>(
     block_cursor_col: Option<u64>,
     cursor_text: Srgb,
     sel_span: Option<(u64, u64)>,
+    sel_ink: Option<Srgb>,
     bidi: Option<RnBidiRow>,
 ) {
     let n: u64 = run.text.len()
@@ -1369,7 +1373,7 @@ priv fn rn_emit_pinned_run<Msg>(
         } else if has_glyphs && rn_is_custom_glyph_base(cp, cp_len, single_cp) && (state.media.find_glyph(cp) is .Some(ei)) {
             let step: u64 = rn_cluster_width(run.text, at, next, row_idx, cur_col, method, wide_pua)
             let x: f32 = rn_vis_col(bidi, cur_col).to_f32() * step_cw
-            let ink: Srgb = rn_effective_cell_ink(cur_col, step, fg, block_cursor_col, cursor_text, sel_span, state.selection_fg_override)
+            let ink: Srgb = rn_effective_cell_ink(cur_col, step, fg, block_cursor_col, cursor_text, sel_span, sel_ink)
             rn_emit_custom_glyph(mut v, mut deferred, mut fallback_budget, state, ei, cp, x, step.to_f32() * step_cw, ch, ascent_pt, scale_factor, line_size, ink)
             cur_col += step
         } else if single_cp && is_cell_art(cp) {
@@ -1385,7 +1389,7 @@ priv fn rn_emit_pinned_run<Msg>(
             if state.color_emoji_icons && rn_is_color_emoji(glyph) {
                 deferred.push(RnDeferredChild.Emoji { x, span_w: step.to_f32() * step_cw, cluster: move glyph, is_dim })
             } else {
-                let ink: Srgb = rn_effective_cell_ink(cur_col, step, fg, block_cursor_col, cursor_text, sel_span, state.selection_fg_override)
+                let ink: Srgb = rn_effective_cell_ink(cur_col, step, fg, block_cursor_col, cursor_text, sel_span, sel_ink)
                 rn_emit_text_at(mut v, x, step.to_f32() * step_cw + step_cw * 4.0, text_h, slide_y, glyph, font, ink)
             }
             cur_col += step
@@ -1687,7 +1691,13 @@ priv fn rn_emit_row<Msg>(
                     if c0 < vis_cols {
                         let sc1: u64 = if c1 > vis_cols { vis_cols } else { c1 }
                         let (sel_bg, sel_alpha): (Srgb, f32) = rn_selection_paint(state)
-                        rn_paint_col_span(mut v, bidi, c0, sc1, 0.0, ch, step_cw, srgb_to_ui(sel_bg, sel_alpha))
+                        if state.selection_radius > 0.0 && (bidi is .None) {
+                            let above: Option<(u64, u64)> = rn_selection_beside(state, sel, row_idx, abs_row, cols, line_sr, line_er, true, (c0, c1))
+                            let below: Option<(u64, u64)> = rn_selection_beside(state, sel, row_idx, abs_row, cols, line_sr, line_er, false, (c0, c1))
+                            rn_paint_round_span(mut v, (c0, sc1), above, below, state.selection_radius, ch, step_cw, scale_factor, srgb_to_ui(sel_bg, sel_alpha))
+                        } else {
+                            rn_paint_col_span(mut v, bidi, c0, sc1, 0.0, ch, step_cw, srgb_to_ui(sel_bg, sel_alpha))
+                        }
                     }
                 }
             }
@@ -1734,22 +1744,25 @@ priv fn rn_emit_row<Msg>(
                     continue
                 }
                 let r_end: u64 = if run.end_col > vis_cols { vis_cols } else { run.end_col }
-                let (fg, _) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, state.bold_bright, run.style, base_fg, base_bg)
+                let (fg, run_bg) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, state.bold_bright, run.style, base_fg, base_bg)
+                let sel_ink: Option<Srgb> = if sel_span is .Some(_) { rn_selected_ink(state, fg, run_bg) } else { .None }
                 if run.pinned {
-                    rn_collect_pinned_cell_art(mut v, run, row_idx, vis_cols, step_cw, ch, scale_factor, fg, method, unmerged_ri, wide_pua, state.media, bidi, mut vec_prims)
+                    rn_collect_pinned_cell_art(mut v, run, row_idx, vis_cols, step_cw, ch, scale_factor, fg, sel_span, sel_ink, method, unmerged_ri, wide_pua, state.media, bidi, mut vec_prims)
                 }
                 let skip_deco: bool = run.pinned && state.media.virtual_runs.len() > 0u64 && rn_run_is_all_placeholder(state.media, row_idx, run.start_col, r_end)
                 if !skip_deco {
                     let u_style: UnderlineStyle = rn_underline_style(run.style.underline())
                     if u_style != UnderlineStyle.None {
-                        let ul_color: Srgb = rn_resolve_color(state.snap_palette, run.style.underline_color(), fg)
-                        rn_emit_underline_span(mut v, bidi, run.start_col, r_end, u_style, step_cw, ch, baseline_ratio, scale_factor, ul_color, mut ul_buf, mut vec_prims)
+                        for part in rn_ink_parts(run.start_col, r_end, fg, sel_span, sel_ink) {
+                            let ul_color: Srgb = rn_resolve_color(state.snap_palette, run.style.underline_color(), part.2)
+                            rn_emit_underline_span(mut v, bidi, part.0, part.1, u_style, step_cw, ch, baseline_ratio, scale_factor, ul_color, mut ul_buf, mut vec_prims)
+                        }
                     }
                     if run.style.has_attr(vt.ATTR_STRIKE) {
-                        rn_paint_col_span(mut v, bidi, run.start_col, r_end, ch * 0.52, stroke_t, step_cw, srgb_to_ui(fg, 1.0))
+                        for part in rn_ink_parts(run.start_col, r_end, fg, sel_span, sel_ink) { rn_paint_col_span(mut v, bidi, part.0, part.1, ch * 0.52, stroke_t, step_cw, srgb_to_ui(part.2, 1.0)) }
                     }
                     if run.style.has_attr(vt.ATTR_OVERLINE) {
-                        rn_paint_col_span(mut v, bidi, run.start_col, r_end, 0.0, stroke_t, step_cw, srgb_to_ui(fg, 1.0))
+                        for part in rn_ink_parts(run.start_col, r_end, fg, sel_span, sel_ink) { rn_paint_col_span(mut v, bidi, part.0, part.1, 0.0, stroke_t, step_cw, srgb_to_ui(part.2, 1.0)) }
                     }
                 }
             }
@@ -1767,7 +1780,8 @@ priv fn rn_emit_row<Msg>(
                 if run.end_col <= run.start_col || run.start_col >= vis_cols || run.style.has_attr(vt.ATTR_HIDDEN) {
                     continue
                 }
-                let (fg, _) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, state.bold_bright, run.style, base_fg, base_bg)
+                let (fg, run_bg) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, state.bold_bright, run.style, base_fg, base_bg)
+                let sel_ink: Option<Srgb> = if sel_span is .Some(_) { rn_selected_ink(state, fg, run_bg) } else { .None }
                 let font: ui.Font = rn_font_for_style(state, run.style, row_font_pt)
                 if run.pinned {
                     rn_emit_pinned_run(
@@ -1794,6 +1808,7 @@ priv fn rn_emit_row<Msg>(
                         block_cursor_col,
                         eff_cursor_text,
                         sel_span,
+                        sel_ink,
                         bidi,
                     )
                 } else {
@@ -1810,7 +1825,7 @@ priv fn rn_emit_row<Msg>(
                         block_cursor_col,
                         eff_cursor_text,
                         sel_span,
-                        state.selection_fg_override,
+                        sel_ink,
                         bidi,
                     )
                 }
@@ -1971,11 +1986,8 @@ fn rn_collect_want_glyphs(state: PaneState, mut out: Vec<WantGlyphTex>) {
         let step_cw: f32 = if is_dw { cw * 2.0 } else { cw }
         let vis_cols: u64 = vt.line_size_effective_cols(cols, line_size)
         let abs_row: u64 = rn_viewport_abs_row(state.snap, row_idx)
-        let sel_span: Option<(u64, u64)> = match state.selection_fg_override {
-            .Some(_) => match state.selection {
-                .Some(sel) => rn_selection_span(state, sel, row_idx, abs_row, cols, line_sr, line_er),
-                .None => .None,
-            },
+        let sel_span: Option<(u64, u64)> = match state.selection {
+            .Some(sel) => if state.inks_selection() { rn_selection_span(state, sel, row_idx, abs_row, cols, line_sr, line_er) } else { .None },
             .None => .None,
         }
         let block_cursor_col: Option<u64> = match state.snap.cursor {
@@ -1994,7 +2006,8 @@ fn rn_collect_want_glyphs(state: PaneState, mut out: Vec<WantGlyphTex>) {
                 continue
             }
             let r_end: u64 = if run.end_col > vis_cols { vis_cols } else { run.end_col }
-            let (fg, _) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, state.bold_bright, run.style, base_fg, base_bg)
+            let (fg, run_bg) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, state.bold_bright, run.style, base_fg, base_bg)
+            let sel_ink: Option<Srgb> = if sel_span is .Some(_) { rn_selected_ink(state, fg, run_bg) } else { .None }
             let n: u64 = run.text.len()
             let at: u64 = 0u64
             let cur_col: u64 = run.start_col
@@ -2010,7 +2023,7 @@ fn rn_collect_want_glyphs(state: PaneState, mut out: Vec<WantGlyphTex>) {
                         let box_w_pt: f32 = step.to_f32() * step_cw
                         let (w_px, h_px): (u32, u32) = glyph_raster_dims(box_w_pt, ch, scale_factor)
                         if w_px > 0u32 && h_px > 0u32 {
-                            let ink: Srgb = rn_effective_cell_ink(cur_col, step, fg, block_cursor_col, eff_cursor_text, sel_span, state.selection_fg_override)
+                            let ink: Srgb = rn_effective_cell_ink(cur_col, step, fg, block_cursor_col, eff_cursor_text, sel_span, sel_ink)
                             // Keep the collected list independent of `failed_decode` so `plan_media_sync`'s
                             // glyph-list fingerprint stays stable while skipping cached failures internally.
                             let key: MediaTexKey = glyph_tex_key(cp, ink, w_px, h_px, ascent_pt, line_size, state.media.glyph_entries[ei].gen)
@@ -2140,6 +2153,97 @@ priv fn rn_selection_paint(state: PaneState) -> (Srgb, f32) {
     (sel_bg, sel_alpha)
 }
 
+/// Whether selected text can have another color than its own.
+fn PaneState.inks_selection(state: PaneState) -> bool {
+    (state.selection_fg_override is .Some(_)) || (state.selection_fg is .Some(_)) || state.selection_contrast > 1.0
+}
+
+/// The color of text in a selection, for text in `fg` on `bg`: a program's choice, then the pane's, then its own as far as
+/// it can be read there. `None` leaves it as it is.
+priv fn rn_selected_ink(state: PaneState, fg: Srgb, bg: Srgb) -> Option<Srgb> {
+    if state.selection_fg_override is .Some(c) { return .Some(c) }
+    if state.selection_fg is .Some(c) { return .Some(c) }
+    if !(state.selection_contrast > 1.0) { return .None }
+    let (sel_bg, sel_alpha): (Srgb, f32) = rn_selection_paint(state)
+    let k: f32 = rn_clamp_alpha(sel_alpha, 1.0, 0.0)
+    // As the GPU blends.
+    let over: Srgb = Srgb { r: rn_blend_channel(bg.r, sel_bg.r, k), g: rn_blend_channel(bg.g, sel_bg.g, k), b: rn_blend_channel(bg.b, sel_bg.b, k) }
+    .Some(ensure_min_contrast(fg, over, state.selection_contrast))
+}
+
+priv fn rn_blend_channel(under: u8, over: u8, k: f32) -> u8 { color.to_srgb_u8(color.from_srgb_u8(under) * (1.0 - k) + color.from_srgb_u8(over) * k) }
+
+/// The parts of some columns before, in and after the selection, each with its color. They can be empty.
+priv fn rn_ink_parts(from: u64, to: u64, fg: Srgb, sel_span: Option<(u64, u64)>, sel_ink: Option<Srgb>) -> [(u64, u64, Srgb); 3] {
+    let (c0, c1): (u64, u64) = match sel_span { .Some((a, b)) => (std.num.clamp(a, from, to), std.num.clamp(b, from, to)), .None => (to, to) }
+    [(from, c0, fg), (c0, c1, sel_ink ?? fg), (c1, to, fg)]
+}
+
+/// The selected columns of the row above or below, to round the corners by. `own` are those of this row, which a selection
+/// that goes on out of sight has there too.
+priv fn rn_selection_beside(
+    state: PaneState,
+    sel: vt.Selection,
+    row: u64,
+    abs_row: u64,
+    cols: u64,
+    line_sr: u64,
+    line_er: u64,
+    above: bool,
+    own: (u64, u64),
+) -> Option<(u64, u64)> {
+    let (start, end) = sel.ordered()
+    let (first, last): (u64, u64) = if sel.kind is vt.SelectionKind.Line { (line_sr, line_er) } else { (start.abs_row, end.abs_row) }
+    if if above { abs_row <= first } else { abs_row >= last } { return .None }
+    if if above { row == 0u64 } else { row + 1u64 >= state.snap.rows.len() } { return .Some(own) }
+    if above { rn_selection_span(state, sel, row - 1u64, abs_row - 1u64, cols, line_sr, line_er) } else { rn_selection_span(state, sel, row + 1u64, abs_row + 1u64, cols, line_sr, line_er) }
+}
+
+/// How a corner of a selected row is: 1 round, 0 square as the row beside it ends there too, -1 filled up on the outside as that
+/// row reaches further.
+priv fn rn_corner(own: (u64, u64), beside: Option<(u64, u64)>, left: bool) -> f32 {
+    let .Some(o) = beside else { return 1.0 }
+    if o.1 <= own.0 || o.0 >= own.1 { return 1.0 }
+    let (mine, its): (u64, u64) = if left { (own.0, o.0) } else { (own.1, o.1) }
+    if mine == its { 0.0 } else if (its < mine) == left { -1.0 } else { 1.0 }
+}
+
+/// One row of a selection with round corners. Together the rows look like one shape. Only rectangles go behind the text of a row,
+/// so its first and last points are strips, one pixel high and as wide as the corners leave them.
+priv fn rn_paint_round_span<Msg>(
+    mut v: ui.View<Msg>,
+    own: (u64, u64),
+    above: Option<(u64, u64)>,
+    below: Option<(u64, u64)>,
+    radius: f32,
+    ch: f32,
+    step_cw: f32,
+    scale_factor: f32,
+    fill: ui.Color,
+) {
+    if own.1 <= own.0 { return }
+    let (x0, x1): (f32, f32) = (own.0.to_f32() * step_cw, own.1.to_f32() * step_cw)
+    let px: f32 = 1.0 / scale_factor
+    let steps: u64 = std.f32.round(std.f32.min(radius, std.f32.min(ch, step_cw) / 2.0) * scale_factor).to_u64()
+    let r: f32 = steps.to_f32() * px
+    let (tl, tr): (f32, f32) = (rn_corner(own, above, true), rn_corner(own, above, false))
+    let (bl, br): (f32, f32) = (rn_corner(own, below, true), rn_corner(own, below, false))
+    let (top, bottom): (bool, bool) = (tl != 0.0 || tr != 0.0, bl != 0.0 || br != 0.0)
+    let (y0, y1): (f32, f32) = (if top { r } else { 0.0 }, if bottom { ch - r } else { ch })
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0, y0, x1 - x0, y1 - y0), fill })
+    for i in 0u64..steps {
+        // How far the arc is from the corner at the middle of the strip.
+        let up: f32 = r - (i.to_f32() + 0.5) * px
+        let cut: f32 = r - std.f32.sqrt(std.f32.max(0.0, r * r - up * up))
+        if top {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 + cut * tl, i.to_f32() * px, x1 - x0 - cut * (tl + tr), px), fill })
+        }
+        if bottom {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x0 + cut * bl, ch - (i + 1u64).to_f32() * px, x1 - x0 - cut * (bl + br), px), fill })
+        }
+    }
+}
+
 /// The cell the next typed text goes to, whether or not the cursor there is shown.
 priv fn rn_ime_cell(state: PaneState) -> (u64, u64) {
     match state.snap.cursor {
@@ -2186,7 +2290,7 @@ priv fn rn_ime_preedit_colors(state: PaneState, base_bg: Srgb, base_fg: Srgb) ->
         srgb_to_ui(sel_bg, 1.0),
         sel_alpha,
     )
-    let fg: Srgb = state.selection_fg_override ?? base_fg
+    let fg: Srgb = rn_selected_ink(state, base_fg, base_bg) ?? base_fg
     (fill, fg)
 }
 
@@ -2867,7 +2971,7 @@ priv fn emit_find_pill<Msg>(mut v: ui.View<Msg>, state: PaneState, find_bar: Fin
                     blocks_input: false,
                 })
                 let chip_text_style = v.style(ui.Style {
-                    color: .Some(srgb_to_ui(state.selection_fg_override ?? state.snap_theme.fg, 1.0)),
+                    color: .Some(srgb_to_ui(rn_selected_ink(state, state.snap_theme.fg, state.snap_theme.bg) ?? state.snap_theme.fg, 1.0)),
                     font: query_font,
                     text_trim: .Cap,
                 })

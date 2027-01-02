@@ -147,6 +147,36 @@ priv fn rgb(v: u32) -> ui.terminal.Srgb {
     ui.terminal.Srgb { r: ((v >> 16) & 255).to_u8(), g: ((v >> 8) & 255).to_u8(), b: (v & 255).to_u8() }
 }
 
+/// How much of a color by name a selection has, over the theme's background. A color of the person's own shows as it is.
+const TINT_DARK: f32 = 0.42
+const TINT_LIGHT: f32 = 0.35
+/// How far the text stands out from it at least, and from the theme's own.
+const PICKED_CONTRAST: f32 = 4.5
+const THEME_CONTRAST: f32 = 3.0
+
+/// How selected text looks: the selection's color, and the text's if all of it has one.
+pub struct Picked { pub bg: ui.terminal.Srgb, pub alpha: f32, pub fg: Option<ui.terminal.Srgb>, pub contrast: f32 }
+
+/// The selection of the settings, by its word, in a theme.
+pub fn picked(t: ui.terminal.Theme, word: str, dark: bool) -> Picked {
+    let bg = if word == "inverted" {
+        t.fg
+    } else if settings.named_color(word, dark) is .Some(c) {
+        if word.starts_with("#") { rgb(c) } else { toned(t.bg, rgb(c), if dark { TINT_DARK } else { TINT_LIGHT }) }
+    } else {
+        return Picked { bg: t.selection_bg, alpha: t.selection_alpha, fg: .None, contrast: THEME_CONTRAST }
+    }
+    // On a color close to the text's, the text takes that of the background.
+    let fg: Option<ui.terminal.Srgb> = if ui.terminal.srgb_contrast_ratio(t.bg, bg) > ui.terminal.srgb_contrast_ratio(t.fg, bg) { .Some(ui.terminal.ensure_min_contrast(t.bg, bg, PICKED_CONTRAST)) } else { .None }
+    Picked { bg, alpha: 1.0, fg, contrast: PICKED_CONTRAST }
+}
+
+priv fn toned(under: ui.terminal.Srgb, over: ui.terminal.Srgb, k: f32) -> ui.terminal.Srgb {
+    ui.terminal.Srgb { r: part_way(under.r, over.r, k), g: part_way(under.g, over.g, k), b: part_way(under.b, over.b, k) }
+}
+
+priv fn part_way(a: u8, b: u8, k: f32) -> u8 { std.f32.round(a.to_f32() * (1.0 - k) + b.to_f32() * k).to_u8() }
+
 /// A theme the way terminals take it.
 pub fn terminal_theme(t: settings.TermPalette) -> ui.terminal.Theme {
     let (c, dark) = (t.c, t.dark)

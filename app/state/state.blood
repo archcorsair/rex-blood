@@ -408,6 +408,8 @@ pub struct Ui {
     pub theme_problems: Vec<str> = []
     pub theme_edit: Option<ThemeEdit> = .None
     pub color_edit: Option<ColorEdit> = .None
+    /// The terminal that shows the selection in Settings.
+    pub sample: Option<ui.terminal.PaneState> = .None
     pub font_missing: bool = false
     /// The fixed-width fonts on this computer, once Settings had to show them.
     pub font_list: Option<FontList> = .None
@@ -635,6 +637,7 @@ pub fn Ui.repaint(mut u: Ui) {
     u.pal = u.pal_for(dark)
     u.pal.clear = u.cfg.window_transparency > 0.0 && u.sees.window
     for p in mut u.panes { style_pane(mut p.term, t, dark, u.cfg, u.fonts, text_pt(u.own_text, u.cfg, p.host, p.block)) }
+    u.show_sample(t, dark)
     // Programs hear of a theme's colors once those are saved.
     if u.theme_edit is .None { u.colors = colors_text(t, dark) }
     u.dirty = true
@@ -701,9 +704,15 @@ pub fn Ui.set_text_pt(mut u: Ui, host: str, block: str, pt: f32) {
 /// The cell at a font size. The window measures the ones in use.
 fn Fonts.cell_at(f: Fonts, pt: f32) -> ui.terminal.CellMetrics { if f.cells.find_index({ x => x.0 == pt }) is .Some(i) { f.cells[i].1 } else { f.cell } }
 
+const SELECTION_R: f32 = 4.0
+
 /// Applies the look to one terminal, with its font size.
 pub fn style_pane(mut t: ui.terminal.PaneState, theme: ui.terminal.Theme, dark: bool, cfg: settings.Config, fonts: Fonts, pt: f32) {
-    set_colors(mut t, theme, if dark { .Dark } else { .Light })
+    let sel = picked(theme, cfg.selection_color, dark)
+    set_colors(mut t, ui.terminal.Theme { selection_bg: sel.bg, selection_alpha: sel.alpha, ..theme.clone() }, if dark { .Dark } else { .Light })
+    t.selection_fg = sel.fg
+    t.selection_contrast = sel.contrast
+    t.selection_radius = if cfg.round_selection { SELECTION_R } else { 0.0 }
     t.set_metrics(fonts.cell_at(pt), pt)
     t.mono_face = fonts.mono
     t.bold_face = fonts.bold

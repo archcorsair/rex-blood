@@ -19,3 +19,10 @@ fn set_color_word(mut slot: str, val: str) -> bool {
     slot = val.clone()
     true
 }
+
+/// A selection can also have the theme's color, or text and background the other way round.
+fn set_selection(mut slot: str, val: str) -> bool {
+    if val != "theme" && val != "inverted" { return set_color_word(mut slot, val) }
+    slot = val.clone()
+    true
+}

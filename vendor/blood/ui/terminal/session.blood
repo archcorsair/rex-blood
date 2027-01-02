@@ -234,6 +234,12 @@ pub struct PaneState {
     pub cursor_thickness: f32 = 2.0,
     /// Bold text in one of the first eight colors takes the bright one.
     pub bold_bright: bool = false,
+    /// The color of all selected text, where no program chose one.
+    pub selection_fg: Option<Srgb> = .None,
+    /// How far selected text stands out from the selection at least, as in `min_contrast`.
+    pub selection_contrast: f32 = 1.0,
+    /// How round the corners of a selection are, in points.
+    pub selection_radius: f32 = 0.0,
     pub copy_on_select: bool = false,
     /// When `true`, rows with RTL or Arabic-Indic scalars reorder visually via `vt.bidi_reorder_line`
     /// with `L4` bracket mirroring during rendering and pointer-column mapping (disabled by default
@@ -937,7 +943,7 @@ priv fn se_rebuild_snap_unmerged_ri(
 }
 
 priv fn se_sync_sel_line_range(mut state: PaneState, from_snap: bool) {
-    if state.media.glyph_entries.len() > 0u64 && (state.selection_fg_override is .Some(_)) {
+    if state.media.glyph_entries.len() > 0u64 && state.inks_selection() {
         state.media.needs_sync = true
     }
     state.sel_line_range = match state.selection {
@@ -3452,7 +3458,7 @@ pub fn PaneState.handle_input(
                         moved: false,
                         drag_moved_ptr: false,
                     }
-                    if (state.selection is .Some(_)) && state.media.glyph_entries.len() > 0u64 && (state.selection_fg_override is .Some(_)) {
+                    if (state.selection is .Some(_)) && state.media.glyph_entries.len() > 0u64 && state.inks_selection() {
                         state.media.needs_sync = true
                     }
                     state.selection = .None

@@ -1,0 +1,24 @@
+/// The little terminal in Settings that shows what a setting does to the real ones.
+namespace app
+
+const SAMPLE_ROWS: u64 = 2
+/// More than fits. What is too much is cut off, as in a terminal.
+const SAMPLE_COLS: u64 = 160
+
+/// Two lines with the end of the first and some of the second selected.
+fn Ui.show_sample(mut u: Ui, theme: ui.terminal.Theme, dark: bool) {
+    let term = std.mem.replace(mut u.sample, .None) ?? selected_sample()
+    style_pane(mut term, theme, dark, u.cfg, u.fonts, u.cfg.font_size)
+    term.metrics.pad_x = 12.0
+    term.metrics.pad_y = 10.0
+    term.flush_snapshot()
+    u.sample = .Some(term)
+}
+
+priv fn selected_sample() -> ui.terminal.PaneState {
+    let term = ui.terminal.PaneState.new(SAMPLE_ROWS, SAMPLE_COLS, .Dark)
+    let told: Vec<ui.terminal.PaneAction> = []
+    term.feed(std.bytes.of_str("\x1b[?25l\x1b[34m~/code\x1b[m $$ git log --oneline\r\n\x1b[33ma41f9c2\x1b[m Email tide alerts \x1b[32m(main)\x1b[m"), 0, mut told)
+    term.select(.Some(vt.Selection { anchor: vt.AbsPoint.new(0, 9), focus: vt.AbsPoint.new(1, 17), kind: .Char }), true)
+    term
+}

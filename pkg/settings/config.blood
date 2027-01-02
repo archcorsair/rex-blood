@@ -88,6 +88,9 @@ pub struct Config {
     pub cursor_shape: vt.CursorShape = .Block
     pub force_cursor_shape: bool = false
     pub cursor_thickness: f32 = 2.0
+    /// The color of selected text: `theme`, `inverted`, a word of `NAMED_COLORS`, or `#rrggbb`.
+    pub selection_color: str = "theme"
+    pub round_selection: bool = true
     pub improve_contrast: bool = false
     pub bold_bright: BoldBright = .Off
     /// Where new sessions start. Empty is the home folder.
@@ -318,6 +321,8 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "cursor_shape" => { if val == "block" { c.cursor_shape = .Block } else if val == "bar" { c.cursor_shape = .Bar } else if val == "underline" { c.cursor_shape = .Underline } else { return false }; true }
         "force_cursor_shape" => set_bool(mut c.force_cursor_shape, val)
         "cursor_thickness" => set_num(mut c.cursor_thickness, val, CURSOR_MIN, CURSOR_MAX)
+        "selection_color" => set_selection(mut c.selection_color, val)
+        "round_selection" => set_bool(mut c.round_selection, val)
         "improve_contrast" => set_bool(mut c.improve_contrast, val)
         "bold_bright" => { if val == "off" { c.bold_bright = .Off } else if val == "always" { c.bold_bright = .Always } else if val == "light_themes" { c.bold_bright = .LightThemes } else if val == "dark_themes" { c.bold_bright = .DarkThemes } else { return false }; true }
         "session_folder" => { c.session_folder = typed_line(val); true }

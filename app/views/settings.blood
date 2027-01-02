@@ -390,6 +390,14 @@ fn Ui.blink_wake(u: Ui, now: u64) -> Option<u64> {
     .Some(now + BLINK_NS - (now - std.num.min(now, u.blink.from_ns)) % BLINK_NS)
 }
 
+/// The frame of a preview.
+priv fn screen(mut v: ui.View<Msg>, w: f32, h: f32, bg: ui.Color, p: Palette, body: |mut ui.View<Msg>| -> ()) {
+    at(mut v, "screen", 10.0, 9.0, w, h, v.style(ui.Style { bg: .Some(bg), radius: 7.0, border: .Some(p.sheet_edge), border_w: 1.0, clip_children: true })) { mut v =>
+        v.decorative()
+        body(mut v)
+    }
+}
+
 /// Lines of a terminal in its own font, size and colors: each part with its color, and whether it is bold.
 priv fn preview(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, lines: [Vec<(str, ui.terminal.Srgb, bool)>], cursor: bool, p: Palette) {
     let t = terminal_theme(u.theme_for(p.dark))
@@ -398,8 +406,7 @@ priv fn preview(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, lines: [Vec<(str, 
     let none = RowEnds { first: false, last: false }
     card_row(mut v, key, w, h + 18.0, none, p) { mut v =>
         let bw = w - 20.0
-        at(mut v, "screen", 10.0, 9.0, bw, h, v.style(ui.Style { bg: .Some(ink(t.bg)), radius: 7.0, border: .Some(p.sheet_edge), border_w: 1.0, clip_children: true })) { mut v =>
-            v.decorative()
+        screen(mut v, bw, h, ink(t.bg), p) { mut v =>
             for i in 0..lines.len() {
                 let y = 10.0 + i.to_f32() * ch
                 let cell: u64 = 0
@@ -629,6 +636,13 @@ priv fn theme_picture(mut v: ui.View<Msg>, t: ui.terminal.Theme, w: f32, h: f32,
     }
 }
 
+/// The selection of the sample, in a real terminal.
+priv fn selection_preview(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {
+    let .Some(term) = u.sample else { return }
+    let h = std.f32.ceil(term.metrics.cell_h * SAMPLE_ROWS.to_f32()) + 20.0
+    card_row(mut v, "selection_preview", w, h + 18.0, RowEnds { first: false, last: false }, p) { mut v => screen(mut v, w - 20.0, h, ink(term.snap_theme.bg), p) { mut v => ui.terminal.view_pane(term, mut v) } }
+}
+
 fn page_terminal(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     let c = u.cfg.clone()
     let (words_w, cursor_w) = (std.f32.min(230.0, w - CARD_PAD * 2.0), std.f32.min(270.0, w - CARD_PAD * 2.0))
@@ -648,6 +662,11 @@ fn page_terminal(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     on_off(u, mut v, "force_cursor_shape", c.force_cursor_shape, w, p)
     setting(u, mut v, "cursor_thickness", w, p, STEPPER_W) { mut v => stepper(mut v, "cursor_thickness", "cursor thickness", c.cursor_thickness, 0.5, settings.CURSOR_MIN, settings.CURSOR_MAX, " pt", p) }
     on_off(u, mut v, "cursor_blink", c.cursor_blink, w, p)
+    let t = terminal_theme(u.theme_for(p.dark))
+    let plain = ui.Color.over_srgb(ink(t.bg), ink(t.selection_bg), t.selection_alpha)
+    color_row(u, mut v, "selection_color", w, p, [("theme", plain, plain), ("inverted", ink(t.fg), ink(t.bg))])
+    if !u.seeks() { selection_preview(u, mut v, w, p) }
+    on_off(u, mut v, "round_selection", c.round_selection, w, p)
     on_off(u, mut v, "copy_on_select", c.copy_on_select, w, p)
     on_off(u, mut v, "programs_may_copy", c.programs_may_copy, w, p)
     choice(u, mut v, "clipboard_read", w, p)
@@ -736,9 +755,9 @@ fn page_notifications(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     note_row(u, mut v, "notify_failed", c.notify_failed, .Failed, w, p)
     note_row(u, mut v, "notify_finished", c.notify_finished, .Finished, w, p)
     note_row(u, mut v, "notify_messages", c.notify_messages, .Message, w, p)
-    badge_row(u, mut v, "badge_waiting", w, p)
-    badge_row(u, mut v, "badge_failed", w, p)
-    badge_row(u, mut v, "badge_finished", w, p)
+    color_row(u, mut v, "badge_waiting", w, p)
+    color_row(u, mut v, "badge_failed", w, p)
+    color_row(u, mut v, "badge_finished", w, p)
     on_off(u, mut v, "idle_in_activity", c.idle_in_activity, w, p)
     on_off(u, mut v, "count_on_icon", c.count_on_icon, w, p)
 }

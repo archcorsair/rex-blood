@@ -146,6 +146,9 @@ To update: copy the new tag over these folders, reapply the list below, run ever
 - **A selection that is written over goes.** `se_wrote_over_selection` (`ui/terminal/session.blood`) drops a selection when its text is no
   longer there, as after `clear`; upstream keeps the place highlighted. `PaneState.select` sets one, and can ask for the place
   instead, which copy mode does.
+- **How a selection looks.** `PaneState.selection_fg` is the color of all selected text and `selection_contrast` how far it stands out at
+  least, both behind what a program chose. `rn_selected_ink` (`ui/terminal/render.blood`) has them, also for lines and box drawing, which
+  kept their own color before. `selection_radius` rounds the corners (`rn_paint_round_span`).
 - **Where a selection is.** `PaneState.selection_rects` (`ui/terminal/render.blood`) gives the rectangles a selection takes up on
   screen, so the app can light it up when it is copied.
 - **The side buttons of a mouse.** They come as `EV_KEY` with `HOST_KEY_BACK` and `HOST_KEY_FORWARD` (`ui/window/core.blood`,

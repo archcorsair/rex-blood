@@ -24,7 +24,7 @@ Something looks as if it should work, or another client did something this app c
 ## Smaller or rarer
 
 - Tabs and sidebar: toolbar hidden until the pointer comes near
-- Terminal: selection colors, cursor effects, touch screens, pinch and swipe
+- Terminal: cursor effects, touch screens, pinch and swipe
 - Windows and desktop: tray icon
 - Hosts: forwarding ports of other machines a host reaches, proxies, web hosts that need a login, hosts shared with the `rex` command
 - Other: settings of Compose Input, links for other apps after a question, network and graphics diagnostics, setup of agents,

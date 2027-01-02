@@ -27,6 +27,9 @@ What people who use the app notice. Each section becomes the text of its release
 - **Badge colors**
   - Programs that need you are orange, failed ones red and finished ones green, so you can tell them apart
   - Pick your own colors in Settings under `Notifications`
+- **Selection color**
+  - Pick the color of selected text in Settings under `Terminal`, or swap text and background with `Inverted`
+  - Selections have round corners, which you can turn off there
 - **Copy mode shortcuts**
   - Change the keys of copy mode in your `init.lua`
 
