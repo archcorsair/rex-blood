@@ -74,7 +74,7 @@ jobs:
             run: docker run --rm -v "$PWD:/src:ro" debian:13-slim /src/packaging/release/check-update "$VERSION" "${BEFORE#none}"
           - name: nix
             run: |
-              said=$(docker run --rm nixos/nix nix --extra-experimental-features 'nix-command flakes' run --refresh "github:$GITHUB_REPOSITORY" -- --version)
+              said=$(docker run --rm -e NIX_CONFIG nixos/nix nix --extra-experimental-features 'nix-command flakes' run --refresh "github:$GITHUB_REPOSITORY" -- --version)
               [ "$said" = "rex-blood $VERSION" ]
     name: ${{ matrix.name }}
     steps:
@@ -87,6 +87,8 @@ jobs:
           VERSION: ${{ needs.switch.outputs.version }}
           BEFORE: ${{ needs.switch.outputs.before != needs.switch.outputs.version && needs.switch.outputs.before || 'none' }}
           RUN: ${{ matrix.run }}
+          # Nix asks GitHub's API, and without a token a runner shares its limit with strangers.
+          NIX_CONFIG: access-tokens = github.com=${{ github.token }}
         run: |
           for wait in 60 120 0; do
             if bash -euo pipefail -xc "$RUN"; then exit 0; fi
