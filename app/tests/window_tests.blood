@@ -1,0 +1,39 @@
+/// What several windows of one person agree on.
+namespace app
+
+priv fn window_named(n: str) -> Desktop {
+    let d = Desktop { has_bus: true, gnome: false, sounds: "", fd: .None, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new() }
+    d.me = ":1.$n"
+    d.alone = "${d.any_name()}.w$n"
+    d
+}
+
+priv fn Desktop.hears(mut d: Desktop, mut u: Ui, name: str, owner: str) {
+    d.take(mut u, dbus.Message { kind: .Signal, sender: DBUS, member: "NameOwnerChanged", body: [.Text(name.clone()), .Text(""), .Text(owner.clone())] })
+}
+
+test "one window tells of a pane, and none while the person looks at it in another" {
+    provide { std.sys.Host } {
+        let r = Rig.open(false)
+        defer r.close()
+        let (host, block) = (r.u.m.host.clone(), r.u.m.focused_block())
+        let (a, b) = (window_named("1"), window_named("2"))
+        assert a.tells_of(r.u, host, block)
+        for n in ["1", "2"] { a.hears(mut r.u, "${a.any_name()}.w$n", ":1.$n"); b.hears(mut r.u, "${a.any_name()}.w$n", ":1.$n") }
+        assert a.tells_of(r.u, host, block) && !b.tells_of(r.u, host, block)
+        // The main window used last has the name.
+        for owner in [":1.1", ":1.2"] {
+            a.hears(mut r.u, a.main_name(), owner)
+            b.hears(mut r.u, a.main_name(), owner)
+            assert a.tells_of(r.u, host, block) == (owner == ":1.1") && b.tells_of(r.u, host, block) == (owner == ":1.2")
+        }
+        a.note_seen(a.sign_of(host, block), b.alone)
+        // A window that went out of use before doesn't take that back.
+        a.note_seen("", "other")
+        assert a.seen_there(host, block) && !a.seen_there(host, "other")
+        a.hears(mut r.u, b.alone, "")
+        assert !a.seen_there(host, block)
+        a.close()
+        b.close()
+    }
+}

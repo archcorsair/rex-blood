@@ -44,6 +44,12 @@ pub linear struct Desktop {
     own: str = ""
     /// The name that is this window's alone, by which the others know that there is one.
     alone: str = ""
+    /// This window's own name from the bus. It leads while it has the name of the main windows, and then it tells for all of them.
+    me: str = ""
+    leads: bool = false
+    /// The pane that the window in use shows, as its sign and that window's name, and what this one said about its own.
+    watched: PaneSeen = PaneSeen {}
+    said: Option<(str, str)> = .None
     /// The answer of the window that got our errand.
     handed: Option<bool> = .None
     /// The shortcut of the quick terminal, in its own process only.
@@ -238,6 +244,7 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
             let .Some(i) = d.asked.find_index({ a => a.serial == m.reply_to }) else { return }
             let failed = m.kind is .Error
             match d.asked[i].what {
+                .Hello => if !failed && m.body.len() > 0 && m.body[0] is .Text(name) { d.me = name.clone() }
                 .Look => if !failed { d.look.take_all(m.body); d.show_look(mut u) }
                 .Note { host, block } => if !failed && m.body.len() > 0 && m.body[0] is .Num(id) {
                     d.shown.retain({ s => s.id != id })
@@ -264,7 +271,12 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
             }
             if d.quick_signal(mut u, m) { return }
             // Only the bus itself says who is there.
-            if m.member == "NameOwnerChanged" && m.sender == DBUS && m.body.len() == 3 && m.body[0] is .Text(name) { d.note_window(name, m.body[2] != dbus.Value.Text("")); return }
+            if m.member == "NameOwnerChanged" && m.sender == DBUS && m.body.len() == 3 && m.body[0] is .Text(name) {
+                if name == d.main_name() { d.leads = !d.me.is_empty() && m.body[2] == dbus.Value.Text(d.me.clone()) }
+                d.note_window(name, m.body[2] != dbus.Value.Text(""))
+                return
+            }
+            if m.iface == APP_ID && m.member == PANE_SEEN { if m.body.len() == 2 && m.body[0] is .Text(sign) && m.body[1] is .Text(who) { d.note_seen(sign, who) }; return }
             if m.iface == APP_ID && m.member == TAB_DRAGGED { d.note_drag(mut u, m); return }
             if m.iface == APP_ID && m.member == DRAG_HEARD { if m.body.len() == 2 && m.body[0] is .Text(token) && m.body[1] is .Text(what) { u.heard_of_drag(token, what) }; return }
             if m.iface == REQUEST && m.member == "Response" {
@@ -486,7 +498,7 @@ fn chosen_file(body: Vec<dbus.Value>) -> Option<str> {
 }
 
 pub fn Desktop.close(move d: Desktop) needs { std.sys.Net } {
-    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, sound: _, sounds: _, icon: _, named: _, given: _, windows: _, own: _, alone: _, handed: _, keys: _ } = move d
+    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, sound: _, sounds: _, icon: _, named: _, given: _, windows: _, own: _, alone: _, handed: _, keys: _, me: _, leads: _, watched: _, said: _ } = move d
     if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
 }
 

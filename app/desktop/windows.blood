@@ -19,6 +19,8 @@ const SHOW_TAB: str = "show-tab"
 /// one of the tab. Then the word again, and what the window under the drag says about it.
 const TAB_DRAGGED: str = "TabDragged"
 const DRAG_HEARD: str = "DragHeard"
+/// The window in use tells the others the sign of the pane it shows, or nothing once it isn't in use, and its own name.
+const PANE_SEEN: str = "PaneSeen"
 
 priv fn digest(s: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(s)))[..32].clone() }
 
@@ -43,6 +45,7 @@ fn Desktop.watch_windows(mut d: Desktop) needs { std.sys.Random } {
     d.ask_name("AddMatch", "type='signal',sender='$DBUS',interface='$DBUS',member='NameOwnerChanged',arg0namespace='$APP_ID'", .None)
     d.ask_name("AddMatch", "type='signal',interface='$APP_ID',member='$TAB_DRAGGED'", .None)
     d.ask_name("AddMatch", "type='signal',interface='$APP_ID',member='$DRAG_HEARD'", .None)
+    d.ask_name("AddMatch", "type='signal',interface='$APP_ID',member='$PANE_SEEN'", .None)
     if (try std.Uuid.v4()) is .Ok(id) {
         d.alone = "${d.any_name()}.w${digest("$id")}"
         d.ask_name("RequestName", d.alone.clone(), .Some(4))
@@ -54,7 +57,39 @@ fn Desktop.note_window(mut d: Desktop, name: str, there: bool) {
     if name == QUICK_ID { d.note_quick(there); return }
     if !name.starts_with(TAB_NAME) && !name.starts_with(MAIN_NAME) && !name.starts_with(ANY_NAME) { return }
     d.windows.retain({ w => w != name })
+    // It can't say any more that it is out of use.
+    if !there && name == d.watched.who { d.watched = PaneSeen {} }
     if there && d.windows.len() < WINDOWS_MAX { d.windows.push(name.clone()) }
+}
+
+/// The sign of the pane that the window in use shows, and the name that is that window's alone.
+struct PaneSeen { sign: str = "", who: str = "" }
+
+/// One that goes out of use says so after the next one has spoken, so only its own word is taken back.
+fn Desktop.note_seen(mut d: Desktop, sign: str, who: str) {
+    if !sign.is_empty() { d.watched = PaneSeen { sign: sign.clone(), who: who.clone() } } else if who == d.watched.who { d.watched = PaneSeen {} }
+}
+
+/// Whether it is for this window to tell of a pane. All of them hear of it, and one tells: the window that the pane's tab is in, or else
+/// the main window used last, or without one any that is always the same.
+fn Desktop.tells_of(d: Desktop, u: Ui, host: str, block: str) -> bool {
+    if u.m.apart is .Some(a) && a.host == host && !a.own.is_empty() && u.find_tab(host, a.own) is .Some(t) && t.blocks().contains(block) { return true }
+    if d.windows.contains(d.main_name()) { return d.leads }
+    !d.windows.any({ w => w.starts_with(d.any_name()) && w < d.alone })
+}
+
+/// Whether the person looks at this pane in another window.
+fn Desktop.seen_there(d: Desktop, host: str, block: str) -> bool { !d.watched.sign.is_empty() && d.watched.sign == d.sign_of(host, block) }
+
+/// Tells the other windows which pane the person looks at here, and takes down what they saw elsewhere.
+fn Desktop.share_seen(mut d: Desktop, u: Ui, host: str, block: str) needs { std.sys.Net } {
+    let now: Option<(str, str)> = if u.active && u.others_there && !block.is_empty() { .Some((host.clone(), block.clone())) } else { .None }
+    if d.ready && now != d.said {
+        d.tell(PANE_SEEN, [if now is .None { "" } else { d.sign_of(host, block) }, d.alone.clone()])
+        d.said = now
+    }
+    if d.watched.sign.is_empty() { return }
+    for s in d.shown.clone() { if d.seen_there(s.host, s.block) { d.dismiss(s.host, s.block) } }
 }
 
 /// Once a turn: has the name for this window's own tab, and finds the tabs of its hosts that other windows have.
