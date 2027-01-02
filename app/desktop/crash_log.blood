@@ -62,7 +62,8 @@ priv fn CrashLog.show_on(log: CrashLog, pid: str) -> bool needs { std.sys.Fs, st
     let now = std.sys.Fs.read_link("/proc/self/fd/2") ?? "/dev/null"
     if now == "/dev/null" || now.starts_with("socket:") { return true }
     let cmd = std.sys.command("sh")
-    cmd.args = ["-c", "exec tail -n +1 -f --pid=\"$$1\" -- \"$$2\" >&2", "sh", pid.clone(), "${log.path}.err"]
+    // `tail` has something to say itself when the file starts over, which isn't the app's.
+    cmd.args = ["-c", "exec tail -n +1 -f --pid=\"$$1\" -- \"$$2\" >&2 2>/dev/null", "sh", pid.clone(), "${log.path}.err"]
     let how = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: true }
     let .Ok(child) = (try std.sys.spawn_io(cmd, how)) else { return false }
     match child.detach() { .Ok(_) => true, .Err(e) => { let std.sys.IoDetachError { child: left, .. } = move e; left.abort(); false } }
