@@ -255,7 +255,9 @@ test "a press on a button at the top of a tab's own window doesn't move the wind
         r.u.cfg.tabs = tabs
         r.u.m.apart = .Some(model.Apart { host: "1", session: "harbor", own: "t1", want: "" })
         r.u.main_there = true
-        r.u.sidebar_open = open
+        // Without the sidebar its buttons are over the panes, unless it comes to the pointer with them.
+        r.u.bar_open = open
+        r.u.cfg.show_on_hover = false
         r.settle()
         let seen: Vec<str> = []
         let moves: Vec<str> = []

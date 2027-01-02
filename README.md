@@ -226,7 +226,8 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Ctrl+Alt+M | Minimize a floating pane, or bring back the last one |
 | Alt+N | New window |
 | Ctrl+Shift+N, Alt+K | New session, change session. A name typed into the list can become a new session |
-| Alt+/, Alt+. | Toggle the sidebar, show what programs do in it |
+| Alt+/, Alt+. | Hide the sidebar or show it again, show what programs do in it |
+| Alt+Shift+T | Hide the toolbar, or show it again |
 | Alt+T | Show a hidden toolbar or sidebar for a moment |
 | Ctrl+1, Ctrl+2, Ctrl+3 | In the open list: sessions, panes, activity |
 | Ctrl+J, Ctrl+K | Move down and up in any list, like the arrow keys |
@@ -379,7 +380,8 @@ Settings are kept in `~/.config/rex-blood/config.toml`. You can also edit that f
 
 ```toml
 tabs = "sidebar"            # or "right_sidebar", "top", "bottom"
-toolbar = "always"          # or "hover", "hidden"; the sidebar hides too if it has the tabs
+show_toolbar = true         # false hides it, or the sidebar if that has the tabs
+show_on_hover = true        # a hidden one slides in when the pointer is at its edge of the window
 appearance = "auto"         # follows the desktop; or "light", "dark"
 dark_theme = "Tokyo Night"
 light_theme = "Default"

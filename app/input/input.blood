@@ -79,8 +79,8 @@ fn chord_of(ev: ui.engine.HostEvent) -> Option<settings.Chord> {
 
 fn Ui.shortcut(u: Ui, ev: ui.engine.HostEvent) -> Option<settings.Action> {
     let .Some(c) = chord_of(ev) else { return .None }
-    // The key for a hidden toolbar is the program's while there is none.
-    if u.keys.find(c) is .Some(a) { return if a is .RevealToolbar && !u.bar_hides() { .None } else { .Some(a) } }
+    // The keys for a toolbar are the program's while they would do nothing.
+    if u.keys.find(c) is .Some(a) { return if a is .RevealToolbar | .ToggleToolbar && !u.fits_window(a) { .None } else { .Some(a) } }
     // On many layouts plus, and other signs, need Shift themselves.
     let letter = c.key >= 'a' && c.key <= 'z'
     if c.shift && c.key < settings.NAMED_BASE && !letter && (c.ctrl || c.alt || c.super_key) { return u.keys.find(settings.Chord { shift: false, ..c }) }

@@ -325,7 +325,9 @@ fn host_name(endpoint: str) -> str {
 /// Reads the config's text into the state. A broken line keeps the default and is listed.
 fn Ui.take_config(mut u: Ui, text: str) {
     let got = settings.Config.parse(text)
+    let was = u.cfg.show_toolbar
     u.cfg = got.config.clone()
+    if u.cfg.show_toolbar != was { u.bar_open = u.cfg.show_toolbar }
     // The quick terminal's window has a layout of its own, and its session goes with its last tab.
     if u.quick is .Some(_) { u.cfg.tabs = .Top; u.cfg.closing_last_tab = .CloseSession }
     u.keys = settings.Keymap.build(u.cfg.keys)

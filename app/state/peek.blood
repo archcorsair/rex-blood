@@ -24,8 +24,8 @@ pub struct Peek {
     pub held: bool = false
 }
 
-/// Whether the toolbar or the sidebar is only there when it is asked for.
-pub fn Ui.bar_hides(u: Ui) -> bool { !(u.cfg.toolbar is .Always) && !u.bare() }
+/// Whether the toolbar or the sidebar is hidden, and only there when it is asked for.
+pub fn Ui.bar_hides(u: Ui) -> bool { !u.bar_open && !u.bare() }
 
 /// Whether it is in its place, or over the panes there.
 pub fn Ui.bar_there(u: Ui) -> bool { !u.bar_hides() || u.peek.open }
@@ -55,7 +55,7 @@ priv fn Ui.wants_bar(u: Ui, now: u64) -> bool {
     // Who goes to close the window gets no sidebar there.
     if u.cfg.tabs.in_side() && u.py < CORNER_H && (if u.cfg.tabs is .Right { u.own_w().1 } else { u.own_w().0 }) > 0.0 { return false }
     // While something in a pane is dragged, such as a selection, the edge scrolls the pane.
-    u.cfg.toolbar is .Hover && far < PEEK_NEAR && (u.grab is .None || u.dragging())
+    u.cfg.show_on_hover && far < PEEK_NEAR && (u.grab is .None || u.dragging())
 }
 
 /// How long what is wanted has to last. Who types needs the lines under it.
@@ -75,6 +75,13 @@ fn Ui.tick_peek(mut u: Ui, now: u64) {
 fn Ui.peek_wake(u: Ui) -> Option<u64> {
     if u.peek.since_ns is .Some(from) { return .Some(from + u.peek_wait()) }
     if u.peek.open && u.peek.until_ns > u.now_ns { .Some(u.peek.until_ns) } else { .None }
+}
+
+/// Shows or hides the toolbar or the sidebar for good. In a tab's own window that is only about this window.
+fn Ui.show_bar(mut u: Ui, on: bool) {
+    u.bar_open = on
+    u.dirty = true
+    if u.cfg.show_toolbar != on && u.quick is .None && !u.in_own() { u.apply(.Set { key: "show_toolbar", val: if on { "true" } else { "false" }, text: false }) }
 }
 
 /// Shows the toolbar for a moment, or hides it again.

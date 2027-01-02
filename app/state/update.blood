@@ -301,6 +301,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
                 if u.cfg.tabs.in_side() != tabs.in_side() { u.tabs_were = tabs }
                 u.out.push(.SaveKey { key: key.clone(), val, text })
                 u.repaint()
+                if key == "show_toolbar" { u.bar_open = u.cfg.show_toolbar }
                 if key == "update_channel" { u.change_channel() }
                 if key == "notification_sound" { u.play_sample(.Needs, u.choice_word(key)) }
                 if key == "cursor_effect" { u.show_effect() }
@@ -940,7 +941,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .CloseSession => if !session.is_empty() { u.ask_close(.Session { host, id: session }) }
         .NextSession => u.step_session(1), .PreviousSession => u.step_session(-1)
         .SwitchSession => u.toggle(u.pick(.Sessions, "")), .GoToTab => u.toggle(u.pick(.Tabs, "")), .ViewActivity => u.toggle(u.pick(.Activity, ""))
-        .Activity => if u.cfg.tabs.in_side() && (u.side_shown() || !u.bar_hides()) { u.toggle_watch() } else { u.toggle(u.pick(.Activity, "")) }
+        .Activity => if u.cfg.tabs.in_side() { u.toggle_watch() } else { u.toggle(u.pick(.Activity, "")) }
         .AddHost => u.toggle(.AddHost { url: "", problem: "" })
         .PairDevice => if u.overlay is .Pair { u.step_back() } else { u.close_overlay(); u.open_pair() }
         .Reconnect => { u.close_overlay(); if !host.is_empty() { u.reconnect(host) } }
@@ -963,12 +964,10 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .NewWindow => { u.close_overlay(); u.out.push(.NewWindow) }
         .CloseWindow => u.out.push(.Win(.Close))
         .QuickTerminal => { u.close_overlay(); u.out.push(.Quick("")) }
-        .ToggleSidebar => {
-            if u.cfg.tabs.in_side() && u.bar_hides() { u.reveal_bar() } else if u.cfg.tabs.in_side() { u.sidebar_open = !u.sidebar_open } else { u.apply(.Set { key: "tabs", val: u.other_tabs().word(), text: true }) }
-            u.dirty = true
-        }
+        .ToggleSidebar => if u.cfg.tabs.in_side() { u.show_bar(!u.bar_open) } else { u.run(.ToggleTabLayout, "") }
+        .ToggleToolbar => { u.close_overlay(); u.show_bar(!u.bar_open) }
         .RevealToolbar => { u.close_overlay(); u.reveal_bar() }
-        .ToggleTabLayout => { u.sidebar_open = true; u.apply(.Set { key: "tabs", val: u.other_tabs().word(), text: true }) }
+        .ToggleTabLayout => { u.show_bar(true); u.apply(.Set { key: "tabs", val: u.other_tabs().word(), text: true }) }
         .BiggerText | .SmallerText | .ResetText => if u.pane_ix(host, block) is .Some(_) {
             let now = text_pt(u.own_text, u.cfg, host, block)
             let to = if act == .ResetText { u.cfg.font_size } else if act == .BiggerText { now + 1.0 } else { now - 1.0 }

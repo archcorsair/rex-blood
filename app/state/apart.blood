@@ -124,6 +124,7 @@ fn Ui.window_acts(u: Ui, host: str, tab: str) -> Vec<settings.Action> {
 /// False for an action about windows that the tab on screen has no use for, or about a toolbar that is always there.
 fn Ui.fits_window(u: Ui, a: settings.Action) -> bool {
     if a is .RevealToolbar { return u.bar_hides() }
+    if a is .ToggleToolbar { return !u.cfg.tabs.in_side() }
     if !(a is .GoToWindow | .RestoreTab | .MoveTabToNewWindow) { return true }
     let (host, _, tab) = u.here() ?? ("", "", "")
     u.window_acts(host, tab).contains(a)

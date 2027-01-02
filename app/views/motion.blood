@@ -67,6 +67,8 @@ pub struct Moves {
     /// How much that is when all of it does, and whether it hides.
     deep: f32 = 0.0
     hides: bool = false
+    /// It is over the panes: it hides, or they still make room for it.
+    over: bool = false
     /// The middle of what is dragged, a little behind the pointer.
     chip: Option<(f32, f32)> = .None
     last_ns: u64 = 0
@@ -146,6 +148,7 @@ fn Ui.tick_motion(mut u: Ui, now: u64) {
     // Unlike the panes, it goes on when another tab comes: a click on one often brought it.
     if !still && old.w > 0.0 && old.deep == next.deep && over { next.bar = (Spring { to: bar, ..old.bar }).step(secs) }
     if !next.bar.rests() { next.on = true }
+    next.over = next.hides || (old.over && (!next.bar.rests() || !next.side.rests() || next.panes.any({ x => !x.spring.rests() })))
     let up = model.Rect { x: u.tray_room() }
     next.up = Spring.still(up)
     if !jump { next.up = (Spring { to: up, ..old.up }).step(secs) }
@@ -179,7 +182,7 @@ priv fn Ui.bar_goal(u: Ui) -> f32 { if if u.cfg.tabs.in_side() { u.side_shown() 
 fn Ui.bar_edge(u: Ui) -> f32 { if u.motion.bar.rests() { u.bar_goal() } else { u.motion.bar.at.x } }
 
 /// Whether the toolbar or the sidebar is over the panes, also on its way in and out.
-fn Ui.bar_floats(u: Ui) -> bool { u.bar_hides() || !u.motion.bar.rests() }
+fn Ui.bar_floats(u: Ui) -> bool { u.bar_hides() || u.motion.over }
 
 /// Where what is being dragged would go, or nothing.
 fn Ui.mark_place(u: Ui) -> model.Rect {

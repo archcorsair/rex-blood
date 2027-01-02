@@ -59,7 +59,7 @@ fn QuickInfo.text(q: QuickInfo) -> str {
 /// What the quick terminal has no use for: other sessions and hosts, the window's layout, and what belongs to the whole app.
 fn Ui.leaves_out(u: Ui, a: settings.Action) -> bool {
     u.quick is .Some(_) && a is .NewSession | .RenameSession | .NextSession | .PreviousSession | .SwitchSession | .MoveTabToSession | .MoveTabToNextSession | .MoveTabToPreviousSession | .MoveTabToNewWindow | .GoToWindow | .RestoreTab | .AddHost | .Disconnect | .PairDevice
-        | .ToggleSidebar | .ToggleTabLayout | .FullScreen | .Settings | .About | .CheckForUpdates | .WhatsNew | .GettingStarted | .ImportTheme
+        | .ToggleSidebar | .ToggleTabLayout | .ToggleToolbar | .FullScreen | .Settings | .About | .CheckForUpdates | .WhatsNew | .GettingStarted | .ImportTheme
 }
 
 /// Whether it shows its panes and nothing else: over the other windows it needs no title bar, and one tab needs no tab bar.

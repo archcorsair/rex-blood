@@ -187,7 +187,7 @@ fn setting_box(u: Ui, mut v: ui.View<Msg>, key: str, note: str, w: f32, h: f32, 
     let r = setting_row(key)
     if !u.has_row(r, u.sought(), true) { return }
     let ends = card_top(u, mut v, r, w, p)
-    if key == "updates" { r.name = u.update_row().text } else if key == "server" { r.name = u.server_row().text } else if key == "tailscale_account" { r.name = u.account_row().text }
+    if key == "updates" { r.name = u.update_row().text } else if key == "server" { r.name = u.server_row().text } else if key == "tailscale_account" { r.name = u.account_row().text } else if key == "show_toolbar" && u.cfg.tabs.in_side() { r.name = "Show sidebar" }
     // In a small window a wide control goes under the name.
     let under = w - control_w < 150.0 && control_w > 100.0
     let text_h = if under { if note.is_empty() { ROW_LOW } else { ROW_HIGH } } else { h }
@@ -298,7 +298,6 @@ fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
             if !all.any({ c => c.1 == now }) { all.push(("$now%", now.clone())) }
             (move now, move all)
         }
-        "toolbar" => (u.cfg.toolbar.word(), [("Always show", "always"), ("Show on hover", "hover"), ("Hidden", "hidden")])
         "confirm_close" => (match u.cfg.confirm_close { .Auto => "auto", .Always => "always", .Never => "never" }, [("Auto", "auto"), ("Always", "always"), ("Never", "never")])
         "clipboard_read" => (match u.cfg.clipboard_read { .Ask => "ask", .Allow => "allow", .Deny => "deny" }, [("Ask", "ask"), ("Allow", "allow"), ("Deny", "deny")])
         "closing_last_tab" => (match u.cfg.closing_last_tab { .CloseSession => "close_session", .KeepSession => "keep_session" }, [("Close session", "close_session"), ("Keep session", "keep_session")])
@@ -575,12 +574,8 @@ fn app_picture(u: Ui, mut v: ui.View<Msg>, which: settings.AppIcon, size: f32) {
 }
 
 priv fn toolbar_note(u: Ui) -> str {
-    let keys = u.hint(.RevealToolbar)
-    match u.cfg.toolbar {
-        .Always => setting_row("toolbar").note
-        .Hover => "${if u.cfg.tabs.in_side() { "The sidebar" } else { "It" }} slides in when the pointer is at the ${match u.cfg.tabs { .Top => "top", .Bottom => "bottom", .Side => "left", .Right => "right" }} edge"
-        .Hidden => if keys.is_empty() { "Reveal Toolbar in the command palette shows it" } else { "$keys shows it for a moment" }
-    }
+    let keys = u.hint(if u.cfg.tabs.in_side() { .ToggleSidebar } else { .ToggleToolbar })
+    if keys.is_empty() { setting_row("show_toolbar").note } else { "$keys hides it and shows it again" }
 }
 
 fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
@@ -590,7 +585,9 @@ fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     pictures(u, mut v, "app_icon", match c.app_icon { .Sunset => "sunset", .Crimson => "crimson" }, [("Sunset", "sunset"), ("Crimson", "crimson")], w, p, 56.0, 56.0) { mut v, val => app_picture(u, mut v, if val == "sunset" { .Sunset } else { .Crimson }, 56.0) }
     let tw = std.f32.min(304.0, w - CARD_PAD * 2.0)
     setting(u, mut v, "tabs", w, p, tw) { mut v => segments(u, mut v, "tabs", c.tabs.word(), [("Top", "top"), ("Bottom", "bottom"), ("Left", "sidebar"), ("Right", "right_sidebar")], tw, p, [], [.TopBar, .BottomBar, .Sidebar, .RightSidebar]) }
-    choice_now(u, mut v, "toolbar", toolbar_note(u), w, p)
+    setting_now(u, mut v, "show_toolbar", toolbar_note(u), w, p, SWITCH_W) { mut v => switch(u, mut v, "show_toolbar", if c.tabs.in_side() { "Show sidebar" } else { "Show toolbar" }, c.show_toolbar, p) }
+    let edge: str = match c.tabs { .Top => "top", .Bottom => "bottom", .Side => "left", .Right => "right" }
+    setting_now(u, mut v, "show_on_hover", "While it's hidden, it slides in when the pointer is at the $edge edge", w, p, SWITCH_W) { mut v => switch(u, mut v, "show_on_hover", "Show on hover", c.show_on_hover, p) }
     choice(u, mut v, "zoom", w, p)
     let clear = c.window_transparency > 0.0
     let seen: str = if !clear || u.sees.window { setting_row("window_transparency").note } else if u.sees.reopen { "Shows once you restart Rex Blood" } else { "This desktop can't show it" }

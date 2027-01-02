@@ -96,19 +96,21 @@ const LEAD_W: f32 = 65.0
 fn Ui.lead_w(u: Ui) -> f32 { if u.in_own() { LEAD_W + ICON_GAP + ICON_BTN } else { LEAD_W } }
 
 /// The buttons at the window's upper corner, in the same place whether the sidebar shows or not. The sidebar's own are in the other
-/// order at the right, and with a toolbar at the lower edge only the window's are here. They go along with a sidebar that hides, and
-/// the window's stay.
+/// order at the right, and with a toolbar at the lower edge only the window's are here. They go along with a sidebar that comes to the
+/// pointer, and the window's stay.
 fn draw_lead(u: Ui, mut v: ui.View<Msg>) {
     let right = u.cfg.tabs is .Right
     let edge = u.side_edge()
     let over = u.cfg.tabs.in_side() && u.bar_floats() && edge > 0.0
+    let along = over && u.cfg.show_on_hover
     let st = if over { v.style(ui.Style { overlay: true }) } else { ui.StyleId.none() }
-    if u.cfg.tabs.in_side() && (over || !u.bar_hides()) { lead_buttons(u, mut v, u.lead_x() + (if !over { 0.0 } else if right { u.side_w() - edge } else { edge - u.side_w() }), st) }
-    if !u.chrome.client { return }
+    if along { lead_buttons(u, mut v, u.lead_x() + (if right { u.side_w() - edge } else { edge - u.side_w() }), st) }
+    // The sidebar's others pass behind those that stay.
     let (own_l, own_r) = u.own_w()
-    let own = std.f32.min(if right { own_r } else { own_l }, edge - 1.0)
-    // The others pass behind them.
-    if over && own > 0.0 { at(mut v, "own", if right { u.w - own } else { 0.0 }, 0.0, own, BAR_H, v.style(ui.Style { overlay: true, bg: .Some(u.pal.ground) })) { mut v => v.decorative() } }
+    let keep = std.f32.min(edge - 1.0, if along { if right { own_r } else { own_l } } else if right { u.w - u.lead_x() } else { u.lead_x() + u.lead_w() })
+    if over && keep > 0.0 { at(mut v, "keep", if right { u.w - keep } else { 0.0 }, 0.0, keep, BAR_H, v.style(ui.Style { overlay: true, bg: .Some(u.pal.ground) })) { mut v => v.decorative() } }
+    if !along && u.lead_stays() { lead_buttons(u, mut v, u.lead_x(), st) }
+    if !u.chrome.client { return }
     win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left, st)
     if right { win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.bar_mid(), u.chrome.right, st) }
 }
@@ -125,7 +127,7 @@ priv fn lead_buttons(u: Ui, mut v: ui.View<Msg>, x: f32, st: ui.StyleId) {
             // The activity button's dot is here while that one is out of sight.
             let news = if u.side_shown() { model.Activity.Idle } else { u.latest() }
             v.stack("toggle", ui.Box.fixed(look.box, look.box)) { mut v =>
-                icon_button(mut v, "b", if right { .RightSidebar } else { .Sidebar }, news_label(news, if u.side_shown() { "Hide Sidebar" } else { "Show Sidebar" }), look, .Do(.ToggleSidebar))
+                icon_button(mut v, "b", if right { .RightSidebar } else { .Sidebar }, news_label(news, if !u.side_shown() { "Show Sidebar" } else if u.bar_hides() { "Keep Sidebar Open" } else { "Hide Sidebar" }), look, .Do(.ToggleSidebar))
                 news_dot(u, mut v, news, look)
             }
             if right { menu_button(mut v, look) } else { home_button(u, mut v, look) }

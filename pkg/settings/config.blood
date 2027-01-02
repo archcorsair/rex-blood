@@ -10,11 +10,6 @@ pub fn TabsAt.in_side(t: TabsAt) -> bool { t is .Side | .Right }
 
 /// What the file calls it.
 pub fn TabsAt.word(t: TabsAt) -> str { match t { .Top => "top", .Bottom => "bottom", .Side => "sidebar", .Right => "right_sidebar" } }
-/// When the toolbar shows, or the sidebar if that has the tabs.
-@derive(Copy, Eq, Show)
-pub enum ToolbarShows { Always, Hover, Hidden }
-
-pub fn ToolbarShows.word(t: ToolbarShows) -> str { match t { .Always => "always", .Hover => "hover", .Hidden => "hidden" } }
 @derive(Copy, Eq, Show)
 pub enum Scheme { Auto, Light, Dark }
 @derive(Copy, Eq, Show)
@@ -56,7 +51,9 @@ pub enum Channel { Release, Tip }
 @derive(Eq)
 pub struct Config {
     pub tabs: TabsAt = .Top
-    pub toolbar: ToolbarShows = .Always
+    /// The toolbar, or the sidebar if that has the tabs. A hidden one can come to the pointer.
+    pub show_toolbar: bool = true
+    pub show_on_hover: bool = true
     pub scheme: Scheme = .Auto
     pub dark_theme: str = "Default"
     pub light_theme: str = "Default"
@@ -294,7 +291,8 @@ pub fn secs_text(s: i64) -> str { if s == 0 { "off" } else if s % 60 == 0 { "${s
 pub fn set_key(mut c: Config, key: str, val: str) -> bool {
     match key {
         "tabs" => { for t in [TabsAt.Top, .Bottom, .Side, .Right] { if val == t.word() { c.tabs = t; return true } }; false }
-        "toolbar" => { for t in [ToolbarShows.Always, .Hover, .Hidden] { if val == t.word() { c.toolbar = t; return true } }; false }
+        "show_toolbar" => set_bool(mut c.show_toolbar, val)
+        "show_on_hover" => set_bool(mut c.show_on_hover, val)
         "appearance" => { if val == "auto" { c.scheme = .Auto } else if val == "light" { c.scheme = .Light } else if val == "dark" { c.scheme = .Dark } else { return false }; true }
         "dark_theme" => set_theme(mut c.dark_theme, val)
         "light_theme" => set_theme(mut c.light_theme, val)

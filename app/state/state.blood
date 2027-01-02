@@ -187,7 +187,8 @@ pub struct Ui {
     pub shells: Vec<str> = []
     /// What other starts of the program asked for, and until when each waits for its host.
     pub errands: Vec<(Errand, Option<u64>)> = []
-    pub sidebar_open: bool = true
+    /// Whether this window shows its toolbar, or its sidebar.
+    pub bar_open: bool = true
     /// Where the tabs were before they went into a sidebar, or out of one.
     pub tabs_were: settings.TabsAt = .Top
     /// The sidebar shows what programs do, instead of sessions with their tabs.
@@ -775,10 +776,9 @@ pub fn Ui.block(u: Ui, id: str) -> Option<view model.Block> {
 @derive(Copy)
 pub struct Geo { pub bar: model.Rect, pub side: model.Rect, pub panes: model.Rect }
 
-pub fn Ui.side_shown(u: Ui) -> bool { u.cfg.tabs.in_side() && (if u.bar_hides() { u.peek.open } else { u.sidebar_open }) }
+pub fn Ui.side_shown(u: Ui) -> bool { u.cfg.tabs.in_side() && u.bar_there() }
 
-/// Whether the sidebar has the tabs but is hidden. The panes fill the window then, and its two buttons are over them, unless it comes
-/// to the pointer.
+/// Whether the sidebar has the tabs but is hidden. The panes fill the window then.
 pub fn Ui.side_hidden(u: Ui) -> bool { u.cfg.tabs.in_side() && !u.side_shown() }
 
 /// Where the tabs go when they leave the sidebar, or come back to it.
@@ -791,11 +791,12 @@ pub fn Ui.side_w(u: Ui) -> f32 { std.f32.min(u.cfg.sidebar_width, std.f32.max(se
 pub fn Ui.bar_mid(u: Ui) -> f32 { if u.cfg.tabs is .Top { BAR_H / 2.0 } else { GAP + HEAD_H / 2.0 } }
 /// How wide the window's own buttons at its left and right are.
 fn Ui.own_w(u: Ui) -> (f32, f32) { if u.chrome.client { (win_buttons_w(u.chrome.left.len()), win_buttons_w(u.chrome.right.len())) } else { (0.0, 0.0) } }
-/// Where the buttons at the window's upper left end: its own, and on the sidebar's side the main menu and the one for the sidebar. Those
-/// two hide with a sidebar that does.
+/// Whether the main menu and the sidebar's button are there without the sidebar too. One that comes to the pointer brings them along.
+fn Ui.lead_stays(u: Ui) -> bool { u.cfg.tabs.in_side() && !(u.bar_hides() && u.cfg.show_on_hover) }
+/// Where the buttons at the window's upper left end: its own, and on the sidebar's side the main menu and the one for the sidebar.
 pub fn Ui.lead_end(u: Ui) -> f32 {
     let (own, _) = u.own_w()
-    match u.cfg.tabs { .Top => 0.0, .Side if !u.bar_hides() => 10.0 + own + u.lead_w(), _ => if own > 0.0 { 8.0 + own } else { 0.0 } }
+    match u.cfg.tabs { .Top => 0.0, .Side if u.lead_stays() => 10.0 + own + u.lead_w(), _ => if own > 0.0 { 8.0 + own } else { 0.0 } }
 }
 /// Where the main menu and the sidebar's button are.
 pub fn Ui.lead_x(u: Ui) -> f32 { let (left, right) = u.own_w(); if u.cfg.tabs is .Right { u.w - 10.0 - right - u.lead_w() } else { 10.0 + left } }
@@ -816,7 +817,7 @@ fn Ui.on_tabs(u: Ui, x: f32, y: f32) -> bool {
 /// How far the buttons at the window's upper right reach in from the panes' right edge where there is no toolbar, else 0.
 pub fn Ui.corner_w(u: Ui) -> f32 {
     let (_, own) = u.own_w()
-    match u.cfg.tabs { .Top => 0.0, .Right if !u.bar_hides() => u.w - GAP - u.lead_x(), _ => if own > 0.0 { own + 4.0 } else { 0.0 } }
+    match u.cfg.tabs { .Top => 0.0, .Right if u.lead_stays() => u.w - GAP - u.lead_x(), _ => if own > 0.0 { own + 4.0 } else { 0.0 } }
 }
 
 /// How much of a pane's header those buttons take.

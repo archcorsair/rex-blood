@@ -963,7 +963,7 @@ fn Rig.wait_bar(mut r: Rig, ms: u64) { for _ in 0..ms / 10 { r.t += 10_000_000; 
 test "a toolbar that hides comes to the pointer, keeps the panes under it from clicks, and moves none of them" {
     let r = Rig.open(false)
     defer r.close()
-    assert settings.set_key(mut r.u.cfg, "toolbar", "hover")
+    r.u.run(.ToggleToolbar, "")
     r.settle()
     let was = r.rect("a1")
     // Before the pointer is anywhere, and when it only passes the edge on its way out.
@@ -992,7 +992,7 @@ test "a toolbar that hides comes to the pointer, keeps the panes under it from c
     r.wait_bar(20)
     assert !r.u.peek.open
     // Hidden, the pointer doesn't bring it, and its shortcut does for a moment.
-    assert settings.set_key(mut r.u.cfg, "toolbar", "hidden")
+    r.u.cfg.show_on_hover = false
     r.hover(300.0, 200.0)
     r.hover(300.0, 4.0)
     r.wait_bar(1000)
@@ -1008,7 +1008,8 @@ test "with the tabs at the left or right the sidebar hides and comes to the poin
     let r = Rig.open(false)
     defer r.close()
     for right in [false, true] {
-        assert settings.set_key(mut r.u.cfg, "tabs", if right { "right_sidebar" } else { "sidebar" }) && settings.set_key(mut r.u.cfg, "toolbar", "hover")
+        assert settings.set_key(mut r.u.cfg, "tabs", if right { "right_sidebar" } else { "sidebar" })
+        r.u.run(.ToggleSidebar, "")
         r.hover(600.0, 300.0)
         r.wait_bar(1000)
         let was = r.u.geo().panes
@@ -1024,14 +1025,14 @@ test "with the tabs at the left or right the sidebar hides and comes to the poin
         r.hover(600.0, 300.0)
         r.wait_bar(1000)
         assert !r.u.side_shown() && r.u.pane_at(on, 300.0) is .Some(_)
-        // Its own action and the toolbar's both show it for a moment.
-        r.u.apply(.Do(.ToggleSidebar))
+        r.char('t', ALT)
         assert r.u.side_shown() && r.u.geo().panes == was
         r.wait_bar(5000)
-        r.char('t', ALT)
-        assert r.u.side_shown()
-        r.wait_bar(5000)
         assert !r.u.side_shown()
+        // Its own action brings it back for good, and the panes make room.
+        r.u.run(.ToggleSidebar, "")
+        r.wait_bar(5000)
+        assert r.u.side_shown() && r.u.geo().panes.w < was.w && r.u.cfg.show_toolbar
     }
 }
 
@@ -1142,9 +1143,9 @@ test "the eye in the sidebar lists programs by what they do, and a click goes to
     r.press(b.x + 60.0, b.y + 10.0)
     r.release(b.x + 60.0, b.y + 10.0)
     assert r.u.m.focused_block() == there[i].block
-    r.u.sidebar_open = false
+    r.u.bar_open = false
     r.u.apply(.Do(.Activity))
-    assert r.u.watching && r.u.sidebar_open
+    assert r.u.watching && r.u.bar_open
     r.u.apply(.Do(.Activity))
     r.settle()
     assert !r.u.watching && r.scene.rect_of(side_list()) is .Some(_)

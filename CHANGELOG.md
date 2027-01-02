@@ -21,9 +21,9 @@ What people who use the app notice. Each section becomes the text of its release
   - Drop them outside the window to open them in a new one together, or on another window to move them there
 - **Tabs at the bottom or on the right**
   - Put your tabs at the top, at the bottom, or in a sidebar on the left or right, in Settings under `Appearance`
-- **Hide the toolbar**
-  - Your panes get the whole window, and the toolbar or sidebar slides in when the pointer is at the edge, in Settings under `Appearance`
-  - Or keep it hidden and press `Alt+T` to see it for a moment
+- **Hide the toolbar or the sidebar**
+  - Your panes get the whole window, press `Alt+/` for the sidebar or `Alt+Shift+T` for the toolbar, and it stays that way after a restart
+  - Move the pointer to the edge and it slides in over your panes, turn off `Show on hover` in Settings under `Appearance` if you don't want that
 - **Tray icon**
   - See when a tab needs you and jump to it from the icon's menu, turn it on in Settings under `Behavior`
   - Close your last window and Rex Blood can keep running there, so notifications still come
