@@ -3,7 +3,7 @@
 What people who use the app notice. Each section becomes the text of its release, so
 [docs/RELEASING.md](docs/RELEASING.md#write-what-changed) says how to write one.
 
-## Next
+## 0.0.5 - 2027-01-02
 
 [](paint "The name Rex Blood and its icon are drawn in a terminal, and the cursor draws a rainbow behind it")
 
