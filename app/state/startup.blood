@@ -13,9 +13,17 @@ fn Ui.startup_part(u: Ui, host: str) -> str {
     let here = if u.m.host_ix(host) is .Some(h) { u.m.hosts[h].kind is .Local } else { false }
     let all = if here { u.startup_words() } else { [] }
     if all.is_empty() { return "" }
-    // A server that starts again brings back a shell, but not a command.
-    if all.len() == 1 { "\"shell\":${std.json.encode(all[0])}" } else { "\"shell\":\"none\",\"command\":${std.json.encode(all)}" }
+    // A server that starts again brings back a shell, but not a command. So a command goes into a script that is the shell.
+    if all.len() == 1 { return "\"shell\":${std.json.encode(all[0])}" }
+    if u.startup_script is .Some(s) && s.0 == all { return "\"shell\":${std.json.encode(s.1)}" }
+    "\"shell\":\"none\",\"command\":${std.json.encode(all)}"
 }
+
+/// A script that becomes the startup command.
+fn startup_text(all: Vec<str>) -> str { "#!/bin/sh\n# Rex Blood made this for a startup command. Your Rex server needs it to open those terminals again after a restart.\nexec ${std.text.join(all.map({ w => shell_quote(w) }), " ")}\n" }
+
+/// A word as `sh` reads it back.
+priv fn shell_quote(w: str) -> str { "'${w.replace("'", "'\\''")}'" }
 
 /// The same call for the default shell.
 fn without_startup(payload: str, part: str) -> str { payload.replace("$part,", "").replace(part, "") }

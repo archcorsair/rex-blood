@@ -89,6 +89,26 @@ test "a startup command that can't start or ends at once leaves the default shel
     }
 }
 
+test "a startup command with arguments is a shell of its own, with its words as they were" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("rexblood")?
+        defer dir.close_quiet()
+        let u = Ui.new(1240.0, 780.0)
+        load_demo(mut u, 1_000_000_000)
+        let name = "it's a $$HOME *"
+        u.cfg.startup_command = "touch \"${dir.path()}/$name\" '${dir.path()}/two words'"
+        u.keep_startup(dir.path())
+        let .Some(s) = u.startup_script.clone() else { assert false; return }
+        assert u.startup_part("1") == "\"shell\":${std.json.encode(s.1)}"
+        let child = std.sys.spawn_io(std.sys.command(s.1), std.sys.SpawnOptions.piped())?
+        let _ = child.close_exit()?
+        assert std.sys.Fs.exists(std.path.join(dir.path(), name))? && std.sys.Fs.exists(std.path.join(dir.path(), "two words"))?
+        // Until a changed one has its script, it runs without.
+        u.cfg.startup_command = "fish -l"
+        assert u.startup_part("1").contains("\"command\":[\"fish\",\"-l\"]")
+    }
+}
+
 fn copies(mut u: Ui) -> Vec<str> {
     let got: Vec<str> = []
     for o in move std.mem.replace(mut u.out, []) { if move o is .Copy(s) { got.push(s) } }

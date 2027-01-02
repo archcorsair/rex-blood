@@ -190,6 +190,7 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         while move w.worker.next() is .Some(e) { l.on_host_event(mut u, mut w, move e, now) }
         desk.drain(mut u)
         let _ = cfg.look(mut u, now)
+        u.keep_startup(state_dir)
         l.follow_agent(mut u, mut w)
         files.read_on(mut l, mut u, mut w, mut win)
         let sending = l.send_drops(mut u, mut w)

@@ -91,3 +91,22 @@ fn ended_in(ev: rexapi.Event) -> Option<(str, str)> {
         _ => .None
     }
 }
+
+/// Keeps a script for the startup command if that has arguments. Each command has its own, because terminals that run an older
+/// one need theirs still.
+fn Ui.keep_startup(mut u: Ui, dir: str) needs { std.sys.Fs } {
+    let all = u.startup_words()
+    if all.len() < 2 || (u.startup_script is .Some(s) && s.0 == all) || u.startup_tried == all { return }
+    u.startup_tried = all.clone()
+    let text = startup_text(all)
+    let path = std.path.join(std.path.join(dir, "startup"), "${std.hash.fnv1a(text)}")
+    // Without one the command runs as before, and only a restart of the server ends it.
+    if read_file(path) == text || (try write_script(path, text)) is .Ok(_) { u.startup_script = .Some((all, path)) }
+}
+
+priv fn write_script(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "")?
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o700)?
+    defer { let _ = try std.sys.Fs.close(move fd) }
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+}

@@ -480,7 +480,7 @@ fn run_quick(ctx: hosts.Context, state_dir: str, mut u: Ui, mut cfg: ConfigFile,
     u.cfg.closing_last_tab = .CloseSession
     if show { u.out.push(.Quick(token)) }
     let since = std.sys.Clock.now()
-    let next = quick_loop(ctx, std.path.join(state_dir, "quick"), mut u, mut win, mut desk, mut cfg)
+    let next = quick_loop(ctx, state_dir, mut u, mut win, mut desk, mut cfg)
     win.close()
     desk.close()
     if next is .Hidden | .Shown || (next is .Again && std.sys.Clock.now() > since + QUICK_LIFE_NS) { let _ = start_app([if next is .Shown { "--quick" } else { "--quick-hidden" }]) }
@@ -501,13 +501,14 @@ priv fn Live.add_quick_host(mut l: Live, mut u: Ui, mut w: Wires) needs { hosts.
     l.find_server(mut u)
 }
 
-priv fn quick_loop(ctx: hosts.Context, info_path: str, mut u: Ui, mut win: Win, mut desk: Desktop, mut cfg: ConfigFile) -> QuickNext needs { Desk, hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix, std.os.Libc } {
+priv fn quick_loop(ctx: hosts.Context, state_dir: str, mut u: Ui, mut win: Win, mut desk: Desktop, mut cfg: ConfigFile) -> QuickNext needs { Desk, hosts.Tools, hosts.Prober, hosts.Io, std.sys.Unix, std.os.Libc } {
     let client = try { link.start(link.Options { name: "Rex Blood", version: VERSION })? } catch {
         _ => { std.sys.Stdio.eprintln("rex-blood: can't start the connection worker."); return .Nothing }
     }
     let worker = try { hosts.Worker.open(ctx)? } catch {
         _ => { std.sys.Stdio.eprintln("rex-blood: can't start the host worker."); client.close(); return .Nothing }
     }
+    let info_path = std.path.join(state_dir, "quick")
     let w = Wires { client, worker }
     let l = Live { ctx: ctx.clone(), saved: hosts.HostList.load(ctx) }
     l.follow_agent(mut u, mut w)
@@ -536,6 +537,7 @@ priv fn quick_loop(ctx: hosts.Context, info_path: str, mut u: Ui, mut win: Win, 
         desk.drain(mut u)
         let up = u.quick is .Some(q) && q.shown
         if up { let _ = cfg.look(mut u, now) }
+        u.keep_startup(state_dir)
         l.follow_agent(mut u, mut w)
         files.read_on(mut l, mut u, mut w, mut win)
         let sending = l.send_drops(mut u, mut w)

@@ -354,6 +354,9 @@ pub struct Ui {
     pub forwarded: u64 = 0
     /// The last one about a startup command that didn't work.
     pub shell_fault: str = ""
+    /// The words of the startup command with the script that runs it, and those it was last tried for.
+    pub startup_script: Option<(Vec<str>, str)> = .None
+    pub startup_tried: Vec<str> = []
     pub update: Updates = Updates {}
     pub whats_new: Notes = Notes {}
     pub guide: Guide = Guide {}
