@@ -19,7 +19,7 @@ What people who use the app notice. Each section becomes the text of its release
   - Every pane keeps its own draft until you quit the app
   [](draft "Save Draft puts the message away, and a click on the pen in the header brings it back")
 - **Syntax highlighting in Compose Input**
-  - Start a code block with its language, like `` ```js ``, and your code gets colors
+  - Start a code block with three backticks and a language, like `js`, and your code gets colors
   [](code "Two lines of JavaScript get their colors while they are written")
 - **Drag several tabs at once**
   - Select tabs with `Ctrl` or `Shift`, then drag one and the rest come along, also to another session
