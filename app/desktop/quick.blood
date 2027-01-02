@@ -383,7 +383,7 @@ fn QuickWatch.follow(mut q: QuickWatch, mut u: Ui, mut d: Desktop, now: u64) nee
         }
     }
     if u.cfg.quick_terminal && !q.there && now >= q.again_ns && d.ready { q.start(now) }
-    if !u.cfg.quick_terminal || !(u.overlay is .Settings || u.on_settings) || now < q.looked_ns + CONFIG_LOOK_NS { return }
+    if !u.cfg.quick_terminal || !(u.overlay is .Settings | .Commands { .. } | .Menu { .. } || u.on_settings) || now < q.looked_ns + CONFIG_LOOK_NS { return }
     q.looked_ns = now
     let stamp = file_stamp(q.path)
     if stamp == q.stamp { return }

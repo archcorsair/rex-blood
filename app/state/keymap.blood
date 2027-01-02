@@ -507,6 +507,8 @@ priv fn Ui.reaches(u: Ui, h: u64, i: u64) -> bool {
 
 /// The shortcut of an action, for menus: ours, or the one from init.lua.
 fn Ui.hint(u: Ui, a: settings.Action) -> str {
+    // The desktop has the keys of that one.
+    if a is .QuickTerminal { return if u.cfg.quick_terminal { u.quick_info.keys.clone() } else { "" } }
     for b in u.keys.binds { if b.act == a && u.in_force(b) { return b.chord.show() } }
     let does: Option<RexDo> = .Some(.Act(a))
     if u.host_keys() is .Some(h) { for i in 0..u.keymaps[h].binds.len() { if u.keymaps[h].binds[i].does == does && u.reaches(h, i) { return u.keymaps[h].binds[i].show() } } }
