@@ -21,7 +21,12 @@ for color in sunset crimson; do
   done
   name=io.github.archcorsair.RexBlood; [ $color = sunset ] || name=$name-$color
   uv run -q "$here/export.py" $color-full.png $color-small.png $color-tiny.png "$to" $name
+  # Crimson is darker than most panels.
+  light=1; [ $color = sunset ] || light=1.7
+  uv run -q "$here/glyph.py" $color-tiny.png $color-drop.png 96 $light
 done
-# Settings show both.
+[ "$to" = "$repo/packaging/icons" ] || exit 0
+# Settings show both icons, and the tray the drop alone.
 sized=$to/hicolor/128x128/apps/io.github.archcorsair.RexBlood
-[ "$to" != "$repo/packaging/icons" ] || python3 "$here/embed.py" "$sized.png" "$sized-crimson.png" "$repo/app/views/icon_data.blood"
+python3 "$here/embed.py" "$sized.png" "$sized-crimson.png" "$repo/app/views/icon_data.blood" ICON "The app icon in both colors"
+python3 "$here/embed.py" sunset-drop.png crimson-drop.png "$repo/app/desktop/tray_data.blood" DROP "The icon's drop without its tile, for the tray"

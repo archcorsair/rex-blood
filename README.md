@@ -421,6 +421,8 @@ hide_buttons = ["new_tab"]  # or "activity", "commands", "switch_session", "spli
                             # "float_pane", "minimize_pane", "zoom_pane", "close_pane"
 copy_on_select = false      # a middle click pastes the selection either way
 open_at_login = false       # true: starts with the desktop
+tray_icon = false           # true: an icon in the desktop's tray
+keep_in_tray = false        # true: closing the last window leaves the app there
 quick_terminal = false      # true: a terminal over your other windows, see above
 quick_terminal_host = ""    # a saved host's ID from hosts.json. Empty is this computer
 quick_terminal_hides = true # hides when you click another window

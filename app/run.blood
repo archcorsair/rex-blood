@@ -44,9 +44,10 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
     if o.scheme is .Some(s) { u.cfg.scheme = s }
     if o.quick is .Some(show) { return run_quick(ctx, state_dir, mut u, mut cfg, show) }
     let desk = Desktop.open(ctx.uid, false, o.host)
+    // Somebody who says what the window should be like wants a window of its own.
+    let plain = !o.demo && o.host.is_empty() && o.w == 0.0 && o.scheme is .None
+    if plain && o.errand is .None && o.tab is .None && u.cfg.tray_icon && desk.wake_parked(mut u, std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? "") { desk.close(); return 0 }
     if o.errand is .Some(e) {
-        // Somebody who says what the window should be like wants a window of its own.
-        let plain = !o.demo && o.host.is_empty() && o.w == 0.0 && o.scheme is .None
         if plain && desk.hand_over(mut u, e, std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? "") { desk.close(); return 0 }
         u.errands.push((e.clone(), .None))
     }
@@ -79,7 +80,8 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
         if first { place.keep(u, win.state) }
         run_live(ctx, place, state_dir, mut u, mut win, mut desk, mut cfg)
     }
-    if code == 0 && !o.demo { place.keep(u, win.state) }
+    // A hidden window has no place of its own. It was kept when it was hidden.
+    if code == 0 && !o.demo && !u.parked { place.keep(u, win.state) }
     win.close()
     desk.close()
     if u.restart { let _ = start_window(o.host) }
@@ -204,14 +206,14 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
         u.mind_own_tab()
         l.retry(mut u, mut w, now)
         u.set_wall((std.time.wall_ns() / 1_000_000_000).to_u64())
-        win.tick(mut u, now)
-        win.follow_card(mut u)
+        if u.parked { u.now_ns = now } else { win.tick(mut u, now); win.follow_card(mut u) }
         up.tick(mut u, now)
-        reels.tick(mut u, mut win, now)
+        if !u.parked { reels.tick(mut u, mut win, now) }
         if place.given.is_empty() { desk.take_name(APP_ID, u.active) }
         if u.m.apart is .None { desk.take_name(desk.main_name(), u.active) }
         desk.follow_wanted(mut u, now)
         desk.follow_windows(mut u)
+        desk.follow_tray(mut u)
         u.do_errands()
         // Signing out can end the app without a last word, and the first page comes only once.
         let next = (u.guide.welcome, u.guide.list, u.guide.learned.len())
@@ -243,16 +245,25 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
             if !fine && at_login is .Some(_) { u.toast = "Can't open at login: Rex Blood has no entry in the desktop's menu."; u.dirty = true }
             at_login = .Some(u.cfg.open_at_login)
         }
-        win.follow(mut u)
+        if !u.parked { win.follow(mut u) }
         u.tell(mut desk, now)
-        if u.closing { break }
-        l.sync_panes(mut u, mut w, now)
+        if u.closing {
+            if !u.stays_in_tray() || !win.sh.is_open() { break }
+            u.closing = false
+            if !u.parked { place.keep(u, win.state); win.park(mut l, mut u, mut w) }
+        }
+        // Turned off while the window is hidden, nothing would show that the app still runs.
+        if u.parked && !u.stays_in_tray() { break }
+        if !u.parked { l.sync_panes(mut u, mut w, now) }
         l.ask_more(mut w)
-        win.paint(mut u, now)
+        if !u.parked { win.paint(mut u, now) }
         let done = std.sys.Clock.now()
-        let rest = if more || sending || files.reading is .Some(_) { 0u64 } else { std.num.min(std.num.min(std.num.min(win.rest(u, done), if w.worker.is_asked() { std.num.min(l.rest(done), ASKED_MS) } else { l.rest(done) }), desk.rest(done)), (cfg.looked_ns + CONFIG_LOOK_NS - std.num.min(done, cfg.looked_ns + CONFIG_LOOK_NS)) / 1_000_000 + 1) }
+        let rest = if more || sending || files.reading is .Some(_) { 0u64 } else { std.num.min(std.num.min(std.num.min(if u.parked { 60_000 } else { win.rest(u, done) }, if w.worker.is_asked() { std.num.min(l.rest(done), ASKED_MS) } else { l.rest(done) }), desk.rest(done)), (cfg.looked_ns + CONFIG_LOOK_NS - std.num.min(done, cfg.looked_ns + CONFIG_LOOK_NS)) / 1_000_000 + 1) }
         // An errand that waits for its host is looked at again until its time is over.
-        if !win.turn(mut u, if u.errands.is_empty() { rest } else { std.num.min(rest, 1000) }) { break }
+        if !win.turn(mut u, if u.errands.is_empty() { rest } else { std.num.min(rest, 1000) }) {
+            if !win.sh.is_open() { break }
+            u.closing = true
+        }
     }
     files.close()
     for d in u.downloads { if !d.part.is_empty() { std.sys.Fs.remove_tree(d.part) ?? () } }
@@ -272,6 +283,9 @@ fn run_live(ctx: hosts.Context, place: LastPlace, state_dir: str, mut u: Ui, mut
     up.close()
     0
 }
+
+/// Whether closing this window, the last one, leaves the app in the tray.
+fn Ui.stays_in_tray(u: Ui) -> bool { u.cfg.tray_icon && u.cfg.keep_in_tray && !u.quits && !u.restart && (u.parked || (u.tray_there == .Some(true) && !u.others_there)) }
 
 /// Shows notifications about panes the person is not looking at, and takes down seen ones. One window tells for all.
 fn Ui.tell(mut u: Ui, mut desk: Desktop, now: u64) needs { std.sys.Fs, std.sys.Net } {

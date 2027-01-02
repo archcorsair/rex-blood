@@ -1,0 +1,389 @@
+/// The icon in the desktop's tray, and its menu. Panels ask for both over the session bus, in the words of KDE's
+/// StatusNotifierItem and of Ubuntu's dbusmenu: Plasma, Waybar and others like it, and GNOME with an extension.
+/// One window has the icon for all of them, the first that took its name, and the next in line takes over once that one is gone.
+/// With `keep_in_tray` the last window to close only hides, and its process goes on.
+namespace app
+
+const TRAY_SEAT: str = "${APP_ID}.Tray"
+/// A hidden window has this name, by which the next start of the app finds it.
+const PARKED_ID: str = "${APP_ID}.Parked"
+const WATCHER: str = "org.kde.StatusNotifierWatcher"
+const TRAY_ITEM: str = "org.kde.StatusNotifierItem"
+const TRAY_PATH: str = "/StatusNotifierItem"
+const TRAY_MENU: str = "com.canonical.dbusmenu"
+const TRAY_MENU_PATH: str = "/MenuBar"
+const TRAY_PROPS: [str; 14] = ["Category", "Id", "Title", "Status", "WindowId", "IconName", "IconPixmap", "OverlayIconName", "AttentionIconName", "AttentionIconPixmap", "IconThemePath", "ToolTip", "ItemIsMenu", "Menu"]
+const TRAY_MENU_PROPS: [str; 4] = ["Version", "TextDirection", "Status", "IconThemePath"]
+/// What windows ask the main one for, and tell all others.
+const SHOW_SETTINGS: str = "settings"
+const QUIT_ALL: str = "Quit"
+/// The menu lists no more tabs than this.
+const TRAY_TABS: u64 = 6
+
+@derive(Eq, Show)
+pub enum TrayDo { Nothing, Tab { pub host: str, pub session: str, pub tab: str }, Show, NewWindow, Quick, Settings, Quit }
+
+/// A row of the menu. One that does nothing is a heading, or without a text a line between others.
+@derive(Eq)
+struct TrayRow { id: u32, text: str = "", act: TrayDo = .Nothing, tone: Option<u32> = .None }
+
+/// What the tray shows.
+@derive(Eq)
+struct TrayLook { dot: Option<u32> = .None, urgent: bool = false, tip: str = "", rows: Vec<TrayRow> = [], icon: settings.AppIcon = .Sunset }
+
+struct DeskTray {
+    /// This window is in line for the icon, has it, and is hidden, as the bus knows it.
+    asked: bool = false
+    mine: bool = false
+    parked: bool = false
+    /// The name that the tray knows the icon by. Each time it gets a new one, as only a lost name takes an icon away.
+    name: str = ""
+    names: u64 = 0
+    look: TrayLook = TrayLook {}
+    /// Counts the changes of the menu, and the rows there ever were for tabs, so that a late click never means another tab.
+    version: u32 = 1
+    tabs: Vec<(u32, str, str)> = []
+    next: u32 = 100
+    /// The pictures of the icon as it looks now, once somebody asked.
+    pixels: Vec<(u64, Vec<u8>)> = []
+    /// Comes just before a click and lets a window take the focus.
+    token: str = ""
+}
+
+/// What waits, as the tray shows it. `tabs` has the numbers of rows.
+fn DeskTray.look_of(mut t: DeskTray, u: Ui) -> TrayLook {
+    let kinds: [(model.Activity, str, str); 3] = [(.Blocked, "Needs you", u.cfg.badge_waiting.clone()), (.Error, "Failed", u.cfg.badge_failed.clone()), (.Done, "Finished or unread", u.cfg.badge_finished.clone())]
+    let look = TrayLook { icon: u.cfg.app_icon }
+    // GNOME's panel is dark with the light style too.
+    let dark = u.desk_dark || u.on_gnome
+    let counts: Vec<u64> = []
+    let (listed, heads) = (0u64, 1u32)
+    for k in kinds {
+        let (n, tone) = (0u64, settings.named_color(k.2, dark) ?? ACCENT_LIGHT)
+        for h in u.m.hosts {
+            if !(h.conn is .Online) { continue }
+            for s in h.sessions { for x in s.tabs {
+                if h.tab_activity(x) != k.0 || u.muted.contains((h.id.clone(), x.id.clone())) { continue }
+                n += 1
+                if listed >= TRAY_TABS { continue }
+                if n == 1 { look.rows.push(TrayRow { id: heads, text: k.1.clone() }); heads += 1 }
+                listed += 1
+                let id = if t.tabs.find_index({ r => r.1 == h.id && r.2 == x.id }) is .Some(i) { t.tabs[i].0 } else { t.next += 1; t.tabs.push((t.next, h.id.clone(), x.id.clone())); t.next }
+                look.rows.push(TrayRow { id, text: cut(model.clean_line(h.tab_title(x).main), 60), act: .Tab { host: h.id.clone(), session: s.id.clone(), tab: x.id.clone() }, tone: .Some(tone) })
+            } }
+        }
+        if n > 0 && look.dot is .None { look.dot = .Some(tone); look.urgent = k.0 is .Blocked }
+        counts.push(n)
+    }
+    let said: Vec<str> = []
+    for i in 0..counts.len() {
+        let n = counts[i]
+        if n == 0 { continue }
+        let tabs: str = if !said.is_empty() { "$n" } else if n == 1 { "1 tab" } else { "$n tabs" }
+        said.push(if i == 0 { if n == 1 { "$tabs needs you" } else { "$tabs need you" } } else if i == 1 { "$tabs failed" } else { "$tabs finished or unread" })
+    }
+    look.tip = std.text.join(said, ", ")
+    if listed > 0 { look.rows.push(TrayRow { id: 10 }) }
+    look.rows.push(TrayRow { id: 11, text: "Open Rex Blood", act: .Show })
+    if !u.parked { look.rows.push(TrayRow { id: 12, text: "New Window", act: .NewWindow }) }
+    if u.cfg.quick_terminal { look.rows.push(TrayRow { id: 13, text: "Quick Terminal", act: .Quick }) }
+    look.rows.push(TrayRow { id: 14, text: "Settings", act: .Settings })
+    look.rows.push(TrayRow { id: 15 })
+    look.rows.push(TrayRow { id: 16, text: "Quit", act: .Quit })
+    if t.tabs.len() > 64 { t.tabs.retain({ r => look.rows.any({ x => x.id == r.0 }) }) }
+    look
+}
+
+/// Asks whether there is a tray, and to hear when one comes or goes.
+fn Desktop.watch_tray(mut d: Desktop) {
+    d.ask_name("AddMatch", "type='signal',sender='$DBUS',interface='$DBUS',member='NameOwnerChanged',arg0='$WATCHER'", .None)
+    d.ask_name("AddMatch", "type='signal',interface='$WATCHER',member='StatusNotifierHostRegistered'", .None)
+    d.ask_name("AddMatch", "type='signal',interface='$APP_ID',member='$QUIT_ALL'", .None)
+    d.ask_tray()
+}
+
+priv fn Desktop.ask_tray(mut d: Desktop) {
+    let w = dbus.Writer.new()
+    w.text(WATCHER)
+    w.text("IsStatusNotifierHostRegistered")
+    d.call(.TrayThere, dbus.Target { dest: WATCHER, path: "/StatusNotifierWatcher", iface: "org.freedesktop.DBus.Properties", member: "Get", sig: "ss" }, w)
+}
+
+/// Gives the icon to the tray.
+priv fn Desktop.join_tray(mut d: Desktop) {
+    if d.tray.name.is_empty() {
+        d.tray.names += 1
+        d.tray.name = "${TRAY_ITEM}-${d.me.replace(":", "").replace(".", "_")}-${d.tray.names}"
+        d.ask_name("RequestName", d.tray.name.clone(), .Some(4))
+    }
+    let w = dbus.Writer.new()
+    w.text(d.tray.name)
+    d.call(.Quiet, dbus.Target { dest: WATCHER, path: "/StatusNotifierWatcher", iface: WATCHER, member: "RegisterStatusNotifierItem", sig: "s" }, w)
+}
+
+/// What the bus says about the tray and who has the icon. True when it was that.
+fn Desktop.tray_signal(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
+    if m.iface == APP_ID && m.member == QUIT_ALL { if d.given.is_empty() { u.quits = true; u.closing = true }; return true }
+    if m.iface == WATCHER { u.tray_there = .Some(true); u.dirty = true; return true }
+    if m.member != "NameOwnerChanged" || m.sender != DBUS || m.body.len() != 3 { return false }
+    if m.body[0] == .Text(WATCHER) {
+        u.dirty = true
+        if m.body[2] == .Text("") { u.tray_there = .Some(false) } else { d.ask_tray(); if d.tray.mine { d.join_tray() } }
+        return true
+    }
+    if m.body[0] != .Text(TRAY_SEAT) { return false }
+    let mine = !d.me.is_empty() && m.body[2] == .Text(d.me.clone())
+    if mine && !d.tray.mine { d.tray.mine = true; d.join_tray() }
+    d.tray.mine = mine
+    true
+}
+
+/// Once a turn: has the icon if the person wants one and it is this window's turn, and shows what waits.
+fn Desktop.follow_tray(mut d: Desktop, mut u: Ui) needs { std.sys.Net } {
+    if !d.ready || !d.given.is_empty() { return }
+    u.on_gnome = d.gnome
+    let want = u.cfg.tray_icon
+    if want != d.tray.asked {
+        d.tray.asked = want
+        d.ask_name(if want { "RequestName" } else { "ReleaseName" }, TRAY_SEAT, if want { .Some(0) } else { .None })
+        if !want && !d.tray.name.is_empty() { d.ask_name("ReleaseName", d.tray.name.clone(), .None); d.tray.name = ""; d.tray.mine = false }
+        d.send()
+    }
+    if u.parked != d.tray.parked {
+        d.tray.parked = u.parked
+        d.ask_name(if u.parked { "RequestName" } else { "ReleaseName" }, PARKED_ID, if u.parked { .Some(4) } else { .None })
+        d.send()
+    }
+    if !d.tray.mine { return }
+    let now = d.tray.look_of(u)
+    if now == d.tray.look { return }
+    let was = std.mem.replace(mut d.tray.look, now.clone())
+    if now.rows != was.rows {
+        d.tray.version += 1
+        let w = dbus.Writer.new()
+        w.u32(d.tray.version)
+        w.u32(0)
+        d.say(TRAY_MENU, "LayoutUpdated", "ui", w)
+    }
+    if (now.dot, now.icon) != (was.dot, was.icon) {
+        d.tray.pixels = []
+        for x in ["NewIcon", "NewAttentionIcon"] { d.say(TRAY_ITEM, x, "", dbus.Writer.new()) }
+    }
+    if now.urgent != was.urgent {
+        let w = dbus.Writer.new()
+        w.text(tray_status(now))
+        d.say(TRAY_ITEM, "NewStatus", "s", w)
+    }
+    if now.tip != was.tip { d.say(TRAY_ITEM, "NewToolTip", "", dbus.Writer.new()) }
+    d.send()
+}
+
+/// Tells the panel that something about the icon or its menu is new.
+priv fn Desktop.say(mut d: Desktop, iface: str, member: str, sig: str, body: dbus.Writer) {
+    let path: str = if iface == TRAY_MENU { TRAY_MENU_PATH } else { TRAY_PATH }
+    d.serial += 1
+    if d.outbox.len() < OUTBOX_MAX { d.outbox.push_bytes(dbus.signal(d.serial, dbus.Target { dest: "", path, iface: iface.clone(), member: member.clone(), sig: sig.clone() }, body).view_of()) }
+}
+
+/// Plasma brings an icon that needs attention out of its popup.
+priv fn tray_status(l: TrayLook) -> str { if l.urgent { "NeedsAttention" } else { "Active" } }
+
+/// Writes a property of the icon, its type first. False if there is no such.
+priv fn DeskTray.property(mut t: DeskTray, mut w: dbus.Writer, name: str) -> bool {
+    let text: Option<str> = match name {
+        "Category" => .Some("ApplicationStatus")
+        "Id" => .Some("rex-blood")
+        "Title" => .Some("Rex Blood")
+        "Status" => .Some(tray_status(t.look))
+        "IconName" | "OverlayIconName" | "AttentionIconName" | "IconThemePath" => .Some("")
+        _ => .None
+    }
+    if text is .Some(s) { w.sig("s"); w.text(s); return true }
+    match name {
+        "WindowId" => { w.sig("i"); w.u32(0) }
+        "ItemIsMenu" => { w.sig("b"); w.u32(0) }
+        "Menu" => { w.sig("o"); w.text(TRAY_MENU_PATH) }
+        "IconPixmap" | "AttentionIconPixmap" => { w.sig("a(iiay)"); t.pictures(mut w) }
+        "ToolTip" => {
+            w.sig("(sa(iiay)ss)")
+            w.part()
+            w.text("")
+            let none = w.open(8)
+            w.shut(none)
+            w.text("Rex Blood")
+            w.text(t.look.tip)
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn DeskTray.pictures(mut t: DeskTray, mut w: dbus.Writer) {
+    if t.pixels.is_empty() && (match t.look.icon { .Sunset => read_png(DROP_SUNSET), .Crimson => read_png(DROP_CRIMSON) }) is .Some(im) {
+        for n in TRAY_SIZES { t.pixels.push((n, tray_pixels(im, n, t.look.dot))) }
+    }
+    let all = w.open(8)
+    for p in t.pixels {
+        w.part()
+        w.u32(p.0.to_u32())
+        w.u32(p.0.to_u32())
+        w.blob(p.1.view_of())
+    }
+    w.shut(all)
+}
+
+/// Writes the properties of a row, or of the menu itself for 0.
+priv fn DeskTray.row_properties(t: DeskTray, mut w: dbus.Writer, id: u32) {
+    let all = w.open(8)
+    if id == 0 { w.entry_text("children-display", "submenu") }
+    for r in t.look.rows {
+        if r.id != id { continue }
+        if r.text.is_empty() { w.entry_text("type", "separator"); continue }
+        // One line under a letter would be its key.
+        w.entry_text("label", r.text.replace("_", "__"))
+        if r.act is .Nothing { w.entry_bool("enabled", false) }
+        if r.tone is .Some(c) { w.entry("icon-data", "ay"); w.blob(dot_png(c).view_of()) }
+    }
+    w.shut(all)
+}
+
+/// Writes a row, and the menu with all of them for 0.
+priv fn DeskTray.row(t: DeskTray, mut w: dbus.Writer, id: u32, deep: bool) {
+    w.part()
+    w.u32(id)
+    t.row_properties(mut w, id)
+    let under = w.open(1)
+    if id == 0 && deep { for r in t.look.rows { w.sig("(ia{sv}av)"); t.row(mut w, r.id, false) } }
+    w.shut(under)
+}
+
+priv fn DeskTray.act_of(t: DeskTray, id: i64) -> TrayDo {
+    for r in t.look.rows { if r.id.to_i64() == id { return r.act.clone() } }
+    .Nothing
+}
+
+/// Answers a panel. True when it was one that asked.
+fn Desktop.take_tray(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
+    if m.iface == APP_IFACE && m.member == "Activate" && d.tray.parked {
+        u.out.push(.Raise(if m.body.is_empty() { "" } else { text_entry(m.body[0], "activation-token") }))
+        d.reply(m, "", dbus.Writer.new())
+        return true
+    }
+    if !d.tray.mine || (m.path != TRAY_PATH && m.path != TRAY_MENU_PATH) { return false }
+    let w = dbus.Writer.new()
+    let first: i64 = if !m.body.is_empty() && m.body[0] is .Num(n) { n } else { 0 }
+    let word: str = if m.body.len() > 1 && m.body[1] is .Text(s) { s.clone() } else { "" }
+    let menu = m.path == TRAY_MENU_PATH
+    match m.member {
+        "Get" => {
+            if if menu { menu_property(mut w, word) } else { d.tray.property(mut w, word) } { d.reply(m, "v", w); return true }
+            return false
+        }
+        "GetAll" => {
+            let all = w.open(8)
+            for name in (if menu { TRAY_MENU_PROPS.to_vec() } else { TRAY_PROPS.to_vec() }) {
+                w.part()
+                w.text(name)
+                let _ = if menu { menu_property(mut w, name) } else { d.tray.property(mut w, name) }
+            }
+            w.shut(all)
+            d.reply(m, "a{sv}", w)
+        }
+        "ProvideXdgActivationToken" => { d.tray.token = if !m.body.is_empty() && m.body[0] is .Text(s) { s.clone() } else { "" }; d.reply(m, "", w) }
+        "Activate" | "SecondaryActivate" => { d.pick_tray(mut u, .Show); d.reply(m, "", w) }
+        "ContextMenu" | "Scroll" => d.reply(m, "", w)
+        "GetLayout" => { w.u32(d.tray.version); d.tray.row(mut w, first.to_u32(), m.body.len() < 2 || m.body[1] != .Num(0)); d.reply(m, "u(ia{sv}av)", w) }
+        "GetGroupProperties" => {
+            let all = w.open(8)
+            let ids: Vec<u32> = []
+            if !m.body.is_empty() && m.body[0] is .List(some) { for x in some { if x is .Num(n) { ids.push(n.to_u32()) } } }
+            // None means all of them.
+            if ids.is_empty() { ids.push(0); for r in d.tray.look.rows { ids.push(r.id) } }
+            for id in ids { w.part(); w.u32(id); d.tray.row_properties(mut w, id) }
+            w.shut(all)
+            d.reply(m, "a(ia{sv})", w)
+        }
+        "Event" => { if word == "clicked" { d.pick_tray(mut u, d.tray.act_of(first)) }; d.reply(m, "", w) }
+        "EventGroup" => {
+            if !m.body.is_empty() && m.body[0] is .List(all) { for e in all { if e is .Entry(x) && x.len() > 1 && x[0] is .Num(n) && x[1] == .Text("clicked") { d.pick_tray(mut u, d.tray.act_of(n)) } } }
+            w.u32(0)
+            d.reply(m, "ai", w)
+        }
+        "AboutToShow" => { w.u32(0); d.reply(m, "b", w) }
+        "AboutToShowGroup" => { w.u32(0); w.u32(0); d.reply(m, "aiai", w) }
+        _ => return false
+    }
+    true
+}
+
+priv fn menu_property(mut w: dbus.Writer, name: str) -> bool {
+    match name {
+        "Version" => { w.sig("u"); w.u32(3) }
+        "TextDirection" => { w.sig("s"); w.text("ltr") }
+        "Status" => { w.sig("s"); w.text("normal") }
+        "IconThemePath" => { w.sig("as"); w.u32(0) }
+        _ => return false
+    }
+    true
+}
+
+priv fn Desktop.reply(mut d: Desktop, to: dbus.Message, sig: str, body: dbus.Writer) {
+    d.serial += 1
+    if d.outbox.len() < OUTBOX_MAX { d.outbox.push_bytes(dbus.reply(d.serial, to, sig, body).view_of()) }
+}
+
+priv fn Desktop.pick_tray(mut d: Desktop, mut u: Ui, act: TrayDo) {
+    let token = std.mem.replace(mut d.tray.token, "")
+    if !(act is .Nothing) { u.out.push(.Tray { act: act.clone(), token }) }
+}
+
+/// Does what the person chose. The window used last shows it, which can be another than the one with the icon.
+fn Desktop.do_tray(mut d: Desktop, mut u: Ui, act: TrayDo, token: str) needs { std.sys.Fs, std.sys.Net, std.sys.Process } {
+    let main = d.windows.contains(d.main_name())
+    let started = match act {
+        .Nothing => true
+        .Show => { d.show_last(token); true }
+        .NewWindow => start_app([], token)
+        .Quick => start_app(["--quick"], token)
+        .Settings => { d.ask_settings(if main { d.main_name() } else { d.alone.clone() }, token); true }
+        .Quit => { d.tell(QUIT_ALL, []); d.tell_quick("quit"); true }
+        .Tab { host, session, tab } => if u.m.is_elsewhere(host, tab) || d.own.contains("$TAB_NAME${d.sign_of(host, tab)}") { d.ask_window((host.clone(), tab.clone()), GO_TO_WINDOW, token); true } else if main { d.ask_window((host.clone(), tab.clone()), SHOW_TAB, token, true); true } else { start_app(["--tab", "$tab $session $host"], token) }
+    }
+    if !started { u.toast = "Can't start another window."; u.dirty = true }
+}
+
+/// Brings the window used last to the front, this one or another.
+priv fn Desktop.show_last(mut d: Desktop, token: str) needs { std.sys.Net } {
+    let w = dbus.Writer.new()
+    let none = w.open(4)
+    w.shut(none)
+    let more = w.open(8)
+    if !token.is_empty() { w.entry_text("activation-token", token) }
+    w.shut(more)
+    d.call(.Quiet, dbus.Target { dest: APP_ID, path: APP_PATH, iface: APP_IFACE, member: "Open", sig: "asa{sv}" }, w)
+    d.send()
+}
+
+priv fn Desktop.ask_settings(mut d: Desktop, whom: str, token: str) needs { std.sys.Net } {
+    let w = dbus.Writer.new()
+    w.text(SHOW_SETTINGS)
+    w.u32(0)
+    let more = w.open(8)
+    if !token.is_empty() { w.entry_text("activation-token", token) }
+    w.shut(more)
+    d.call(.Quiet, dbus.Target { dest: whom.clone(), path: APP_PATH, iface: APP_IFACE, member: "ActivateAction", sig: "sava{sv}" }, w)
+    d.send()
+}
+
+/// Has a window that is hidden in the tray come back. False when there is none.
+fn Desktop.wake_parked(mut d: Desktop, mut u: Ui, token: str) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let w = dbus.Writer.new()
+    let more = w.open(8)
+    if !token.is_empty() { w.entry_text("activation-token", token) }
+    w.shut(more)
+    d.call(.HandOver, dbus.Target { dest: PARKED_ID, path: APP_PATH, iface: APP_IFACE, member: "Activate", sig: "a{sv}" }, w)
+    d.await_answer(mut u)
+    let woke = d.handed == .Some(true)
+    d.handed = .None
+    woke
+}

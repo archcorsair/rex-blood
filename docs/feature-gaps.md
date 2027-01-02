@@ -24,7 +24,6 @@ Something looks as if it should work, or another client did something this app c
 ## Smaller or rarer
 
 - Terminal: touch screens, pinch and swipe
-- Windows and desktop: tray icon
 - Hosts: forwarding ports of other machines a host reaches, proxies, web hosts that need a login, hosts shared with the `rex` command
 - Other: settings of Compose Input, links for other apps after a question, network and graphics diagnostics, setup of agents,
   microphone and speaker for another device

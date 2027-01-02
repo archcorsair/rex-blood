@@ -37,3 +37,22 @@ test "one window tells of a pane, and none while the person looks at it in anoth
         b.close()
     }
 }
+
+test "a late click in the tray's menu goes to the tab it showed" {
+    provide { std.sys.Host } {
+        let r = Rig.open(false)
+        defer r.close()
+        let d = window_named("1")
+        d.tray.mine = true
+        d.tray.look = d.tray.look_of(r.u)
+        let shown = d.tray.look.rows.filter({ x => x.act is .Tab { .. } })
+        assert shown.len() > 1
+        // The first tab no longer waits, and the rows move up.
+        if shown[0].act is .Tab { host, tab, .. } { r.u.muted.push((host.clone(), tab.clone())) }
+        d.tray.look = d.tray.look_of(r.u)
+        r.u.out = []
+        for i in [1u64, 0] { assert d.take_tray(mut r.u, dbus.Message { kind: .Call, path: TRAY_MENU_PATH, iface: TRAY_MENU, member: "Event", body: [.Num(shown[i].id.to_i64()), .Text("clicked")] }) }
+        assert r.u.out == [.Tray { act: shown[1].act.clone(), token: "" }]
+        d.close()
+    }
+}

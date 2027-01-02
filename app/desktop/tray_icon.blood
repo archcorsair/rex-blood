@@ -1,0 +1,74 @@
+/// The picture in the tray: the icon's drop, with a dot in the color of what waits. Trays take it as pixels, in several sizes.
+namespace app
+
+/// Panels are 16 to 32 points high, on screens of every scale.
+const TRAY_SIZES: [u64; 7] = [16, 22, 24, 32, 44, 48, 64]
+
+priv fn squared(b: u8) -> f32 { let c = b.to_f32() / 255.0; c * c }
+priv fn rooted(c: f32) -> u8 { std.f32.round(std.f32.sqrt(std.f32.min(1.0, std.f32.max(0.0, c))) * 255.0).to_u8() }
+
+/// How much of a pixel lies within `r` of a point that is `far` from its middle.
+priv fn cover(r: f32, far: f32) -> f32 { std.f32.min(1.0, std.f32.max(0.0, r - far + 0.5)) }
+
+/// `im` shrunk to `n` by `n` pixels, as red, green, blue and alpha. Light adds up, so colors mix as their squares do.
+priv fn smaller_picture(im: image.Image, n: u64) -> Vec<(f32, f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32, f32)> = []
+    let (w, k) = (im.w.to_u64(), im.w.to_f32() / n.to_f32())
+    for y in 0..n {
+        for x in 0..n {
+            let (x0, y0) = (x.to_f32() * k, y.to_f32() * k)
+            let sum: (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+            let sy = y0.to_u64()
+            while sy < w && sy.to_f32() < y0 + k {
+                let high = std.f32.min(y0 + k, sy.to_f32() + 1.0) - std.f32.max(y0, sy.to_f32())
+                let sx = x0.to_u64()
+                while sx < w && sx.to_f32() < x0 + k {
+                    let part = high * (std.f32.min(x0 + k, sx.to_f32() + 1.0) - std.f32.max(x0, sx.to_f32())) / (k * k)
+                    let i = (sy * w + sx) * 4
+                    let a = im.pixels[i + 3].to_f32() / 255.0 * part
+                    sum = (sum.0 + squared(im.pixels[i]) * a, sum.1 + squared(im.pixels[i + 1]) * a, sum.2 + squared(im.pixels[i + 2]) * a, sum.3 + a)
+                    sx += 1
+                }
+                sy += 1
+            }
+            out.push(if sum.3 > 0.0 { (sum.0 / sum.3, sum.1 / sum.3, sum.2 / sum.3, sum.3) } else { (0.0, 0.0, 0.0, 0.0) })
+        }
+    }
+    out
+}
+
+/// The picture at `n` by `n` pixels: alpha, red, green and blue for each.
+fn tray_pixels(im: image.Image, n: u64, dot: Option<u32>) -> Vec<u8> {
+    let r = n.to_f32() * 0.17
+    // The panel shows around the dot.
+    let gap = std.f32.max(1.0, n.to_f32() * 0.05)
+    let mid = n.to_f32() - r
+    let out: Vec<u8> = []
+    let all = smaller_picture(im, n)
+    for i in 0..all.len() {
+        let px = all[i]
+        let (c, a) = ((rooted(px.0), rooted(px.1), rooted(px.2)), px.3)
+        if dot is .Some(tone) {
+            let (dx, dy) = ((i % n).to_f32() + 0.5 - mid, (i / n).to_f32() + 0.5 - mid)
+            let far = std.f32.sqrt(dx * dx + dy * dy)
+            a *= 1.0 - cover(r + gap, far)
+            let on = cover(r, far)
+            if on > 0.0 { c = ((tone >> 16).to_u8(), (tone >> 8 & 0xff).to_u8(), (tone & 0xff).to_u8()); a = on }
+        }
+        for b in [std.f32.round(a * 255.0).to_u8(), c.0, c.1, c.2] { out.push(b) }
+    }
+    out
+}
+
+/// A dot as a PNG file, for a row of the menu. Nothing if it can't be made, which leaves the row without one.
+fn dot_png(tone: u32) -> Vec<u8> {
+    let pixels: Vec<u8> = []
+    for y in 0u64..16 {
+        for x in 0u64..16 {
+            let (dx, dy) = (x.to_f32() - 7.5, y.to_f32() - 7.5)
+            for b in [(tone >> 16).to_u8(), (tone >> 8 & 0xff).to_u8(), (tone & 0xff).to_u8(), std.f32.round(cover(4.0, std.f32.sqrt(dx * dx + dy * dy)) * 255.0).to_u8()] { pixels.push(b) }
+        }
+    }
+    let .Ok(file) = (try image.png_encode(image.Image { w: 16, h: 16, pixels })) else { return [] }
+    file
+}

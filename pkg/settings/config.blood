@@ -82,6 +82,9 @@ pub struct Config {
     /// Moving the pointer onto a pane gives it the keyboard, without a click.
     pub focus_follows_mouse: bool = false
     pub open_at_login: bool = false
+    /// An icon in the desktop's tray, and whether closing the last window leaves the app there. See `app/desktop/tray.blood`.
+    pub tray_icon: bool = false
+    pub keep_in_tray: bool = false
     /// A terminal over the other windows, which a shortcut of the desktop shows and hides. See `app/desktop/quick.blood`.
     pub quick_terminal: bool = false
     /// The saved host its session is on, by its ID. Empty is this computer.
@@ -325,6 +328,8 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "remote_control" => set_bool(mut c.remote_control, val)
         "count_on_icon" => set_bool(mut c.count_on_icon, val)
         "open_at_login" => set_bool(mut c.open_at_login, val)
+        "tray_icon" => set_bool(mut c.tray_icon, val)
+        "keep_in_tray" => set_bool(mut c.keep_in_tray, val)
         "quick_terminal" => set_bool(mut c.quick_terminal, val)
         "quick_terminal_host" => { if model.clean_line(val) != val { return false }; c.quick_terminal_host = val.clone(); true }
         "quick_terminal_hides" => set_bool(mut c.quick_terminal_hides, val)

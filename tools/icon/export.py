@@ -7,8 +7,6 @@ import os, sys
 import numpy as np
 from PIL import Image
 
-full, small, tiny, folder, name = sys.argv[1:]
-
 def scaled(im, w):
     """Scales in linear light, with the color weighted by the alpha."""
     a = np.asarray(im.convert("RGBA")).astype("f8") / 255
@@ -19,11 +17,13 @@ def scaled(im, w):
     rgb = np.where(rgb <= .0031308, rgb * 12.92, 1.055 * rgb**(1 / 2.4) - .055)
     return Image.fromarray((np.concatenate([rgb, alpha], -1) * 255 + .5).astype("u1"), "RGBA")
 
-for size, art, tile in [(s, full, None) for s in (512, 256, 128, 64, 48)] + [(32, small, None), (24, small, 22), (22, small, 20), (16, tiny, 14)]:
-    im = Image.open(art)
-    if tile:
-        side = round(896 * size / tile); m = (1024 - side) // 2
-        im = im.crop((m, m, m + side, m + side))
-    to = f"{folder}/hicolor/{size}x{size}/apps"
-    os.makedirs(to, exist_ok=True)
-    scaled(im, size).save(f"{to}/{name}.png", optimize=True)
+if __name__ == "__main__":
+    full, small, tiny, folder, name = sys.argv[1:]
+    for size, art, tile in [(s, full, None) for s in (512, 256, 128, 64, 48)] + [(32, small, None), (24, small, 22), (22, small, 20), (16, tiny, 14)]:
+        im = Image.open(art)
+        if tile:
+            side = round(896 * size / tile); m = (1024 - side) // 2
+            im = im.crop((m, m, m + side, m + side))
+        to = f"{folder}/hicolor/{size}x{size}/apps"
+        os.makedirs(to, exist_ok=True)
+        scaled(im, size).save(f"{to}/{name}.png", optimize=True)

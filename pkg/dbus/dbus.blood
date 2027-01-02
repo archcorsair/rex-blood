@@ -79,6 +79,19 @@ pub fn Writer.entry_path(mut w: Writer, key: str, v: str) {
     w.out.push_byte(0)
 }
 
+/// Starts one for a value that the caller writes next, of the type `sig`.
+pub fn Writer.entry(mut w: Writer, key: str, sig: str) {
+    w.align(8)
+    w.text(key)
+    w.sig(sig)
+}
+/// Starts a struct.
+pub fn Writer.part(mut w: Writer) { w.align(8) }
+pub fn Writer.blob(mut w: Writer, b: [u8]) {
+    w.u32(b.len.to_u32())
+    w.out.push_bytes(b)
+}
+
 /// Starts an array: gives where its length goes. The items follow at `n`.
 pub fn Writer.open(mut w: Writer, n: u64) -> (u64, u64) {
     w.u32(0)
@@ -126,10 +139,15 @@ fn message(kind: u8, serial: u32, to: Target, body: Writer) -> std.bytes.Bytes {
 }
 
 /// The answer to a call, ready to send: nothing, or the name of an error.
-pub fn answer(serial: u32, to: Message, error: str = "") -> std.bytes.Bytes {
+pub fn answer(serial: u32, to: Message, error: str = "") -> std.bytes.Bytes { respond(serial, to, error, "", Writer.new()) }
+
+/// The same with values of the types `sig`.
+pub fn reply(serial: u32, to: Message, sig: str, body: Writer) -> std.bytes.Bytes { respond(serial, to, "", sig, body) }
+
+fn respond(serial: u32, to: Message, error: str, sig: str, body: Writer) -> std.bytes.Bytes {
     let w = Writer.new()
     for b in [108u8, if error.is_empty() { 2 } else { 3 }, 1, 1] { w.out.push_byte(b) }
-    w.u32(0)
+    w.u32(body.out.len().to_u32())
     w.u32(serial)
     let f = w.open(8)
     w.field(4, "s", error)
@@ -138,8 +156,10 @@ pub fn answer(serial: u32, to: Message, error: str = "") -> std.bytes.Bytes {
     w.sig("u")
     w.u32(to.serial)
     w.field(6, "s", to.sender)
+    w.field(8, "g", sig)
     w.shut(f)
     w.align(8)
+    w.out.push_bytes(body.out.view_of())
     let Writer { out } = move w
     out
 }

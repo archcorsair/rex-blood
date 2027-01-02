@@ -144,6 +144,8 @@ pub enum Out {
     QuickLook
     /// Let the person choose its shortcut in the desktop, with the token that brings that window to the front.
     QuickKeys(str)
+    /// What the person chose in the tray, with the desktop's token to come to the front.
+    Tray { pub act: TrayDo, pub token: str }
     /// Ask GitHub for the newest version of the app, and install it.
     FindUpdate
     InstallUpdate

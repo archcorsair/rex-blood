@@ -50,6 +50,7 @@ fn Desktop.watch_windows(mut d: Desktop) needs { std.sys.Random } {
         d.alone = "${d.any_name()}.w${digest("$id")}"
         d.ask_name("RequestName", d.alone.clone(), .Some(4))
     }
+    d.watch_tray()
     d.call(.Names, dbus.Target { dest: DBUS, path: "/org/freedesktop/DBus", iface: DBUS, member: "ListNames" }, dbus.Writer.new())
 }
 
@@ -187,6 +188,11 @@ fn Desktop.note_drag(d: Desktop, mut u: Ui, m: dbus.Message) {
 fn Desktop.take_window(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
     if m.iface != APP_IFACE || m.member != "ActivateAction" || m.body.len() != 3 { return false }
     let (.Text(act), .List(args)) = (m.body[0].clone(), m.body[1].clone()) else { return false }
+    if act == SHOW_SETTINGS {
+        if !(u.overlay is .Settings) { u.run(.Settings, "") }
+        u.out.push(.Raise(text_entry(m.body[2], "activation-token")))
+        return true
+    }
     if args.len() != 1 { return false }
     let .Text(sign) = args[0].clone() else { return false }
     let token = text_entry(m.body[2], "activation-token")

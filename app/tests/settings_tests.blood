@@ -67,7 +67,7 @@ test "a setting with a menu takes the choice, and Settings stay open under it" {
     defer r.close()
     r.u.apply(.SettingsAt(.Behavior))
     r.settle()
-    assert r.click_id(settings_page().child("undo_close").child("c").child("box").child("pick").child("box").child("b"))
+    assert r.click_id(settings_page().child("undo_close").child("in").child("c").child("box").child("pick").child("box").child("b"))
     assert r.u.overlay is .Menu { of: .Choice(k), .. } && k == "undo_close" && r.row_there("undo_close")
     r.key(ui.engine.HOST_KEY_ESCAPE, 0)
     assert r.u.overlay is .Settings
@@ -95,6 +95,20 @@ test "the animations in What's New play over Settings as they do without them" {
     }
 }
 
+test "what needs the tray icon can't be switched while that is off" {
+    let r = Rig.open(false)
+    defer r.close()
+    r.u.apply(.SettingsAt(.Behavior))
+    r.settle()
+    let keep = settings_page().child("keep_in_tray").child("in").child("c").child("box").child("sw").child("box")
+    assert !r.u.cfg.tray_icon && !r.u.cfg.keep_in_tray
+    let _ = r.click_id(keep)
+    assert !r.u.cfg.keep_in_tray
+    r.u.apply(.Set { key: "tray_icon", val: "true", text: false })
+    r.settle()
+    assert r.click_id(keep) && r.u.cfg.keep_in_tray
+}
+
 test "each kind of notification plays its own sound in Settings, as often as asked, and its switch stays" {
     let r = Rig.open(false)
     defer r.close()
@@ -103,7 +117,7 @@ test "each kind of notification plays its own sound in Settings, as often as ask
     let was = r.u.cfg.clone()
     let kinds: [(str, NoteSound); 4] = [("notify_waiting", .Needs), ("notify_failed", .Failed), ("notify_finished", .Finished), ("notify_messages", .Message)]
     let q = NoteQueue {}
-    for k in kinds { for _ in 0..2 { assert r.click_id(settings_page().child(k.0).child("c").child("box").child("play").child("box").child("b").child("hit")) } }
+    for k in kinds { for _ in 0..2 { assert r.click_id(settings_page().child(k.0).child("in").child("c").child("box").child("play").child("box").child("b").child("hit")) } }
     assert r.u.cfg == was && r.u.notes.len() == 8
     for n in r.u.notes { q.add(n) }
     let last = ""
@@ -115,7 +129,7 @@ test "each kind of notification plays its own sound in Settings, as often as ask
     }
     r.u.cfg.notification_sound = .None
     r.settle()
-    assert !r.click_id(settings_page().child("notify_failed").child("c").child("box").child("play").child("box").child("b").child("hit"))
+    assert !r.click_id(settings_page().child("notify_failed").child("in").child("c").child("box").child("play").child("box").child("b").child("hit"))
 }
 
 test "a shortcut recorded in Settings works, and takes its keys from the action that had them" {
@@ -164,7 +178,7 @@ test "the quick terminal's keys are chosen in the desktop, wherever Settings sho
     r.u.apply(.Seek("quick"))
     r.settle()
     let i = settings.ACTIONS.find_index({ a => a.act is .QuickTerminal }) ?? 0
-    for id in [settings_page().child("quick_terminal_keys").child("c"), settings_page().child("a$i").child("c")] {
+    for id in [settings_page().child("quick_terminal_keys").child("in").child("c"), settings_page().child("a$i").child("c")] {
         r.left = []
         assert r.click_id(id.child("box").child("act").child("box").child("b"))
         assert r.u.recording is .None && r.left.any({ o => o is .QuickKeys(_) })

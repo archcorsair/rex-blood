@@ -23,6 +23,10 @@ struct Win {
     /// The theme whose menu the keyboard opened. Its button has the keyboard again when the person is back in Settings.
     from_theme: Option<(bool, str)> = .None
     state: ui.WindowState = ui.WindowState {}
+    /// It was maximized when it was hidden. The desktop forgets that.
+    was_max: bool = false
+    /// Its size when it was last neither maximized, full-screen nor tiled.
+    free: Option<(f32, f32)> = .None
     bar_press_ns: u64 = 0
     edge: Option<ui.WindowEdge> = .None
     ime: ui.ImeCursor
@@ -123,6 +127,7 @@ fn Win.turn(mut w: Win, mut u: Ui, wait_ms: u64) -> bool needs { ui.WindowHost, 
         if !w.handle(mut u, ev, ime) { return false }
         if ev.kind == ui.engine.EV_RESIZE {
             w.read_state(mut u)
+            if !(w.state.maximized || w.state.fullscreen || w.state.is_tiled()) { w.free = .Some((u.w, u.h)) }
             let scale = if w.sh.window_display() is .Some(d) { d.scale } else { w.scale }
             if scale != w.scale { w.scale = scale; w.load_fonts(mut u) }
         }
@@ -257,6 +262,40 @@ fn inside(scene: ui.Scene<Msg>, id: ui.Id, x: f32, y: f32) -> bool {
     scene.rect_of(id) is .Some(r) && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
 }
 
+/// Brings back a window that was hidden in the tray.
+fn Win.unpark(mut w: Win, mut u: Ui) needs { ui.WindowHost, ui.LinuxHost } {
+    u.parked = false
+    w.follow(mut u)
+    w.sh.set_visible(true)
+    if w.was_max { let _ = w.sh.set_maximized(true) }
+    w.first = true
+    u.dirty = true
+    u.claim = true
+    if !w.turn(mut u, 0) { u.closing = true }
+}
+
+/// Hides the window in the tray, and lets go of its terminals until it is back. Their last picture stays.
+fn Win.park(mut w: Win, mut l: Live, mut u: Ui, mut wires: Wires) needs { ui.WindowHost } {
+    u.parked = true
+    // It comes back for everything, also if it was for one tab.
+    u.m.apart = .None
+    w.was_max = w.state.maximized
+    w.hide(mut l, mut u, mut wires)
+    if w.was_max && w.free is .Some(f) { w.sh.set_logical_size(f.0.to_u32(), f.1.to_u32()) }
+}
+
+fn Win.hide(mut w: Win, mut l: Live, mut u: Ui, mut wires: Wires) needs { ui.WindowHost } {
+    w.sh.set_visible(false)
+    u.active = false
+    u.close_overlay()
+    u.sync_focus()
+    for i in 0..u.panes.len() {
+        if u.panes[i].sent is .None { continue }
+        if l.wire(u.panes[i].host) is .Some(x) { let _ = wires.client.send(.CloseTerminal { host: l.wires[x].num, block: u.panes[i].block.clone() }) }
+        u.panes[i].forget()
+    }
+}
+
 /// Work that needs the window. Gives back what it is not for.
 fn Win.local(mut w: Win, mut u: Ui, move o: Out) -> Option<Out> needs { ui.WindowHost, ui.LinuxHost } {
     match move o {
@@ -273,7 +312,7 @@ fn Win.local(mut w: Win, mut u: Ui, move o: Out) -> Option<Out> needs { ui.Windo
         .ReadClip(a) => u.answer_clip(a, w.sh.clipboard_read() ?? "")
         .FocusField => { w.focus_field = true; u.dirty = true }
         .FullScreen => { ui.engine.Backend.fullscreen(mut w.sh); u.dirty = true }
-        .Raise(token) => { let _ = w.sh.activate(token) }
+        .Raise(token) => { if u.parked { w.unpark(mut u) }; let _ = w.sh.activate(token) }
         .TabWindow { host, session, tab, all, .. } => return .Some(.TabWindow { host, session, tab, all, token: w.sh.activation_token() ?? "" })
         .GoToWindow { host, tab, .. } => return .Some(.GoToWindow { host, tab, token: w.sh.activation_token() ?? "" })
         .GiveTab { tab, .. } => return .Some(.GiveTab { tab, token: w.sh.activation_token() ?? "" })

@@ -3,7 +3,7 @@
 /// Without a bus the app works the same, with its own defaults.
 namespace app
 
-enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Theme, Own, Keys, KeysVersion, Configure, Choose, Names, Give, Quiet }
+enum BusAsk { Hello, Look, Note { host: str, block: str }, Link(str), HandOver, Theme, Own, Keys, KeysVersion, Configure, Choose, Names, Give, TrayThere, Quiet }
 
 struct Asked { serial: u32, what: BusAsk }
 
@@ -57,6 +57,7 @@ pub linear struct Desktop {
     /// The quick terminal's process runs, and it still has to hear that the person wants to choose its keys.
     quick_there: bool = false
     wanted: Option<KeysWanted> = .None
+    tray: DeskTray = DeskTray {}
 }
 
 /// Notifications waiting to go out: the newest of each pane, and few a second, since a program can
@@ -260,6 +261,7 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
                 .KeysVersion => if !failed { d.set_opens(m.body.len() > 0 && m.body[0] is .Num(n) && n >= 2) }
                 .Configure => if failed { d.miss_quick_keys(u.now_ns) } else { d.hold_with({ mut k => k.choosing = .None }) }
                 .Choose => d.heard_quick(failed)
+                .TrayThere => { u.tray_there = .Some(!failed && m.body == [dbus.Value.Num(1)]); u.dirty = true }
                 _ => {}
             }
             drop_at(mut d.asked, i)
@@ -269,7 +271,7 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
                 d.look.take(space, key, m.body[2])
                 d.show_look(mut u)
             }
-            if d.quick_signal(mut u, m) { return }
+            if d.quick_signal(mut u, m) || d.tray_signal(mut u, m) { return }
             // Only the bus itself says who is there.
             if m.member == "NameOwnerChanged" && m.sender == DBUS && m.body.len() == 3 && m.body[0] is .Text(name) {
                 if name == d.main_name() { d.leads = !d.me.is_empty() && m.body[2] == dbus.Value.Text(d.me.clone()) }
@@ -296,6 +298,7 @@ fn Desktop.take(mut d: Desktop, mut u: Ui, m: dbus.Message) {
             if m.member == "ActionInvoked" || m.member == "NotificationClosed" { drop_at(mut d.shown, i) }
         }
         .Call => {
+            if d.take_tray(mut u, m) { return }
             // Without the name nobody has a reason to call.
             let ours = d.named.any({ n => n.0 == APP_ID }) && m.iface == APP_IFACE && m.member == "Open" && m.body.len() == 2
             if ours { take_errands(mut u, m.body) }
@@ -498,7 +501,7 @@ fn chosen_file(body: Vec<dbus.Value>) -> Option<str> {
 }
 
 pub fn Desktop.close(move d: Desktop) needs { std.sys.Net } {
-    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, sound: _, sounds: _, icon: _, named: _, given: _, windows: _, own: _, alone: _, handed: _, keys: _, me: _, leads: _, watched: _, said: _ } = move d
+    let Desktop { fd, inbox: _, outbox: _, ready: _, held: _, serial: _, asked: _, shown: _, choosers: _, look: _, has_bus: _, gnome: _, notes: _, sound: _, sounds: _, icon: _, named: _, given: _, windows: _, own: _, alone: _, handed: _, keys: _, me: _, leads: _, watched: _, said: _, tray: _ } = move d
     if move fd is .Some(f) { std.sys.Net.close_quiet(move f) }
 }
 
@@ -583,6 +586,7 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
             if !place.given.is_empty() { with.append_move(["--host", place.given.clone()]) }
             if start_app(with, token) { u.leave_tab(host, session, tab, all) } else { u.toast = "Can't start another window."; u.dirty = true }
         }
+        .Tray { act, token } => d.do_tray(mut u, act, token)
         .TryDemo => if !start_app(["--demo"]) { u.toast = "Can't start another window."; u.dirty = true }
         .OpenConfig => {
             cfg.start_file()

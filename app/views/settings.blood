@@ -191,12 +191,18 @@ fn setting_box(u: Ui, mut v: ui.View<Msg>, key: str, note: str, w: f32, h: f32, 
     // In a small window a wide control goes under the name.
     let under = w - control_w < 150.0 && control_w > 100.0
     let text_h = if under { if note.is_empty() { ROW_LOW } else { ROW_HIGH } } else { h }
-    card_row(mut v, key, w, if under { text_h + control_h + 8.0 } else { h }, ends, p) { mut v =>
+    let full_h = if under { text_h + control_h + 8.0 } else { h }
+    let use = u.setting_use(key)
+    card_row(mut v, key, w, full_h, ends, p) { mut v => v.stack("in", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: full_h }, style: if use < 1.0 { v.style(ui.Style { opacity: 0.4 + 0.6 * use }) } else { ui.StyleId.none() } }) { mut v =>
+        if use < 0.5 { v.describe(ui.DISABLED, "") }
         let x = CARD_PAD + row_lead(u, mut v, key, text_h, p)
         setting_text(u, mut v, r, note, x, text_h, if under { w - CARD_PAD * 2.0 } else { w - control_w - 12.0 - CARD_PAD - x }, p)
         at(mut v, "c", if under { CARD_PAD } else { w - control_w - CARD_PAD }, if under { text_h } else { (h - control_h) / 2.0 }, control_w, control_h, ui.StyleId.none()) { mut v => control(mut v) }
-    }
+    } }
 }
+
+/// 0 for a setting that does nothing while another one is off, and on the way there while that one's switch moves. Its row is gray then.
+priv fn Ui.setting_use(u: Ui, key: str) -> f32 { if key == "keep_in_tray" { u.knob("tray_icon", if u.cfg.tray_icon { 1.0 } else { 0.0 }) } else { 1.0 } }
 
 /// Where a row is in its card. Before the first one goes the card's title, or a gap.
 priv fn card_top(u: Ui, mut v: ui.View<Msg>, r: SettingRow, w: f32, p: Palette) -> RowEnds {
@@ -707,10 +713,18 @@ fn page_behavior(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     choice(u, mut v, "undo_close", w, p)
     on_off(u, mut v, "focus_follows_mouse", u.cfg.focus_follows_mouse, w, p)
     on_off(u, mut v, "open_at_login", u.cfg.open_at_login, w, p)
+    setting_now(u, mut v, "tray_icon", tray_note(u), w, p, SWITCH_W) { mut v => switch(u, mut v, "tray_icon", "Tray icon", u.cfg.tray_icon, p) }
+    on_off(u, mut v, "keep_in_tray", u.cfg.keep_in_tray, w, p)
     on_off(u, mut v, "remote_control", u.cfg.remote_control, w, p)
     quick_rows(u, mut v, w, p)
     let bw = row_button_w(mut v, "Open")
     setting_now(u, mut v, "config_file", u.config_path, w, p, bw) { mut v => row_button(mut v, "b", "Open", p, false, .OpenConfig) }
+}
+
+/// A desktop without a tray shows no icon.
+priv fn tray_note(u: Ui) -> str {
+    if !u.cfg.tray_icon || u.tray_there != .Some(false) { return setting_row("tray_icon").note }
+    if u.on_gnome { "GNOME has no tray. An extension such as AppIndicator adds one" } else { "Your desktop has no tray right now" }
 }
 
 priv fn quick_rows(u: Ui, mut v: ui.View<Msg>, w: f32, p: Palette) {

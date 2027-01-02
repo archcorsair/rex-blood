@@ -392,6 +392,12 @@ pub struct Ui {
     pub sees: ui.SeeThrough = ui.SeeThrough {}
     /// Start the program again once this window is closed.
     pub restart: bool = false
+    /// The window is closed and the app goes on in the tray, or the person ends all of it.
+    pub parked: bool = false
+    pub quits: bool = false
+    /// Whether the desktop has a tray, once it is known, and whether it is GNOME.
+    pub tray_there: Option<bool> = .None
+    pub on_gnome: bool = false
     pub past: KeysPast = .None
     pub listing: Option<Listing> = .None
     /// When the toast goes away.

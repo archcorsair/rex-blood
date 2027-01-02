@@ -24,6 +24,9 @@ What people who use the app notice. Each section becomes the text of its release
 - **Hide the toolbar**
   - Your panes get the whole window, and the toolbar slides in when the pointer is at the edge, in Settings under `Appearance`
   - Or keep it hidden and press `Alt+T` to see it for a moment
+- **Tray icon**
+  - See when a tab needs you and jump to it from the icon's menu, turn it on in Settings under `Behavior`
+  - Close your last window and Rex Blood can keep running there, so notifications still come
 - **Filter hosts in the sidebar**
   - Pick which hosts you want to see with the filter button at the bottom, or right-click a host to show only that one
   - `Go to Tab` was behind that icon before, it's the magnifier next to it now

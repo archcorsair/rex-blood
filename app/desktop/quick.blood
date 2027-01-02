@@ -97,7 +97,8 @@ fn Desktop.toggle_quick(mut d: Desktop, mut u: Ui, token: str) -> bool needs { s
     d.handed == .Some(true)
 }
 
-/// Tells the quick terminal, if one runs, to look at the settings (`look`) or to let the person choose its shortcut (`keys`).
+/// Tells the quick terminal, if one runs, to look at the settings (`look`), to let the person choose its shortcut (`keys`), or to
+/// end (`quit`).
 fn Desktop.tell_quick(mut d: Desktop, what: str, token: str = "") needs { std.sys.Net } {
     let w = dbus.Writer.new()
     w.text(what)
@@ -146,7 +147,7 @@ fn take_quick(mut u: Ui, m: dbus.Message) -> bool {
     if m.iface != APP_IFACE || m.body.is_empty() { return false }
     if m.member == "Activate" { u.out.push(.Quick(text_entry(m.body[0], "activation-token"))); return true }
     if m.member != "ActivateAction" { return false }
-    if m.body[0] == .Text("look") { u.out.push(.QuickLook) } else if m.body[0] == .Text("keys") && m.body.len() == 3 { u.out.push(.QuickKeys(text_entry(m.body[2], "activation-token"))) } else { return false }
+    if m.body[0] == .Text("look") { u.out.push(.QuickLook) } else if m.body[0] == .Text("quit") { u.quits = true } else if m.body[0] == .Text("keys") && m.body.len() == 3 { u.out.push(.QuickKeys(text_entry(m.body[2], "activation-token"))) } else { return false }
     true
 }
 
@@ -435,16 +436,8 @@ fn Win.show_quick(mut w: Win, mut u: Ui, token: str) needs { ui.WindowHost, ui.L
 
 /// Takes it off the screen, and lets go of its terminals until it is back. Their last picture stays.
 fn Win.hide_quick(mut w: Win, mut l: Live, mut u: Ui, mut wires: Wires) needs { ui.WindowHost } {
-    w.sh.set_visible(false)
     if move std.mem.replace(mut u.quick, .None) is .Some(q) { u.quick = .Some(Quick { plain: q.plain, wait_ns: q.wait_ns }) }
-    u.active = false
-    u.close_overlay()
-    u.sync_focus()
-    for i in 0..u.panes.len() {
-        if u.panes[i].sent is .None { continue }
-        if l.wire(u.panes[i].host) is .Some(x) { let _ = wires.client.send(.CloseTerminal { host: l.wires[x].num, block: u.panes[i].block.clone() }) }
-        u.panes[i].forget()
-    }
+    w.hide(mut l, mut u, mut wires)
 }
 
 /// How a process ends that another one takes over from: not, hidden, or on screen. `Again` is hidden too, after
@@ -580,6 +573,7 @@ priv fn quick_loop(ctx: hosts.Context, state_dir: str, mut u: Ui, mut win: Win, 
             info.plain = u.quick is .Some(q) && q.plain
             if info != was && !(info.portal is .Unknown) { was = info.clone(); let _ = write_file(info_path, info.text()) }
         }
+        if u.quits { break }
         if !win.sh.is_open() { next = .Again }
         let up = u.quick is .Some(q) && q.shown
         if !up && next is .Nothing {

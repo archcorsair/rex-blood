@@ -7,11 +7,17 @@ pub struct AppIcons { pub sunset: ui.ImageId = ui.ImageId.none(), pub crimson: u
 
 fn load_app_icons(mut sh: ui.Window) -> AppIcons needs { ui.WindowHost } { AppIcons { sunset: load_png(mut sh, ICON_SUNSET), crimson: load_png(mut sh, ICON_CRIMSON) } }
 
-/// None if the picture can't be read, which leaves its place empty.
-priv fn load_png(mut sh: ui.Window, lines: [str]) -> ui.ImageId needs { ui.WindowHost } {
+/// A picture from its lines of Base64.
+fn read_png(lines: [str]) -> Option<image.Image> {
     let text = ""
     for l in lines { text.push(l) }
-    let .Ok(data) = (try std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard)) else { return ui.ImageId.none() }
-    let .Ok(im) = (try image.png_decode(data.view_of(), image.Caps {}, .Libpng)) else { return ui.ImageId.none() }
+    let .Ok(data) = (try std.enc.base64_decode_vec(std.bytes.of_str(text).view_of(), .Standard)) else { return .None }
+    let .Ok(im) = (try image.png_decode(data.view_of(), image.Caps {}, .Libpng)) else { return .None }
+    .Some(im)
+}
+
+/// None if the picture can't be read, which leaves its place empty.
+priv fn load_png(mut sh: ui.Window, lines: [str]) -> ui.ImageId needs { ui.WindowHost } {
+    let .Some(im) = read_png(lines) else { return ui.ImageId.none() }
     sh.upload_image(im.pixels.view_of(), im.w.to_u64(), im.h.to_u64())
 }
