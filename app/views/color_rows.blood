@@ -1,9 +1,9 @@
-/// The colors of the badges in Settings: a row of them for each badge, and the picker behind the last one.
+/// A setting that is a color: a row of them, and the picker behind the last one.
 namespace app
 
 /// A color in the row, with the room around it.
 const WELL: f32 = 26.0
-const WELLS_W: f32 = WELL * (settings.BADGE_COLORS.len() + 1).to_f32()
+const WELLS_W: f32 = WELL * (settings.NAMED_COLORS.len() + 1).to_f32()
 const PICK_W: f32 = 236.0
 const PICK_H: f32 = 242.0
 
@@ -12,15 +12,15 @@ fn badge_row(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, p: Palette) {
     setting(u, mut v, key, w, p, WELLS_W) { mut v =>
         // Flush with the switches, or in a small window with the names over them. The room around a color isn't seen.
         let dx: f32 = if w - WELLS_W < 150.0 { -5.0 } else { 5.0 }
-        let now = u.badge_word(key)
+        let now = u.color_word(key)
         let name = setting_row(key).name
-        for i in 0..settings.BADGE_COLORS.len() {
-            let (word, title, _, _) = settings.BADGE_COLORS[i]
-            well(mut v, i, dx, "$name: $title", now == word, badge_ink(word, p.dark), p, .Set { key: key.clone(), val: word.clone(), text: true })
+        for i in 0..settings.NAMED_COLORS.len() {
+            let (word, title, _, _) = settings.NAMED_COLORS[i]
+            well(mut v, i, dx, "$name: $title", now == word, color_ink(word, p.dark), p, .Set { key: key.clone(), val: word.clone(), text: true })
         }
-        let n = settings.BADGE_COLORS.len()
+        let n = settings.NAMED_COLORS.len()
         let own = now.starts_with("#")
-        well(mut v, n, dx, "$name: Custom Color", false, if own { badge_ink(now, p.dark) } else { p.pane }, p, .EditBadge(key.clone()), if own { 23.0 } else { 16.0 })
+        well(mut v, n, dx, "$name: Custom Color", false, if own { color_ink(now, p.dark) } else { p.pane }, p, .EditColor(key.clone()), if own { 23.0 } else { 16.0 })
     }
 }
 
@@ -38,13 +38,13 @@ priv fn well(mut v: ui.View<Msg>, i: u64, dx: f32, label: str, on: bool, ink: ui
 }
 
 /// The name of a color that Settings offers.
-fn badge_title(word: str) -> str {
-    for c in settings.BADGE_COLORS { if c.0 == word { return c.1.clone() } }
+fn color_title(word: str) -> str {
+    for c in settings.NAMED_COLORS { if c.0 == word { return c.1.clone() } }
     ""
 }
 
 /// A badge's color behind a white icon, so always the deeper one.
-fn badge_tone(word: str) -> u32 { settings.badge_color(word, false) ?? ACCENT_LIGHT }
+fn badge_tone(word: str) -> u32 { settings.named_color(word, false) ?? ACCENT_LIGHT }
 
 /// A filled circle in the middle of a color's room.
 priv fn disc(mut v: ui.View<Msg>, key: str, d: f32, c: ui.Color) {
@@ -70,8 +70,8 @@ priv fn on_rim(turn: f32, d: f32) -> ui.canvas.Pt {
 }
 
 /// The picker for a color of the person's own, under the button that opened it.
-fn draw_edit_badge(u: Ui, mut v: ui.View<Msg>) {
-    let .Some(e) = u.badge_edit.clone() else { return }
+fn draw_edit_color(u: Ui, mut v: ui.View<Msg>) {
+    let .Some(e) = u.color_edit.clone() else { return }
     let s = settings_rect(u)
     let x = s.x + s.w - GAP - page_pad(u) - PICK_W
     let y = if e.y + 18.0 + PICK_H > u.h - 8.0 { e.y - 18.0 - PICK_H } else { e.y + 18.0 }

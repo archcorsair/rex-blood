@@ -267,7 +267,7 @@ fn side_group(u: Ui, mut v: ui.View<Msg>, name: str, w: f32) {
 fn tip_for(scene: ui.Scene<Msg>, u: Ui, id: ui.Id) -> Option<Tip> {
     // In Settings only what plays a sound and the colors need words.
     if u.overlay is .Settings && scene.unseen_button(id) is .Some((_, msg)) {
-        let text: str = match msg { .PlaySound { .. } => "Play Sound", .EditBadge(_) => "Custom Color", .Set { val, .. } => badge_title(val), _ => "" }
+        let text: str = match msg { .PlaySound { .. } => "Play Sound", .EditColor(_) => "Custom Color", .Set { val, .. } => color_title(val), _ => "" }
         if !text.is_empty() { return .Some(Tip { text, at: scene.rect_of(id)?, above: true }) }
     }
     if !(u.overlay is .None) { return .None }

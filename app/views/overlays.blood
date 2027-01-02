@@ -22,7 +22,7 @@ priv fn draw_open(u: Ui, mut v: ui.View<Msg>) {
         .Uploads(block) => draw_uploads(u, mut v, block)
         .Settings => draw_settings(u, mut v)
         .EditTheme => draw_edit_theme(u, mut v)
-        .EditBadge => draw_edit_badge(u, mut v)
+        .EditColor => draw_edit_color(u, mut v)
         .Menu { of, x, y, sel, path, query } => draw_menu(u, mut v, of, x, y, sel, path, query)
         .Rename { what, text } => draw_rename(u, mut v, what, text)
         .TrustKey { name, key_type, print, .. } => draw_trust(u, mut v, name, key_type, print)

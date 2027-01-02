@@ -327,8 +327,8 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .PlaySound { kind, name } => u.play_sample(kind, name)
         .EditTheme(file) => u.out.push(.ReadTheme(file))
         // Both editors have the same picker, and only one of them is open.
-        .ThemePart(part) => if u.badge_edit is .Some(_) { u.change_badge(move part) } else { u.change_theme(move part) }
-        .EditBadge(key) => u.edit_badge(key)
+        .ThemePart(part) => if u.color_edit is .Some(_) { u.change_color(move part) } else { u.change_theme(move part) }
+        .EditColor(key) => u.edit_color(key)
         .FindCase(b) => if u.pane_ix(u.m.host, b) is .Some(i) { u.panes[i].term.toggle_find_case(); u.dirty = true }
         .FindClose(b) => u.in_pane(b, .CloseOverlay)
         .SendDraft(b) => u.send_draft(b)
@@ -362,7 +362,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
 
 pub fn Ui.open(mut u: Ui, move o: Overlay) {
     if o is .Commands { .. } { u.learned(.Commands) } else if o is .Switcher { list: .Activity, .. } { u.learned(.Activity) } else if o is .Pair { u.learned(.Phone) }
-    let field = o is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Rename { .. } | .AddHost { .. } | .EditHost { .. } | .EditTheme | .EditBadge | .ForwardPort { .. } | .Ask | .Menu { of: .Main, .. } || (o is .Menu { of, .. } && u.has_long(of))
+    let field = o is .Commands { .. } | .Switcher { .. } | .Paths { .. } | .Rename { .. } | .AddHost { .. } | .EditHost { .. } | .EditTheme | .EditColor | .ForwardPort { .. } | .Ask | .Menu { of: .Main, .. } || (o is .Menu { of, .. } && u.has_long(of))
     let was_there = u.overlay is .Settings || u.on_settings
     if o is .Settings && !was_there {
         u.settings_query = ""
@@ -373,9 +373,9 @@ pub fn Ui.open(mut u: Ui, move o: Overlay) {
         u.out.push(.CheckServer)
     }
     let back = o is .Settings && was_there
-    u.on_settings = o is .EditHost { .. } | .EditTheme | .EditBadge || (was_there && o is .Confirm { .. } | .Rename { .. } | .ForwardPort { .. } | .TrustKey { .. } | .Login | .Pair | .Notes | .Menu { of: .Choice(_) | .Theme { .. }, .. })
+    u.on_settings = o is .EditHost { .. } | .EditTheme | .EditColor || (was_there && o is .Confirm { .. } | .Rename { .. } | .ForwardPort { .. } | .TrustKey { .. } | .Login | .Pair | .Notes | .Menu { of: .Choice(_) | .Theme { .. }, .. })
     u.leave_theme()
-    u.leave_badge()
+    u.leave_color()
     if o is .AddHost { .. } { u.out.push(.Rescan) } else { u.leave_add() }
     if u.overlay is .Pair { u.drop_link() }
     u.overlay = match move o {
@@ -415,7 +415,7 @@ pub fn Ui.close_overlay(mut u: Ui) {
     u.recording = .None
     u.on_settings = false
     u.leave_theme()
-    u.leave_badge()
+    u.leave_color()
     // What was opened from the first page leads back to it.
     if u.guide.welcome { u.overlay = .Welcome; u.dirty = true } else if !(u.overlay is .None) { u.overlay = .None; u.dirty = true }
 }
@@ -501,7 +501,7 @@ fn Ui.accept(mut u: Ui) {
         .TrustKey { .. } | .Clip => {}
         .Login => if u.types_login() { u.answer_login() }
         // The same goes for a device that asks.
-        .Notes | .EditBadge => u.step_back()
+        .Notes | .EditColor => u.step_back()
         .Welcome => { let all = u.welcome_buttons(); if !all.is_empty() { u.apply(all[0].1.clone()) } }
         .Pair => if !u.pair.linked || !(u.pair.step is .Request { .. }) { u.step_back() }
         _ => {}

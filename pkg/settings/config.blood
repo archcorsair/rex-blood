@@ -106,7 +106,7 @@ pub struct Config {
     pub notify_failed: bool = true
     pub notify_finished: bool = true
     pub notify_messages: bool = true
-    /// The colors of the badges, by a word of `BADGE_COLORS` or as `#rrggbb`.
+    /// The colors of the badges, by a word of `NAMED_COLORS` or as `#rrggbb`.
     pub badge_waiting: str = "orange"
     pub badge_failed: str = "red"
     pub badge_finished: str = "green"
@@ -328,9 +328,9 @@ pub fn set_key(mut c: Config, key: str, val: str) -> bool {
         "notify_failed" => set_bool(mut c.notify_failed, val)
         "notify_finished" => set_bool(mut c.notify_finished, val)
         "notify_messages" => set_bool(mut c.notify_messages, val)
-        "badge_waiting" => set_badge(mut c.badge_waiting, val)
-        "badge_failed" => set_badge(mut c.badge_failed, val)
-        "badge_finished" => set_badge(mut c.badge_finished, val)
+        "badge_waiting" => set_color_word(mut c.badge_waiting, val)
+        "badge_failed" => set_color_word(mut c.badge_failed, val)
+        "badge_finished" => set_color_word(mut c.badge_finished, val)
         "idle_in_activity" => set_bool(mut c.idle_in_activity, val)
         "favorites" => {
             c.favorites = []

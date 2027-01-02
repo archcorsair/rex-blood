@@ -1,21 +1,21 @@
-/// The colors of the badges on programs that need a look.
+/// Colors that a setting can have by name, such as those of the badges on programs that need a look.
 namespace settings
 
 /// What Settings offers: the word in the config file, its name, and the color for dark and for light themes. The config file can also
 /// have a color such as `#3DCB74`.
-pub const BADGE_COLORS: [(str, str, u32, u32); 7] = [
+pub const NAMED_COLORS: [(str, str, u32, u32); 7] = [
     ("red", "Red", 0xF25C5C, 0xC93A3A), ("orange", "Orange", 0xFA9632, 0xD9690A), ("yellow", "Yellow", 0xF5D04A, 0xC29400), ("green", "Green", 0x3DCB74, 0x22994F)
     ("blue", "Blue", 0x4DA3FF, 0x2174D9), ("purple", "Purple", 0xB18CFF, 0x7C4DDB), ("pink", "Pink", 0xFF7EB6, 0xD13C86)
 ]
 
 /// The color that a word in the config file stands for.
-pub fn badge_color(word: str, dark: bool) -> Option<u32> {
-    for c in BADGE_COLORS { if c.0 == word { return .Some(if dark { c.2 } else { c.3 }) } }
+pub fn named_color(word: str, dark: bool) -> Option<u32> {
+    for c in NAMED_COLORS { if c.0 == word { return .Some(if dark { c.2 } else { c.3 }) } }
     if word.starts_with("#") { read_color(word) } else { .None }
 }
 
-fn set_badge(mut slot: str, val: str) -> bool {
-    if badge_color(val, true) is .None { return false }
+fn set_color_word(mut slot: str, val: str) -> bool {
+    if named_color(val, true) is .None { return false }
     slot = val.clone()
     true
 }

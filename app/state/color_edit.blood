@@ -1,0 +1,49 @@
+/// The picker for a setting that is a color.
+namespace app
+
+/// What is in the picker, which is over Settings.
+pub struct ColorEdit {
+    /// The setting, and what it was set to.
+    pub key: str, pub was: str
+    pub hsv: settings.Hsv, pub typed: str
+    /// Where the pointer opened it.
+    pub y: f32
+}
+
+fn color_ink(word: str, dark: bool) -> ui.Color { solid(settings.named_color(word, dark) ?? ACCENT_DARK) }
+
+/// What a setting for a color is set to.
+fn Ui.color_word(u: Ui, key: str) -> str { match key { "badge_waiting" => u.cfg.badge_waiting.clone(), "badge_failed" => u.cfg.badge_failed.clone(), _ => u.cfg.badge_finished.clone() } }
+
+/// Opens the picker with the color in use.
+fn Ui.edit_color(mut u: Ui, key: str) {
+    let was = u.color_word(key)
+    let now = settings.named_color(was, u.dark()) ?? ACCENT_DARK
+    let y = if u.color_edit is .Some(e) { e.y } else { u.py }
+    u.open(.EditColor)
+    u.color_edit = .Some(ColorEdit { key: key.clone(), was, hsv: settings.Hsv.of(now), typed: settings.color_text(now), y })
+}
+
+/// What has the color shows it at once, and the config file has it once the picker closes.
+fn Ui.change_color(mut u: Ui, move part: ThemePart) {
+    let .Some(e) = u.color_edit.clone() else { return }
+    match move part {
+        .Slot(_) => {}
+        .Color(x) => { e.hsv = x; e.typed = settings.color_text(x.color()) }
+        .Typed(s) => {
+            // A gray keeps the hue that was there before it.
+            if settings.read_color(s.trim()) is .Some(c) && c != e.hsv.color() { e.hsv = settings.Hsv.of(c) }
+            e.typed = s
+        }
+    }
+    let _ = settings.set_key(mut u.cfg, e.key, settings.color_text(e.hsv.color()))
+    u.color_edit = .Some(e)
+    u.repaint()
+}
+
+fn Ui.leave_color(mut u: Ui) {
+    let .Some(e) = u.color_edit.clone() else { return }
+    u.color_edit = .None
+    let val = u.color_word(e.key)
+    if val != e.was { u.out.push(.SaveKey { key: e.key.clone(), val, text: true }) }
+}

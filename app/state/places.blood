@@ -70,8 +70,8 @@ fn theme_menu(dark: bool, i: u64) -> ui.Id { theme_card(dark, i).child("more").c
 /// What is typed for a color in the editor for themes.
 fn color_field() -> ui.Id { host_fields().child("hex").child("box").child("field") }
 
-/// What is typed for a badge's color.
-fn badge_field() -> ui.Id { host_form().child("hex").child("box").child("field") }
+/// What is typed for the color of a setting.
+fn hex_field() -> ui.Id { host_form().child("hex").child("box").child("field") }
 
 /// The form for a host, which is over Settings.
 fn host_form() -> ui.Id { root_id().child("over").child("sheet").child("box") }
