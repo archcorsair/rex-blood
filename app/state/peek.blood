@@ -1,0 +1,79 @@
+/// The toolbar that hides: it lies over the panes while the pointer is at its edge of the window, and moves nothing.
+namespace app
+
+/// How near that edge the pointer has to be, and for how long. One on its way out of the window is gone by then.
+const PEEK_NEAR: f32 = 9.0
+const PEEK_NS: u64 = 80_000_000
+/// How long the toolbar stays once the pointer has left it, and how far beside it still counts as on it.
+const PEEK_STAY_NS: u64 = 350_000_000
+const PEEK_SLACK: f32 = 8.0
+/// How long Reveal Toolbar shows it.
+const PEEK_SHOW_NS: u64 = 3_000_000_000
+
+pub struct Peek {
+    /// The toolbar is there, or on its way in.
+    pub open: bool = false
+    /// How far the pointer is from the toolbar's edge. Nothing while it is outside the window.
+    pub far: Option<f32> = .None
+    /// Since when it should be the other way round.
+    pub since_ns: Option<u64> = .None
+    /// Reveal Toolbar shows it until then.
+    pub until_ns: u64 = 0
+    /// The window is moved by it, and the desktop has the pointer until that ends.
+    pub held: bool = false
+}
+
+/// Whether the toolbar is only there when it is asked for.
+pub fn Ui.bar_hides(u: Ui) -> bool { !(u.cfg.toolbar is .Always) && !u.cfg.tabs.in_side() && !u.bare() }
+
+/// Whether it is in its place, or over the panes there.
+pub fn Ui.bar_there(u: Ui) -> bool { !u.bar_hides() || u.peek.open }
+
+/// Whether a point is on the toolbar while it lies over the panes.
+fn Ui.on_peek(u: Ui, x: f32, y: f32) -> bool { u.bar_hides() && u.geo().bar.contains(x, y) }
+
+/// Notes where the pointer is.
+fn Ui.peek_at(mut u: Ui, x: f32, y: f32) {
+    let inside = x >= 0.0 && y >= 0.0 && x < u.w && y < u.h
+    u.peek.far = if inside { .Some(if u.cfg.tabs is .Bottom { u.h - y } else { y }) } else { .None }
+    if inside { u.peek.held = false }
+}
+
+priv fn Ui.wants_bar(u: Ui, now: u64) -> bool {
+    // The keys of the tabs, and a lesson about a button, are of no use without it.
+    if now < u.peek.until_ns || u.peek.held || u.numbers || u.guide.at is .Some(.Commands) | .Some(.Tabs) | .Some(.Activity) { return true }
+    if u.peek.open && u.overlay is .Menu { .. } { return true }
+    if !(u.overlay is .None) || u.typed { return false }
+    let .Some(far) = u.peek.far else { return false }
+    if u.peek.open { return far < BAR_H + PEEK_SLACK }
+    // While something in a pane is dragged, such as a selection, the edge scrolls the pane.
+    u.cfg.toolbar is .Hover && far < PEEK_NEAR && (u.grab is .None || u.dragging())
+}
+
+/// How long what is wanted has to last. Who types needs the lines under it.
+priv fn Ui.peek_wait(u: Ui) -> u64 { if !u.peek.open { PEEK_NS } else if u.typed { 0 } else { PEEK_STAY_NS } }
+
+fn Ui.tick_peek(mut u: Ui, now: u64) {
+    if !u.bar_hides() { u.peek = Peek { far: u.peek.far }; return }
+    if u.wants_bar(now) == u.peek.open { u.peek.since_ns = .None; return }
+    let from = u.peek.since_ns ?? now
+    u.peek.since_ns = .Some(from)
+    if now < from + u.peek_wait() { return }
+    u.peek.open = !u.peek.open
+    u.peek.since_ns = .None
+    u.dirty = true
+}
+
+fn Ui.peek_wake(u: Ui) -> Option<u64> {
+    if u.peek.since_ns is .Some(from) { return .Some(from + u.peek_wait()) }
+    if u.peek.open && u.peek.until_ns > u.now_ns { .Some(u.peek.until_ns) } else { .None }
+}
+
+/// Shows the toolbar for a moment, or hides it again.
+fn Ui.reveal_bar(mut u: Ui) {
+    if !u.bar_hides() { return }
+    u.peek.until_ns = if u.peek.open { 0 } else { u.now_ns + PEEK_SHOW_NS }
+    u.peek.open = !u.peek.open
+    u.peek.since_ns = .None
+    u.dirty = true
+}

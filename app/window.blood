@@ -325,6 +325,7 @@ fn Win.tick(mut w: Win, mut u: Ui, now: u64) {
     u.tick_toasts(now)
     carry_tick(mut u, mut w.scene, now)
     menu_tick(mut u, w.scene, now)
+    u.tick_peek(now)
     u.tick_motion(now)
     u.tick_glide(now)
     u.tick_lift(w.scene, now)
@@ -474,6 +475,7 @@ fn Win.rest(w: Win, u: Ui, now: u64) -> u64 {
     if u.lift_wake(now) is .Some(at) { until = std.num.min(until, at) }
     if u.blink_wake(now) is .Some(at) { until = std.num.min(until, at) }
     if u.sample_wake() is .Some(at) { until = std.num.min(until, at) }
+    if u.peek_wake() is .Some(at) { until = std.num.min(until, at) }
     if u.news_ns is .Some(at) { until = std.num.min(until, at) }
     if u.motion.on || !u.draft_moves.is_empty() || !u.folds.is_empty() || u.gliding() || u.glow is .Some(_) || u.trailing() || u.melt is .Some(_) || u.slide is .Some(_) || !u.slides.is_empty() || !u.moved.is_empty() || !u.grown.is_empty() || u.popping() { until = std.num.min(until, now + FRAME_NS) }
     if u.guiding() { until = std.num.min(until, now + FRAME_NS) }

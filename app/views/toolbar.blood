@@ -70,10 +70,17 @@ fn place_width(u: Ui, mut v: ui.View<Msg>) -> f32 {
 fn draw_toolbar(u: Ui, mut v: ui.View<Msg>) {
     let p = u.pal
     let plan = bar_plan(u, place_width(u, mut v))
-    let y = u.geo().bar.y
     // At the window's lower edge the buttons of the window stay at its top.
     let own = u.chrome.client && u.cfg.tabs is .Top
-    v.stack("bar", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: y + BAR_H }, pad: ui.Insets { left: 0.0, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+    let low = u.cfg.tabs is .Bottom
+    // One that hides slides over the panes from its edge, solid also where the window isn't.
+    let floats = u.bar_floats()
+    let h = if floats { u.bar_edge() } else { BAR_H }
+    let st = if !floats { ui.StyleId.none() } else { v.style(ui.Style {
+        overlay: true, blocks_input: true, clip_children: true, bg: .Some(p.ground), shadow_blur: 24.0, shadow_dy: if low { -5.0 } else { 5.0 }, shadow_alpha: (if p.dark { 0.5 } else { 0.16 }) * h / BAR_H
+    }) }
+    v.col("bar", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: if low { std.f32.max(0.0, u.h - h) } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { mut v => v.col("box", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: h }, justify: if low { .Start } else { .End }, style: st }) { mut v => v.stack("in", ui.Box.fixed(u.w, BAR_H)) { mut v =>
+        if floats { at(mut v, "line", 0.0, if low { 0.0 } else { BAR_H - 1.0 }, u.w, 1.0, v.style(ui.Style { bg: .Some(p.pane_edge) })) { mut v => v.decorative() } }
         if own { win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left) }
         at(mut v, "menu", plan.menu_x, (BAR_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => menu_button(mut v, quiet(p)) }
         if plan.back { at(mut v, "back", plan.menu_x + 36.0, (BAR_H - ICON_BTN) / 2.0, BACK_W - 8.0, ICON_BTN, ui.StyleId.none()) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v => back_buttons(u, mut v) } } }
@@ -84,7 +91,7 @@ fn draw_toolbar(u: Ui, mut v: ui.View<Msg>) {
         }
         at(mut v, "acts", plan.actions_x, (BAR_H - ICON_BTN) / 2.0, actions_w(u), ICON_BTN, ui.StyleId.none()) { mut v => draw_actions(u, mut v) }
         if own { win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.bar_mid(), u.chrome.right) }
-    }
+    } } }
 }
 
 /// Session name over host name, which opens the switcher.

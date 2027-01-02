@@ -122,6 +122,7 @@ fn Ui.guest_over(mut u: Ui, mut scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
     if u.carry is .Some(c) && (c.load != load || (c.drop is .Here) != loose) { u.guest_left() }
     u.px = x
     u.py = y
+    u.peek_at(x, y)
     u.dirty = true
     if loose {
         let c = Carry { load, host: t.host, session: t.session, tab: t.tab, all: t.all, x, y, on: true, drop: .Here, mark: u.geo().panes, guest: t.token }
@@ -155,6 +156,7 @@ fn Ui.guest_left(mut u: Ui) {
     let .Some(c) = u.carry.clone() else { return }
     if c.guest.is_empty() { return }
     u.carry = .None
+    u.peek.far = .None
     if c.load is .Tab { u.land_row(false) }
     u.go_back(c)
     u.dirty = true

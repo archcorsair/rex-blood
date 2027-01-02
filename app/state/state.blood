@@ -267,6 +267,7 @@ pub struct Ui {
     /// A pane, tab or session being dragged, or pressed and not yet moved.
     pub carry: Option<Carry> = .None
     pub motion: Moves = Moves {}
+    pub peek: Peek = Peek {}
     /// The floating window minimized last here, which the same shortcut brings back.
     pub tucked: str = ""
     /// The pane that would take what another program drags over the window, or empty.
@@ -790,8 +791,8 @@ pub fn Ui.lead_x(u: Ui) -> f32 { let (left, right) = u.own_w(); if u.cfg.tabs is
 /// How much of a pane's header the buttons at the left take.
 pub fn Ui.header_lead(u: Ui, r: model.Rect) -> f32 { if r.y >= CORNER_H { 0.0 } else { std.f32.max(0.0, std.f32.min(r.w, u.lead_end() - r.x)) } }
 
-/// Whether a point is on a corner where buttons are over the panes.
-pub fn Ui.on_corner(u: Ui, x: f32, y: f32) -> bool { y < CORNER_H && (x >= u.w - GAP - u.corner_w() || x < u.lead_end()) }
+/// Whether a point is on a corner where buttons are over the panes, or on a toolbar that is.
+pub fn Ui.on_corner(u: Ui, x: f32, y: f32) -> bool { u.on_peek(x, y) || (y < CORNER_H && (x >= u.w - GAP - u.corner_w() || x < u.lead_end())) }
 
 /// Whether a point, or the nearest one in the window, is on the toolbar or the sidebar.
 fn Ui.on_tabs(u: Ui, x: f32, y: f32) -> bool {
@@ -827,6 +828,11 @@ pub fn Ui.geo(u: Ui) -> Geo {
     }
     if u.side_hidden() { return Geo { bar: model.Rect {}, side: model.Rect {}, panes: model.Rect.new(GAP, top, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - top - GAP)) } }
     if u.bare() { return Geo { bar: model.Rect {}, side: model.Rect {}, panes: model.Rect.new(GAP, GAP, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - GAP * 2.0)) } }
+    // A toolbar that hides takes no room, and is over the panes when it is there.
+    if u.bar_hides() {
+        let y = if u.cfg.tabs is .Bottom { std.f32.max(0.0, u.h - BAR_H) } else { 0.0 }
+        return Geo { bar: if u.peek.open { model.Rect.new(0.0, y, u.w, BAR_H) } else { model.Rect {} }, side: model.Rect {}, panes: model.Rect.new(GAP, top, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - top - GAP)) }
+    }
     if u.cfg.tabs is .Bottom {
         let bar = std.f32.max(0.0, u.h - BAR_H)
         return Geo { bar: model.Rect.new(0.0, bar, u.w, BAR_H), side: model.Rect {}, panes: model.Rect.new(GAP, top, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, bar - top)) }

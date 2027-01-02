@@ -6,7 +6,7 @@ namespace app
 fn root_id() -> ui.Id { ui.key("root") }
 
 /// Keys of the tab bar's parts: `wl` and `wr` with the window's buttons, `menu`, `place`, `strip` and `acts`.
-fn bar_part(key: str) -> ui.Id { root_id().child("bar").child(key).child("box") }
+fn bar_part(key: str) -> ui.Id { root_id().child("bar").child("box").child("in").child(key).child("box") }
 fn strip_tab(i: u64) -> ui.Id { bar_part("strip").child("t$i").child("box") }
 
 /// A button at the upper left of the sidebar layout, also while the sidebar is hidden: `menu` or `toggle`.

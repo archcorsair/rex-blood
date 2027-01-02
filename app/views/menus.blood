@@ -256,6 +256,7 @@ fn customize(u: Ui) -> Vec<Item> {
         Item { title: "Change Theme", msg: .SettingsAt(.Look) }, gap()
         sub("Color Scheme", choices("appearance", scheme, [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")]))
         sub("Toolbar Layout", choices("tabs", c.tabs.word(), [("Tabs Across the Top", "top"), ("Tabs Across the Bottom", "bottom"), ("Tabs in a Sidebar", "sidebar"), ("Tabs in a Right Sidebar", "right_sidebar")]))
+        sub("Toolbar Behavior", choices("toolbar", c.toolbar.word(), [("Always Show", "always"), ("Show on Hover", "hover"), ("Hidden", "hidden")]))
         sub("Toolbar Buttons", move bar), gap()
         Item { title: "Pane Headers", on: c.pane_headers, msg: .Set { key: "pane_headers", val: if c.pane_headers { "false" } else { "true" }, text: false } }
         sub("Pane Buttons", button_items(u, settings.PANE_BUTTONS.to_vec()))

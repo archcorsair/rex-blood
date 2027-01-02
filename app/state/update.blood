@@ -963,6 +963,7 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
             if u.cfg.tabs.in_side() { u.sidebar_open = !u.sidebar_open } else { u.apply(.Set { key: "tabs", val: u.other_tabs().word(), text: true }) }
             u.dirty = true
         }
+        .RevealToolbar => { u.close_overlay(); u.reveal_bar() }
         .ToggleTabLayout => { u.sidebar_open = true; u.apply(.Set { key: "tabs", val: u.other_tabs().word(), text: true }) }
         .BiggerText | .SmallerText | .ResetText => if u.pane_ix(host, block) is .Some(_) {
             let now = text_pt(u.own_text, u.cfg, host, block)

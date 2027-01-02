@@ -62,6 +62,8 @@ pub struct Moves {
     up: Spring = Spring.still(model.Rect {})
     /// From the window's edge to the panes, where the sidebar shows while it is on its way in or out.
     side: Spring = Spring.still(model.Rect {})
+    /// How much of the toolbar shows, as `at.x`.
+    bar: Spring = Spring.still(model.Rect {})
     /// The middle of what is dragged, a little behind the pointer.
     chip: Option<(f32, f32)> = .None
     last_ns: u64 = 0
@@ -132,6 +134,11 @@ fn Ui.tick_motion(mut u: Ui, now: u64) {
     next.side = Spring.still(edge)
     if !jump { next.side = (Spring { to: edge, ..old.side }).step(secs) }
     if !next.side.rests() { next.on = true }
+    let bar = model.Rect { x: if u.bar_there() { BAR_H } else { 0.0 } }
+    next.bar = Spring.still(bar)
+    // Unlike the panes, it goes on when another tab comes: a click on one often brought it.
+    if !still && old.w > 0.0 { next.bar = (Spring { to: bar, ..old.bar }).step(secs) }
+    if !next.bar.rests() { next.on = true }
     let up = model.Rect { x: u.tray_room() }
     next.up = Spring.still(up)
     if !jump { next.up = (Spring { to: up, ..old.up }).step(secs) }
@@ -157,6 +164,12 @@ fn Ui.side_edge(u: Ui) -> f32 {
     // Before the first tick, nothing moves.
     if u.side_shown() && (u.motion.side.rests() || u.motion.w == 0.0) { u.side_w() } else if u.motion.side.rests() { 0.0 } else { u.motion.side.at.x }
 }
+
+/// How much of the toolbar shows.
+fn Ui.bar_edge(u: Ui) -> f32 { if u.motion.bar.rests() { if u.bar_there() { BAR_H } else { 0.0 } } else { u.motion.bar.at.x } }
+
+/// Whether the toolbar is over the panes, also on its way in and out.
+fn Ui.bar_floats(u: Ui) -> bool { u.bar_hides() || !u.motion.bar.rests() }
 
 /// Where what is being dragged would go, or nothing.
 fn Ui.mark_place(u: Ui) -> model.Rect {

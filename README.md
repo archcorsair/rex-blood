@@ -227,6 +227,7 @@ Shortcuts based off the official Windows app, except where Linux uses the keys f
 | Alt+N | New window |
 | Ctrl+Shift+N, Alt+K | New session, change session. A name typed into the list can become a new session |
 | Alt+/, Alt+. | Toggle the sidebar, show what programs do in it |
+| Alt+T | Show a hidden toolbar for a moment |
 | Ctrl+1, Ctrl+2, Ctrl+3 | In the open list: sessions, panes, activity |
 | Ctrl+J, Ctrl+K | Move down and up in any list, like the arrow keys |
 | Ctrl+Alt+U | Mark the tab as unread, to come back to it later. The next visit clears the mark |
@@ -252,8 +253,8 @@ ends the selection
 Panes, tabs and sessions move when you drag them, a pane by its header. Dropped near an edge of another pane it goes beside
 that one, and in the middle the two change places. A floating pane goes where you drop it. Hold `Ctrl` to put it back beside
 another pane. The gaps between panes, the edges of a floating pane and the sidebar's edge can be dragged too. Where gaps meet, a
-drag resizes in both directions. With the sidebar hidden or the tabs at the bottom, the empty part of the headers along the
-top moves the window
+drag resizes in both directions. With the sidebar or the toolbar hidden, or the tabs at the bottom, the empty part of the headers
+along the top moves the window
 
 Drop a tab or a pane outside the window and it opens in a window of its own. `Move Tab to New Window` in the tab's menu does the
 same. That window lists only its tab and the ones you open in it. The tab stays in its session, so closing the window closes
@@ -378,6 +379,7 @@ Settings are kept in `~/.config/rex-blood/config.toml`. You can also edit that f
 
 ```toml
 tabs = "sidebar"            # or "right_sidebar", "top", "bottom"
+toolbar = "always"          # with tabs at the top or bottom; or "hover", "hidden"
 appearance = "auto"         # follows the desktop; or "light", "dark"
 dark_theme = "Tokyo Night"
 light_theme = "Default"

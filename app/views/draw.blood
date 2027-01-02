@@ -32,7 +32,8 @@ priv fn draw_window(u: Ui, mut v: ui.View<Msg>) {
 
 /// The window without what lies over it.
 priv fn draw_app(u: Ui, mut v: ui.View<Msg>) {
-    if u.bare() {} else if !u.cfg.tabs.in_side() { draw_toolbar(u, mut v) } else if u.side_edge() > 0.0 { draw_sidebar(u, mut v) }
+    let bar = !u.bare() && !u.cfg.tabs.in_side()
+    if bar && !u.bar_floats() { draw_toolbar(u, mut v) } else if u.cfg.tabs.in_side() && !u.bare() && u.side_edge() > 0.0 { draw_sidebar(u, mut v) }
     draw_panes(u, mut v)
     draw_melt(u, mut v)
     if !(u.cfg.tabs is .Top) { draw_lead(u, mut v) }
@@ -40,6 +41,7 @@ priv fn draw_app(u: Ui, mut v: ui.View<Msg>) {
     draw_tray(u, mut v)
     draw_guide(u, mut v)
     draw_keyhint(u, mut v)
+    if bar && u.bar_floats() && u.bar_edge() > 0.5 { draw_toolbar(u, mut v) }
     if u.card is .Some(c) { draw_card(u, mut v, c) }
 }
 

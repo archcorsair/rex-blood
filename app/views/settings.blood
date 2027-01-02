@@ -292,6 +292,7 @@ fn Ui.setting_choices(u: Ui, key: str) -> (str, Vec<(str, str)>) {
             if !all.any({ c => c.1 == now }) { all.push(("$now%", now.clone())) }
             (move now, move all)
         }
+        "toolbar" => (u.cfg.toolbar.word(), [("Always show", "always"), ("Show on hover", "hover"), ("Hidden", "hidden")])
         "confirm_close" => (match u.cfg.confirm_close { .Auto => "auto", .Always => "always", .Never => "never" }, [("Auto", "auto"), ("Always", "always"), ("Never", "never")])
         "clipboard_read" => (match u.cfg.clipboard_read { .Ask => "ask", .Allow => "allow", .Deny => "deny" }, [("Ask", "ask"), ("Allow", "allow"), ("Deny", "deny")])
         "closing_last_tab" => (match u.cfg.closing_last_tab { .CloseSession => "close_session", .KeepSession => "keep_session" }, [("Close session", "close_session"), ("Keep session", "keep_session")])
@@ -567,6 +568,16 @@ fn app_picture(u: Ui, mut v: ui.View<Msg>, which: settings.AppIcon, size: f32) {
     v.decorative()
 }
 
+priv fn toolbar_note(u: Ui) -> str {
+    if u.cfg.tabs.in_side() { return "Only with the tabs at the top or bottom" }
+    let keys = u.hint(.RevealToolbar)
+    match u.cfg.toolbar {
+        .Always => setting_row("toolbar").note
+        .Hover => "It slides in when the pointer is at the ${if u.cfg.tabs is .Bottom { "bottom" } else { "top" }} edge"
+        .Hidden => if keys.is_empty() { "Reveal Toolbar in the command palette shows it" } else { "$keys shows it for a moment" }
+    }
+}
+
 fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     let c = u.cfg.clone()
     let pw = std.f32.min(PICTURE_W, std.f32.floor((w - 12.0) / 3.0) - 20.0)
@@ -574,6 +585,7 @@ fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     pictures(u, mut v, "app_icon", match c.app_icon { .Sunset => "sunset", .Crimson => "crimson" }, [("Sunset", "sunset"), ("Crimson", "crimson")], w, p, 56.0, 56.0) { mut v, val => app_picture(u, mut v, if val == "sunset" { .Sunset } else { .Crimson }, 56.0) }
     let tw = std.f32.min(304.0, w - CARD_PAD * 2.0)
     setting(u, mut v, "tabs", w, p, tw) { mut v => segments(u, mut v, "tabs", c.tabs.word(), [("Top", "top"), ("Bottom", "bottom"), ("Left", "sidebar"), ("Right", "right_sidebar")], tw, p, [], [.TopBar, .BottomBar, .Sidebar, .RightSidebar]) }
+    choice_now(u, mut v, "toolbar", toolbar_note(u), w, p)
     choice(u, mut v, "zoom", w, p)
     let clear = c.window_transparency > 0.0
     let seen: str = if !clear || u.sees.window { setting_row("window_transparency").note } else if u.sees.reopen { "Shows once you restart Rex Blood" } else { "This desktop can't show it" }

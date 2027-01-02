@@ -68,7 +68,7 @@ fn Ui.on_empty_bar(u: Ui, scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
     if u.overlay is .Welcome { return y < BAR_H && !inside(scene, welcome_id().child("bar").child("wl").child("box"), x, y) && !inside(scene, welcome_id().child("bar").child("wr").child("box"), x, y) }
     let taken: Vec<ui.Id> = if u.geo().bar.contains(x, y) {
         [bar_part("wl"), bar_part("wr"), bar_part("menu"), bar_part("back"), bar_part("place"), bar_part("strip"), bar_part("acts")]
-    } else if u.cfg.tabs is .Top { return false } else {
+    } else if u.cfg.tabs is .Top && !u.bar_hides() { return false } else {
         let buttons = [root_id().child("wl").child("box"), root_id().child("wr").child("box"), lead_btn("menu"), lead_btn("toggle"), lead_btn("home")]
         if u.on_tabs(x, y) {
             if y >= BAR_H { return false }
@@ -103,7 +103,7 @@ fn Win.press_chrome(mut w: Win, mut u: Ui, ev: ui.engine.HostEvent) -> bool need
             if pane is .Some(p) { u.focus_pane(p.block) }
             let twice = ev.t_ns - w.bar_press_ns < DOUBLE_NS
             w.bar_press_ns = if twice { 0 } else { ev.t_ns }
-            if twice { w.sh.set_maximized(!w.state.maximized) } else { w.sh.begin_move() }
+            if twice { w.sh.set_maximized(!w.state.maximized) } else { u.peek.held = u.on_peek(x, y); w.sh.begin_move() }
         }
         // A pane's header has a menu of its own.
         .Right => pane is .None && w.sh.show_window_menu(x, y)

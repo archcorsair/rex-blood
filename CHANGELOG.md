@@ -21,6 +21,9 @@ What people who use the app notice. Each section becomes the text of its release
   - Drop them outside the window to open them in a new one together, or on another window to move them there
 - **Tabs at the bottom or on the right**
   - Put your tabs at the top, at the bottom, or in a sidebar on the left or right, in Settings under `Appearance`
+- **Hide the toolbar**
+  - Your panes get the whole window, and the toolbar slides in when the pointer is at the edge, in Settings under `Appearance`
+  - Or keep it hidden and press `Alt+T` to see it for a moment
 - **Filter hosts in the sidebar**
   - Pick which hosts you want to see with the filter button at the bottom, or right-click a host to show only that one
   - `Go to Tab` was behind that icon before, it's the magnifier next to it now

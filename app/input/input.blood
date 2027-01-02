@@ -79,7 +79,8 @@ fn chord_of(ev: ui.engine.HostEvent) -> Option<settings.Chord> {
 
 fn Ui.shortcut(u: Ui, ev: ui.engine.HostEvent) -> Option<settings.Action> {
     let .Some(c) = chord_of(ev) else { return .None }
-    if u.keys.find(c) is .Some(a) { return .Some(a) }
+    // The key for a hidden toolbar is the program's while there is none.
+    if u.keys.find(c) is .Some(a) { return if a is .RevealToolbar && !u.bar_hides() { .None } else { .Some(a) } }
     // On many layouts plus, and other signs, need Shift themselves.
     let letter = c.key >= 'a' && c.key <= 'z'
     if c.shift && c.key < settings.NAMED_BASE && !letter && (c.ctrl || c.alt || c.super_key) { return u.keys.find(settings.Chord { shift: false, ..c }) }
@@ -347,7 +348,7 @@ fn Ui.pane_behind(u: Ui, x: f32, y: f32, but: str) -> Option<model.PaneRect> {
 }
 
 pub fn Ui.divider_at(u: Ui, x: f32, y: f32) -> Option<model.Divider> {
-    if u.on_card(x, y) || u.on_cover() || (u.pane_at(x, y) is .Some(p) && p.floating) { return .None }
+    if u.on_card(x, y) || u.on_cover() || u.on_peek(x, y) || (u.pane_at(x, y) is .Some(p) && p.floating) { return .None }
     for d in u.placement().dividers { if near_divider(d, x, y, DIVIDER_SLOP, 0.0) { return .Some(d.clone()) } }
     .None
 }
@@ -398,6 +399,7 @@ fn Ui.on_move(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     let to = point_of(ev)
     u.px = to.0
     u.py = to.1
+    u.peek_at(to.0, to.1)
     // Desktops also send one when only what is under the pointer changed.
     if u.px != came_from || u.py != from_y { u.typed = false }
     // Coming in, or moving after another client took the size, says that the person is here now. A pointer

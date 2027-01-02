@@ -71,7 +71,7 @@ const SEQ_HINT_NS: u64 = 600_000_000
 const TO_LUA: str = "client.key.forward"
 
 /// What Rex's own apps call our actions.
-priv const REX_NAMES: [(str, settings.Action); 79] = [
+priv const REX_NAMES: [(str, settings.Action); 80] = [
     ("client.tab.new", .NewTab), ("client.tab.close", .CloseTab), ("client.tab.close_others", .CloseOtherTabs), ("client.tab.rename", .RenameTab)
     ("client.tab.next", .NextTab), ("client.tab.previous", .PreviousTab), ("client.tab.move.backward", .MoveTabLeft), ("client.tab.move.forward", .MoveTabRight)
     ("client.tab.move_to_next_session", .MoveTabToNextSession), ("client.tab.move_to_previous_session", .MoveTabToPreviousSession)
@@ -91,7 +91,7 @@ priv const REX_NAMES: [(str, settings.Action); 79] = [
     ("client.scroll.page_up", .PageUp), ("client.scroll.page_down", .PageDown), ("client.scroll.top", .ScrollTop), ("client.scroll.bottom", .ScrollBottom)
     ("client.prompt.previous", .PreviousPrompt), ("client.prompt.next", .NextPrompt)
     ("client.font.increase", .BiggerText), ("client.font.decrease", .SmallerText), ("client.font.reset", .ResetText)
-    ("client.sidebar.toggle", .ToggleSidebar), ("client.tab_style.toggle", .ToggleTabLayout), ("client.settings", .Settings)
+    ("client.sidebar.toggle", .ToggleSidebar), ("client.tab_style.toggle", .ToggleTabLayout), ("client.toolbar.reveal", .RevealToolbar), ("client.settings", .Settings)
     ("client.window.new", .NewWindow), ("client.window.close", .CloseWindow), ("client.window.fullscreen.toggle", .FullScreen)
     ("client.update.check", .CheckForUpdates), ("client.notice.dismiss", .DismissNotice), ("client.version.copy", .CopyVersionInfo), ("client.debug.copy", .CopyDebugInfo)
 ]
