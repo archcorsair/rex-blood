@@ -200,7 +200,7 @@ fn Ui.aim(mut u: Ui, scene: ui.Scene<Msg>, x: f32, y: f32) {
 fn Ui.float_to(u: Ui, c: Carry, x: f32, y: f32) -> Option<model.Rect> {
     let (_, b) = c.float?
     let area = u.geo().panes
-    if c.dock || (if u.side_shown() { x < area.x } else { y < area.y }) { return .None }
+    if c.dock || u.on_tabs(x, y) { return .None }
     let to = b
     to.x = std.f32.max(0.0, std.f32.min(b.x + (x - c.x) / std.f32.max(1.0, area.w), 1.0 - b.w))
     to.y = std.f32.max(0.0, std.f32.min(b.y + (y - c.y) / std.f32.max(1.0, area.h), 1.0 - b.h))
@@ -248,7 +248,7 @@ fn aim_tab(scene: ui.Scene<Msg>, u: Ui, c: Carry, x: f32, y: f32) -> (Drop, mode
         }
     }
     // The empty bar after the last tab.
-    if !side && y < BAR_H && c.host == u.m.host && !u.stays(c, u.m.session, "") && scene.rect_of(bar_part("strip")) is .Some(s) && x >= s.x + s.w {
+    if !side && u.on_tabs(x, y) && c.host == u.m.host && !u.stays(c, u.m.session, "") && scene.rect_of(bar_part("strip")) is .Some(s) && x >= s.x + s.w {
         return (.Slot { session: u.m.session.clone(), before: "" }, model.Rect.new(s.x + s.w - 3.0, s.y + 6.0, 2.0, s.h - 12.0))
     }
     let .Pane(own) = c.load else { return NO_DROP }
@@ -483,7 +483,7 @@ fn Ui.drag_scroll(u: Ui) -> f32 {
         if !r.contains(u.px, u.py) { return 0.0 }
         return if u.py < r.y + GAP + SCROLL_EDGE { -SCROLL_STEP } else if u.py > r.y + r.h - GAP - SCROLL_EDGE { SCROLL_STEP } else { 0.0 }
     }
-    if !u.dragging() || !u.side_shown() || u.gone_out() || u.px >= u.geo().side.w { return 0.0 }
+    if !u.dragging() || !u.side_shown() || u.gone_out() || !u.on_tabs(u.px, u.py) { return 0.0 }
     if u.py < BAR_H + SCROLL_EDGE { -SCROLL_STEP } else if u.py > u.h - 44.0 - SCROLL_EDGE { SCROLL_STEP } else { 0.0 }
 }
 

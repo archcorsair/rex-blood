@@ -3,7 +3,13 @@
 namespace settings
 
 @derive(Copy, Eq, Show)
-pub enum TabsAt { Top, Side }
+pub enum TabsAt { Top, Bottom, Side, Right }
+
+/// Whether they are in a sidebar, at the left or the right.
+pub fn TabsAt.in_side(t: TabsAt) -> bool { t is .Side | .Right }
+
+/// What the file calls it.
+pub fn TabsAt.word(t: TabsAt) -> str { match t { .Top => "top", .Bottom => "bottom", .Side => "sidebar", .Right => "right_sidebar" } }
 @derive(Copy, Eq, Show)
 pub enum Scheme { Auto, Light, Dark }
 @derive(Copy, Eq, Show)
@@ -264,7 +270,7 @@ pub fn secs_text(s: i64) -> str { if s == 0 { "off" } else if s % 60 == 0 { "${s
 /// Sets one top-level key. False when the name or value is wrong.
 pub fn set_key(mut c: Config, key: str, val: str) -> bool {
     match key {
-        "tabs" => { if val == "top" { c.tabs = .Top } else if val == "sidebar" { c.tabs = .Side } else { return false }; true }
+        "tabs" => { for t in [TabsAt.Top, .Bottom, .Side, .Right] { if val == t.word() { c.tabs = t; return true } }; false }
         "appearance" => { if val == "auto" { c.scheme = .Auto } else if val == "light" { c.scheme = .Light } else if val == "dark" { c.scheme = .Dark } else { return false }; true }
         "dark_theme" => set_theme(mut c.dark_theme, val)
         "light_theme" => set_theme(mut c.light_theme, val)

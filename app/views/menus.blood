@@ -251,7 +251,7 @@ fn customize(u: Ui) -> Vec<Item> {
     [
         Item { title: "Change Theme", msg: .SettingsAt(.Look) }, gap()
         sub("Color Scheme", choices("appearance", scheme, [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")]))
-        sub("Toolbar Layout", choices("tabs", if c.tabs is .Top { "top" } else { "sidebar" }, [("Tabs Across the Top", "top"), ("Tabs in a Sidebar", "sidebar")]))
+        sub("Toolbar Layout", choices("tabs", c.tabs.word(), [("Tabs Across the Top", "top"), ("Tabs Across the Bottom", "bottom"), ("Tabs in a Sidebar", "sidebar"), ("Tabs in a Right Sidebar", "right_sidebar")]))
         sub("Toolbar Buttons", move bar), gap()
         Item { title: "Pane Headers", on: c.pane_headers, msg: .Set { key: "pane_headers", val: if c.pane_headers { "false" } else { "true" }, text: false } }
         sub("Pane Buttons", button_items(u, settings.PANE_BUTTONS.to_vec()))
@@ -439,7 +439,10 @@ fn draw_menu(u: Ui, mut v: ui.View<Msg>, of: MenuFor, px: f32, py: f32, sel: i64
         // The choices of a setting end where its button does.
         let x = if level == 0 && of is .Choice(_) { let s = settings_rect(u); s.x + s.w - GAP - page_pad(u) - CARD_PAD + 4.0 - w } else if level == 0 { px - 8.0 } else if from_x + from_w + w > u.w - 6.0 { from_x - w + 3.0 } else { from_x + from_w - 3.0 }
         x = std.f32.round(std.f32.max(6.0, std.f32.min(x, u.w - w - 8.0)))
-        let y = std.f32.round(std.f32.max(6.0, std.f32.min(if level == 0 { py } else { from_y - 6.0 }, u.h - h - 8.0)))
+        // From a toolbar at the window's lower edge it goes up.
+        let bar = u.geo().bar
+        let up = !u.on_settings && bar.y > 0.0 && py >= bar.y
+        let y = std.f32.round(std.f32.max(6.0, std.f32.min(if level > 0 { from_y - 6.0 } else if up { bar.y - h } else { py }, u.h - h - 8.0)))
         raised(u, mut v, sheet_key(level), x, y, w, h, 10.0) { mut v =>
             if head > 0.0 { field_box(u, mut v, 6.0, 6.0, w - 14.0, 30.0, "Search", query, TEXT_PT, true) }
             at(mut v, "body", 0.0, head, w - 2.0, h - head - 2.0, ui.StyleId.none()) { mut v =>

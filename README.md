@@ -249,7 +249,8 @@ ends the selection
 Panes, tabs and sessions move when you drag them, a pane by its header. Dropped near an edge of another pane it goes beside
 that one, and in the middle the two change places. A floating pane goes where you drop it. Hold `Ctrl` to put it back beside
 another pane. The gaps between panes, the edges of a floating pane and the sidebar's edge can be dragged too. Where gaps meet, a
-drag resizes in both directions. With the sidebar hidden, the empty part of the headers along the top moves the window
+drag resizes in both directions. With the sidebar hidden or the tabs at the bottom, the empty part of the headers along the
+top moves the window
 
 Drop a tab or a pane outside the window and it opens in a window of its own. `Move Tab to New Window` in the tab's menu does the
 same. The tab stays in its session, so closing that window closes nothing in it. Your other windows mark the tab and show two
@@ -373,7 +374,7 @@ Settings are kept in `~/.config/rex-blood/config.toml`. You can also edit that f
 `Ctrl+F` in Settings searches all pages, and the command palette finds settings too
 
 ```toml
-tabs = "sidebar"            # or "top"
+tabs = "sidebar"            # or "right_sidebar", "top", "bottom"
 appearance = "auto"         # follows the desktop; or "light", "dark"
 dark_theme = "Tokyo Night"
 light_theme = "Default"

@@ -184,6 +184,8 @@ pub struct Ui {
     /// What other starts of the program asked for, and until when each waits for its host.
     pub errands: Vec<(Errand, Option<u64>)> = []
     pub sidebar_open: bool = true
+    /// Where the tabs were before they went into a sidebar, or out of one.
+    pub tabs_were: settings.TabsAt = .Top
     /// The sidebar shows what programs do, instead of sessions with their tabs.
     pub watching: bool = false
     /// Messages of working programs there, and when one of them moves next.
@@ -735,32 +737,49 @@ pub fn Ui.block(u: Ui, id: str) -> Option<view model.Block> {
 @derive(Copy)
 pub struct Geo { pub bar: model.Rect, pub side: model.Rect, pub panes: model.Rect }
 
-pub fn Ui.side_shown(u: Ui) -> bool { u.cfg.tabs is .Side && u.sidebar_open }
+pub fn Ui.side_shown(u: Ui) -> bool { u.cfg.tabs.in_side() && u.sidebar_open }
 
 /// Whether the sidebar has the tabs but is hidden. The panes fill the window then, and its two buttons are over them.
-pub fn Ui.side_hidden(u: Ui) -> bool { u.cfg.tabs is .Side && !u.sidebar_open }
+pub fn Ui.side_hidden(u: Ui) -> bool { u.cfg.tabs.in_side() && !u.sidebar_open }
+
+/// Where the tabs go when they leave the sidebar, or come back to it.
+fn Ui.other_tabs(u: Ui) -> settings.TabsAt { if u.tabs_were.in_side() != u.cfg.tabs.in_side() { u.tabs_were } else if u.cfg.tabs.in_side() { .Top } else { .Side } }
 
 /// The sidebar's width when it shows.
 pub fn Ui.side_w(u: Ui) -> f32 { std.f32.min(u.cfg.sidebar_width, std.f32.max(settings.SIDE_MIN, u.w * 0.5)) }
 
-/// The middle of the buttons along the window's top. In the sidebar layout they line up with the panes' headers.
-pub fn Ui.bar_mid(u: Ui) -> f32 { if u.cfg.tabs is .Side { GAP + HEAD_H / 2.0 } else { BAR_H / 2.0 } }
-/// Where the buttons at the window's upper left end: the window's own, the main menu and the one for the sidebar.
-pub fn Ui.lead_end(u: Ui) -> f32 { u.lead_x() + u.lead_w() }
-pub fn Ui.lead_x(u: Ui) -> f32 { 10.0 + (if u.chrome.client { win_buttons_w(u.chrome.left.len()) } else { 0.0 }) }
-
-/// How much of a pane's header those buttons take at its left.
-pub fn Ui.header_lead(u: Ui, r: model.Rect) -> f32 {
-    if !(u.cfg.tabs is .Side) || r.y >= CORNER_H { 0.0 } else { std.f32.max(0.0, std.f32.min(r.w, u.lead_end() - r.x)) }
+/// The middle of the buttons along the window's top. Without a toolbar there they line up with the panes' headers.
+pub fn Ui.bar_mid(u: Ui) -> f32 { if u.cfg.tabs is .Top { BAR_H / 2.0 } else { GAP + HEAD_H / 2.0 } }
+/// How wide the window's own buttons at its left and right are.
+priv fn Ui.own_w(u: Ui) -> (f32, f32) { if u.chrome.client { (win_buttons_w(u.chrome.left.len()), win_buttons_w(u.chrome.right.len())) } else { (0.0, 0.0) } }
+/// Where the buttons at the window's upper left end: its own, and on the sidebar's side the main menu and the one for the sidebar.
+pub fn Ui.lead_end(u: Ui) -> f32 {
+    let (own, _) = u.own_w()
+    match u.cfg.tabs { .Top => 0.0, .Side => 10.0 + own + u.lead_w(), .Bottom | .Right => if own > 0.0 { 8.0 + own } else { 0.0 } }
 }
+/// Where the main menu and the sidebar's button are.
+pub fn Ui.lead_x(u: Ui) -> f32 { let (left, right) = u.own_w(); if u.cfg.tabs is .Right { u.w - 10.0 - right - u.lead_w() } else { 10.0 + left } }
+
+/// How much of a pane's header the buttons at the left take.
+pub fn Ui.header_lead(u: Ui, r: model.Rect) -> f32 { if r.y >= CORNER_H { 0.0 } else { std.f32.max(0.0, std.f32.min(r.w, u.lead_end() - r.x)) } }
 
 /// Whether a point is on a corner where buttons are over the panes.
-pub fn Ui.on_corner(u: Ui, x: f32, y: f32) -> bool { y < CORNER_H && (x >= u.w - GAP - u.corner_w() || (u.side_hidden() && x < u.lead_end())) }
+pub fn Ui.on_corner(u: Ui, x: f32, y: f32) -> bool { y < CORNER_H && (x >= u.w - GAP - u.corner_w() || x < u.lead_end()) }
 
-/// How far the window buttons reach in from the panes' right edge when the tabs are in the sidebar, else 0.
-pub fn Ui.corner_w(u: Ui) -> f32 { if u.cfg.tabs is .Side && u.chrome.client && !u.chrome.right.is_empty() { win_buttons_w(u.chrome.right.len()) + 4.0 } else { 0.0 } }
+/// Whether a point, or the nearest one in the window, is on the toolbar or the sidebar.
+fn Ui.on_tabs(u: Ui, x: f32, y: f32) -> bool {
+    let g = u.geo()
+    let (near_x, near_y) = (std.f32.clamp(x, 0.0, std.f32.max(0.0, u.w - 1.0)), std.f32.clamp(y, 0.0, std.f32.max(0.0, u.h - 1.0)))
+    g.bar.contains(near_x, near_y) || g.side.contains(near_x, near_y)
+}
 
-/// How much of a pane's header the window buttons take.
+/// How far the buttons at the window's upper right reach in from the panes' right edge where there is no toolbar, else 0.
+pub fn Ui.corner_w(u: Ui) -> f32 {
+    let (_, own) = u.own_w()
+    match u.cfg.tabs { .Top => 0.0, .Right => u.w - GAP - u.lead_x(), .Side | .Bottom => if own > 0.0 { own + 4.0 } else { 0.0 } }
+}
+
+/// How much of a pane's header those buttons take.
 pub fn Ui.header_cut(u: Ui, r: model.Rect) -> f32 {
     let w = u.corner_w()
     if w == 0.0 || r.y >= CORNER_H { return 0.0 }
@@ -768,20 +787,23 @@ pub fn Ui.header_cut(u: Ui, r: model.Rect) -> f32 {
 }
 
 pub fn Ui.geo(u: Ui) -> Geo {
+    // Buttons over the panes share the row of their headers. Without headers they get a row of their own.
+    let over = match u.cfg.tabs { .Top => false, .Bottom => u.corner_w() > 0.0 || u.lead_end() > 0.0, .Side => u.side_hidden() || u.corner_w() > 0.0, .Right => u.side_hidden() || u.lead_end() > 0.0 }
+    let top = if over && !u.cfg.pane_headers { CORNER_H } else { GAP }
     if u.side_shown() {
         let sw = u.side_w()
-        // The window buttons share the pane headers' row. Without headers they get a row of their own.
-        let top = if u.corner_w() > 0.0 && !u.cfg.pane_headers { CORNER_H } else { GAP }
+        let right = u.cfg.tabs is .Right
         return Geo {
-            bar: model.Rect {}, side: model.Rect.new(0.0, 0.0, sw, u.h)
-            panes: model.Rect.new(sw, top, std.f32.max(0.0, u.w - sw - GAP), std.f32.max(0.0, u.h - top - GAP))
+            bar: model.Rect {}, side: model.Rect.new(if right { u.w - sw } else { 0.0 }, 0.0, sw, u.h)
+            panes: model.Rect.new(if right { GAP } else { sw }, top, std.f32.max(0.0, u.w - sw - GAP), std.f32.max(0.0, u.h - top - GAP))
         }
     }
-    if u.side_hidden() {
-        let top = if u.cfg.pane_headers { GAP } else { CORNER_H }
-        return Geo { bar: model.Rect {}, side: model.Rect {}, panes: model.Rect.new(GAP, top, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - top - GAP)) }
-    }
+    if u.side_hidden() { return Geo { bar: model.Rect {}, side: model.Rect {}, panes: model.Rect.new(GAP, top, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - top - GAP)) } }
     if u.bare() { return Geo { bar: model.Rect {}, side: model.Rect {}, panes: model.Rect.new(GAP, GAP, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - GAP * 2.0)) } }
+    if u.cfg.tabs is .Bottom {
+        let bar = std.f32.max(0.0, u.h - BAR_H)
+        return Geo { bar: model.Rect.new(0.0, bar, u.w, BAR_H), side: model.Rect {}, panes: model.Rect.new(GAP, top, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, bar - top)) }
+    }
     Geo {
         bar: model.Rect.new(0.0, 0.0, u.w, BAR_H), side: model.Rect {}
         panes: model.Rect.new(GAP, BAR_H, std.f32.max(0.0, u.w - GAP * 2.0), std.f32.max(0.0, u.h - BAR_H - GAP))

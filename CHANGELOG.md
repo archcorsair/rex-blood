@@ -19,6 +19,8 @@ What people who use the app notice. Each section becomes the text of its release
 - **Drag several tabs at once**
   - Select tabs with `Ctrl` or `Shift`, then drag one and the rest come along, also to another session
   - Drop them outside the window to open them in a new one together, or on another window to move them there
+- **Tabs at the bottom or on the right**
+  - Put your tabs at the top, at the bottom, or in a sidebar on the left or right, in Settings under `Appearance`
 - **Copy mode shortcuts**
   - Change the keys of copy mode in your `init.lua`
 

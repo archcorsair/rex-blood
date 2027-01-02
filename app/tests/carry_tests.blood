@@ -249,23 +249,25 @@ test "a pane dragged into another window goes beside a pane there, and the windo
 }
 
 test "a press on a button at the top of a tab's own window doesn't move the window" {
-    for (side, open) in [(true, true), (true, false), (false, true)] {
-        let r = Rig.open(side)
+    for (tabs, open) in [(settings.TabsAt.Side, true), (.Side, false), (.Right, true), (.Right, false), (.Top, true), (.Bottom, true)] {
+        let r = Rig.open(false)
         defer r.close()
+        r.u.cfg.tabs = tabs
         r.u.m.apart = .Some(model.Apart { host: "1", session: "harbor", own: "t1", want: "" })
         r.u.main_there = true
         r.u.sidebar_open = open
         r.settle()
         let seen: Vec<str> = []
         let moves: Vec<str> = []
-        for i in 0..(r.u.w / 8.0).to_u64() {
-            let x = i.to_f32() * 8.0
-            r.scene.input_with(mut r.u, .Move { x, y: 20.0 }, draw, on_msg)
-            let .Some(b) = r.scene.unseen_button(r.scene.hovered()) else { continue }
-            if r.u.on_empty_bar(r.scene, x, 20.0) { moves.push(b.0.clone()) }
+        let empty: u64 = 0
+        for i in 0..(r.u.w / 8.0).to_u64() * 2 {
+            let (x, y): (f32, f32) = ((i / 2).to_f32() * 8.0, if i % 2 == 0 { 20.0 } else { r.u.h - 20.0 })
+            r.scene.input_with(mut r.u, .Move { x, y }, draw, on_msg)
+            let .Some(b) = r.scene.unseen_button(r.scene.hovered()) else { if r.u.on_empty_bar(r.scene, x, y) { empty += 1 }; continue }
+            if r.u.on_empty_bar(r.scene, x, y) { moves.push(b.0.clone()) }
             if !seen.contains(b.0) { seen.push(b.0.clone()) }
         }
-        assert moves == []
+        assert moves == [] && empty > 2
         assert seen.contains("Restore to Main Window") && seen.len() > 8
     }
 }
@@ -310,6 +312,40 @@ test "a session dragged by its heading changes places, and the tab bar takes tab
     let .Some(end) = q.scene.rect_of(strip_tab(3)) else { assert false; return }
     q.drag(q.header("a3"), (end.x + end.w + 20.0, end.y + 10.0))
     assert q.layout("harbor") == "a6, a1 a2, a4 a5, a7, a3"
+}
+
+test "a sidebar at the right and a toolbar at the bottom take what is dragged there, and the layout's shortcut comes back to them" {
+    let r = Rig.open(true)
+    defer r.close()
+    r.u.cfg.tabs = .Right
+    r.settle()
+    let at = r.row("t:1:t1", 0.5)
+    r.drag(at, (at.0, at.1 + SIDE_ROW * 1.1))
+    assert r.layout("harbor") == "a4 a5, a1 a2 a3, a6, a7"
+    r.u.lift = .None
+    r.settle()
+    r.drag(r.header("a3"), r.row("t:1:t4", 0.9))
+    assert r.layout("harbor") == "a4 a5, a1 a2, a6, a7, a3"
+    let edge = r.u.geo().side.x
+    r.drag((edge + 3.0, 400.0), (edge - 47.0, 400.0))
+    assert r.u.cfg.sidebar_width == 297.0 && r.u.geo().panes.x == GAP
+    r.u.apply(.Do(.ToggleTabLayout))
+    assert r.u.cfg.tabs is .Top
+    r.u.apply(.Do(.ToggleTabLayout))
+    assert r.u.cfg.tabs is .Right
+
+    let q = Rig.open(false)
+    defer q.close()
+    q.u.cfg.tabs = .Bottom
+    q.settle()
+    let (.Some(a), .Some(c)) = (q.scene.rect_of(strip_tab(0)), q.scene.rect_of(strip_tab(2))) else { assert false; return }
+    assert a.y > q.u.h - BAR_H
+    q.drag((c.x + 40.0, c.y + 10.0), (a.x + 10.0, a.y + 10.0))
+    assert q.layout("harbor") == "a6, a1 a2 a3, a4 a5, a7"
+    q.u.apply(.Do(.ToggleSidebar))
+    assert q.u.side_shown() && q.u.cfg.tabs is .Side
+    q.u.apply(.Do(.ToggleTabLayout))
+    assert q.u.cfg.tabs is .Bottom
 }
 
 test "a tab dragged in the sidebar takes the place it has passed the middle of, and its row lands there" {

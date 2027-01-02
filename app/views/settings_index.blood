@@ -16,7 +16,7 @@ pub struct SettingRow {
 const SETTING_ROWS: [SettingRow; 78] = [
     SettingRow { page: .Look, key: "appearance", name: "Color scheme", note: "Auto follows the desktop", more: "light dark mode" }
     SettingRow { page: .Look, key: "app_icon", name: "App icon", note: "In the desktop's menu and taskbar", more: "sunset crimson" }
-    SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top sidebar vertical" }
+    SettingRow { page: .Look, group: "Window", key: "tabs", name: "Tabs", more: "top bottom left right sidebar vertical toolbar" }
     SettingRow { page: .Look, group: "Window", key: "zoom", name: "Zoom", note: "Size of everything in the window, terminals too", more: "interface scale bigger larger smaller percent" }
     SettingRow { page: .Look, group: "Window", key: "window_transparency", name: "Window transparency", note: "Let the desktop show through the window and its panes", more: "transparent background opacity see through translucent alpha" }
     SettingRow { page: .Look, group: "Window", key: "background_blur", name: "Background blur", note: "Blur what shows through the window", more: "frosted transparency behind" }

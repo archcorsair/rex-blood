@@ -60,7 +60,7 @@ pub struct Moves {
     tray: Vec<Tucked> = []
     /// How far up the tray moves what else is in its corner, as `at.x`.
     up: Spring = Spring.still(model.Rect {})
-    /// The panes' left edge, up to which the sidebar shows while it is on its way in or out.
+    /// From the window's edge to the panes, where the sidebar shows while it is on its way in or out.
     side: Spring = Spring.still(model.Rect {})
     /// The middle of what is dragged, a little behind the pointer.
     chip: Option<(f32, f32)> = .None
@@ -127,7 +127,8 @@ fn Ui.tick_motion(mut u: Ui, now: u64) {
         }
         if !next.gone.is_empty() { next.on = true }
     }
-    let edge = model.Rect { x: u.geo().panes.x }
+    let g = u.geo().panes
+    let edge = model.Rect { x: if u.cfg.tabs is .Right { u.w - g.x - g.w } else { g.x } }
     next.side = Spring.still(edge)
     if !jump { next.side = (Spring { to: edge, ..old.side }).step(secs) }
     if !next.side.rests() { next.on = true }

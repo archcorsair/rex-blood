@@ -428,12 +428,17 @@ fn Ui.on_move(mut u: Ui, ev: ui.engine.HostEvent) -> bool {
     !on_terminal || was
 }
 
-/// Whether a point is on the sidebar's right edge, which can be dragged.
-fn Ui.on_side_edge(u: Ui, x: f32, y: f32) -> bool { u.side_shown() && std.f32.abs(x - u.geo().side.w) <= DIVIDER_SLOP + 1.0 && !u.on_card(x, y) && !u.on_cover() }
+/// Whether a point is on the sidebar's edge beside the panes, which can be dragged. One at the right leaves the scrollbar of the pane
+/// beside it alone.
+fn Ui.on_side_edge(u: Ui, x: f32, y: f32) -> bool {
+    let s = u.geo().side
+    let edge = if u.cfg.tabs is .Right { s.x + DIVIDER_SLOP + 1.0 } else { s.w }
+    u.side_shown() && std.f32.abs(x - edge) <= DIVIDER_SLOP + 1.0 && !u.on_card(x, y) && !u.on_cover()
+}
 
 /// Makes the sidebar as wide as the pointer says.
 fn Ui.size_side(mut u: Ui) {
-    let w = std.f32.round(std.f32.max(settings.SIDE_MIN, std.f32.min(u.px, std.f32.min(settings.SIDE_MAX, u.w * 0.5))))
+    let w = std.f32.round(std.f32.max(settings.SIDE_MIN, std.f32.min(if u.cfg.tabs is .Right { u.w - u.px } else { u.px }, std.f32.min(settings.SIDE_MAX, u.w * 0.5))))
     if w != u.cfg.sidebar_width { u.cfg.sidebar_width = w; u.dirty = true }
 }
 

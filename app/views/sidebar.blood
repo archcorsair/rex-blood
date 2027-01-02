@@ -1,4 +1,4 @@
-/// Hosts, sessions and tabs down the side, instead of the top bar.
+/// Hosts, sessions and tabs down the left or right side, instead of the toolbar.
 namespace app
 
 const SIDE_ROW: f32 = 34.0
@@ -17,20 +17,30 @@ const SIDE_FOOT: f32 = 44.0
 fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
     let w = u.side_w()
     let look = quiet(u.pal)
-    at(mut v, "side", 0.0, 0.0, u.side_edge(), u.h, v.style(ui.Style { clip_children: true })) { mut v => v.stack("in", ui.Box.fixed(w, u.h)) { mut v =>
-        let x = u.lead_end()
-        // A narrow sidebar keeps the ones people need most. The menu has them all.
-        let room = std.f32.max(0.0, w - x - 8.0)
-        let fit = ((room + ICON_GAP) / (ICON_BTN + ICON_GAP)).to_u64()
-        at(mut v, "top", x, u.bar_mid() - ICON_BTN / 2.0, room, ICON_BTN, ui.StyleId.none()) { mut v =>
-            v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center, justify: .End }) { mut v =>
-                // In a narrow sidebar the ones named last here go first.
-                let show: Vec<settings.Action> = []
-                for a in [settings.Action.NewTab, .Activity, .Commands, .SwitchSession] { if u.cfg.has_button(a) && show.len() < std.num.max<u64>(1, fit) { show.push(a) } }
-                if show.contains(.Activity) { activity_button(u, mut v, look) }
-                if show.contains(.Commands) { icon_button(mut v, "commands", .Command, "Command Palette", look, .Do(.Commands)) }
-                if show.contains(.SwitchSession) { icon_button(mut v, "sessions", .Sessions, "Change Session", look, .Do(.SwitchSession)) }
-                if show.contains(.NewTab) { icon_button(mut v, "new", .Plus, "New Tab", look, .Do(.NewTab)) }
+    let right = u.cfg.tabs is .Right
+    let edge = u.side_edge()
+    // At the right, where all the window's buttons are in it, the main menu and the sidebar's button are at its other end.
+    let taken = if right { u.w - u.lead_x() } else { u.lead_end() }
+    // A narrow sidebar keeps the ones people need most. The menu has them all.
+    let room = std.f32.max(0.0, w - taken - 8.0)
+    let fit = ((room + ICON_GAP) / (ICON_BTN + ICON_GAP)).to_u64()
+    if !right { fit = std.num.max<u64>(1, fit) }
+    // The ones named last here go first. At the right they go to the buttons under the list, while there is room.
+    let top: Vec<settings.Action> = []
+    let low: Vec<settings.Action> = []
+    let low_fit = ((w - 18.0 + ICON_GAP) / (ICON_BTN + ICON_GAP)).to_u64()
+    let back = u.cfg.back_buttons && low_fit >= 5
+    let low_used: u64 = if back { 5 } else { 3 }
+    for a in [settings.Action.NewTab, .Activity, .Commands, .SwitchSession] {
+        if !u.cfg.has_button(a) { continue }
+        if top.len() < fit { top.push(a) } else if right && low_used + low.len() < low_fit { low.push(a) }
+    }
+    let box = ui.Box { w: .Fixed { pt: edge }, h: .Fixed { pt: u.h }, justify: if right { .End } else { .Start }, style: v.style(ui.Style { clip_children: true }) }
+    v.col("side", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: if right { u.w - edge } else { 0.0 }, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => v.row("box", box) { mut v => v.stack("in", ui.Box.fixed(w, u.h)) { mut v =>
+        at(mut v, "top", if right { 8.0 } else { taken }, u.bar_mid() - ICON_BTN / 2.0, room, ICON_BTN, ui.StyleId.none()) { mut v =>
+            v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center, justify: if right { .Start } else { .End } }) { mut v =>
+                let order: Vec<settings.Action> = if right { [.NewTab, .Activity, .Commands, .SwitchSession] } else { [.Activity, .Commands, .SwitchSession, .NewTab] }
+                for a in order { if top.contains(a) { side_action(u, mut v, a, look) } }
             }
         }
         v.col("list_pad", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: BAR_H, right: 0.0, bottom: SIDE_FOOT } }) { mut v =>
@@ -56,33 +66,49 @@ fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
         at(mut v, "foot", 10.0, u.h - 37.0, w - 18.0, ICON_BTN, ui.StyleId.none()) { mut v =>
             v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center }) { mut v =>
                 icon_button(mut v, "filter", .Filter, "Go to Tab", look, .Do(.GoToTab))
-                if u.cfg.back_buttons && w - 18.0 >= ICON_BTN * 5.0 + ICON_GAP * 4.0 { back_buttons(u, mut v) }
+                for a in low { side_action(u, mut v, a, look) }
+                if back { back_buttons(u, mut v) }
                 v.spacer("s", .Fill, .Fixed { pt: 1.0 })
                 icon_button(mut v, "ns", .AddSession, "New Session", look, .Do(.NewSession))
                 icon_button(mut v, "nh", .AddHost, "Add Host", look, .Do(.AddHost))
             }
         }
-    } }
+    } } }
+}
+
+priv fn side_action(u: Ui, mut v: ui.View<Msg>, a: settings.Action, look: IconLook) {
+    match a {
+        .Activity => activity_button(u, mut v, look)
+        .Commands => icon_button(mut v, "commands", .Command, "Command Palette", look, .Do(.Commands))
+        .SwitchSession => icon_button(mut v, "sessions", .Sessions, "Change Session", look, .Do(.SwitchSession))
+        _ => icon_button(mut v, "new", .Plus, "New Tab", look, .Do(.NewTab))
+    }
 }
 
 const LEAD_W: f32 = 65.0
 /// With room for the way back of a tab in its own window, whether there is a main window now or not.
 fn Ui.lead_w(u: Ui) -> f32 { if u.in_own() { LEAD_W + ICON_GAP + ICON_BTN } else { LEAD_W } }
 
-/// The buttons at the window's upper left, in the same place whether the sidebar shows or not.
+/// The buttons at the window's upper corner, in the same place whether the sidebar shows or not. The sidebar's own are in the other
+/// order at the right, and with a toolbar at the lower edge only the window's are here.
 fn draw_lead(u: Ui, mut v: ui.View<Msg>) {
-    if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left) }
+    let right = u.cfg.tabs is .Right
+    if u.chrome.client {
+        win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left)
+        if right { win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.bar_mid(), u.chrome.right) }
+    }
+    if !u.cfg.tabs.in_side() { return }
     let look = quiet(u.pal)
     at(mut v, "lead", u.lead_x(), u.bar_mid() - ICON_BTN / 2.0, u.lead_w(), ICON_BTN, ui.StyleId.none()) { mut v =>
-        v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center }) { mut v =>
-            menu_button(mut v, look)
+        v.row("r", ui.Box { w: .Fill, h: .Fill, gap: ICON_GAP, align: .Center, justify: if right { .End } else { .Start } }) { mut v =>
+            if right { home_button(u, mut v, look) } else { menu_button(mut v, look) }
             // The activity button's dot is here while that one is out of sight.
             let news = if u.side_shown() { model.Activity.Idle } else { u.latest() }
             v.stack("toggle", ui.Box.fixed(look.box, look.box)) { mut v =>
-                icon_button(mut v, "b", .Sidebar, news_label(news, if u.side_shown() { "Hide Sidebar" } else { "Show Sidebar" }), look, .Do(.ToggleSidebar))
+                icon_button(mut v, "b", if right { .RightSidebar } else { .Sidebar }, news_label(news, if u.side_shown() { "Hide Sidebar" } else { "Show Sidebar" }), look, .Do(.ToggleSidebar))
                 news_dot(u, mut v, news, look)
             }
-            home_button(u, mut v, look)
+            if right { menu_button(mut v, look) } else { home_button(u, mut v, look) }
         }
     }
 }

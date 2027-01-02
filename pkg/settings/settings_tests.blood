@@ -23,6 +23,7 @@ test "saving a setting keeps comments, order and tables" {
     let more = edit_key(src, "tabs", "sidebar", true)
     assert more == "# mine\nfont_size = 13 # small\ntabs = \"sidebar\"\n\n[keys]\nnew_tab = \"ctrl+shift+y\"\n"
     assert Config.parse(more).problems.is_empty()
+    for t in [TabsAt.Top, .Bottom, .Side, .Right] { assert Config.parse("tabs = \"${t.word()}\"").config.tabs == t }
     let odd = "a \"quoted\" \\ name"
     assert Config.parse(edit_key("", "font", odd, true)).config.font == odd
     assert Config.parse(edit_key(FIRST_CONFIG, "font_size", "14", false)).config.font_size == 14.0

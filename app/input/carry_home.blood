@@ -115,7 +115,7 @@ fn Ui.guest_over(mut u: Ui, mut scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
     let .Some(t) = u.coming.clone() else { return false }
     let blocks: Vec<str> = if u.tab_of(t.host, t.session, t.tab) is .Some(tab) { tab.blocks() } else { [] }
     if blocks.is_empty() || !(t.block.is_empty() || blocks.contains(t.block)) || !(u.overlay is .None) || (u.carry is .Some(_) && !u.has_guest()) { u.guest_left(); return false }
-    let on_bar = if u.side_shown() { x < u.geo().side.w } else { y < BAR_H }
+    let on_bar = u.on_tabs(x, y)
     // Over the panes, a tab with one pane is that pane. Of more there is no place for them, and several tabs stay tabs.
     let load: Load = if !t.block.is_empty() { .Pane(t.block.clone()) } else if !on_bar && blocks.len() == 1 && t.all.is_empty() { .Pane(blocks[0].clone()) } else { .Tab }
     let loose = load is .Tab && !on_bar

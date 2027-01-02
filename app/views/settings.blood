@@ -534,8 +534,8 @@ fn page_look(u: Ui, mut v: ui.View<Msg>, p: Palette, w: f32) {
     let pw = std.f32.min(PICTURE_W, std.f32.floor((w - 12.0) / 3.0) - 20.0)
     pictures(u, mut v, "appearance", match c.scheme { .Auto => "auto", .Light => "light", .Dark => "dark" }, [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")], w, p, pw, PICTURE_H) { mut v, val => scheme_picture(u, mut v, val, pw, p) }
     pictures(u, mut v, "app_icon", match c.app_icon { .Sunset => "sunset", .Crimson => "crimson" }, [("Sunset", "sunset"), ("Crimson", "crimson")], w, p, 56.0, 56.0) { mut v, val => app_picture(u, mut v, if val == "sunset" { .Sunset } else { .Crimson }, 56.0) }
-    let tw = std.f32.min(268.0, w - CARD_PAD * 2.0)
-    setting(u, mut v, "tabs", w, p, tw) { mut v => segments(u, mut v, "tabs", if c.tabs is .Top { "top" } else { "sidebar" }, [("Across the top", "top"), ("In a sidebar", "sidebar")], tw, p, [], [.TopBar, .Sidebar]) }
+    let tw = std.f32.min(304.0, w - CARD_PAD * 2.0)
+    setting(u, mut v, "tabs", w, p, tw) { mut v => segments(u, mut v, "tabs", c.tabs.word(), [("Top", "top"), ("Bottom", "bottom"), ("Left", "sidebar"), ("Right", "right_sidebar")], tw, p, [], [.TopBar, .BottomBar, .Sidebar, .RightSidebar]) }
     choice(u, mut v, "zoom", w, p)
     let clear = c.window_transparency > 0.0
     let seen: str = if !clear || u.sees.window { setting_row("window_transparency").note } else if u.sees.reopen { "Shows once you restart Rex Blood" } else { "This desktop can't show it" }

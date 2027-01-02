@@ -136,7 +136,7 @@ priv fn message(scene: ui.Scene<Msg>, target: Option<ui.authority.Target>) -> Op
 /// None is for what the tour leaves out.
 priv fn sight(u: Ui) -> Option<Sight> {
     let plain = settings.Config { tabs: u.cfg.tabs, scheme: u.cfg.scheme }
-    if u.cfg != plain || u.cfg.scheme is .Auto || (u.cfg.tabs is .Side && u.w < TOUR_SIDE_W) { return .None }
+    if u.cfg != plain || u.cfg.scheme is .Auto || u.cfg.tabs is .Bottom | .Right || (u.cfg.tabs is .Side && u.w < TOUR_SIDE_W) { return .None }
     if u.guide.list || u.guide.welcome || !u.toast.is_empty() || !u.muted.is_empty() || !u.folded.is_empty() || !u.settings_query.is_empty() || !u.lit_setting.is_empty() { return .None }
     let old = demo_state()
     // The same hosts, sessions and tabs as in the demo.

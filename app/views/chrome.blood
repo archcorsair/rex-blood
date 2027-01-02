@@ -66,27 +66,25 @@ fn gnome_buttons(text: str) -> (Vec<WinButton>, Vec<WinButton>) {
 /// Whether a point is on the empty part of the title bar.
 fn Ui.on_empty_bar(u: Ui, scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
     if u.overlay is .Welcome { return y < BAR_H && !inside(scene, welcome_id().child("bar").child("wl").child("box"), x, y) && !inside(scene, welcome_id().child("bar").child("wr").child("box"), x, y) }
-    let g = u.geo()
-    let taken: Vec<ui.Id> = if u.cfg.tabs is .Side {
+    let taken: Vec<ui.Id> = if u.geo().bar.contains(x, y) {
+        [bar_part("wl"), bar_part("wr"), bar_part("menu"), bar_part("back"), bar_part("place"), bar_part("strip"), bar_part("acts")]
+    } else if u.cfg.tabs is .Top { return false } else {
         let buttons = [root_id().child("wl").child("box"), root_id().child("wr").child("box"), lead_btn("menu"), lead_btn("toggle"), lead_btn("home")]
-        if u.side_hidden() {
-            // The headers along the window's top are its title bar, but for what they hold.
-            if y >= CORNER_H { return false }
-            if u.pane_at(x, y) is .Some(p) {
-                if p.floating || y >= p.rect.y + u.head_h() { return false }
-                buttons.push(title_id(p.block))
-                buttons.push(head_acts(p.block))
-            }
-        } else {
-            // Over the panes only what is around the window buttons is title bar.
-            if x >= g.side.w && (u.corner_w() == 0.0 || y >= CORNER_H || (u.cfg.pane_headers && x < u.w - GAP - u.corner_w())) { return false }
+        if u.on_tabs(x, y) {
             if y >= BAR_H { return false }
             for b in ["activity", "commands", "sessions", "new"] { buttons.push(side_btn(b)) }
+        } else if y >= CORNER_H { return false } else if u.side_shown() {
+            // Over the panes only what is around the window buttons is title bar.
+            let (left, right) = (u.cfg.tabs is .Right && x < u.lead_end(), u.cfg.tabs is .Side && u.corner_w() > 0.0 && x >= u.w - GAP - u.corner_w())
+            let any = if u.cfg.tabs is .Right { u.lead_end() > 0.0 } else { u.corner_w() > 0.0 }
+            if !any || (u.cfg.pane_headers && !left && !right) { return false }
+        } else if u.pane_at(x, y) is .Some(p) {
+            // The headers along the window's top are its title bar, but for what they hold.
+            if p.floating || y >= p.rect.y + u.head_h() { return false }
+            buttons.push(title_id(p.block))
+            buttons.push(head_acts(p.block))
         }
         buttons
-    } else {
-        if y >= BAR_H { return false }
-        [bar_part("wl"), bar_part("wr"), bar_part("menu"), bar_part("back"), bar_part("place"), bar_part("strip"), bar_part("acts")]
     }
     for id in taken { if inside(scene, id, x, y) { return false } }
     true

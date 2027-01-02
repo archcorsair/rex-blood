@@ -192,7 +192,7 @@ priv fn draw_welcome_text(u: Ui, mut v: ui.View<Msg>, p: Palette, left: f32) {
         }
         y += 26.0
         let c = u.cfg.clone()
-        piece(u, mut v, w, "tabs", 2.0, y, CONTROL_H) { mut v => welcome_choice(u, mut v, "Tabs", "tabs", if c.tabs is .Top { "top" } else { "sidebar" }, [("Top", "top"), ("Sidebar", "sidebar")], 176.0, p) }
+        piece(u, mut v, w, "tabs", 2.0, y, CONTROL_H) { mut v => welcome_choice(u, mut v, "Tabs", "tabs", c.tabs.word(), [("Top", "top"), ("Sidebar", "sidebar")], 176.0, p) }
         y += CONTROL_H + 12.0
         let scheme: str = match c.scheme { .Auto => "auto", .Light => "light", .Dark => "dark" }
         piece(u, mut v, w, "look", 2.5, y, CONTROL_H) { mut v => welcome_choice(u, mut v, "Appearance", "appearance", scheme, [("Auto", "auto"), ("Light", "light"), ("Dark", "dark")], 228.0, p) }
@@ -331,7 +331,7 @@ priv fn drawn(scene: ui.Scene<Msg>, id: ui.Id) -> Option<model.Rect> {
     if r.w < 1.0 || r.h < 1.0 { .None } else { .Some(model.Rect.new(r.x, r.y, r.w, r.h)) }
 }
 
-priv fn menu_place(u: Ui, scene: ui.Scene<Msg>) -> Option<model.Rect> { drawn(scene, if u.cfg.tabs is .Side { lead_btn("menu") } else { bar_part("menu") }) }
+priv fn menu_place(u: Ui, scene: ui.Scene<Msg>) -> Option<model.Rect> { drawn(scene, if u.cfg.tabs.in_side() { lead_btn("menu") } else { bar_part("menu") }) }
 
 /// Moves the list and the pointer on.
 fn guide_tick(mut u: Ui, scene: ui.Scene<Msg>, now: u64) {

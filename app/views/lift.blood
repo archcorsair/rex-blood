@@ -111,7 +111,7 @@ fn Ui.lift_row(mut u: Ui, scene: ui.Scene<Msg>, c: Carry) {
         rows.push(LiftRow { tab: t.clone(), home, off: Spring.still(model.Rect.new(0.0, at.y - r.y, 0.0, 0.0)) })
     }
     if rows.any({ x => x.home != from }) { from = apart_spot() }
-    let l = Lift { host: c.host.clone(), session: c.session.clone(), tab: c.tab.clone(), rows, hold_x: c.x - r.x, hold_y: c.y - r.y, to: from.clone(), rooms: [], from, left: if whole { r.x } else { SIDE_PAD } }
+    let l = Lift { host: c.host.clone(), session: c.session.clone(), tab: c.tab.clone(), rows, hold_x: c.x - r.x, hold_y: c.y - r.y, to: from.clone(), rooms: [], from, left: if whole { r.x } else { u.geo().side.x + SIDE_PAD } }
     for x in u.lift_rooms(l) { l.rooms.push(Room { at: x.0.clone(), spring: Spring.still(high(x.1)) }) }
     u.lift = .Some(l)
 }
@@ -180,10 +180,10 @@ priv fn aim_host(scene: ui.Scene<Msg>, u: Ui, l: Lift, x: f32, y: f32) -> RowSpo
 /// Where the row goes from this point: past every other whose middle its own has passed.
 fn aim_row(scene: ui.Scene<Msg>, u: Ui, l: Lift, x: f32, y: f32) -> RowSpot {
     if l.of_host() { return aim_host(scene, u, l, x, y) }
-    if l.tab.is_empty() { return if x >= u.geo().side.w { l.from.clone() } else { aim_session(scene, u, l, y) } }
+    if l.tab.is_empty() { return if !u.on_tabs(x, y) { l.from.clone() } else { aim_session(scene, u, l, y) } }
     let .Some(h) = u.m.host_ix(l.host) else { return l.from.clone() }
     let shown = u.m.hosts[h].sessions.filter({ s => u.m.lists_session(l.host, s) })
-    if x >= u.geo().side.w || shown.is_empty() { return l.from.clone() }
+    if !u.on_tabs(x, y) || shown.is_empty() { return l.from.clone() }
     let .Some(top) = scene.rect_of(session_row(l.host, shown[0].id)) else { return l.to.clone() }
     // The middle of every row as if this one took no room, and the place after it.
     let mids: Vec<f32> = []

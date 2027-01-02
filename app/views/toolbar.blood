@@ -1,4 +1,4 @@
-/// The top bar: the main menu, session and host, the tabs, three actions, and the window's own buttons. It is also
+/// The toolbar: the main menu, session and host, the tabs, three actions, and at the top the window's own buttons. It is also
 /// the title bar, so its empty parts drag the window.
 namespace app
 
@@ -24,8 +24,9 @@ const WIN_BTN: f32 = 30.0
 const BACK_W: f32 = 72.0
 
 fn bar_plan(u: Ui, place_w: f32) -> BarPlan {
-    let left = 8.0 + (if u.chrome.client { win_buttons_w(u.chrome.left.len()) } else { 0.0 })
-    let right = 8.0 + (if u.chrome.client { win_buttons_w(u.chrome.right.len()) } else { 0.0 })
+    let own = u.chrome.client && u.cfg.tabs is .Top
+    let left = 8.0 + (if own { win_buttons_w(u.chrome.left.len()) } else { 0.0 })
+    let right = 8.0 + (if own { win_buttons_w(u.chrome.right.len()) } else { 0.0 })
     let actions_x = u.w - right - actions_w(u)
     // They stay left of the session's name, whose width changes as they go from one to another. A window too narrow for two tabs with
     // text beside the longest name has none.
@@ -69,8 +70,11 @@ fn place_width(u: Ui, mut v: ui.View<Msg>) -> f32 {
 fn draw_toolbar(u: Ui, mut v: ui.View<Msg>) {
     let p = u.pal
     let plan = bar_plan(u, place_width(u, mut v))
-    v.stack("bar", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: BAR_H } }) { mut v =>
-        if u.chrome.client { win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left) }
+    let y = u.geo().bar.y
+    // At the window's lower edge the buttons of the window stay at its top.
+    let own = u.chrome.client && u.cfg.tabs is .Top
+    v.stack("bar", ui.Box { w: .Fixed { pt: u.w }, h: .Fixed { pt: y + BAR_H }, pad: ui.Insets { left: 0.0, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if own { win_buttons(u, mut v, "wl", 8.0, u.bar_mid(), u.chrome.left) }
         at(mut v, "menu", plan.menu_x, (BAR_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v => menu_button(mut v, quiet(p)) }
         if plan.back { at(mut v, "back", plan.menu_x + 36.0, (BAR_H - ICON_BTN) / 2.0, BACK_W - 8.0, ICON_BTN, ui.StyleId.none()) { mut v => v.row("r", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v => back_buttons(u, mut v) } } }
         if plan.place_w > 0.0 { at(mut v, "place", plan.place_x, 4.0, plan.place_w, BAR_H - 8.0, ui.StyleId.none()) { mut v => draw_place(u, mut v, plan.place_w) } }
@@ -79,7 +83,7 @@ fn draw_toolbar(u: Ui, mut v: ui.View<Msg>) {
             at(mut v, "strip", plan.strip_x, (BAR_H - TAB_H) / 2.0, plan.strip_w, TAB_H, st) { mut v => draw_strip(u, mut v, plan) }
         }
         at(mut v, "acts", plan.actions_x, (BAR_H - ICON_BTN) / 2.0, actions_w(u), ICON_BTN, ui.StyleId.none()) { mut v => draw_actions(u, mut v) }
-        if u.chrome.client { win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.bar_mid(), u.chrome.right) }
+        if own { win_buttons(u, mut v, "wr", u.w - 8.0 - u.chrome.right.len().to_f32() * WIN_BTN, u.bar_mid(), u.chrome.right) }
     }
 }
 
@@ -294,7 +298,7 @@ fn draw_actions(u: Ui, mut v: ui.View<Msg>) {
     }
 }
 
-/// The window buttons in the sidebar layout, in a corner cut out of the pane under them.
+/// The window buttons where no toolbar or sidebar has them, in a corner cut out of the pane under them.
 fn draw_corner(u: Ui, mut v: ui.View<Msg>) {
     let p = u.pal
     let w = u.corner_w()
