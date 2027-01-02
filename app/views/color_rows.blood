@@ -11,7 +11,12 @@ fn color_row(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, p: Palette, first: [(
     let wells_w = WELL * (first.len() + settings.NAMED_COLORS.len() + 1).to_f32()
     setting(u, mut v, key, w, p, wells_w) { mut v =>
         // Flush with the switches, or in a small window with the names over them. The room around a color isn't seen.
-        let dx: f32 = if w - wells_w < 150.0 { -5.0 } else { 5.0 }
+        wells(u, mut v, key, if w - wells_w < 150.0 { -5.0 } else { 5.0 }, p, first)
+    }
+}
+
+/// The colors of such a setting.
+fn wells(u: Ui, mut v: ui.View<Msg>, key: str, dx: f32, p: Palette, first: [(str, ui.Color, ui.Color)]) {
         let now = u.color_word(key)
         let name = setting_row(key).name
         for i in 0..first.len() {
@@ -25,7 +30,6 @@ fn color_row(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, p: Palette, first: [(
         let n = first.len() + settings.NAMED_COLORS.len()
         let own = now.starts_with("#")
         well(mut v, n, dx, "$name: Custom Color", false, if own { color_ink(now, p.dark) } else { p.pane }, p, .EditColor(key.clone()), if own { 23.0 } else { 16.0 })
-    }
 }
 
 /// One color. The one in use has a ring. `hues` is the size of the disc with all of them, for the color that isn't here yet, and

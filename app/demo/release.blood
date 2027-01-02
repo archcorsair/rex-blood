@@ -1,0 +1,458 @@
+/// Films of the real app for the text of a release, beside the drawings in `pictures.blood`: `--film DIR --take note-NAME`.
+namespace app
+
+/// A film: its name, the window's size, where the tabs are, and the tab it starts with.
+priv const TAKES: [(str, f32, f32, settings.TabsAt, str); 10] = [
+    ("paint", 720.0, 210.0, .Top, "t4"), ("drop", 720.0, 240.0, .Top, "t1"), ("draft", 720.0, 240.0, .Top, "t1"), ("code", 720.0, 240.0, .Top, "t1")
+    ("places", 900.0, 300.0, .Top, "t4"), ("hide", 900.0, 300.0, .Side, "t4"), ("hosts", 960.0, 320.0, .Side, "t4"), ("selection", 720.0, 240.0, .Top, "t4"), ("cursor", 720.0, 240.0, .Top, "t4")
+    ("badges", 600.0, 200.0, .Top, "t4")
+]
+
+fn take_of(take: str) -> Option<(f32, f32, settings.TabsAt, str)> {
+    for c in TAKES { if "note-${c.0}" == take { return .Some((c.1, c.2, c.3, c.4.clone())) } }
+    .None
+}
+
+/// The setting on the card below: 0 for none.
+fn card_of(take: str) -> u8 { match take { "note-places" => 1, "note-selection" => 2, "note-cursor" => 3, "note-badges" => 4, _ => 0 } }
+
+fn film_card(u: Ui, card: u8) -> model.Rect {
+    let (w, h): (f32, f32) = match card { 1 => (392.0, 46.0), 2 => (470.0, 46.0), 3 => (300.0, 46.0), _ => (430.0, 46.0) }
+    model.Rect.new(half_px((u.w - w) / 2.0), if card == 1 { half_px(u.h * 0.5) } else { u.h - h - 14.0 }, w, h)
+}
+
+/// The row of a setting over the window, as Settings has it.
+fn draw_film_card(u: Ui, mut v: ui.View<Msg>, card: u8) {
+    if card == 0 { return }
+    let p = on_sheet(u.pal)
+    let q = Palette { pane: p.sheet, ..p }
+    let r = film_card(u, card)
+    at(mut v, "fc", r.x, r.y, r.w, r.h, v.style(ui.Style { overlay: true, bg: .Some(p.sheet), radius: 12.0, border: .Some(p.sheet_edge), border_w: 1.0, shadow_blur: 18.0, shadow_dy: 5.0, shadow_alpha: if p.dark { 0.45 } else { 0.16 } })) { mut v =>
+        let name: str = match card { 1 => "Tabs", 2 => "Selection color", 3 => "Cursor effect", _ => "Waiting for you" }
+        at(mut v, "n", 14.0, 12.0, 150.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", name, "", 150.0, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.sheet) }
+        match card {
+            1 => at(mut v, "c", r.w - 318.0, 9.0, 304.0, CONTROL_H, ui.StyleId.none()) { mut v => segments(u, mut v, "tabs", u.cfg.tabs.word(), [("Top", "top"), ("Bottom", "bottom"), ("Left", "sidebar"), ("Right", "right_sidebar")], 304.0, q, [], [.TopBar, .BottomBar, .Sidebar, .RightSidebar]) }
+            2 => {
+                let t = terminal_theme(u.theme_for(p.dark))
+                let (bg, fg) = (ui.terminal.srgb_to_ui(t.bg, 1.0), ui.terminal.srgb_to_ui(t.fg, 1.0))
+                let plain = ui.Color.over_srgb(bg, ui.terminal.srgb_to_ui(t.selection_bg, 1.0), t.selection_alpha)
+                color_wells(u, mut v, "selection_color", r.w, q, [("theme", plain, plain), ("inverted", fg, bg)])
+            }
+            3 => at(mut v, "c", r.w - 132.0, 9.0, 120.0, CONTROL_H, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.sheet, p.text, 0.08)), corners: .Capsule })) { mut v => center(mut v, "m") { mut v => v.text_box("t", u.choice_word("cursor_effect"), .Fill, .Hug, middle_ink(mut v, TEXT_PT, ui.FACE_MEDIUM, p.text)) } }
+            _ => color_wells(u, mut v, "badge_waiting", r.w, q, [])
+        }
+    }
+}
+
+priv fn color_wells(u: Ui, mut v: ui.View<Msg>, key: str, w: f32, p: Palette, first: [(str, ui.Color, ui.Color)]) {
+    let n = first.len() + settings.NAMED_COLORS.len() + 1
+    at(mut v, "c", w - 14.0 - WELL * n.to_f32(), 10.0, WELL * n.to_f32(), WELL, ui.StyleId.none()) { mut v => wells(u, mut v, key, 5.0, p, first) }
+}
+
+/// A file on its way from a file manager.
+fn draw_carried_file(u: Ui, mut v: ui.View<Msg>, p: Ptr) {
+    let q = on_sheet(u.pal)
+    at(mut v, "carried", p.x + 10.0, p.y + 14.0, 124.0, 34.0, v.style(ui.Style { overlay: true, opacity: 0.94, bg: .Some(q.sheet), radius: 9.0, border: .Some(q.sheet_edge), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if q.dark { 0.45 } else { 0.16 } })) { mut v =>
+        at(mut v, "i", 10.0, 9.0, 15.0, 15.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Picture, 15.0, q.accent, 1.5) }
+        at(mut v, "n", 33.0, 7.0, 84.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", "berths.png", "", 84.0, TEXT_PT, ui.FACE_MEDIUM, q.text, q.text_2, q.sheet) }
+    }
+}
+
+/// Where color `i` is on the card.
+priv fn Film.well(f: Film, i: u64, first: u64) -> (f32, f32) {
+    let r = film_card(f.u, f.card)
+    (r.x + r.w - 14.0 - WELL * (first + settings.NAMED_COLORS.len() + 1 - i).to_f32() + 5.0 + WELL / 2.0, r.y + r.h / 2.0)
+}
+
+/// A click on the card, which the panes under it don't hear of.
+priv fn Film.tap(mut f: Film, move msg: Msg) needs { ui.WindowHost, ui.LinuxHost } {
+    f.down = true
+    for _ in 0..5 { f.frame() }
+    f.down = false
+    f.u.apply(move msg)
+    f.frame()
+}
+
+/// Leaves the tab on screen with one pane.
+priv fn Film.alone(mut f: Film, tab: str, block: str) {
+    for t in mut f.u.m.hosts[0].sessions[0].tabs { if t.id == tab { for b in t.blocks() { if b != block { take_out(mut t, b) } }; t.focused = block.clone() } }
+}
+
+priv fn Film.status(mut f: Film, block: str, state: model.Activity) {
+    for h in mut f.u.m.hosts { if h.blocks.get_cloned(block) is .Some(b) {
+        b.records = if state is .Idle { [] } else { [model.StatusRecord { state, app: b.process.clone(), msg: "", since: DEMO_NOW }] }
+        b.seen = false
+        h.blocks.insert(block.clone(), move b)
+    } }
+    f.u.dirty = true
+}
+
+fn Film.picture(mut f: Film, tab: str) needs { ui.WindowHost, ui.LinuxHost } {
+    f.u.active = true
+    f.u.claim = true
+    f.quiet = true
+    // Nothing is drawn until everything is in place.
+    f.first = 1_000_000
+    f.card = card_of(f.o.take)
+    f.u.m.hosts[0].sessions[0].active_tab = tab.clone()
+    f.alone("t1", "a1")
+    f.alone("t2", "a4")
+    f.u.dirty = true
+    match f.o.take {
+        "note-paint" => f.note_paint()
+        "note-drop" => f.note_drop()
+        "note-draft" => f.note_draft()
+        "note-code" => f.note_code()
+        "note-places" => f.note_places()
+        "note-hide" => f.note_hide()
+        "note-hosts" => f.note_hosts()
+        "note-selection" => f.note_selection()
+        "note-cursor" => f.note_cursor()
+        _ => f.note_badges()
+    }
+}
+
+/// Gets everything in place before the first picture.
+priv fn Film.ready(mut f: Film, x: f32, y: f32) needs { ui.WindowHost, ui.LinuxHost } {
+    let sized = fit_panes(mut f.u, f.now)
+    redraw(mut f.u, sized, f.now)
+    f.point(x, y)
+    f.rest(1.0)
+    f.first = f.n + 1
+}
+
+priv fn Film.no_bar(mut f: Film) { f.u.cfg.show_toolbar = false; f.u.bar_open = false }
+
+/// Strokes of the picture that the cursor paints: row, column and text.
+priv const STROKES: [(u64, u64, str); 38] = [
+    (1, 13, "\x1b[38;2;255;184;77;48;2;254;173;80m▀\x1b[0m")
+    (4, 29, "\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m")
+    (5, 29, "\x1b[0m█   \x1b[0m█\x1b[0m")
+    (6, 29, "\x1b[0m█\x1b[0m▀\x1b[0m█\x1b[0m▀\x1b[0m")
+    (2, 12, "\x1b[0;38;2;251;152;87m▄\x1b[38;2;252;163;84;48;2;251;152;87m▀\x1b[0;38;2;251;152;87m▄\x1b[0m")
+    (7, 29, "\x1b[0m█  \x1b[0m▀\x1b[0m▄\x1b[0m")
+    (6, 35, "\x1b[0m█\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m█\x1b[0m")
+    (7, 35, "\x1b[0m▀\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m")
+    (3, 12, "\x1b[38;2;249;141;90;48;2;248;130;94m▀\x1b[38;2;249;141;90;48;2;248;130;94m▀\x1b[38;2;249;141;90;48;2;248;130;94m▀\x1b[0m")
+    (5, 36, "\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m")
+    (5, 41, "\x1b[0m▄   \x1b[0m▄\x1b[0m")
+    (7, 41, "\x1b[0m▄\x1b[0m▀ \x1b[0m▀\x1b[0m▄\x1b[0m")
+    (4, 10, "\x1b[0;38;2;245;109;100m▄\x1b[38;2;246;120;97;48;2;245;109;100m▀\x1b[38;2;246;120;97;48;2;245;109;100m▀\x1b[38;2;246;120;97;48;2;245;109;100m▀\x1b[38;2;246;120;97;48;2;245;109;100m▀\x1b[38;2;246;120;97;48;2;245;109;100m▀\x1b[0;38;2;245;109;100m▄\x1b[0m")
+    (6, 42, "\x1b[0m▀\x1b[0m▄\x1b[0m▀\x1b[0m")
+    (4, 50, "\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m")
+    (5, 50, "\x1b[0m█   \x1b[0m█\x1b[0m")
+    (5, 8, "\x1b[0;38;2;242;88;107m▄\x1b[38;2;244;98;104;48;2;242;88;107m▀\x1b[38;2;244;98;104;48;2;242;88;107m▀\x1b[38;2;244;98;104;48;2;242;88;107m▀\x1b[38;2;244;98;104;48;2;242;88;107m▀\x1b[38;2;244;98;104;48;2;242;88;107m▀\x1b[38;2;244;98;104;48;2;242;88;107m▀\x1b[38;2;244;98;104;48;2;242;88;107m▀\x1b[38;2;244;98;104;48;2;242;88;107m▀\x1b[38;2;244;98;104;48;2;242;88;107m▀\x1b[0;38;2;242;88;107m▄\x1b[0m")
+    (6, 50, "\x1b[0m█\x1b[0m▀\x1b[0m▀\x1b[0m▀\x1b[0m▄\x1b[0m")
+    (7, 50, "\x1b[0m█\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m▀\x1b[0m")
+    (6, 7, "\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[38;2;241;77;110;48;2;233;71;118m▀\x1b[0m")
+    (4, 56, "\x1b[0m▄\x1b[0m▄\x1b[0m")
+    (7, 56, "\x1b[0m▄\x1b[0m█\x1b[0m▄\x1b[0m")
+    (5, 57, "\x1b[0m█\x1b[0m")
+    (7, 7, "\x1b[38;2;219;69;128;48;2;206;68;138m▀\x1b[38;2;219;69;128;48;2;206;68;138m▀\x1b[38;2;219;69;128;48;2;228;152;191m▀\x1b[38;2;235;153;185;48;2;228;152;191m▀\x1b[38;2;219;69;128;48;2;228;152;191m▀\x1b[38;2;219;69;128;48;2;206;68;138m▀\x1b[38;2;219;69;128;48;2;206;68;138m▀\x1b[38;2;219;69;128;48;2;206;68;138m▀\x1b[38;2;219;69;128;48;2;206;68;138m▀\x1b[38;2;219;69;128;48;2;206;68;138m▀\x1b[38;2;219;69;128;48;2;206;68;138m▀\x1b[38;2;219;69;128;48;2;206;68;138m▀\x1b[38;2;219;69;128;48;2;206;68;138m▀\x1b[0m")
+    (6, 57, "\x1b[0m█\x1b[0m")
+    (6, 60, "\x1b[0m█   \x1b[0m█\x1b[0m")
+    (7, 60, "\x1b[0m▀\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m▀\x1b[0m")
+    (8, 7, "\x1b[38;2;193;66;149;48;2;179;65;159m▀\x1b[38;2;193;66;149;48;2;179;65;159m▀\x1b[38;2;221;151;197;48;2;213;151;202m▀\x1b[38;2;221;151;197;48;2;213;151;202m▀\x1b[38;2;221;151;197;48;2;213;151;202m▀\x1b[38;2;193;66;149;48;2;179;65;159m▀\x1b[38;2;193;66;149;48;2;179;65;159m▀\x1b[38;2;193;66;149;48;2;179;65;159m▀\x1b[38;2;193;66;149;48;2;179;65;159m▀\x1b[38;2;193;66;149;48;2;179;65;159m▀\x1b[38;2;193;66;149;48;2;179;65;159m▀\x1b[38;2;193;66;149;48;2;179;65;159m▀\x1b[38;2;193;66;149;48;2;179;65;159m▀\x1b[0m")
+    (5, 61, "\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m")
+    (6, 66, "\x1b[0m█   \x1b[0m█\x1b[0m")
+    (7, 66, "\x1b[0m▀\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m▀\x1b[0m")
+    (9, 8, "\x1b[38;2;166;63;169;48;2;153;61;179m▀\x1b[38;2;166;63;169;48;2;153;61;179m▀\x1b[38;2;206;149;208;48;2;153;61;179m▀\x1b[38;2;166;63;169;48;2;153;61;179m▀\x1b[38;2;166;63;169;48;2;153;61;179m▀\x1b[38;2;166;63;169;48;2;153;61;179m▀\x1b[38;2;166;63;169;48;2;153;61;179m▀\x1b[38;2;166;63;169;48;2;153;61;179m▀\x1b[38;2;166;63;169;48;2;153;61;179m▀\x1b[38;2;166;63;169;48;2;153;61;179m▀\x1b[38;2;166;63;169;48;2;153;61;179m▀\x1b[0m")
+    (5, 67, "\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m")
+    (6, 72, "\x1b[0m█  \x1b[0m▀\x1b[0m█\x1b[0m")
+    (7, 72, "\x1b[0m▀\x1b[0m▄\x1b[0m▄\x1b[0m▄\x1b[0m█\x1b[0m")
+    (10, 9, "\x1b[0;38;2;139;60;190m▀\x1b[0;38;2;139;60;190m▀\x1b[38;2;139;60;190;48;2;126;58;200m▀\x1b[38;2;139;60;190;48;2;126;58;200m▀\x1b[38;2;139;60;190;48;2;126;58;200m▀\x1b[38;2;139;60;190;48;2;126;58;200m▀\x1b[38;2;139;60;190;48;2;126;58;200m▀\x1b[0;38;2;139;60;190m▀\x1b[0;38;2;139;60;190m▀\x1b[0m")
+    (5, 73, "\x1b[0m▄\x1b[0m▄ \x1b[0m█\x1b[0m")
+    (4, 76, "\x1b[0m▄\x1b[0m")
+]
+
+/// The cursor paints the app's drop and its name, with a rainbow behind it.
+priv fn Film.note_paint(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.no_bar()
+    f.hide = true
+    f.u.cfg.pane_headers = false
+    f.u.chrome.client = false
+    f.u.cfg.cursor_effect = .Rainbow
+    f.ready(10.0, 10.0)
+    f.write_to("a7", "\x1b[0m\x1b[2J\x1b[2 q\x1b[1;1H")
+    f.rest(0.6)
+    f.first = f.n + 1
+    f.rest(0.3)
+    for s in STROKES { f.write_to("a7", "\x1b[${s.0 + 1};${s.1 + 1}H${s.2}"); for _ in 0u64..7 { f.frame() } }
+    f.write_to("a7", "\x1b[12;2H")
+    f.rest(2.0)
+    for r in 0u64..12 { f.write_to("a7", "\x1b[${12 - r};1H\x1b[2K\x1b[${12 - r};${if r % 2 == 0 { 90u64 } else { 4 }}H"); for _ in 0u64..4 { f.frame() } }
+    f.write_to("a7", "\x1b[1;1H")
+    f.rest(0.6)
+}
+
+priv fn Film.box_open(mut f: Film, x: f32, y: f32) needs { ui.WindowHost, ui.LinuxHost } {
+    f.no_bar()
+    let sized = fit_panes(mut f.u, f.now)
+    redraw(mut f.u, sized, f.now)
+    f.point(x, y)
+    f.rest(0.4)
+    f.u.toggle_draft("a1")
+    f.rest(1.0)
+}
+
+priv fn Film.note_drop(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.box_open(700.0, 60.0)
+    f.carries = true
+    f.first = f.n + 1
+    f.rest(0.3)
+    f.go(400.0, 150.0, 0.9)
+    f.rest(0.35)
+    f.carries = false
+    f.u.drop_on = ""
+    f.u.add_files(0, ["/home/mira/Pictures/berths.png"])
+    f.rest(0.5)
+    f.go(560.0, 90.0, 0.5)
+    f.type("Use this map on the berths page")
+    f.rest(1.6)
+}
+
+priv fn Film.note_draft(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.box_open(560.0, 90.0)
+    f.type("Also test a boat that crosses midnight")
+    f.rest(0.5)
+    f.first = f.n + 1
+    f.rest(0.6)
+    f.go(506.0, 203.0, 0.7)
+    f.click()
+    f.rest(1.4)
+    f.go(562.0, 25.0, 0.7)
+    f.click()
+    f.rest(1.0)
+    f.go(560.0, 90.0, 0.7)
+    f.rest(0.5)
+}
+
+priv fn Film.note_code(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.box_open(560.0, 90.0)
+    f.hide = true
+    f.first = f.n + 1
+    f.rest(0.4)
+    let lines: [str; 3] = ["```js", "const tide = await fetchTide(\"harbor\")", "if (tide.warning) notify(tide.berth, 30) // minutes"]
+    for i in 0..3u64 { if i > 0 { f.key(ui.engine.HOST_KEY_ENTER, FILM_SHIFT) }; f.type(lines[i]); f.rest(0.15) }
+    f.rest(1.8)
+}
+
+priv fn Film.note_places(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    let r = film_card(f.u, f.card)
+    let (x, y) = (r.x + r.w - 318.0 + 2.0, r.y + r.h / 2.0)
+    f.ready(x + 37.0, y + 4.0)
+    f.rest(0.5)
+    let was: f32 = 0.0
+    for (i, val) in [(1u64, "bottom"), (2, "sidebar"), (3, "right_sidebar"), (0, "top")] {
+        f.go(x + 75.0 * (i.to_f32() + 0.5), y + 4.0, 0.5)
+        f.tap(.Turn { key: "tabs", val: val.clone(), text: true, from: was })
+        was = i.to_f32()
+        f.rest(1.1)
+    }
+}
+
+priv fn Film.note_hide(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.no_bar()
+    f.ready(520.0, 170.0)
+    f.rest(0.5)
+    for t in ["t3", "t4"] {
+        f.go(1.0, 130.0, 0.8)
+        f.rest(0.6)
+        f.go_id(tab_row("1", t), t, 0.5)
+        f.click()
+        f.rest(0.35)
+        f.go(520.0, 170.0, 0.7)
+        f.rest(1.1)
+    }
+}
+
+priv fn Film.note_hosts(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    // So few that all three are in sight.
+    f.u.folded = [("2", "api"), ("3", "infra")]
+    f.u.m.hosts[0].sessions[0].tabs.retain({ t => t.id == "t4" })
+    f.u.m.hosts[0].sessions.retain({ s => s.id == "harbor" })
+    f.ready(520.0, 200.0)
+    f.rest(0.6)
+    f.go(66.0, 301.0, 0.8)
+    f.click()
+    f.rest(0.6)
+    f.go(270.0, 210.0, 0.5)
+    f.click()
+    f.rest(0.5)
+    f.go(270.0, 174.0, 0.35)
+    f.click()
+    f.rest(0.6)
+    f.go(520.0, 200.0, 0.6)
+    f.click()
+    f.rest(1.5)
+}
+
+priv fn Film.note_selection(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.no_bar()
+    f.ready(600.0, 130.0)
+    f.rest(0.4)
+    f.go(90.0, 68.0, 0.7)
+    f.press()
+    f.go(330.0, 136.0, 0.9)
+    f.release()
+    f.rest(0.5)
+    for i in [7u64, 3, 1, 0] {
+        let (x, y) = f.well(i, 2)
+        f.go(x, y, 0.55)
+        f.tap(.Set { key: "selection_color", val: if i == 0 { "theme" } else if i == 1 { "inverted" } else { settings.NAMED_COLORS[i - 2].0.clone() }, text: true })
+        f.rest(0.8)
+    }
+    f.go(600.0, 130.0, 0.6)
+    f.click()
+    f.rest(0.5)
+}
+
+priv fn Film.note_cursor(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    f.no_bar()
+    f.hide = true
+    f.u.cfg.cursor_effect = .Smooth
+    f.ready(10.0, 10.0)
+    let places: [(u64, u64); 5] = [(3, 62), (7, 12), (2, 30), (8, 54), (5, 10)]
+    f.write_to("a7", "\x1b[5;10H")
+    f.rest(0.5)
+    f.first = f.n + 1
+    for e in [settings.CursorEffect.Smooth, .Trail, .Comet, .Rainbow] {
+        f.u.cfg.cursor_effect = e
+        f.u.dirty = true
+        for s in places { f.write_to("a7", "\x1b[${s.0};${s.1}H"); f.rest(0.42) }
+    }
+}
+
+priv fn Film.note_badges(mut f: Film) needs { ui.WindowHost, ui.LinuxHost } {
+    for b in ["a1", "a4", "a6", "a8"] { f.status(b, .Idle) }
+    f.ready(520.0, 110.0)
+    f.write_to("a7", "\x1b[2;12H")
+    f.rest(0.3)
+    f.first = f.n + 1
+    f.rest(0.6)
+    f.status("a4", .Blocked)
+    f.rest(0.7)
+    f.status("a6", .Error)
+    f.rest(0.7)
+    f.status("a1", .Done)
+    f.rest(0.8)
+    let own = settings.NAMED_COLORS.find_index({ c => c.0 == "orange" }) ?? 0
+    for i in [6u64, own] { let (x, y) = f.well(i, 0); f.go(x, y, 0.6); f.tap(.Set { key: "badge_waiting", val: settings.NAMED_COLORS[i].0.clone(), text: true }); f.rest(0.9) }
+    f.go(520.0, 110.0, 0.6)
+    for b in ["a1", "a4", "a6"] { f.status(b, .Idle) }
+    f.rest(0.5)
+}
+
+/// A tab's row in the small windows: its program, its name, and whether it is the one on screen or selected.
+priv fn note_row_of(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, tab: (str, str), state: RowState, seen: f32, p: Palette) {
+    // The tab on screen is only an outline while others are selected.
+    let bg = side_ground(p, if state is .Hot { .Plain } else { state })
+    at(mut v, key, x, y, w, SIDE_ROW, v.style(ui.Style { opacity: seen, corners: .Capsule, ..side_look(p, state is .On | .Hot, bg) })) { mut v =>
+        tile(mut v, "tile", 9.0, 7.5, TILE_W, TILE_H, badge(tab.0), tab.0, p, bg, 1.0)
+        at(mut v, "name", 40.0, 7.0, w - 50.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", tab.1, "", w - 50.0, TEXT_PT, if state is .On { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, p.text, p.text_2, bg) }
+    }
+}
+
+/// A window of the app with its tabs in a sidebar. Each has its height, from 0 to 1, and its state.
+priv fn note_window(mut v: ui.View<Msg>, key: str, r: model.Rect, tabs: [(str, str)], tall: [f32], states: [RowState], on: u64, k: f32, p: Palette) {
+    at(mut v, key, half_px(r.x), half_px(r.y), half_px(r.w), half_px(r.h), v.style(ui.Style { overlay: true, opacity: k, bg: .Some(p.ground), radius: WINDOW_R, border: .Some(p.rim), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.45 } else { 0.14 }, clip_children: true })) { mut v =>
+        let y: f32 = 10.0
+        for i in 0..tabs.len() {
+            if i + 1 < tabs.len() && states[i] is .Picked && states[i + 1] is .Picked && tall[i] > 0.99 { at(mut v, "one$i", 8.0, y + SIDE_ROW / 2.0, 158.0, SIDE_STEP, v.style(ui.Style { bg: .Some(side_ground(p, .Picked)) })) { mut v => v.decorative() } }
+            if tall[i] > 0.01 { note_row_of(mut v, "row$i", 8.0, y, 158.0, tabs[i], states[i], part(tall[i] * 2.0 - 1.0), p) }
+            y += SIDE_STEP * tall[i]
+        }
+        named_pane(mut v, "pane", model.Rect.new(174.0, 7.0, r.w - 183.0, r.h - 16.0), tabs[on].0, tabs[on].1, true, p) { mut v => small_lines(mut v, "l", 14.0, 42.0, r.w - 230.0, 9, 16.0, on * 2, p) }
+    }
+}
+
+/// Three tabs are selected and dragged out, and get a window together.
+fn note_several(u: Ui, mut v: ui.View<Msg>, t: f32, p: Palette) {
+    let tabs: [(str, str); 5] = [("claude", "Claude Code"), ("codex", "Codex"), ("vite", "Vite"), ("lazygit", "Lazygit"), ("nvim", "Neovim")]
+    let (a, b) = (model.Rect.new(18.0, 12.0, 336.0, 212.0), model.Rect.new(374.0, 12.0, 328.0, 212.0))
+    let up = settled(t - 3.0)
+    let gone = up
+    let states: [RowState; 5] = [if t > 1.15 && t < 4.65 { .Hot } else { .On }, if t > 1.15 { .Picked } else { .Plain }, .Plain, if t > 1.75 { .Picked } else { .Plain }, if t > 2.35 { .Picked } else { .Plain }]
+    note_window(mut v, "a", a, tabs[..], [1.0, 1.0 - gone, 1.0, 1.0 - gone, 1.0 - gone], states[..], 0, 1.0, p)
+    let m = way(t, [(0.0, 250.0, 150.0), (1.05, 120.0, 73.0), (1.65, 120.0, 145.0), (2.25, 120.0, 181.0), (4.3, 538.0, 118.0), (6.2, 600.0, 150.0), (8.3, 250.0, 150.0)], 0.5)
+    let drag = way(t, [(0.0, 120.0, 181.0), (4.3, 538.0, 118.0)], 1.25)
+    if t > 2.9 && t < 4.6 { m = drag }
+    let down = settled(t - 4.65)
+    if down > 0.0 {
+        let (cw, ch): (f32, f32) = (220.0, SIDE_ROW)
+        let c = model.Rect.new(538.0 - cw / 2.0, 118.0 - ch / 2.0, cw, ch)
+        note_window(mut v, "b", model.Rect.new(c.x + (b.x - c.x) * down, c.y + (b.y - c.y) * down, c.w + (b.w - c.w) * down, c.h + (b.h - c.h) * down), [("codex", "Codex"), ("lazygit", "Lazygit"), ("nvim", "Neovim")], [1.0, 1.0, 1.0], [RowState.On, .Plain, .Plain], 0, part(down * 3.0), p)
+    }
+    // What the app draws at the pointer.
+    let chip = part(up * 1.5) * (1.0 - part((t - 4.65) / 0.12))
+    if chip > 0.0 {
+        let programs: [str; 3] = ["codex", "lazygit", "nvim"]
+        let out = m.0 > a.x + a.w
+        let sub: str = if out { "in a new window" } else { "" }
+        let from = 9.0 + tiles_width(2) + 8.0
+        let room = line_width(mut v, "3 tabs", TEXT_PT, ui.FACE_MEDIUM) + (if out { 6.0 + line_width(mut v, sub, TEXT_PT, ui.FACE_REGULAR) } else { 0.0 })
+        let w = from + room + 14.0
+        at(mut v, "chip", half_px(m.0 - w / 2.0), half_px(m.1 - SIDE_ROW / 2.0), w, SIDE_ROW, v.style(ui.Style { overlay: true, opacity: chip, bg: .Some(p.raised), corners: .Capsule, border: .Some(p.raised_edge), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.45 } else { 0.2 } })) { mut v =>
+            at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0, tiles_width(2) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs[..], .Idle, p, p.raised) }
+            at(mut v, "t", from, 7.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", "3 tabs", sub, room, TEXT_PT, ui.FACE_MEDIUM, p.text, p.text_2, p.raised) }
+        }
+    }
+    let ctrl = between_times(t, 0.75, 2.6, 0.12)
+    if t < 3.2 { at(mut v, "keys", 0.0, 0.0, NOTE_W, 240.0, v.style(ui.Style { overlay: true, opacity: 1.0 - part((t - 2.8) / 0.3) })) { mut v => let _ = keycap(mut v, 520.0, 100.0, "Ctrl", ctrl, p) } }
+    let held = std.f32.max(std.f32.max(between_times(t, 1.1, 1.25, 0.08), between_times(t, 1.7, 1.85, 0.08)), std.f32.max(between_times(t, 2.3, 2.45, 0.08), between_times(t, 2.8, 4.6, 0.1)))
+    hand(u, mut v, m, held)
+}
+
+/// The icon in the desktop's panel gets a badge, and its menu opens the tab that waits.
+fn note_tray(u: Ui, mut v: ui.View<Msg>, t: f32, p: Palette) {
+    let bar: f32 = 34.0
+    let (ix, iy): (f32, f32) = (566.0, 240.0 - bar / 2.0)
+    // The window that it brings up.
+    let win = settled(t - 4.35)
+    if win > 0.0 {
+        let r = model.Rect.new(40.0, 14.0, 440.0, 178.0)
+        let k = 0.94 + 0.06 * win
+        at(mut v, "win", half_px(r.x + r.w * (1.0 - k) / 2.0), half_px(r.y + r.h * (1.0 - k) / 2.0), half_px(r.w * k), half_px(r.h * k), v.style(ui.Style { overlay: true, opacity: part(win * 1.5), bg: .Some(p.ground), radius: WINDOW_R, border: .Some(p.rim), border_w: 1.0, shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if p.dark { 0.45 } else { 0.14 }, clip_children: true })) { mut v =>
+            named_pane(mut v, "pane", model.Rect.new(7.0, 7.0, r.w * k - 16.0, r.h * k - 16.0), "codex", "Run pnpm db:migrate?", true, p) { mut v =>
+                let _ = mono(u, mut v, 14.0, 42.0, "Run pnpm db:migrate?", p.text)
+                let _ = mono(u, mut v, 14.0, 70.0, "❯ 1. Yes", p.accent)
+                let _ = mono(u, mut v, 14.0, 88.0, "  2. Yes, and don't ask again", p.text)
+                let _ = mono(u, mut v, 14.0, 106.0, "  3. No, tell Codex what to do differently", p.text)
+            }
+        }
+    }
+    at(mut v, "bar", 0.0, 240.0 - bar, NOTE_W, bar, v.style(ui.Style { overlay: true, bg: .Some(p.pane) })) { mut v =>
+        hline(mut v, "line", 0.0, 0.0, NOTE_W, p.pane_edge)
+        at(mut v, "clock", 640.0, 7.0, 60.0, 20.0, ui.StyleId.none()) { mut v => txt(mut v, "t", "14:06", TEXT_PT, ui.FACE_MEDIUM, p.text) }
+        let on = between_times(t, 2.1, 4.25, 0.1)
+        if on > 0.0 { at(mut v, "on", ix - 15.0, 3.0, 30.0, 28.0, v.style(ui.Style { bg: .Some(ui.Color.over_srgb(p.pane, p.text, 0.12 * on)), radius: 7.0 })) { mut v => v.decorative() } }
+        at(mut v, "app", ix - 10.0, 7.0, 20.0, 20.0, ui.StyleId.none()) { mut v => app_picture(u, mut v, .Sunset, 20.0) }
+        at(mut v, "sound", ix + 32.0, 9.0, 16.0, 16.0, ui.StyleId.none()) { mut v => icon(mut v, "g", .Bell, 16.0, p.text, 1.4) }
+        // It comes with a small bounce.
+        let pop = part((t - 0.9) / 0.3) * (1.0 + 0.35 * std.f32.sin(part((t - 0.9) / 0.45) * std.f32.PI)) * (1.0 - part((t - 4.9) / 0.25))
+        if pop > 0.02 {
+            let d = 9.0 * pop
+            at(mut v, "gap", ix + 7.0 - d / 2.0 - 1.5, 23.5 - d / 2.0 - 1.5, d + 3.0, d + 3.0, v.style(ui.Style { overlay: true, bg: .Some(p.pane), corners: .Circle })) { mut v => v.decorative() }
+            at(mut v, "dot", ix + 7.0 - d / 2.0, 23.5 - d / 2.0, d, d, v.style(ui.Style { overlay: true, bg: .Some(color_ink("orange", p.dark)), corners: .Circle })) { mut v => v.decorative() }
+        }
+    }
+    let menu = between_times(t, 2.15, 4.25, 0.14)
+    if menu > 0.0 {
+        let q = on_sheet(p)
+        let (w, h): (f32, f32) = (216.0, 188.0)
+        at(mut v, "menu", ix - w + 60.0, 240.0 - bar - 6.0 - h + 5.0 * (1.0 - menu), w, h, v.style(ui.Style { overlay: true, opacity: menu, bg: .Some(q.sheet), radius: 9.0, border: .Some(q.sheet_edge), border_w: 1.0, shadow_blur: 20.0, shadow_dy: 6.0, shadow_alpha: if p.dark { 0.5 } else { 0.18 }, clip_children: true })) { mut v =>
+            let over = t > 3.35
+            let y: f32 = 6.0
+            for (i, text, kind) in [(0u64, "Needs you", 1u64), (1, "Run pnpm db:migrate?", 2), (2, "", 0), (3, "Open Rex Blood", 3), (4, "New Window", 3), (5, "Settings", 3), (6, "", 0), (7, "Quit", 3)] {
+                if kind == 0 { hline(mut v, "h$i", 10.0, y + 4.0, w - 22.0, q.line); y += 9.0; continue }
+                let lit = over && i == 1
+                at(mut v, "r$i", 5.0, y, w - 12.0, 26.0, v.style(ui.Style { bg: .Some(if lit { q.accent } else { q.sheet }), radius: 6.0 })) { mut v =>
+                    if kind == 2 { at(mut v, "d", 10.0, 9.0, 8.0, 8.0, v.style(ui.Style { bg: .Some(color_ink("orange", p.dark)), corners: .Circle })) { mut v => v.decorative() } }
+                    at(mut v, "t", 26.0, 3.0, w - 50.0, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "l", text, "", w - 50.0, if kind == 1 { SMALL_PT } else { TEXT_PT }, ui.FACE_REGULAR, if lit { q.on_accent } else if kind == 1 { q.text_2 } else { q.text }, q.text_2, if lit { q.accent } else { q.sheet }) }
+                }
+                y += 27.0
+            }
+        }
+    }
+    hand(u, mut v, way(t, [(0.0, 620.0, 90.0), (2.0, ix + 2.0, iy + 2.0), (3.5, 520.0, 64.0), (7.0, 620.0, 90.0)], 0.7), std.f32.max(between_times(t, 2.05, 2.25, 0.08), between_times(t, 4.05, 4.25, 0.08)))
+}

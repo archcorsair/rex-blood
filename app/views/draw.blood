@@ -20,7 +20,7 @@ priv fn draw_window(u: Ui, mut v: ui.View<Msg>) {
         draw_mark(u, mut v)
         if u.load_hidden() {} else if u.lift is .Some(_) && !(u.carry is .Some(c) && c.drop is .Window) { draw_lift(u, mut v) } else if u.carry is .Some(c) && c.on && !(c.drop is .Float(_)) { draw_carry(u, mut v, c) }
         if u.tip is .Some(t) { draw_tip(u, mut v, t) }
-        if u.ptr is .Some(q) { draw_ptr(mut v, q) }
+        if u.ptr is .Some(q) { draw_ptr(u, mut v, q) }
         // Sets a dark window off from a dark desktop, as its shadow can't. An overlay this size that
         // blocks input would count as a dialog's backdrop and keep keys from every text field.
         if u.chrome.client && !u.chrome.square {
