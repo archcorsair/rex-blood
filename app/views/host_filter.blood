@@ -127,6 +127,8 @@ priv fn filter_note(h: model.Host) -> str {
 /// The panel of that button: a row with a tick for every host, and a switch under them.
 fn draw_filter(u: Ui, mut v: ui.View<Msg>, sel: i64) {
     let p = on_sheet(u.pal)
+    // The button is behind it as well, so a second click on that closes the panel.
+    backdrop(u, mut v, false)
     let n = u.m.hosts.len()
     let w: f32 = 248.0
     for h in u.m.hosts { w = std.f32.max(w, 42.0 + line_width(mut v, h.name, TEXT_PT, ui.FACE_MEDIUM) + 16.0 + line_width(mut v, filter_note(h), SMALL_PT, ui.FACE_REGULAR) + 10.0 + TICK + 22.0) }

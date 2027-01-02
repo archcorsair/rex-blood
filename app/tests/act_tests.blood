@@ -1085,6 +1085,17 @@ test "a host left out of the sidebar stays so, and what is done to selected tabs
     r.u.apply(.FilterHosts(.All))
     r.settle()
     assert !r.u.filters_hosts() && r.scene.rect_of(host_row("2")) is .Some(_)
+    // A click on the panel's own ground leaves it open. Its button closes it, and so does a click anywhere else.
+    let .Some(b) = r.scene.rect_of(root_id().child(sheet_key(0)).child("box")) else { assert false; return }
+    r.click(b.x + b.w / 2.0, b.y + 12.0)
+    assert r.u.filtering()
+    let (x, y) = (10.0 + ICON_BTN * 1.5 + ICON_GAP, r.u.h - 37.0 + ICON_BTN / 2.0)
+    for to in [(x, y), (700.0, 100.0)] {
+        if !r.u.filtering() { r.click(x, y) }
+        assert r.u.filtering()
+        r.click(to.0, to.1)
+        assert !r.u.filtering()
+    }
 }
 
 fn Rig.click_with(mut r: Rig, tab: str, mods: u32) {
