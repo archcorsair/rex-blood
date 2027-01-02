@@ -12,7 +12,7 @@ const HOLD_NS: u64 = 700_000_000
 const SCROLL_EDGE: f32 = 26.0
 const SCROLL_STEP: f32 = 7.0
 const SCROLL_NS: u64 = 16_000_000
-/// How far outside the window a tab or pane gets one of its own. Nearer, it was an accident.
+/// How far outside the window tabs or a pane get one of their own. Nearer, it was an accident.
 const OUTSIDE: f32 = 24.0
 
 @derive(Eq)
@@ -36,6 +36,8 @@ pub enum Drop {
     Float(model.Rect)
     /// To a window of its own.
     Window
+    /// Tabs from another window: into this one.
+    Here
     /// Files, to this pane.
     Give(str)
     /// Files, still on their way: this tab shows when they rest on it.
@@ -211,8 +213,8 @@ fn Ui.leaves(u: Ui, c: Carry, x: f32, y: f32) -> bool { (if c.handed == .Some(tr
 
 fn Ui.far_out(u: Ui, x: f32, y: f32) -> bool { x <= -OUTSIDE || y <= -OUTSIDE || x >= u.w + OUTSIDE || y >= u.h + OUTSIDE }
 
-/// Whether it can have a window of its own. Those have one tab.
-fn Ui.can_go(u: Ui, c: Carry) -> bool { c.all.is_empty() && !u.goes_home(c) && ((c.load is .Pane(_) && u.panes_of(c) > 1) || (c.load is .Tab | .Pane(_) && u.can_leave_tab(c.host, c.session, c.tab))) }
+/// Whether it can have a window of its own.
+fn Ui.can_go(u: Ui, c: Carry) -> bool { !u.goes_home(c) && ((c.load is .Pane(_) && u.panes_of(c) > 1) || (c.load is .Tab | .Pane(_) && u.can_leave_tab(c.host, c.session, c.tab, c.all))) }
 
 const NO_DROP: (Drop, model.Rect) = (.Nowhere, model.Rect {})
 
@@ -229,7 +231,7 @@ fn aim_tab(scene: ui.Scene<Msg>, u: Ui, c: Carry, x: f32, y: f32) -> (Drop, mode
                     return (.Into { session: session.clone(), tab: id.clone() }, if id == c.tab { model.Rect {} } else { r })
                 }
                 let first = along < edge
-                let before = if first { id.clone() } else { next_tab(u.m.hosts[h], session, id) }
+                let before = if first { id.clone() } else { next_tab(u.m, h, session, id) }
                 if u.stays(c, session, before) { return NO_DROP }
                 let line = if side { model.Rect.new(r.x + 8.0, (if first { r.y } else { r.y + r.h }) - 1.0, r.w - 16.0, 2.0) } else { model.Rect.new((if first { r.x } else { r.x + r.w }) - 1.0, r.y + 4.0, 2.0, r.h - 8.0) }
                 return (.Slot { session: session.clone(), before }, line)
@@ -237,7 +239,8 @@ fn aim_tab(scene: ui.Scene<Msg>, u: Ui, c: Carry, x: f32, y: f32) -> (Drop, mode
             .Session { host, id } => {
                 if !side || host != c.host { return NO_DROP }
                 if id != c.session { return (.Slot { session: id.clone(), before: "" }, r) }
-                let before = if u.m.hosts[h].session_ix(id) is .Some(s) && !u.m.hosts[h].sessions[s].tabs.is_empty() { u.m.hosts[h].sessions[s].tabs[0].id.clone() } else { "" }
+                let before: str = ""
+                if u.m.hosts[h].session_ix(id) is .Some(s) { for i in u.listed(h, s) { before = u.m.hosts[h].sessions[s].tabs[i].id.clone(); break } }
                 if u.stays(c, id, before) { return NO_DROP }
                 return (.Slot { session: id.clone(), before }, model.Rect.new(r.x + 8.0, r.y + r.h - 1.0, r.w - 16.0, 2.0))
             }
@@ -260,22 +263,37 @@ fn aim_tab(scene: ui.Scene<Msg>, u: Ui, c: Carry, x: f32, y: f32) -> (Drop, mode
     (.Beside { block: p.block.clone(), axis, after }, half)
 }
 
-/// The tab after this one that isn't in `but`, or nothing for the last.
-fn next_tab(h: model.Host, session: str, tab: str, but: Vec<str> = []) -> str {
-    let .Some(s) = h.session_ix(session) else { return "" }
-    let .Some(t) = h.sessions[s].tab_ix(tab) else { return "" }
-    for i in t + 1..h.sessions[s].tabs.len() { if !but.contains(h.sessions[s].tabs[i].id) { return h.sessions[s].tabs[i].id.clone() } }
+/// The tab after this one in the list that isn't in `but`, or nothing for the last.
+fn next_tab(m: model.State, h: u64, session: str, tab: str, but: Vec<str> = []) -> str {
+    let .Some(s) = m.hosts[h].session_ix(session) else { return "" }
+    let .Some(t) = m.hosts[h].sessions[s].tab_ix(tab) else { return "" }
+    for i in t + 1..m.hosts[h].sessions[s].tabs.len() { let id = m.hosts[h].sessions[s].tabs[i].id.clone(); if !but.contains(id) && m.lists(m.hosts[h].id, id) { return id } }
     ""
+}
+
+/// The tab that those in `but` go before to be where they were let go. The end of the list is not the session's where others are
+/// left out of it.
+fn Ui.before_all(u: Ui, host: str, session: str, before: str, but: Vec<str>) -> str {
+    if !before.is_empty() || !u.only_own() { return before.clone() }
+    let .Some(h) = u.m.host_ix(host) else { return "" }
+    let .Some(s) = u.m.hosts[h].session_ix(session) else { return "" }
+    let next: str = ""
+    let past = false
+    for t in u.m.hosts[h].sessions[s].tabs {
+        if but.contains(t.id) { continue }
+        if u.m.lists(host, t.id) { next = ""; past = true } else if past && next.is_empty() { next = t.id.clone() }
+    }
+    next
 }
 
 /// Whether a whole tab put there stays where it is.
 fn Ui.stays(u: Ui, c: Carry, session: str, before: str) -> bool {
     let .Some(h) = u.m.host_ix(c.host) else { return true }
     if !c.all.is_empty() {
-        let to = RowSpot { session: session.clone(), before: if c.all.contains(before) { next_tab(u.m.hosts[h], session, before, c.all) } else { before.clone() } }
+        let to = RowSpot { session: session.clone(), before: if c.all.contains(before) { next_tab(u.m, h, session, before, c.all) } else { before.clone() } }
         return !c.all.any({ t => u.spot_of(c.host, session, t, c.all) != .Some(to.clone()) })
     }
-    session == c.session && (c.load is .Tab || u.panes_of(c) == 1) && (before == c.tab || before == next_tab(u.m.hosts[h], session, c.tab))
+    session == c.session && (c.load is .Tab || u.panes_of(c) == 1) && (before == c.tab || before == next_tab(u.m, h, session, c.tab))
 }
 
 /// How many panes share the tab a load comes from.
@@ -318,7 +336,12 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
         u.out.push(.CallIn { host, session: from, method, payload })
         return
     }
-    if !c.all.is_empty() { if c.drop is .Slot { session, before } { u.place_tabs(c, session, before) }; return }
+    if c.drop is .Here { return }
+    if !c.all.is_empty() {
+        if c.drop is .Slot { session, before } { u.place_tabs(c, session, before) }
+        if c.drop is .Window { u.out.push(.TabWindow { host, session: from, tab: c.tab.clone(), all: c.all.filter({ t => u.find_tab(c.host, t) is .Some(_) }), token: "" }) }
+        return
+    }
     // It may have closed meanwhile.
     let panes = u.panes_of(c)
     let whole = c.load is .Tab || panes == 1
@@ -335,7 +358,7 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
         return
     }
     let (to, before, near, axis, after): (str, str, str, model.Axis, bool) = match c.drop {
-        .Slot { session, before } => (session.clone(), before.clone(), "", .Horizontal, true)
+        .Slot { session, before } => (session.clone(), u.before_all(host, session, before, [c.tab.clone()]), "", .Horizontal, true)
         .Window => (from.clone(), "", "", .Horizontal, true)
         .Beside { block, axis, after } => (u.m.session.clone(), "", block.clone(), axis, after)
         .Into { session, tab } => {
@@ -357,9 +380,9 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
         // What the person was looking at stays in front of them.
         let follow = c.load is .Tab || c.back == .Some((host.clone(), from.clone(), c.tab.clone()))
         if to != from {
-            calls.push(step(rexapi.SessionTransferWindowRequest { session_id: from.clone(), window_id: tab, to_session_id: to.clone(), before_window_id: some_id(before), focus: .Some(follow) }))
+            calls.push(step(rexapi.SessionTransferWindowRequest { session_id: from.clone(), window_id: tab, to_session_id: to.clone(), before_window_id: some_id(before), focus: .Some(follow && !u.only_own()) }))
             if !near.is_empty() { calls.push(beside(to, own, near, axis, after)) }
-            if follow { u.show_session(host, to) }
+            if follow { u.follow_tab(host, to) }
         } else if whole || !before.is_empty() {
             calls.push(step(rexapi.SessionMoveWindowRequest { session_id: from.clone(), window_id: .Some(tab), before_window_id: some_id(before) }))
         }
@@ -379,6 +402,8 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
         back.push((OPEN_WINDOW, focus_step(from, MADE_TAB).1))
     }
     calls.append_move(back)
+    // The tab that a pane gets here is one of this window's.
+    if !whole && c.drop is .Slot { .. } && u.only_own() && u.m.apart is .Some(a) { u.m.apart = .Some(model.Apart { keep: [own.clone()], ..a.clone() }) }
     u.out.push(.Calls { host, calls })
     if c.load is .Tab { u.learned(.Tabs) }
 }
@@ -386,7 +411,7 @@ fn Ui.let_go(mut u: Ui, c: Carry) {
 /// Moves several tabs before this one of a session, or to its end, in their order. Another session gets the one on screen in front.
 priv fn Ui.place_tabs(mut u: Ui, c: Carry, to: str, before: str) {
     let .Some(h) = u.m.host_ix(c.host) else { return }
-    let next = if c.all.contains(before) { next_tab(u.m.hosts[h], to, before, c.all) } else { before.clone() }
+    let next = u.before_all(c.host, to, if c.all.contains(before) { next_tab(u.m, h, to, before, c.all) } else { before.clone() }, c.all)
     let calls: Vec<(str, str)> = []
     let back: Vec<(str, str)> = []
     let follow = false
@@ -396,13 +421,13 @@ priv fn Ui.place_tabs(mut u: Ui, c: Carry, to: str, before: str) {
         let .Some(at) = u.spot_of(c.host, c.session, id) else { continue }
         if at.session == to { calls.push(step(rexapi.SessionMoveWindowRequest { session_id: to.clone(), window_id: .Some(id.clone()), before_window_id: some_id(next) })); continue }
         if id == c.tab { follow = true }
-        calls.push(step(rexapi.SessionTransferWindowRequest { session_id: at.session.clone(), window_id: id.clone(), to_session_id: to.clone(), before_window_id: some_id(next), focus: .Some(id == c.tab) }))
+        calls.push(step(rexapi.SessionTransferWindowRequest { session_id: at.session.clone(), window_id: id.clone(), to_session_id: to.clone(), before_window_id: some_id(next), focus: .Some(id == c.tab && !u.only_own()) }))
     }
     if calls.is_empty() { return }
     calls.append_move(back)
     if follow {
         let picks = u.picks.clone()
-        u.show_session(c.host, to)
+        u.follow_tab(c.host, to)
         u.picks = picks
     }
     u.out.push(.Calls { host: c.host.clone(), calls })

@@ -49,10 +49,26 @@ pub fn State.order_hosts(mut s: State, ids: Vec<str>) {
 
 /// Puts a session on screen, or the first one the host has if this is "".
 pub fn State.show(mut s: State, host: str, session: str) {
-    if !session.is_empty() && !s.is_apart(host, session) { s.apart = .None }
+    if !session.is_empty() && !s.is_apart(host, session) { s.apart = s.apart_in(host, session) }
     s.host = host.clone()
     s.session = session.clone()
     if session.is_empty() { s.settle_session() }
+}
+
+/// For a window with tabs in several sessions, which goes to another one of them.
+fn State.apart_in(mut s: State, host: str, session: str) -> Option<Apart> {
+    let a = s.apart.clone()?
+    if a.host != host { return .None }
+    let h = s.host_ix(host)?
+    let x = s.hosts[h].session_ix(session)?
+    let k = s.hosts[h].sessions[x].tabs.find_index({ t => a.all.contains(t.id) })?
+    // The one it leaves is where the others are again.
+    if s.hosts[h].session_ix(a.session) is .Some(o) && s.hosts[h].sessions[o].tab_ix(a.front) is .Some(_) { s.hosts[h].sessions[o].active_tab = a.front.clone() }
+    let front = s.hosts[h].sessions[x].active_tab.clone()
+    let own: str = if a.all.contains(front) { front.clone() } else { s.hosts[h].sessions[x].tabs[k].id.clone() }
+    let held = s.hosts[h].sessions[x].tabs.map({ t => t.focused.clone() })
+    s.hosts[h].sessions[x].active_tab = own.clone()
+    .Some(Apart { session: session.clone(), own, front, held, want: "", landing: false, ..a })
 }
 
 /// Whether this window keeps its place in the session to itself.
@@ -80,7 +96,11 @@ fn State.settle_apart(mut s: State, h: u64, x: u64) {
             if !pane && t.id != a.want { continue }
             if a.landing && t.id != s.hosts[h].sessions[x].active_tab { continue }
             if pane { t.focused = a.want.clone() }
-            if t.id != a.own { a.own = "" }
+            // What is made in a window for several tabs is one of them.
+            if !a.all.is_empty() {
+                if !a.all.contains(t.id) { a.all.push(t.id.clone()) }
+                a.own = t.id.clone()
+            } else if t.id != a.own { a.own = "" }
             s.hosts[h].sessions[x].active_tab = t.id.clone()
             a.want = ""
             break

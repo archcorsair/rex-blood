@@ -470,6 +470,8 @@ pub enum Msg {
     /// For a tab that has one: go to that window, or bring the tab back from there.
     GoToWindow { host: str, tab: str }
     RestoreTab { host: str, session: str, tab: str }
+    /// All tabs of this window go back to the main one.
+    RestoreAll
     MarkTab { host: str, tab: str, unread: bool }
     MuteTab { host: str, tab: str }
     /// Put a session before another one of its host, or last.

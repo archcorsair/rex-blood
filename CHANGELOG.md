@@ -18,6 +18,7 @@ What people who use the app notice. Each section becomes the text of its release
   - Start a code block with its language, like `` ```js ``, and your code gets colors
 - **Drag several tabs at once**
   - Select tabs with `Ctrl` or `Shift`, then drag one and the rest come along, also to another session
+  - Drop them outside the window to open them in a new one together, or on another window to move them there
 - **Copy mode shortcuts**
   - Change the keys of copy mode in your `init.lua`
 

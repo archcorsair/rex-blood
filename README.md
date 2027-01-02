@@ -257,10 +257,15 @@ buttons in place of its panes: `Go to Window` brings its window to the front, an
 shows the tab here. Both are in the tab's menu and the command palette too. To bring the tab back from its own window, click
 `Restore to Main Window` at the top. This needs a session bus, which every desktop has
 
+Select several tabs first and they open in one new window together. That window lists only those tabs and the ones you open in it.
+`Restore to This Window` then brings back one tab and leaves the window open for the rest, and `Restore to Main Window` at the top
+brings back all of them
+
 Drag a tab or a pane into another Rex Blood window and it goes to the same places as inside one window: beside a pane, in the middle
-of one to change places, or onto the tab bar or the sidebar. A tab with several panes only goes onto the bar or the sidebar. When a
-window's own tab leaves it like this, the window closes. On Wayland this needs KDE Plasma. On other Wayland desktops only a window's
-own tab, dragged as a whole, goes into another window, and anything else opens in a new one
+of one to change places, or onto the tab bar or the sidebar. A tab with several panes only goes onto the bar or the sidebar.
+Several selected tabs stay tabs: drop them on the panes of a window that doesn't have them yet and they join its tabs, without a
+split. When the last of a window's own tabs leaves it like this, the window closes. On Wayland this needs KDE Plasma. On other
+Wayland desktops only a window's own tabs, dragged all at once, go into another window, and anything else opens in a new one
 
 Files and folders move between panes too: drag one out of a file browser onto a terminal to type its path, or onto another file
 browser to copy it there. Hold it over a tab to open that tab first, also one of another host. Between hosts the files go through

@@ -80,8 +80,8 @@ pub enum Out {
     HandOut { pub paths: Vec<str>, pub label: str }
     EndDrag
     /// A tab or a pane in it, for another window to take, and then the word it is known by to the other windows.
-    HandTab { pub host: str, pub tab: str, pub block: str, pub label: str }
-    TellTab { pub host: str, pub tab: str, pub block: str, pub token: str }
+    HandTab { pub host: str, pub tab: str, pub all: Vec<str> = [], pub block: str, pub label: str }
+    TellTab { pub host: str, pub tab: str, pub all: Vec<str> = [], pub block: str, pub token: str }
     /// What becomes here of the drag with this word that another window began.
     TellGuest { pub token: str, pub what: str }
     /// Bring files here from another machine for that, and the next one of them.
@@ -129,13 +129,13 @@ pub enum Out {
     FullScreen
     /// Start the program again on this session.
     NewWindow
-    /// The same for one tab, which leaves this window. The token lets the new one come to the front.
-    TabWindow { pub host: str, pub session: str, pub tab: str, pub token: str }
+    /// The same for one tab, or for `all` with this one on screen, which leave this window. The token lets the new one come to the front.
+    TabWindow { pub host: str, pub session: str, pub tab: str, pub all: Vec<str> = [], pub token: str }
     /// Bring the window that has this tab to the front, or close it as the tab shows here again.
     GoToWindow { pub host: str, pub tab: str, pub token: str }
     TakeTab { pub host: str, pub tab: str }
-    /// Show this window's own tab in the main window, and close this one.
-    GiveTab(str)
+    /// Show one of this window's own tabs in the main window, or all of them and close this one if it is "".
+    GiveTab { pub tab: str, pub token: str }
     /// Another window, with made-up content.
     TryDemo
     /// Show or hide the quick terminal, with the desktop's token to come to the front. Its own window gets these from the bus.
@@ -240,6 +240,7 @@ pub fn Ui.apply(mut u: Ui, move msg: Msg) {
         .TabToWindow { host, session, tab } => u.tab_to_window(host, session, tab)
         .GoToWindow { host, tab } => u.go_to_window(host, tab)
         .RestoreTab { host, session, tab } => u.restore_tab(host, session, tab)
+        .RestoreAll => u.out.push(.GiveTab { tab: "", token: "" })
         .MarkTab { host, tab, unread } => { u.close_overlay(); u.mark_tab(host, tab, unread) }
         .MuteTab { host, tab } => {
             u.close_overlay()
@@ -681,7 +682,7 @@ fn Ui.others(u: Ui, t: Target) -> Vec<str> {
     for h in u.m.hosts {
         for s in h.sessions {
             match t {
-                .OtherTabs { host, session, id } => if h.id == host && s.id == session { for tab in s.tabs { if tab.id != id { out.push(tab.id.clone()) } } }
+                .OtherTabs { host, session, id } => if h.id == host && s.id == session { for tab in s.tabs { if tab.id != id && u.m.lists(h.id, tab.id) { out.push(tab.id.clone()) } } }
                 .OtherPanes { host, session, block } => if h.id == host && s.id == session {
                     for tab in s.tabs {
                         if !tab.blocks().contains(block) { continue }
@@ -785,9 +786,10 @@ fn Ui.here(u: Ui) -> Option<(str, str, str)> {
 
 fn Ui.goto_tab(mut u: Ui, at: u64) {
     let .Some((h, s)) = u.m.current() else { return }
-    if at >= u.m.hosts[h].sessions[s].tabs.len() { return }
+    let all = u.listed(h, s)
+    if at >= all.len() { return }
     let (host, session) = (u.m.host.clone(), u.m.session.clone())
-    let tab = u.m.hosts[h].sessions[s].tabs[at].id.clone()
+    let tab = u.m.hosts[h].sessions[s].tabs[all[at]].id.clone()
     u.show_tab(host, session, tab)
 }
 
@@ -875,22 +877,25 @@ pub fn Ui.run(mut u: Ui, act: settings.Action, on: str) {
         .RenameTab => if u.here() is .Some((h, s, t)) { u.ask_rename(.Tab { host: h, session: s, id: t }) }
         .NextTab | .PreviousTab => {
             let .Some((h, s, t)) = u.m.current_tab() else { return }
-            let n = u.m.hosts[h].sessions[s].tabs.len()
+            let all = u.listed(h, s)
+            let n = all.len()
+            if n == 0 { return }
+            let t = all.find_index({ i => i == t }) ?? 0
             u.goto_tab(if act == .NextTab { (t + 1) % n } else if t == 0 { n - 1 } else { t - 1 })
         }
         .Tab1 => u.goto_tab(0), .Tab2 => u.goto_tab(1), .Tab3 => u.goto_tab(2), .Tab4 => u.goto_tab(3)
         .Tab5 => u.goto_tab(4), .Tab6 => u.goto_tab(5), .Tab7 => u.goto_tab(6), .Tab8 => u.goto_tab(7)
         .LastTab => {
             let .Some((h, s)) = u.m.current() else { return }
-            let n = u.m.hosts[h].sessions[s].tabs.len()
+            let n = u.listed(h, s).len()
             if n > 0 { u.goto_tab(n - 1) }
         }
         .MoveTabLeft | .MoveTabRight => u.move_tabs(act == .MoveTabRight)
         .MoveTabToSession => if u.here() is .Some(_) { u.toggle(u.pick(.Send, "")) }
         .MoveTabToNextSession | .MoveTabToPreviousSession => u.send_along(act == .MoveTabToNextSession)
-        .MoveTabToNewWindow => if u.here() is .Some((h, s, t)) { u.tab_to_window(h, s, t) }
+        .MoveTabToNewWindow => u.meant_to_window()
         .GoToWindow => if u.here() is .Some((h, _, t)) { u.go_to_window(h, t) }
-        .RestoreTab => if u.here() is .Some((h, s, t)) { u.restore_tab(h, s, t) }
+        .RestoreTab => u.restore_meant()
         .MarkUnread => { u.close_overlay(); u.mark_tabs() }
         .MuteTab => { u.close_overlay(); u.mute_tabs() }
         .SplitRight => { u.close_overlay(); u.split(block, false) }
@@ -1154,8 +1159,8 @@ fn Ui.place_layer(mut u: Ui, layer: str, to: model.Rect) {
 fn Ui.send_tab(mut u: Ui, at: (str, str, str), to: str) {
     let (host, from, tab) = at.clone()
     let follow = u.here() == .Some(at.clone())
-    u.out.push(.Calls { host: host.clone(), calls: [step(rexapi.SessionTransferWindowRequest { session_id: from.clone(), window_id: tab.clone(), to_session_id: to.clone(), focus: .Some(follow) })] })
-    if follow { u.show_session(host, to) }
+    u.out.push(.Calls { host: host.clone(), calls: [step(rexapi.SessionTransferWindowRequest { session_id: from.clone(), window_id: tab.clone(), to_session_id: to.clone(), focus: .Some(follow && !u.only_own()) })] })
+    if follow { u.follow_tab(host, to) }
 }
 
 /// Moves the tab on screen to the session after or before its own on the same host.

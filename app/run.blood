@@ -5,7 +5,7 @@ pub bundle Desk = { ui.WindowHost, ui.LinuxHost, ui.WaylandHost, std.sys.Env, st
 
 pub struct Options {
     pub demo: bool = false, pub host: str = "", pub w: f32 = 0.0, pub h: f32 = 0.0, pub scheme: Option<settings.Scheme> = .None, pub errand: Option<Errand> = .None
-    /// Show only this tab, as host, session and tab. See `model.Apart`.
+    /// Show this tab, as host, session and tab. For several it is the one on screen, a comma and all of them. See `model.Apart`.
     pub tab: Option<(str, str, str)> = .None
     /// Run the quick terminal: show or hide it, or only have it wait for its shortcut.
     pub quick: Option<bool> = .None
@@ -65,7 +65,10 @@ pub fn run_app(o: Options) -> u8 needs { Desk, hosts.Tools, hosts.Prober, hosts.
         if o.tab is .Some(t) {
             place.was.host = t.0.clone()
             place.was.session = t.1.clone()
-            u.m.apart = .Some(model.Apart { host: t.0.clone(), session: t.1.clone(), own: t.2.clone(), want: t.2.clone() })
+            let ids = t.2.split(",")
+            let all: Vec<str> = []
+            for i in 1..ids.len() { all.push(ids[i].clone()) }
+            u.m.apart = .Some(model.Apart { host: t.0.clone(), session: t.1.clone(), own: ids[0].clone(), all, want: ids[0].clone() })
             u.out.push(.Raise(std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? ""))
         }
         u.guide.list = place.was.guide

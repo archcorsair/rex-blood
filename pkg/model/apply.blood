@@ -545,7 +545,7 @@ pub fn State.focus_tab(mut s: State, tab: str) -> bool {
     let .Some((h, x)) = s.current() else { return false }
     if s.hosts[h].sessions[x].tab_ix(tab) is .None || s.hosts[h].sessions[x].active_tab == tab { return false }
     s.hosts[h].sessions[x].active_tab = tab.clone()
-    if s.is_apart(s.host, s.session) && s.apart is .Some(a) && a.own != tab { s.apart = .Some(Apart { own: "", ..a.clone() }) }
+    if s.is_apart(s.host, s.session) && s.apart is .Some(a) && a.own != tab { s.apart = .Some(a.turned(tab)) }
     true
 }
 

@@ -40,6 +40,7 @@ fn draw_sidebar(u: Ui, mut v: ui.View<Msg>) {
                 let off = 0u64
                 for i in 0..u.m.hosts.len() {
                     let .Some(h) = u.m.hosts.get_view(i) else { continue }
+                    if u.only_own() && !u.in_own_host(h.id) { continue }
                     if h.conn is .Off { off += 1; continue }
                     if !first { v.spacer("gap$i", .Fill, .Fixed { pt: 12.0 }) }
                     first = false
@@ -132,10 +133,10 @@ fn side_host(u: Ui, mut v: ui.View<Msg>, h: model.Host, w: f32) {
         at(mut v, "n", 37.0, 5.0, room, 20.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", h.name, note, room, TEXT_PT, ui.FACE_MEDIUM, if ok { p.soft() } else { p.text_2 }, p.text_3, p.ground, p.clear) }
     }
     let tall: f32 = 0.0
-    for s in h.sessions { tall += u.session_h(h.id, s) }
+    for s in h.sessions { if u.m.lists_session(h.id, s) { tall += u.session_h(h.id, s) } }
     rows_under(u, mut v, h.id, "", w, tall) { mut v =>
         for s in h.sessions {
-            if u.lifts_session(h.id, s.id) { continue }
+            if u.lifts_session(h.id, s.id) || !u.m.lists_session(h.id, s) { continue }
             session_room(u, mut v, h.id, s.id)
             side_session(u, mut v, h, s, w)
         }
@@ -198,14 +199,16 @@ fn side_session(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, w: 
         at(mut v, "n", 10.0, 5.0 - (u.cfg.sidebar_font_size - TEXT_PT) * 0.6, room, 18.0, ui.StyleId.none()) { mut v => title_line(mut v, "t", session_name(s), "", room, u.cfg.sidebar_font_size - 1.5, ui.FACE_MEDIUM, ink, ink, p.ground, p.clear) }
         row_tools(mut v, p, w, 2.0, hot, if h.conn is .Online { .Some((.PlusRing, "New Tab", .NewTabIn { host: h.id.clone(), session: s.id.clone() })) } else { .None }, folded, u.fold_turn(h.id, s.id), "Session", fold)
     }
-    rows_under(u, mut v, h.id, s.id, w, s.tabs.len().to_f32() * SIDE_STEP) { mut v =>
+    let all: Vec<u64> = []
+    for i in 0..s.tabs.len() { if u.m.lists(h.id, s.tabs[i].id) { all.push(i) } }
+    rows_under(u, mut v, h.id, s.id, w, all.len().to_f32() * SIDE_STEP) { mut v =>
         let last = false
-        for i in 0..s.tabs.len() {
-            let .Some(t) = s.tabs.get_view(i) else { continue }
+        for k in 0..all.len() {
+            let .Some(t) = s.tabs.get_view(all[k]) else { continue }
             if u.lifted(h.id, t.id) { continue }
             side_room(u, mut v, h.id, s.id, t.id)
             let now = u.is_picked(h.id, t.id)
-            side_tab(u, mut v, h, s, t, w, if now { .Some((last, i + 1 < s.tabs.len() && u.is_picked(h.id, s.tabs[i + 1].id))) } else { .None })
+            side_tab(u, mut v, h, s, t, w, if now { .Some((last, k + 1 < all.len() && u.is_picked(h.id, s.tabs[all[k + 1]].id))) } else { .None })
             last = now
             v.spacer("gap:${t.id}", .Fill, .Fixed { pt: SIDE_GAP })
         }
@@ -319,7 +322,7 @@ fn side_tab(u: Ui, mut v: ui.View<Msg>, h: model.Host, s: model.Session, t: mode
         v.on_click(Msg.ClickTab { host: h.id.clone(), session: s.id.clone(), tab: t.id.clone() })
         v.describe(if on || picked is .Some(_) { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, u.tab_label(h.id, t.id, title.text()))
         let programs = tab_programs(h, t)
-        at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0 + (if programs.len() > 1 { 1.0 } else { 0.0 }), tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, true, u.tab_key(h.id, s.id, s.tabs.find_index({ x => x.id == t.id }) ?? s.tabs.len(), s.tabs.len()), clear) }
+        at(mut v, "tiles", 9.0, (SIDE_ROW - TILE_H) / 2.0 - 4.0 + (if programs.len() > 1 { 1.0 } else { 0.0 }), tiles_width(0) + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, true, u.tab_key(h.id, s.id, t.id), clear) }
         let done = h.tab_progress(t)
         let working = act is .Working || done is .Some(_)
         // Titles line up whatever the number of tiles.

@@ -73,7 +73,7 @@ fn Desktop.note_seen(mut d: Desktop, sign: str, who: str) {
 /// Whether it is for this window to tell of a pane. All of them hear of it, and one tells: the window that the pane's tab is in, or else
 /// the main window used last, or without one any that is always the same.
 fn Desktop.tells_of(d: Desktop, u: Ui, host: str, block: str) -> bool {
-    if u.m.apart is .Some(a) && a.host == host && !a.own.is_empty() && u.find_tab(host, a.own) is .Some(t) && t.blocks().contains(block) { return true }
+    if u.m.apart is .Some(a) && a.host == host && a.tabs().any({ x => u.find_tab(host, x) is .Some(t) && t.blocks().contains(block) }) { return true }
     if d.windows.contains(d.main_name()) { return d.leads }
     !d.windows.any({ w => w.starts_with(d.any_name()) && w < d.alone })
 }
@@ -92,21 +92,21 @@ fn Desktop.share_seen(mut d: Desktop, u: Ui, host: str, block: str) needs { std.
     for s in d.shown.clone() { if d.seen_there(s.host, s.block) { d.dismiss(s.host, s.block) } }
 }
 
-/// Once a turn: has the name for this window's own tab, and finds the tabs of its hosts that other windows have.
+/// Once a turn: has a name for each of this window's own tabs, and finds the tabs of its hosts that other windows have.
 fn Desktop.follow_windows(mut d: Desktop, mut u: Ui) needs { std.sys.Net } {
-    let own: str = if !u.closing && u.m.apart is .Some(a) && !a.own.is_empty() { "$TAB_NAME${d.sign_of(a.host, a.own)}" } else { "" }
+    let own: Vec<str> = if !u.closing && u.m.apart is .Some(a) { a.tabs().map({ t => "$TAB_NAME${d.sign_of(a.host, t)}" }) } else { [] }
     if own != d.own && d.fd is .Some(_) {
-        if !d.own.is_empty() { d.ask_name("ReleaseName", d.own.clone(), .None) }
+        for x in d.own.clone() { if !own.contains(x) { d.ask_name("ReleaseName", x, .None) } }
         // Behind the window that has it now, if that is about to let go of the tab.
-        if !own.is_empty() { d.ask_name("RequestName", own, .Some(0)) }
+        for x in own { if !d.own.contains(x) { d.ask_name("RequestName", x, .Some(0)) } }
         d.own = own.clone()
         d.send()
     }
     let all: Vec<(str, str)> = []
-    if d.windows.any({ w => w.starts_with(TAB_NAME) && w != own }) {
+    if d.windows.any({ w => w.starts_with(TAB_NAME) && !own.contains(w) }) {
         for h in u.m.hosts { for s in h.sessions { for t in s.tabs {
             let name = "$TAB_NAME${d.sign_of(h.id, t.id)}"
-            if name != own && d.windows.contains(name) { all.push((h.id.clone(), t.id.clone())) }
+            if !own.contains(name) && d.windows.contains(name) { all.push((h.id.clone(), t.id.clone())) }
         } } }
     }
     let main = d.windows.contains(d.main_name())
@@ -118,8 +118,9 @@ fn Desktop.follow_windows(mut d: Desktop, mut u: Ui) needs { std.sys.Net } {
     u.dirty = true
 }
 
-/// Asks another window for something about a tab, given as host and ID: the main one to show it, or else the one that has it.
-fn Desktop.ask_window(mut d: Desktop, at: (str, str), act: str, token: str) needs { std.sys.Net } {
+/// Asks another window for something about a tab, given as host and ID: the main one to show it, or else the one that has it. This one
+/// closes once the main one does, unless it `stays`.
+fn Desktop.ask_window(mut d: Desktop, at: (str, str), act: str, token: str, stays: bool = false) needs { std.sys.Net } {
     let sign = d.sign_of(at.0, at.1)
     let w = dbus.Writer.new()
     w.text(act)
@@ -131,7 +132,7 @@ fn Desktop.ask_window(mut d: Desktop, at: (str, str), act: str, token: str) need
     if !token.is_empty() { w.entry_text("activation-token", token) }
     w.shut(more)
     let main = act == SHOW_TAB
-    d.call(if main { .Give } else { .Quiet }, dbus.Target { dest: if main { d.main_name() } else { "$TAB_NAME$sign" }, path: APP_PATH, iface: APP_IFACE, member: "ActivateAction", sig: "sava{sv}" }, w)
+    d.call(if main && !stays { .Give } else { .Quiet }, dbus.Target { dest: if main { d.main_name() } else { "$TAB_NAME$sign" }, path: APP_PATH, iface: APP_IFACE, member: "ActivateAction", sig: "sava{sv}" }, w)
     d.send()
     // The tab shows here from now on, whether or not the window that has it answers.
     if act == RESTORE_TAB { d.note_window("$TAB_NAME$sign", false) }
@@ -154,7 +155,14 @@ fn Desktop.tell(mut d: Desktop, member: str, words: Vec<str>) needs { std.sys.Ne
     d.send()
 }
 
-/// Another window drags a tab or pane. Whoever says so, it takes the person to let go of it here before anything comes of it.
+/// The signs of dragged tabs as one word: the one that the pointer holds, and then all if there are several.
+fn Desktop.signs_of(d: Desktop, host: str, tab: str, all: Vec<str>) -> str {
+    let out = d.sign_of(host, tab)
+    for t in all { out.push(","); out.push(d.sign_of(host, t)) }
+    out
+}
+
+/// Another window drags a tab, several or a pane. Whoever says so, it takes the person to let go of it here before anything comes of it.
 fn Desktop.note_drag(d: Desktop, mut u: Ui, m: dbus.Message) {
     if m.body.len() != 3 { return }
     let (.Text(sign), .Text(token), .Text(part)) = (m.body[0].clone(), m.body[1].clone(), m.body[2].clone()) else { return }
@@ -162,13 +170,17 @@ fn Desktop.note_drag(d: Desktop, mut u: Ui, m: dbus.Message) {
     if token.is_empty() || token.len() > 64 || (u.sent is .Some(a) && a.token == token) { return }
     u.guest_left()
     u.coming = .None
-    let .Some((host, session, tab)) = d.tab_signed(u, sign) else { return }
+    let signs = sign.split(",")
+    if signs.len() > WINDOWS_MAX { return }
+    let .Some((host, session, tab)) = d.tab_signed(u, signs[0]) else { return }
+    let all: Vec<str> = []
+    for i in 1..signs.len() { if d.tab_signed(u, signs[i]) is .Some(x) && x.0 == host { all.push(x.2.clone()) } else { return } }
     let block: str = ""
     if !part.is_empty() {
         if u.tab_of(host, session, tab) is .Some(t) { for b in t.blocks() { if d.sign_of(host, b) == part { block = b.clone() } } }
         if block.is_empty() { return }
     }
-    u.coming = .Some(Coming { host, session, tab, block, token })
+    u.coming = .Some(Coming { host, session, tab, all, block, token })
 }
 
 /// What another window asks of this one. False when it is nothing we know, or about a tab that isn't ours to show or to give.
@@ -186,7 +198,11 @@ fn Desktop.take_window(mut d: Desktop, mut u: Ui, m: dbus.Message) -> bool {
         u.out.push(.Raise(token))
         return true
     }
-    if d.own != "$TAB_NAME$sign" { return false }
-    if act == GO_TO_WINDOW { u.out.push(.Raise(token)) } else if act == RESTORE_TAB { u.closing = true } else { return false }
+    if !d.own.contains("$TAB_NAME$sign") { return false }
+    let at = d.tab_signed(u, sign)
+    if act == GO_TO_WINDOW {
+        if at is .Some(x) && u.here() != at { u.show_tab(x.0, x.1, x.2) }
+        u.out.push(.Raise(token))
+    } else if act == RESTORE_TAB { if at is .Some(x) { u.lose_tab(x.0, x.1, x.2) } else if d.own.len() == 1 { u.closing = true } } else { return false }
     true
 }

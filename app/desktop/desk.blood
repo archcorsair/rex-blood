@@ -41,7 +41,7 @@ pub linear struct Desktop {
     /// The host of `--host`, the names of the windows there are, and the one this window has for its own tab.
     given: str = ""
     windows: Vec<str> = []
-    own: str = ""
+    own: Vec<str> = []
     /// The name that is this window's alone, by which the others know that there is one.
     alone: str = ""
     /// This window's own name from the bus. It leads while it has the name of the main windows, and then it tells for all of them.
@@ -568,16 +568,19 @@ fn Desktop.local(mut d: Desktop, mut u: Ui, mut cfg: ConfigFile, place: LastPlac
         }
         .GoToWindow { host, tab, token } => d.ask_window((host, tab), GO_TO_WINDOW, token)
         .TakeTab { host, tab } => d.ask_window((host, tab), RESTORE_TAB, "")
-        .TellTab { host, tab, block, token } => d.tell(TAB_DRAGGED, [d.sign_of(host, tab), token, if block.is_empty() { "" } else { d.sign_of(host, block) }])
+        .TellTab { host, tab, all, block, token } => d.tell(TAB_DRAGGED, [d.signs_of(host, tab, all), token, if block.is_empty() { "" } else { d.sign_of(host, block) }])
         .TellGuest { token, what } => d.tell(DRAG_HEARD, [token, what])
-        .GiveTab(token) => if u.m.apart is .Some(a) { d.ask_window((a.host.clone(), a.own.clone()), SHOW_TAB, token) }
+        .GiveTab { tab, token } => if u.m.apart is .Some(a) { d.ask_window((a.host.clone(), if tab.is_empty() { a.own.clone() } else { tab.clone() }), SHOW_TAB, token, !tab.is_empty()) }
         // It has one already.
-        .TabWindow { host, tab, token, .. } if u.m.is_elsewhere(host, tab) => d.ask_window((host, tab), GO_TO_WINDOW, token)
-        .TabWindow { host, session, tab, token } => {
+        .TabWindow { host, tab, all, token, .. } if all.is_empty() && u.m.is_elsewhere(host, tab) => d.ask_window((host, tab), GO_TO_WINDOW, token)
+        .TabWindow { host, session, tab, all, token } => {
             place.keep(u, st)
-            let with: Vec<str> = ["--tab", "$tab $session $host"]
+            // Windows that have some of them let go of those.
+            for t in all { if u.m.is_elsewhere(host, t) { d.ask_window((host.clone(), t.clone()), RESTORE_TAB, "") } }
+            let ids: str = if all.is_empty() { tab.clone() } else { "$tab,${std.text.join(all, ",")}" }
+            let with: Vec<str> = ["--tab", "$ids $session $host"]
             if !place.given.is_empty() { with.append_move(["--host", place.given.clone()]) }
-            if start_app(with, token) { u.leave_tab(host, session, tab) } else { u.toast = "Can't start another window."; u.dirty = true }
+            if start_app(with, token) { u.leave_tab(host, session, tab, all) } else { u.toast = "Can't start another window."; u.dirty = true }
         }
         .TryDemo => if !start_app(["--demo"]) { u.toast = "Can't start another window."; u.dirty = true }
         .OpenConfig => {

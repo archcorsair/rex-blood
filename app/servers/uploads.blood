@@ -78,13 +78,13 @@ fn Files.local(mut f: Files, mut l: Live, mut u: Ui, mut win: Win, move o: Out) 
                 u.dirty = true
             }
         } else if u.draft_of(host, block) is .Some(_) { u.toast = "There is nothing to paste."; u.dirty = true }
-        .HandTab { host, tab, block, label } => {
+        .HandTab { host, tab, all, block, label } => {
             win.drop_card()
             // Other programs may see it, so it says nothing.
             if (try std.Uuid.v4()) is .Ok(id) && win.sh.begin_drag(ui.DragOut { own: "$id", ..drag_look(label, u.pal) }) {
                 u.sent = .Some(Sent { token: "$id" })
                 win.follow_card(mut u)
-                return .Some(.TellTab { host, tab, block, token: "$id" })
+                return .Some(.TellTab { host, tab, all, block, token: "$id" })
             }
             u.set_handed(false)
         }

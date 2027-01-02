@@ -149,8 +149,8 @@ pub struct State {
     pub elsewhere: Vec<(str, str)> = []
 }
 
-/// Set in a window that was opened for one tab. All clients of a session share its active tab, so in this session such a window
-/// neither follows the others nor tells them where it is.
+/// Set in a window that was opened for one tab or several. All clients of a session share its active tab, so in this session such
+/// a window neither follows the others nor tells them where it is.
 @derive(Eq, Show)
 pub struct Apart {
     pub host: str
@@ -158,6 +158,10 @@ pub struct Apart {
     /// The tab the window is for, until the person shows another one, and the panes in it.
     pub own: str
     pub blocks: Vec<str> = []
+    /// All tabs it is for if there are several, also in other sessions of the host. It lists no others, and `own` is the one it shows.
+    pub all: Vec<str> = []
+    /// Panes of it that get a tab here in a moment.
+    pub keep: Vec<str> = []
     /// A tab or pane to show as soon as it is there.
     pub want: str
     /// Whether that pane is on its way into the tab on screen, and shows once it is in there.
@@ -166,6 +170,18 @@ pub struct Apart {
     pub front: str = ""
     pub held: Vec<str> = []
 }
+
+/// Every tab the window is for.
+pub fn Apart.tabs(a: Apart) -> Vec<str> { if !a.all.is_empty() { a.all.clone() } else if a.own.is_empty() { [] } else { [a.own.clone()] } }
+
+/// Once it shows this tab. With one that isn't its own, it is a window like any other.
+fn Apart.turned(a: Apart, tab: str) -> Apart { if a.all.contains(tab) { Apart { own: tab.clone(), ..a.clone() } } else { Apart { own: "", all: [], ..a.clone() } } }
+
+/// Whether this window lists the tab. Only one for several tabs leaves others out.
+pub fn State.lists(s: State, host: str, tab: str) -> bool { if s.apart is .Some(a) && !a.all.is_empty() { a.host == host && a.all.contains(tab) } else { true } }
+
+/// Whether it lists any tab of a session.
+pub fn State.lists_session(s: State, host: str, x: Session) -> bool { if s.apart is .Some(a) && !a.all.is_empty() { a.host == host && x.tabs.any({ t => a.all.contains(t.id) }) } else { true } }
 
 /// Whether a session with this label is none of this window's business.
 fn State.leaves_out(s: State, label: str) -> bool { !s.only.is_empty() && label != s.only }

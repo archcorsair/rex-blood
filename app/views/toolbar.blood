@@ -32,11 +32,12 @@ fn bar_plan(u: Ui, place_w: f32) -> BarPlan {
     let back = u.cfg.back_buttons && u.quick is .None && left + 36.0 + BACK_W + place_max(u) + 10.0 + TAB_TEXT_MIN * 2.0 + 28.0 <= actions_x
     let place_x = left + 36.0 + (if back { BACK_W } else { 0.0 })
     let strip_x = place_x + place_w + 10.0
-    let n = if u.m.current() is .Some((h, s)) { u.m.hosts[h].sessions[s].tabs.len() } else { 0u64 }
+    let all: Vec<u64> = if u.m.current() is .Some((h, s)) { u.listed(h, s) } else { [] }
+    let n = all.len()
     // A little empty bar always stays, to drag the window by.
     let room = std.f32.max(0.0, actions_x - strip_x - 28.0)
     if n == 0 || room < TAB_MIN { return BarPlan { menu_x: left + 2.0, back, place_x, place_w, strip_x, strip_w: 0.0, tab_w: 0.0, first: 0, count: 0, actions_x, hidden: n } }
-    let active = if u.m.current_tab() is .Some((_, _, t)) { t } else { 0u64 }
+    let active = if u.m.current_tab() is .Some((_, _, t)) { all.find_index({ k => k == t }) ?? 0 } else { 0u64 }
     let fit = std.num.max<u64>(1, ((room - 4.0) / TAB_MIN).to_u64())
     let (count, more): (u64, f32) = if n <= fit { (n, 0.0) } else { (std.num.max<u64>(1, ((room - 4.0 - 38.0) / TAB_MIN).to_u64()), 38.0) }
     let first = if active >= count { active + 1 - count } else { 0u64 }
@@ -130,19 +131,21 @@ fn tab_programs(h: model.Host, t: model.Tab) -> Vec<str> {
 
 fn draw_strip(u: Ui, mut v: ui.View<Msg>, plan: BarPlan) {
     let p = u.pal
-    let .Some((h, s, on)) = u.m.current_tab() else { return }
-    let n = u.m.hosts[h].sessions[s].tabs.len()
-    let hot: u64 = n
+    let .Some((h, s, t)) = u.m.current_tab() else { return }
+    let all = u.listed(h, s)
+    let n = all.len()
+    let on = all.find_index({ k => k == t }) ?? n + 1
+    let hot: u64 = n + 1
     for i in plan.first..plan.first + plan.count {
-        if v.hover_within(v.scope_id().child("t$i").child("box")) { hot = i }
+        if v.hover_within(v.scope_id().child("t${all[i]}").child("box")) { hot = i }
     }
     for i in plan.first..plan.first + plan.count {
         let x = 2.0 + (i - plan.first).to_f32() * plan.tab_w
-        let beside = i > 0 && (u.is_picked(u.m.host, u.m.hosts[h].sessions[s].tabs[i].id) || u.is_picked(u.m.host, u.m.hosts[h].sessions[s].tabs[i - 1].id))
+        let beside = i > 0 && (u.is_picked(u.m.host, u.m.hosts[h].sessions[s].tabs[all[i]].id) || u.is_picked(u.m.host, u.m.hosts[h].sessions[s].tabs[all[i - 1]].id))
         if i > plan.first && i != on && i != on + 1 && i != hot && i != hot + 1 && !beside {
             at(mut v, "sep$i", x, 10.0, 1.0, TAB_H - 20.0, v.style(ui.Style { bg: .Some(p.hair) })) { mut v => v.decorative() }
         }
-        draw_tab(u, mut v, h, s, i, x, plan.tab_w, i == on, i == hot)
+        draw_tab(u, mut v, h, s, all[i], x, plan.tab_w, i == on, i == hot)
     }
     if plan.hidden > 0 {
         at(mut v, "more", 5.0 + plan.count.to_f32() * plan.tab_w, (TAB_H - ICON_BTN) / 2.0, ICON_BTN, ICON_BTN, ui.StyleId.none()) { mut v =>
@@ -215,7 +218,7 @@ priv fn draw_tab(u: Ui, mut v: ui.View<Msg>, h: u64, s: u64, i: u64, x: f32, w: 
         let in_h = TAB_H - 4.0
         let show_text = w >= TAB_TEXT_MIN
         let left: f32 = if show_text { 9.0 } else { std.f32.round((w - tw) / 2.0) }
-        at(mut v, "tiles", left, (in_h - TILE_H) / 2.0 - 4.0, tw + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, false, u.tab_key(host.id, ses.id, i, ses.tabs.len())) }
+        at(mut v, "tiles", left, (in_h - TILE_H) / 2.0 - 4.0, tw + 4.0, TILE_H + 8.0, ui.StyleId.none()) { mut v => tiles(mut v, "x", programs.view_of(), act, p, ground, false, u.tab_key(host.id, ses.id, tab.id)) }
         if show_text {
             let done = host.tab_progress(tab)
             let working = act is .Working || done is .Some(_)
@@ -276,9 +279,9 @@ fn back_buttons(u: Ui, mut v: ui.View<Msg>) {
     icon_button(mut v, "forward", .Turning(1.0), "Navigate Forward", if u.next_visit(false) is .Some(_) { look } else { faint }, .Do(.NavigateForward))
 }
 
-/// Sends this window's own tab back.
+/// Sends this window's own tabs back.
 fn home_button(u: Ui, mut v: ui.View<Msg>, look: IconLook) {
-    if u.main_there && u.in_own() && u.m.apart is .Some(a) { icon_button(mut v, "home", .IntoWindow, "Restore to Main Window", look, .RestoreTab { host: a.host.clone(), session: a.session.clone(), tab: a.own.clone() }) }
+    if u.main_there && u.in_own() { icon_button(mut v, "home", .IntoWindow, "Restore to Main Window", look, .RestoreAll) }
 }
 
 fn draw_actions(u: Ui, mut v: ui.View<Msg>) {

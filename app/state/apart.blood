@@ -1,6 +1,6 @@
-/// A tab in a window of its own. The tab stays in its session, and the other window is this program started once more, told to
-/// show that tab and to keep its place in the session to itself (`model.Apart`). So this window goes on to another tab, and
-/// closing the other one changes nothing.
+/// A tab in a window of its own, or several in one. They stay in their sessions, and the other window is this program started once
+/// more, told to show them and to keep its place in the session to itself (`model.Apart`). So this window goes on to another tab,
+/// and closing the other one changes nothing. A window for several tabs lists only those.
 namespace app
 
 /// Stands among the calls of `Out.Calls`, after those that make the tab, for opening a window with it.
@@ -11,9 +11,47 @@ fn focus_step(session: str, tab: str) -> (str, str) { step(rexapi.SessionFocusWi
 /// The window that such a step asks for.
 fn window_of(host: str, step: (str, str)) -> Out { .TabWindow { host: host.clone(), session: text_field(step.1, "session_id"), tab: text_field(step.1, "window_id"), token: "" } }
 
-/// What this window shows once a tab has a window of its own: the tab beside it, or else what was on screen before it.
-fn Ui.beside_tab(u: Ui, host: str, session: str, tab: str) -> Option<(str, str, str)> {
+/// Whether this window is for several tabs, and lists no others.
+fn Ui.only_own(u: Ui) -> bool { u.m.apart is .Some(a) && !a.all.is_empty() }
+
+fn Ui.in_own_host(u: Ui, host: str) -> bool { u.m.apart is .Some(a) && a.host == host }
+
+/// The tabs of a session that this window lists, by their places in it.
+fn Ui.listed(u: Ui, h: u64, s: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..u.m.hosts[h].sessions[s].tabs.len() { if u.m.lists(u.m.hosts[h].id, u.m.hosts[h].sessions[s].tabs[i].id) { out.push(i) } }
+    out
+}
+
+/// The tabs this window is for that are still there.
+fn Ui.own_tabs(u: Ui) -> Vec<str> {
+    let .Some(a) = u.m.apart.clone() else { return [] }
+    let out: Vec<str> = []
+    for t in a.tabs() { if u.find_tab(a.host, t) is .Some(_) { out.push(t.clone()) } }
+    out
+}
+
+/// The session that a tab is in now.
+fn Ui.session_with(u: Ui, host: str, tab: str) -> str {
+    let .Some(h) = u.m.host_ix(host) else { return "" }
+    for s in u.m.hosts[h].sessions { if s.tab_ix(tab) is .Some(_) { return s.id.clone() } }
+    ""
+}
+
+/// What this window shows once a tab has a window of its own, and those in `but` too: the tab beside it, or else what was on screen
+/// before it.
+fn Ui.beside_tab(u: Ui, host: str, session: str, tab: str, but: Vec<str> = []) -> Option<(str, str, str)> {
     let h = u.m.host_ix(host)?
+    if u.only_own() {
+        let (last, past): (Option<(str, str, str)>, bool) = (.None, false)
+        for x in u.m.hosts[h].sessions { for t in x.tabs {
+            if t.id == tab { past = true }
+            if t.id == tab || but.contains(t.id) || !u.m.lists(host, t.id) { continue }
+            last = .Some((host.clone(), x.id.clone(), t.id.clone()))
+            if past { return last }
+        } }
+        return last
+    }
     let s = u.m.hosts[h].session_ix(session)?
     let i = u.m.hosts[h].sessions[s].tab_ix(tab)?
     let n = u.m.hosts[h].sessions[s].tabs.len()
@@ -23,15 +61,15 @@ fn Ui.beside_tab(u: Ui, host: str, session: str, tab: str) -> Option<(str, str, 
         for j in 0..n - 1 {
             let at = if i + 1 + j < n { i + 1 + j } else { n - 2 - j }
             let id = u.m.hosts[h].sessions[s].tabs[at].id.clone()
-            if !u.m.is_elsewhere(host, id) && !u.is_own(host, id) { k = at; break }
+            if !u.m.is_elsewhere(host, id) && !u.is_own(host, id) && !but.contains(id) { k = at; break }
         }
-        return .Some((host.clone(), session.clone(), u.m.hosts[h].sessions[s].tabs[k].id.clone()))
+        if !but.contains(u.m.hosts[h].sessions[s].tabs[k].id) { return .Some((host.clone(), session.clone(), u.m.hosts[h].sessions[s].tabs[k].id.clone())) }
     }
     let best: Option<((str, str, str), u64)> = .None
     for x in u.m.hosts {
         if !(x.conn is .Online) { continue }
         for y in x.sessions { for t in y.tabs {
-            if x.id == host && t.id == tab { continue }
+            if x.id == host && (t.id == tab || but.contains(t.id)) { continue }
             let blocks = t.blocks()
             let seen: u64 = 0
             for k in 0..u.visits.len() { if u.visits[k].0 == x.id && blocks.contains(u.visits[k].1) { seen = k + 1 } }
@@ -41,10 +79,10 @@ fn Ui.beside_tab(u: Ui, host: str, session: str, tab: str) -> Option<(str, str, 
     if best is .Some(b) { .Some(b.0.clone()) } else { .None }
 }
 
-/// Whether a tab can leave this window. The only one there is stays.
-fn Ui.can_leave_tab(u: Ui, host: str, session: str, tab: str) -> bool {
-    u.here() != .Some((host.clone(), session.clone(), tab.clone())) || u.beside_tab(host, session, tab) is .Some(_)
-}
+/// Whether a tab can leave this window, and those in `all` with it. The only one there is stays.
+fn Ui.can_leave_tab(u: Ui, host: str, session: str, tab: str, all: Vec<str> = []) -> bool { !u.shows_one(host, tab, all) || u.beside_tab(host, session, tab, all) is .Some(_) }
+
+priv fn Ui.shows_one(u: Ui, host: str, tab: str, all: Vec<str>) -> bool { u.here() is .Some(x) && x.0 == host && (x.2 == tab || all.contains(x.2)) }
 
 fn Ui.tab_to_window(mut u: Ui, host: str, session: str, tab: str) {
     u.close_overlay()
@@ -53,17 +91,34 @@ fn Ui.tab_to_window(mut u: Ui, host: str, session: str, tab: str) {
     u.out.push(.TabWindow { host: host.clone(), session: session.clone(), tab: tab.clone(), token: "" })
 }
 
+/// Opens one window for all tabs that are meant.
+fn Ui.meant_to_window(mut u: Ui) {
+    let all = u.meant()
+    if all.is_empty() { return }
+    let here = u.here()
+    let first = if here is .Some(x) && all.contains(x) { x.clone() } else { all[0].clone() }
+    if all.len() == 1 { u.tab_to_window(first.0, first.1, first.2); return }
+    u.close_overlay()
+    u.dirty = true
+    if all.any({ x => x.0 != first.0 }) { u.toast = "Tabs of different hosts can't share a window."; return }
+    let ids = all.map({ x => x.2.clone() })
+    if !u.can_leave_tab(first.0, first.1, first.2, ids) { u.toast = "These are all the tabs."; return }
+    u.out.push(.TabWindow { host: first.0.clone(), session: first.1.clone(), tab: first.2.clone(), all: ids, token: "" })
+}
+
 /// What a window says about a tab that is open in another one.
 const ELSEWHERE: str = "This tab is open in another window."
 
-/// Whether this window was opened for the tab and still shows it.
-fn Ui.is_own(u: Ui, host: str, tab: str) -> bool { !tab.is_empty() && u.m.apart is .Some(a) && a.host == host && a.own == tab }
+/// Whether this window was opened for the tab and still has it.
+fn Ui.is_own(u: Ui, host: str, tab: str) -> bool { u.m.apart is .Some(a) && a.host == host && a.tabs().contains(tab) }
 
 fn Ui.in_own(u: Ui) -> bool { u.m.apart is .Some(a) && !a.own.is_empty() }
 
 /// What can be done about the window that a tab is in.
 fn Ui.window_acts(u: Ui, host: str, tab: str) -> Vec<settings.Action> {
-    if u.m.is_elsewhere(host, tab) { [.GoToWindow, .RestoreTab] } else if u.main_there && u.is_own(host, tab) { [.RestoreTab] } else { [.MoveTabToNewWindow] }
+    if u.m.is_elsewhere(host, tab) { return [.GoToWindow, .RestoreTab] }
+    if !u.main_there || !u.is_own(host, tab) { return [.MoveTabToNewWindow] }
+    if u.own_tabs().len() > 1 { [.MoveTabToNewWindow, .RestoreTab] } else { [.RestoreTab] }
 }
 
 /// False for an action about windows that the tab on screen has no use for.
@@ -88,10 +143,47 @@ fn Ui.go_to_window(mut u: Ui, host: str, tab: str) {
 fn Ui.restore_tab(mut u: Ui, host: str, session: str, tab: str) {
     u.close_overlay()
     u.dirty = true
-    if u.is_own(host, tab) { if u.main_there { u.out.push(.GiveTab("")) } else { u.toast = "There is no other window to go back to." }; return }
+    if u.is_own(host, tab) {
+        if !u.main_there { u.toast = "There is no other window to go back to."; return }
+        // The window stays for the others.
+        let some = u.own_tabs().len() > 1
+        u.out.push(.GiveTab { tab: if some { tab.clone() } else { "" }, token: "" })
+        if some { u.leave_tab(host, session, tab) }
+        return
+    }
     if !u.m.is_elsewhere(host, tab) { u.toast = "This tab isn't in another window."; return }
     u.out.push(.TakeTab { host: host.clone(), tab: tab.clone() })
     u.take_back(host, session, tab)
+}
+
+/// The same for all tabs that are meant.
+fn Ui.restore_meant(mut u: Ui) {
+    let all = u.meant()
+    if all.len() > 1 && u.main_there && !u.own_tabs().any({ t => !all.any({ x => x.2 == t && u.is_own(x.0, t) }) }) && u.in_own() { u.close_overlay(); u.out.push(.GiveTab { tab: "", token: "" }); return }
+    for x in all { if all.len() == 1 || u.is_own(x.0, x.2) || u.m.is_elsewhere(x.0, x.2) { u.restore_tab(x.0, x.1, x.2) } }
+}
+
+/// Gets those of the dragged tabs that are open in other windows from there.
+fn Ui.fetch_tabs(mut u: Ui, c: Carry) {
+    for t in c.tabs() {
+        if !u.m.is_elsewhere(c.host, t) { continue }
+        u.out.push(.TakeTab { host: c.host.clone(), tab: t.clone() })
+        u.m.elsewhere.retain({ x => x.0 != c.host || x.1 != t })
+    }
+}
+
+/// From now on this window is for the dragged tabs too.
+fn Ui.join_tabs(mut u: Ui, c: Carry) {
+    u.fetch_tabs(c)
+    let .Some(a) = u.m.apart.clone() else { return }
+    let all = a.tabs()
+    for t in c.tabs() { if !all.contains(t) { all.push(t.clone()) } }
+    u.m.apart = .Some(model.Apart { all, ..a })
+}
+
+/// Another window takes one of this window's own tabs, whose window goes with its last one.
+fn Ui.lose_tab(mut u: Ui, host: str, session: str, tab: str) {
+    if u.own_tabs().any({ t => t != tab }) { u.leave_tab(host, session, tab) } else { u.closing = true }
 }
 
 /// Shows a tab here that was in another window until now.
@@ -101,11 +193,18 @@ fn Ui.take_back(mut u: Ui, host: str, session: str, tab: str) {
     u.claim = true
 }
 
-/// The tab has a window now. Another one takes its place here.
-fn Ui.leave_tab(mut u: Ui, host: str, session: str, tab: str) {
-    if u.here() != .Some((host.clone(), session.clone(), tab.clone())) { return }
-    if u.beside_tab(host, session, tab) is .Some(to) { u.show_tab(to.0, to.1, to.2) }
+/// The tab has a window now, and those in `all` with it. Another one takes its place here.
+fn Ui.leave_tab(mut u: Ui, host: str, session: str, tab: str, all: Vec<str> = []) {
+    let shown = u.shows_one(host, tab, all)
+    let next = u.beside_tab(host, session, tab, all)
+    if !all.is_empty() { u.clear_picks() }
+    u.dirty = true
+    if u.only_own() && u.m.apart is .Some(a) && next is .Some(_) { u.m.apart = .Some(model.Apart { all: a.all.filter({ t => t != tab && !all.contains(t) }), ..a.clone() }) }
+    if shown && next is .Some(to) { u.show_tab(to.0, to.1, to.2) }
 }
+
+/// Goes along with a tab to another session. A window for several goes once the tab is there, see `mind_own_tabs`.
+fn Ui.follow_tab(mut u: Ui, host: str, to: str) { if !u.only_own() { u.show_session(host, to) } }
 
 /// For a window apart: gives the session's other windows their tab back, after a call that takes the focus along.
 fn Ui.give_back(u: Ui, host: str, session: str) -> Vec<(str, str)> {
@@ -142,6 +241,7 @@ fn Ui.mind_own_tab(mut u: Ui) {
     let .Some(a) = u.m.apart.clone() else { return }
     let .Some(h) = u.m.host_ix(a.host) else { return }
     if a.own.is_empty() || !(u.m.hosts[h].conn is .Online) || u.m.hosts[h].sessions.any({ s => !s.loaded }) { return }
+    if !a.all.is_empty() { u.mind_own_tabs(a, h); return }
     for s in u.m.hosts[h].sessions.clone() {
         if s.tab_ix(a.own) is .None { continue }
         if s.id != a.session { u.show_tab(a.host, s.id, a.own) }
@@ -150,4 +250,30 @@ fn Ui.mind_own_tab(mut u: Ui) {
     // A pane that was moved into another tab took the program along, and one on its way has no place yet.
     if a.blocks.any({ b => model.block_placed(u.m.hosts[h], b) }) { u.m.apart = .Some(model.Apart { own: "", ..a }); return }
     if !a.blocks.any({ b => u.m.hosts[h].blocks.contains(b) }) { u.closing = true }
+}
+
+/// The same for a window with several. It shows the next one when one is gone.
+priv fn Ui.mind_own_tabs(mut u: Ui, was: model.Apart, h: u64) {
+    let a = was.clone()
+    for b in was.keep {
+        for s in u.m.hosts[h].sessions { for t in s.tabs { if t.blocks() == [b.clone()] { a.keep.retain({ x => x != b }); if !a.all.contains(t.id) { a.all.push(t.id.clone()) } } } }
+    }
+    let blocks: Vec<str> = []
+    let left: Vec<str> = []
+    for t in a.all { if u.find_tab(a.host, t) is .Some(x) { left.push(t.clone()); blocks.append_move(x.blocks()) } }
+    if left.is_empty() {
+        if a.blocks.any({ b => model.block_placed(u.m.hosts[h], b) }) { u.m.apart = .Some(model.Apart { own: "", all: [], ..a }); u.dirty = true } else if !a.blocks.any({ b => u.m.hosts[h].blocks.contains(b) }) { u.closing = true }
+        return
+    }
+    a.blocks = blocks
+    if a != was { u.m.apart = .Some(a.clone()); u.dirty = true }
+    let own = a.own.clone()
+    if !left.contains(own) {
+        let k = a.all.find_index({ t => t == own }) ?? 0
+        own = left[left.len() - 1].clone()
+        for i in k..a.all.len() { if left.contains(a.all[i]) { own = a.all[i].clone(); break } }
+    }
+    if u.here() is .Some(at) && (at.0 != a.host || at.2 == own) { return }
+    let session = u.session_with(a.host, own)
+    u.show_tab(a.host, session, own)
 }

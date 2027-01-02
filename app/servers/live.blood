@@ -810,7 +810,7 @@ fn Live.perform(mut l: Live, mut u: Ui, mut w: Wires, move o: Out) needs { hosts
             l.takes.retain({ t => u.downloads.any({ d => d.out == t.id }) })
             if !part.is_empty() { std.sys.Fs.remove_tree(part) ?? () }
         }
-        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenFor { .. } | .OpenCopy(_) | .NewWindow | .TabWindow { .. } | .GoToWindow { .. } | .TakeTab { .. } | .GiveTab(_) | .Quick(_) | .QuickLook | .QuickKeys(_) | .TryDemo | .OpenConfig | .ImportTheme | .TakeTheme(_) | .OpenThemes | .CopyTheme { .. } | .ReadTheme(_) | .SaveTheme | .RenameTheme { .. } | .DropTheme(_) | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindAgent | .FindNotes(_) | .Restart => {}
+        .OpenUrl(_) | .RunOpener(_) | .FindFile { .. } | .OpenFile(_) | .OpenFor { .. } | .OpenCopy(_) | .NewWindow | .TabWindow { .. } | .GoToWindow { .. } | .TakeTab { .. } | .GiveTab { .. } | .Quick(_) | .QuickLook | .QuickKeys(_) | .TryDemo | .OpenConfig | .ImportTheme | .TakeTheme(_) | .OpenThemes | .CopyTheme { .. } | .ReadTheme(_) | .SaveTheme | .RenameTheme { .. } | .DropTheme(_) | .SaveKey { .. } | .SaveKeys(_) | .FindUpdate | .InstallUpdate | .FindAgent | .FindNotes(_) | .Restart => {}
     }
 }
 

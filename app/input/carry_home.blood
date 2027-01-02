@@ -4,15 +4,16 @@
 /// which the windows tell each other over the session bus together with the tab and pane.
 namespace app
 
-/// What another window drags, as it said on the session bus: a tab, or a pane in it. `over` is whether it heard that it is here.
+/// What another window drags, as it said on the session bus: a tab, all selected ones with it, or a pane in it. `over` is whether it
+/// heard that it is here.
 @derive(Eq)
-pub struct Coming { pub host: str, pub session: str, pub tab: str, pub block: str = "", pub token: str, pub over: bool = false }
+pub struct Coming { pub host: str, pub session: str, pub tab: str, pub all: Vec<str> = [], pub block: str = "", pub token: str, pub over: bool = false }
 
 /// This window's drag while the desktop has it, by its word. `over` is whether another window has it over itself. Once let go,
-/// `load` is what it was, `whole` whether that was all of this window's own tab, and until `until_ns` the other window may
-/// say whether it moved.
+/// `load` is what it was, `whole` whether that was all of this window's own tabs, and until `until_ns` the other window may
+/// say whether it moved, and whether it `took` the tabs as its own.
 @derive(Eq)
-pub struct Sent { pub token: str, pub over: bool = false, pub load: Option<Carry> = .None, pub whole: bool = false, pub until_ns: u64 = 0, pub moved: Option<bool> = .None }
+pub struct Sent { pub token: str, pub over: bool = false, pub load: Option<Carry> = .None, pub whole: bool = false, pub until_ns: u64 = 0, pub moved: Option<bool> = .None, pub took: bool = false }
 
 /// How long the other window's word may take to get here.
 const TAKEN_NS: u64 = 200_000_000
@@ -22,9 +23,20 @@ const DRAG_OVER: str = "over"
 const DRAG_LEFT: str = "left"
 const DRAG_MOVED: str = "moved"
 const DRAG_KEPT: str = "kept"
+const DRAG_TOOK: str = "took"
 
-/// Whether it is this window's own tab, all of it.
-fn Ui.all_of_own(u: Ui, c: Carry) -> bool { u.is_own(c.host, c.tab) && (c.load is .Tab || (c.load is .Pane(_) && u.panes_of(c) == 1)) }
+/// Whether it is all that this window is for: its own tab, or every one of them.
+fn Ui.all_of_own(u: Ui, c: Carry) -> bool {
+    let some: Vec<str> = if c.load is .Pane(_) && u.panes_of(c) == 1 { [c.tab.clone()] } else { c.tabs() }
+    !some.is_empty() && !some.any({ t => !u.is_own(c.host, t) }) && !u.own_tabs().any({ t => !some.contains(t) })
+}
+
+/// Whether tabs from another window stay in this one as its own: it is for several, or several come.
+priv fn Ui.joins(u: Ui, c: Carry) -> bool {
+    u.in_own() && u.m.apart is .Some(a) && a.host == c.host && c.load is .Tab && (u.only_own() || !c.all.is_empty()) && c.tabs().any({ t => !u.is_own(c.host, t) })
+}
+
+priv fn Ui.any_elsewhere(u: Ui, c: Carry) -> bool { c.tabs().any({ t => u.m.is_elsewhere(c.host, t) }) }
 
 /// Whether only another window can take it: it has a window of its own already.
 fn Ui.goes_home(u: Ui, c: Carry) -> bool { u.others_there && u.all_of_own(c) }
@@ -32,11 +44,11 @@ fn Ui.goes_home(u: Ui, c: Carry) -> bool { u.others_there && u.all_of_own(c) }
 /// Hands a tab or pane to the desktop once it is outside. The desktop has to tell a release from Escape for all that could
 /// get a window of its own.
 fn Ui.hand_load(mut u: Ui, c: Carry) {
-    if !(c.handed is .None) || !c.all.is_empty() || (c.float is .Some(_) && !c.dock) { return }
+    if !(c.handed is .None) || (c.float is .Some(_) && !c.dock) { return }
     let home = u.goes_home(c)
     if !home && !(u.others_there && u.tells_end && u.far_out(u.px, u.py)) { return }
     u.set_handed(true)
-    u.out.push(.HandTab { host: c.host.clone(), tab: c.tab.clone(), block: if !home && c.load is .Pane(b) { b.clone() } else { "" }, label: u.card_name(c) })
+    u.out.push(.HandTab { host: c.host.clone(), tab: c.tab.clone(), all: c.all.clone(), block: if !home && c.load is .Pane(b) { b.clone() } else { "" }, label: u.card_name(c) })
 }
 
 /// A drag that was let go outside is over once the other window has said what came of it, or nobody has.
@@ -45,7 +57,7 @@ fn Ui.settle_sent(mut u: Ui, now: u64) {
     let .Some(c) = a.load else { return }
     if a.moved is .None && now < a.until_ns { return }
     u.sent = .None
-    if a.moved is .Some(moved) { if moved && a.whole { u.closing = true }; return }
+    if a.moved is .Some(moved) { if moved && a.whole { u.closing = true } else if a.took { u.leave_tab(c.host, c.session, c.tab, c.all) }; return }
     if !a.over && u.can_go(c) { u.let_go(Carry { handed: .None, drop: .Window, back: .None, ..c }) }
 }
 
@@ -53,7 +65,7 @@ fn Ui.settle_sent(mut u: Ui, now: u64) {
 fn Ui.heard_of_drag(mut u: Ui, token: str, what: str) {
     let .Some(a) = u.sent.clone() else { return }
     if a.token != token { return }
-    if what == DRAG_OVER || what == DRAG_LEFT { a.over = what == DRAG_OVER } else if what == DRAG_MOVED || what == DRAG_KEPT { a.moved = .Some(what == DRAG_MOVED) } else { return }
+    if what == DRAG_OVER || what == DRAG_LEFT { a.over = what == DRAG_OVER } else if what == DRAG_MOVED || what == DRAG_KEPT || what == DRAG_TOOK { a.moved = .Some(what != DRAG_KEPT); a.took = what == DRAG_TOOK } else { return }
     u.sent = .Some(a)
     u.dirty = true
 }
@@ -97,26 +109,32 @@ fn Ui.set_handed(mut u: Ui, handed: bool) { if u.carry is .Some(c) { u.carry = .
 
 fn Ui.has_guest(u: Ui) -> bool { u.carry is .Some(c) && !c.guest.is_empty() }
 
-/// Another window drags a tab or pane over this one. Says whether this window knows it, and then it is dragged here as if it had
+/// Another window drags a tab, several or a pane over this one. Says whether this window knows it, and then it is dragged here as if it had
 /// been picked up here.
 fn Ui.guest_over(mut u: Ui, mut scene: ui.Scene<Msg>, x: f32, y: f32) -> bool {
     let .Some(t) = u.coming.clone() else { return false }
     let blocks: Vec<str> = if u.tab_of(t.host, t.session, t.tab) is .Some(tab) { tab.blocks() } else { [] }
     if blocks.is_empty() || !(t.block.is_empty() || blocks.contains(t.block)) || !(u.overlay is .None) || (u.carry is .Some(_) && !u.has_guest()) { u.guest_left(); return false }
     let on_bar = if u.side_shown() { x < u.geo().side.w } else { y < BAR_H }
-    // Over the panes, a tab with one pane is that pane. One with more has no place there.
-    let load: Load = if !t.block.is_empty() { .Pane(t.block.clone()) } else if !on_bar && blocks.len() == 1 { .Pane(blocks[0].clone()) } else { .Tab }
-    if u.carry is .Some(c) && (c.load != load || (load is .Tab && !on_bar)) { u.guest_left() }
+    // Over the panes, a tab with one pane is that pane. Of more there is no place for them, and several tabs stay tabs.
+    let load: Load = if !t.block.is_empty() { .Pane(t.block.clone()) } else if !on_bar && blocks.len() == 1 && t.all.is_empty() { .Pane(blocks[0].clone()) } else { .Tab }
+    let loose = load is .Tab && !on_bar
+    if u.carry is .Some(c) && (c.load != load || (c.drop is .Here) != loose) { u.guest_left() }
     u.px = x
     u.py = y
     u.dirty = true
-    if load is .Tab && !on_bar { return true }
+    if loose {
+        let c = Carry { load, host: t.host, session: t.session, tab: t.tab, all: t.all, x, y, on: true, drop: .Here, mark: u.geo().panes, guest: t.token }
+        // Anywhere over the panes, several come into this window if it hasn't got them yet.
+        if u.carry is .None && (u.joins(c) || (!c.all.is_empty() && u.any_elsewhere(c))) { u.carry = .Some(c) }
+        return true
+    }
     // Programs are in the order of what they do.
     let ordered = !(load is .Tab && u.watch_shown())
     if u.carry is .None {
         // As if its row had been taken by the middle.
         let r = scene.rect_of(tab_row(t.host, t.tab)) ?? ui.Rect { x, y, w: 0.0, h: 0.0 }
-        let c = Carry { load: load.clone(), host: t.host, session: t.session, tab: t.tab, x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, on: true, back: if load is .Tab { .None } else { u.here() }, guest: t.token }
+        let c = Carry { load: load.clone(), host: t.host, session: t.session, tab: t.tab, all: t.all, x: r.x + r.w / 2.0, y: r.y + r.h / 2.0, on: true, back: if load is .Tab { .None } else { u.here() }, guest: t.token }
         u.carry = .Some(c.clone())
         if load is .Tab && ordered { u.lift_row(scene, c) }
     }
@@ -150,11 +168,13 @@ fn Ui.guest_dropped(mut u: Ui, token: str) {
     let .Some(c) = u.carry.clone() else { u.out.push(.TellGuest { token: token.clone(), what: DRAG_KEPT }); return }
     if c.guest.is_empty() { return }
     u.carry = .None
-    // A tab that has a window comes here from it, and that window closes.
-    let back = u.m.is_elsewhere(c.host, c.tab) && (c.load is .Tab || (c.drop is .Slot { .. } && u.panes_of(c) == 1))
+    let joins = u.joins(c)
+    // A tab that has a window comes here from it, and that window closes with its last one.
+    let back = !joins && (if c.all.is_empty() { u.m.is_elsewhere(c.host, c.tab) && (c.load is .Tab || (c.drop is .Slot { .. } && u.panes_of(c) == 1)) } else { u.any_elsewhere(c) })
     // After a swap the tab it comes from has the other pane.
-    u.out.push(.TellGuest { token: token.clone(), what: if back || !(c.drop is .Nowhere | .Swap(_)) { DRAG_MOVED } else { DRAG_KEPT } })
-    if back { u.restore_tab(c.host, c.session, c.tab) }
+    u.out.push(.TellGuest { token: token.clone(), what: if joins { DRAG_TOOK } else if back || !(c.drop is .Nowhere | .Swap(_)) { DRAG_MOVED } else { DRAG_KEPT } })
+    if joins { u.join_tabs(c) } else if back { u.fetch_tabs(c) }
+    if joins || back { let session = u.session_with(c.host, c.tab); u.take_back(c.host, session, c.tab) }
     u.let_go(c)
     // Who drops something here is at this window, which may not have the focus yet.
     u.claim = true

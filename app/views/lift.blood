@@ -117,7 +117,7 @@ fn Ui.lift_row(mut u: Ui, scene: ui.Scene<Msg>, c: Carry) {
 }
 
 /// How high all rows of a session are together.
-fn Ui.session_h(u: Ui, host: str, s: model.Session) -> f32 { SIDE_HEAD + SIDE_END + (if u.is_folded(host, s.id) { 0.0 } else { s.tabs.len().to_f32() * SIDE_STEP }) }
+fn Ui.session_h(u: Ui, host: str, s: model.Session) -> f32 { SIDE_HEAD + SIDE_END + (if u.is_folded(host, s.id) { 0.0 } else { s.tabs.count({ t => u.m.lists(host, t.id) }).to_f32() * SIDE_STEP }) }
 
 priv fn Ui.lift_h(u: Ui, l: Lift) -> f32 {
     if l.of_host() { return HOST_H }
@@ -137,9 +137,10 @@ fn Ui.spot_of(u: Ui, host: str, session: str, tab: str, with: Vec<str> = []) -> 
     if session.is_empty() { return .Some(RowSpot { session: if h + 1 < u.m.hosts.len() { u.m.hosts[h + 1].id.clone() } else { "" } }) }
     if tab.is_empty() {
         let i = u.m.hosts[h].session_ix(session)?
-        return .Some(RowSpot { session: if i + 1 < u.m.hosts[h].sessions.len() { u.m.hosts[h].sessions[i + 1].id.clone() } else { "" } })
+        for s in i + 1..u.m.hosts[h].sessions.len() { if u.m.lists_session(host, u.m.hosts[h].sessions[s]) { return .Some(RowSpot { session: u.m.hosts[h].sessions[s].id.clone() }) } }
+        return .Some(RowSpot { session: "" })
     }
-    for s in u.m.hosts[h].sessions { if s.tab_ix(tab) is .Some(_) { return .Some(RowSpot { session: s.id.clone(), before: next_tab(u.m.hosts[h], s.id, tab, with) }) } }
+    for s in u.m.hosts[h].sessions { if s.tab_ix(tab) is .Some(_) { return .Some(RowSpot { session: s.id.clone(), before: next_tab(u.m, h, s.id, tab, with) }) } }
     .None
 }
 
@@ -152,7 +153,7 @@ priv fn aim_session(scene: ui.Scene<Msg>, u: Ui, l: Lift, y: f32) -> RowSpot {
     let at: f32 = 0.0
     let to: Option<RowSpot> = .None
     for s in u.m.hosts[h].sessions {
-        if s.id == l.session { continue }
+        if s.id == l.session || !u.m.lists_session(l.host, s) { continue }
         let tall = u.session_h(l.host, s)
         if to is .None && top < at + tall / 2.0 { to = .Some(RowSpot { session: s.id.clone() }) }
         at += tall
@@ -181,15 +182,16 @@ fn aim_row(scene: ui.Scene<Msg>, u: Ui, l: Lift, x: f32, y: f32) -> RowSpot {
     if l.of_host() { return aim_host(scene, u, l, x, y) }
     if l.tab.is_empty() { return if x >= u.geo().side.w { l.from.clone() } else { aim_session(scene, u, l, y) } }
     let .Some(h) = u.m.host_ix(l.host) else { return l.from.clone() }
-    if x >= u.geo().side.w || u.m.hosts[h].sessions.is_empty() { return l.from.clone() }
-    let .Some(top) = scene.rect_of(session_row(l.host, u.m.hosts[h].sessions[0].id)) else { return l.to.clone() }
+    let shown = u.m.hosts[h].sessions.filter({ s => u.m.lists_session(l.host, s) })
+    if x >= u.geo().side.w || shown.is_empty() { return l.from.clone() }
+    let .Some(top) = scene.rect_of(session_row(l.host, shown[0].id)) else { return l.to.clone() }
     // The middle of every row as if this one took no room, and the place after it.
     let mids: Vec<f32> = []
     let after: Vec<RowSpot> = []
     let at: f32 = 0.0
-    for s in u.m.hosts[h].sessions {
+    for s in shown {
         let tabs: Vec<str> = []
-        if !u.is_folded(l.host, s.id) { for t in s.tabs { if !u.lifted(l.host, t.id) { tabs.push(t.id.clone()) } } }
+        if !u.is_folded(l.host, s.id) { for t in s.tabs { if !u.lifted(l.host, t.id) && u.m.lists(l.host, t.id) { tabs.push(t.id.clone()) } } }
         mids.push(at + SIDE_HEAD / 2.0)
         at += SIDE_HEAD
         for i in 0..=tabs.len() {

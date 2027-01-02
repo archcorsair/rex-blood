@@ -34,9 +34,13 @@ fn Ui.tick_numbers(mut u: Ui, now: u64) {
     if u.numbers_ns is .Some(at) && now >= at { u.numbers_ns = .None; u.numbers = true; u.dirty = true }
 }
 
-/// The key that goes to tab `i` of a session with `n`, while they show. Empty for one that has none.
-fn Ui.tab_key(u: Ui, host: str, session: str, i: u64, n: u64) -> str {
+/// The key that goes to a tab, while they show. Empty for one that has none.
+fn Ui.tab_key(u: Ui, host: str, session: str, tab: str) -> str {
     if !u.numbers || host != u.m.host || session != u.m.session { return "" }
+    let .Some((h, s)) = u.m.current() else { return "" }
+    let all = u.listed(h, s)
+    let n = all.len()
+    let .Some(i) = all.find_index({ k => u.m.hosts[h].sessions[s].tabs[k].id == tab }) else { return "" }
     for last in [false, true] {
         for b in u.keys.binds {
             let .Some(at) = tab_at(b.act) else { continue }

@@ -19,7 +19,7 @@ fn Ui.tab_order(u: Ui) -> Vec<(str, str, str)> {
         if if side { h.conn is .Off || u.is_folded(h.id, "") } else { h.id != u.m.host } { continue }
         for s in h.sessions {
             if if side { u.is_folded(h.id, s.id) } else { s.id != u.m.session } { continue }
-            for t in s.tabs { out.push((h.id.clone(), s.id.clone(), t.id.clone())) }
+            for t in s.tabs { if u.m.lists(h.id, t.id) { out.push((h.id.clone(), s.id.clone(), t.id.clone())) } }
         }
     }
     out
@@ -81,14 +81,15 @@ fn Ui.move_tabs(mut u: Ui, right: bool) {
     let calls: Vec<(str, str, str, Option<str>)> = []
     for h in u.m.hosts {
         for s in h.sessions {
-            let n = s.tabs.len()
+            let tabs = s.tabs.map({ t => t.id.clone() }).filter({ t => u.m.lists(h.id, t) })
+            let n = tabs.len()
             let i = 0u64
             while i < n {
                 let start = i
-                while i < n && all.any({ x => x.0 == h.id && x.2 == s.tabs[i].id }) { i += 1 }
+                while i < n && all.any({ x => x.0 == h.id && x.2 == tabs[i] }) { i += 1 }
                 if i == start { i += 1; continue }
-                if right { if i < n { calls.push((h.id.clone(), s.id.clone(), s.tabs[i].id.clone(), .Some(s.tabs[start].id.clone()))) } } else if start > 0 {
-                    calls.push((h.id.clone(), s.id.clone(), s.tabs[start - 1].id.clone(), if i < n { .Some(s.tabs[i].id.clone()) } else { .None }))
+                if right { if i < n { calls.push((h.id.clone(), s.id.clone(), tabs[i].clone(), .Some(tabs[start].clone()))) } } else if start > 0 {
+                    calls.push((h.id.clone(), s.id.clone(), tabs[start - 1].clone(), some_id(u.before_all(h.id, s.id, if i < n { tabs[i].clone() } else { "" }, [tabs[start - 1].clone()]))))
                 }
             }
         }
@@ -110,13 +111,13 @@ fn Ui.send_tabs(mut u: Ui, to: str) {
         if x.1 == to { continue }
         let shown = here == .Some(x.clone())
         if shown { follow = true }
-        calls.push(step(rexapi.SessionTransferWindowRequest { session_id: x.1.clone(), window_id: x.2.clone(), to_session_id: to.clone(), focus: .Some(shown) }))
+        calls.push(step(rexapi.SessionTransferWindowRequest { session_id: x.1.clone(), window_id: x.2.clone(), to_session_id: to.clone(), focus: .Some(shown && !u.only_own()) }))
     }
     if calls.is_empty() { return }
     u.out.push(.Calls { host: host.clone(), calls })
     if follow {
         let picks = u.picks.clone()
-        u.show_session(host, to)
+        u.follow_tab(host, to)
         u.picks = picks
     }
 }
