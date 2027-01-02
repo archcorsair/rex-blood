@@ -77,6 +77,8 @@ What people who use the app notice. Each section becomes the text of its release
   - A value ending in a backslash wasn't read right
 - **Quick terminal shortcut**
   - The command palette and the menu now show its keys
+- **Images made of blocks in light themes**
+  - Tools that draw pictures in the terminal with block characters got dark stripes, now the colors are right
 
 ## 0.0.4 - 2027-01-01
 

@@ -1226,6 +1226,7 @@ priv fn rn_collect_pinned_cell_art<Msg>(
     ch: f32,
     sf: f32,
     fg: Srgb,
+    plain: Srgb,
     sel_span: Option<(u64, u64)>,
     sel_ink: Option<Srgb>,
     method: ui.tokens.WidthMethod,
@@ -1248,7 +1249,9 @@ priv fn rn_collect_pinned_cell_art<Msg>(
             cur_col += rn_cluster_width(run.text, at, next, row_idx, cur_col, method, wide_pua)
         } else if single_cp && is_cell_art(cp) {
             let list: ArtList = cell_art_prims(cp, step_cw * sf, ch * sf)
-            let ink: Srgb = rn_effective_cell_ink(cur_col, 1u64, fg, .None, fg, sel_span, sel_ink)
+            // Programs draw pictures from blocks, so these keep their exact color.
+            let own: Srgb = if cp >= 0x2580u32 && cp <= 0x259fu32 { plain } else { fg }
+            let ink: Srgb = rn_effective_cell_ink(cur_col, 1u64, own, .None, own, sel_span, sel_ink)
             let pi: u64 = 0u64
             while pi < list.len() {
                 if list.get(pi) is .Some(prim) {
@@ -1747,7 +1750,8 @@ priv fn rn_emit_row<Msg>(
                 let (fg, run_bg) = rn_resolve_run_colors(state.snap_palette, state.min_contrast, state.bold_bright, run.style, base_fg, base_bg)
                 let sel_ink: Option<Srgb> = if sel_span is .Some(_) { rn_selected_ink(state, fg, run_bg) } else { .None }
                 if run.pinned {
-                    rn_collect_pinned_cell_art(mut v, run, row_idx, vis_cols, step_cw, ch, scale_factor, fg, sel_span, sel_ink, method, unmerged_ri, wide_pua, state.media, bidi, mut vec_prims)
+                    let (plain, _) = rn_resolve_run_colors(state.snap_palette, 1.0, state.bold_bright, run.style, base_fg, base_bg)
+                    rn_collect_pinned_cell_art(mut v, run, row_idx, vis_cols, step_cw, ch, scale_factor, fg, plain, sel_span, sel_ink, method, unmerged_ri, wide_pua, state.media, bidi, mut vec_prims)
                 }
                 let skip_deco: bool = run.pinned && state.media.virtual_runs.len() > 0u64 && rn_run_is_all_placeholder(state.media, row_idx, run.start_col, r_end)
                 if !skip_deco {

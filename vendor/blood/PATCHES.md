@@ -150,6 +150,8 @@ To update: copy the new tag over these folders, reapply the list below, run ever
 - **How a selection looks.** `PaneState.selection_fg` is the color of all selected text and `selection_contrast` how far it stands out at
   least, both behind what a program chose. `rn_selected_ink` (`ui/terminal/render.blood`) has them, also for lines and box drawing, which
   kept their own color before. `selection_radius` rounds the corners (`rn_paint_round_span`).
+- **Blocks keep their color.** `min_contrast` leaves U+2580 to U+259F alone (`rn_collect_pinned_cell_art` in `ui/terminal/render.blood`), because
+  programs draw pictures from them, which got stripes. Test in `ui/terminal/render_tests.blood`.
 - **Where the cursor is.** `PaneState.cursor_rect`, `cursor_lit` and `cursor_colors` (`ui/terminal/render.blood`) say where it is drawn, whether it
   shows in its blinking, and in which colors. With `cursor_elsewhere` the pane leaves it out, for an app that draws it on its way.
 - **Where a selection is.** `PaneState.selection_rects` (`ui/terminal/render.blood`) gives the rectangles a selection takes up on

@@ -2077,3 +2077,21 @@ test "view_pane leaves the find card to the app when find_card is false and keep
     }
     assert quads[2] > quads[3]
 }
+
+test "view_pane keeps the exact color of blocks when min_contrast is on" {
+    let fills: Vec<Vec<f32>> = []
+    for least in [1.0f32, 4.5] {
+        let pane = PaneState.new(2, 10, .Light)
+        pane.min_contrast = least
+        rnt_feed(mut pane, "\x1b[38;2;250;180;80;48;2;250;170;90m▀▄")
+        let scene = ui.Scene.open<u8>(64, 200.0, 60.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Light)
+        let _ = scene.step_with(RntApp { pane: move pane }, mut shell, ui.OutlineText { advance: 8.4 }, rnt_app_draw)
+        let found: Vec<f32> = []
+        for q in shell.core.fb.quads { found.push(std.simd.f16x4.to_array(q.fill)[0].to_f32()) }
+        fills.push(found)
+    }
+    assert fills[0] == fills[1]
+}
