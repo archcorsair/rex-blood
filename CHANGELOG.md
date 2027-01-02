@@ -5,43 +5,56 @@ What people who use the app notice. Each section becomes the text of its release
 
 ## Next
 
+[](paint "The name Rex Blood and its icon are drawn in a terminal, and the cursor draws a rainbow behind it")
+
 ### New
 
 - **Files in Compose Input**
   - Drop files or paste a screenshot into the box and send them along with your message
+  [](drop "A picture is dropped into the box, then a message about it is written")
 - **Insert from Compose Input**
   - Put your message in the terminal without sending it, with `Insert` or `Ctrl+Enter`
 - **Drafts in Compose Input**
   - `Save Draft` tucks your message into a pen in the pane's header, click it to go on writing
   - Every pane keeps its own draft until you quit the app
+  [](draft "Save Draft puts the message away, and a click on the pen in the header brings it back")
 - **Syntax highlighting in Compose Input**
   - Start a code block with its language, like `` ```js ``, and your code gets colors
+  [](code "Two lines of JavaScript get their colors while they are written")
 - **Drag several tabs at once**
   - Select tabs with `Ctrl` or `Shift`, then drag one and the rest come along, also to another session
   - Drop them outside the window to open them in a new one together, or on another window to move them there
+  [](several "Three selected tabs are dragged out of a window and open together in a new one")
 - **Tabs at the bottom or on the right**
-  - Put your tabs at the top, at the bottom, or in a sidebar on the left or right, in Settings under `Appearance`
+  - Put your tabs at the top, at the bottom, or in a sidebar on the left or right, in `Settings > Appearance`
+  [](places "The tabs move from the top to the bottom, to the left and to the right")
 - **Hide the toolbar or the sidebar**
   - Your panes get the whole window, press `Alt+/` for the sidebar or `Alt+Shift+T` for the toolbar, and it stays that way after a restart
-  - Move the pointer to the edge and it slides in over your panes, turn off `Show on hover` in Settings under `Appearance` if you don't want that
+  - Move the pointer to the edge and it slides in over your panes, turn off `Show on hover` in `Settings > Appearance` if you don't want that
+  [](hide "The pointer goes to the left edge, the sidebar slides in over the pane, and a click opens another tab")
 - **Tray icon**
-  - See when a tab needs you and jump to it from the icon's menu, turn it on in Settings under `Behavior`
+  - See when a tab needs you and jump to it from the icon's menu, turn it on in `Settings > Behavior`
   - Close your last window and Rex Blood can keep running there, so notifications still come
+  [](tray "The icon gets an orange dot, and its menu opens the tab that needs you")
 - **Filter hosts in the sidebar**
   - Pick which hosts you want to see with the filter button at the bottom, or right-click a host to show only that one
   - `Go to Tab` was behind that icon before, it's the magnifier next to it now
+  [](hosts "Two of three hosts are unchecked in the filter, and the sidebar shows only the third")
 - **Badge colors**
   - Programs that need you are orange, failed ones red and finished ones green, so you can tell them apart
-  - Pick your own colors in Settings under `Notifications`
+  - Pick your own colors in `Settings > Notifications`
+  [](badges "Dots come up on three tabs, and the one that waits changes from orange to pink and back")
 - **Selection color**
-  - Pick the color of selected text in Settings under `Terminal`, or swap text and background with `Inverted`
+  - Pick the color of selected text in `Settings > Terminal`, or swap text and background with `Inverted`
   - Selections have round corners, which you can turn off there
+  [](selection "Selected text turns purple, then orange, then inverted")
 - **Cursor effects**
-  - Let the cursor glide, or draw a trail, a comet's tail or a rainbow behind it, in Settings under `Terminal`
+  - Let the cursor glide, or draw a trail, a comet's tail or a rainbow behind it, in `Settings > Terminal`
   - Click in the little terminal there to try them
+  [](cursor "The cursor jumps around in Neovim with each effect")
 - **Crash reports**
   - If Rex Blood ever crashes, it offers to report that the next time you start it, and the GitHub issue is already filled in
-  - Nothing from your terminals is in it, and nothing is posted until you submit it
+  - No personal data is shared, and nothing is posted until you submit it
 - **Copy mode shortcuts**
   - Change the keys of copy mode in your `init.lua`
 
