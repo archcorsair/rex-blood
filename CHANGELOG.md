@@ -5,10 +5,35 @@ What people who use the app notice. Each section becomes the text of its release
 
 ## Next
 
+### New
+
+- **Files in Compose Input**
+  - Drop files or paste a screenshot into the box and send them along with your message
+- **Copy mode shortcuts**
+  - Change the keys of copy mode in your `init.lua`
+
 ### Changed
 
 - **Animations in What's New**
   - See new features in action, right below their description
+
+### Fixed
+
+- **Startup commands come back after a server restart**
+  - Commands with arguments, like `fish --login`, came back as your default shell, fixed now
+  - Only works for terminals you open from now on
+- **Title bar buttons on Plasma**
+  - Moving them in System Settings needed an app restart, now they move right away
+- **Notifications show up once**
+  - With more than one window open, each of them sent the same one
+- **New SSH hosts always ask about their key**
+  - The question got lost when something else was open, and the host kept connecting
+- **`Tab` in Settings**
+  - The page now scrolls to where you are
+- **Backslashes in the config file**
+  - A value ending in a backslash wasn't read right
+- **Quick terminal shortcut**
+  - The command palette and the menu now show its keys
 
 ## 0.0.4 - 2027-01-01
 

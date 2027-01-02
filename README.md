@@ -276,7 +276,8 @@ bring it back
 
 `Compose Input` in the command palette opens a box over the pane to write a longer message in, for a coding agent for example.
 `Enter` sends it all at once, as if you had pasted it and pressed Enter. `Shift+Enter` starts a new line. `Escape` closes the box and
-keeps your text for that pane until you quit the app. Most other shortcuts close it too and then do what they always do. It has no
+keeps your text for that pane until you quit the app. Files and pictures you drop on the pane or paste into the box go along with your
+message. On another computer they are uploaded first. Most other shortcuts close it too and then do what they always do. It has no
 shortcut of its own, because `Ctrl+Shift+E` opens the file browser here. Give it one in Settings under Shortcuts
 
 To change a shortcut, click it in Settings under Shortcuts and press other keys. A program in the terminal doesn't get the
@@ -333,6 +334,12 @@ rex do pane.split direction=right
 | / ? n Shift+N, f t ; | Search the text, find a letter in the line |
 | y or Enter, Shift+D | Copy the selection, or up to the end of the line, and leave |
 | q or Esc | Leave |
+
+Your `init.lua` can change these keys with the `pane.copy_mode` actions of Rex. They only count while copy mode is on:
+
+```lua
+rex.bind("x", "pane.copy_mode.select", { mode = "char" })
+```
 
 # Quick terminal
 
@@ -433,10 +440,7 @@ copy is yours to edit. Saving in the editor changes nothing in the file but the 
 - A see-through window on X11 needs a compositor, shows after you restart the app, and has no blur
 - Slanted text needs a font with a real italic, and emoji fonts in the COLRv1 and SVG formats are skipped
 - Arabic letters in a terminal are not joined
-- Shortcuts from `init.lua` don't work in copy mode
-- Compose Input takes text only. Files you drop still go to the terminal below it
-- When the Rex server restarts, terminals with a startup command that has arguments come back with your default shell
-- A change to Plasma's title bar buttons shows after you restart the app
+- Files you drag out of Rex's file browser go to the terminal, not into Compose Input
 - Notifications make no sound on Plasma before 6.4, or when your desktop mutes notification sounds
 - Only ports of the host itself can be forwarded, not those of other machines it reaches, and links to names such as
   `app.localhost` open without a forward
